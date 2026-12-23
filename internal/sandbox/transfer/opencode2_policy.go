@@ -17,6 +17,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -92,7 +93,10 @@ const (
 	keyOAuth             = "oauth"
 	context7             = "context7"
 	context7Endpoint     = "https://mcp.context7.com/mcp"
-	context7Type         = "remote"
+	githubServerName     = "github"
+	githubEndpoint       = "https://api.githubcopilot.com/mcp/"
+	githubReadonlyURL    = "https://api.githubcopilot.com/mcp/readonly"
+	remoteServerType     = "remote"
 	jsonFalse            = "false"
 	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
 )
@@ -134,6 +138,7 @@ var (
 		{keyPermission, keyPermissions},
 		{keyPlugin, keyPlugins},
 		{keyMCP + "." + context7, keyMCP + "." + keyMCPServers + "." + context7},
+		{keyMCP + "." + githubServerName, keyMCP + "." + keyMCPServers + "." + githubServerName},
 		{keySnapshot, keySnapshots},
 		{"compaction.reserved", "compaction.buffer"},
 	}
@@ -180,29 +185,33 @@ func opencode2TransferPolicy() TransferPolicy {
 func (opencode2Policy) Name() string           { return "opencode2" }
 func (opencode2Policy) HarnessVersion() string { return opencode2ReviewedVersion }
 
-// FileSupported admits the two config files opencode2 reads that the seed
-// copies; config.json and every other opencode*.json* name are outside.
+// opencode2ConfigUnit is the profile's statement of the files opencode2 reads
+// together; the policy only decides what to do with each.
+var opencode2ConfigUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(opencode2PolicyName) })
+
+const opencode2PolicyName = "opencode2"
+
+// FileSupported admits the config files the profile's unit says the transfer
+// copies (opencode.json and opencode.jsonc); config.json and every other
+// opencode*.json* name are outside.
 func (opencode2Policy) FileSupported(filePath string) bool {
-	base := path.Base(filePath)
-	return base == "opencode.json" || base == "opencode.jsonc"
+	return opencode2ConfigUnit().Copies(path.Base(filePath))
 }
 
-// UnitMember admits the three files opencode2 reads: config.json is in the
-// unit though the seed never copies it.
-func (p opencode2Policy) UnitMember(filePath string) bool {
-	return p.FileSupported(filePath) || path.Base(filePath) == "config.json"
+// UnitMember admits every file opencode2 reads: config.json is in the unit
+// though the seed never copies it.
+func (opencode2Policy) UnitMember(filePath string) bool {
+	return opencode2ConfigUnit().Reads(path.Base(filePath))
 }
 
-// UnitFiles lists the three files opencode2 reads, in its config directory.
+// UnitFiles lists the files opencode2 reads, in its config directory.
 func (opencode2Policy) UnitFiles() []string {
-	return []string{
-		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
-	}
+	return opencode2ConfigUnit().HomePaths()
 }
 
-// ManagedFile is opencode.jsonc, the file the launcher merges its config into.
+// ManagedFile is the file the launcher merges its config into.
 func (opencode2Policy) ManagedFile() string {
-	return ".config/opencode/opencode.jsonc"
+	return opencode2ConfigUnit().ManagedPath()
 }
 
 // ProviderEntry is provider.<id>.
@@ -309,6 +318,14 @@ func (p opencode2Policy) baseURLAllowed(
 	return refuse(ReasonValueOutsideDomain)
 }
 
+// providerBaseURLRefused reports whether the provider's baseURL is one the
+// policy refuses, so the unit cannot install and no secret should be offered.
+// A missing baseURL takes the catalogue default and is not refused.
+func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
+	baseURL := lookupMember(ctx.Document, keyProvider, keyPath[1], keyOptions, keyBaseURL)
+	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
+}
+
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
 // the host gateway.
 func httpsHostGateway(document *configdecode.TransferDocument, provider string) bool {
@@ -363,8 +380,15 @@ func (p opencode2Policy) apiKeyDecision(
 	scopes, declared := ctx.DeclaredEnvVars[name]
 	covering := coveringScopes(scopes, host)
 	switch {
-	case !declared:
+	case !declared && p.providerBaseURLRefused(keyPath, ctx):
+		// The unit refuses on its baseURL (a key over http to a remote host, a
+		// pattern, userinfo, query, or path outside the catalogue), so creating a
+		// secret would not help.
 		return refuse(ReasonDependencyMissing)
+	case !declared:
+		return missingSecret(ctx, form, CredentialBinding{
+			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host,
+		})
 	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
 		return refuse(ReasonUnauthorizedReference)
 	case len(covering) == 0:
@@ -636,8 +660,16 @@ func (p opencode2Policy) Consent(
 	if len(keyPath) == 1 {
 		switch keyPath[0] {
 		case keyMCP:
-			return Consent{Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: context7Endpoint},
-				reviewedMCP(node)
+			return Consent{
+					Kind:        ConsentMCP,
+					Provider:    "",
+					Host:        "",
+					EnvVar:      "",
+					Integration: reviewedMCPEndpoints(node),
+				},
+				reviewedMCP(
+					node,
+				)
 		case keyPlugin, keyPlugins:
 			return Consent{Kind: ConsentPlugin, Provider: "", Host: "", EnvVar: "", Integration: froBotPlugin},
 				reviewedPluginList(node)
@@ -926,35 +958,63 @@ func mcpNameDecision(keyPath []string, _ *configdecode.TransferValue, _ *PolicyC
 	return unreviewed()
 }
 
-// context7Decision admits exactly the reviewed server entry. Any other entry
-// under the name is the user tier's, like other MCP servers.
-func context7Decision(node *configdecode.TransferValue) Decision {
-	if reviewedContext7(node) {
+// reviewedServer is a remote MCP server the policy admits as written: its
+// entry has exactly the fields below. Any other entry under the name is the
+// user tier's, like other MCP servers.
+type reviewedServer struct {
+	name string
+	// endpoints are the exact URLs the entry may name.
+	endpoints []string
+	// tokenHeader requires a headers table holding the Authorization header
+	// alone; the header's value is decided by the header rows. Without it the
+	// entry has no headers.
+	tokenHeader bool
+}
+
+var reviewedServers = []reviewedServer{
+	{name: context7, endpoints: []string{context7Endpoint}, tokenHeader: false},
+	{name: githubServerName, endpoints: []string{githubEndpoint, githubReadonlyURL}, tokenHeader: true},
+}
+
+// decision admits exactly the reviewed entry.
+func (server reviewedServer) decision(node *configdecode.TransferValue) Decision {
+	if server.reviews(node) {
 		return allow()
 	}
 	return unreviewed()
 }
 
-func reviewedContext7(node *configdecode.TransferValue) bool {
-	fields := []struct {
-		name, scalar string
-		kind         configdecode.TransferKind
-	}{
-		{"type", context7Type, configdecode.TransferString},
-		{"url", context7Endpoint, configdecode.TransferString},
-		{keyOAuth, jsonFalse, configdecode.TransferBool},
-	}
+func (server reviewedServer) reviews(node *configdecode.TransferValue) bool {
 	// Only an object has members, so this refuses every other kind too.
-	if len(node.Members) != len(fields) {
+	fieldCount := 3
+	if server.tokenHeader {
+		fieldCount++
+	}
+	if len(node.Members) != fieldCount {
 		return false
 	}
-	for _, field := range fields {
-		value := lookupChild(node, field.name)
-		if value == nil || value.Kind != field.kind || value.Scalar != field.scalar {
-			return false
-		}
+	kind, address, oauth := lookupChild(node, "type"), lookupChild(node, "url"), lookupChild(node, keyOAuth)
+	// Only a string holds one of these scalars, so no kind check is needed.
+	if kind == nil || kind.Scalar != remoteServerType || address == nil ||
+		!slices.Contains(server.endpoints, address.Scalar) ||
+		oauth == nil ||
+		oauth.Kind != configdecode.TransferBool ||
+		oauth.Scalar != jsonFalse {
+		return false
 	}
-	return true
+	if !server.tokenHeader {
+		return true
+	}
+	headers := lookupChild(node, keyHeaders)
+	return headers != nil && len(headers.Members) == 1 && strings.EqualFold(headers.Members[0].Key, "authorization")
+}
+
+func reviewedServerNamed(name string) (reviewedServer, bool) {
+	index := slices.IndexFunc(reviewedServers, func(server reviewedServer) bool { return server.name == name })
+	if index < 0 {
+		return reviewedServer{}, false
+	}
+	return reviewedServers[index], true
 }
 
 func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -973,20 +1033,41 @@ func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _
 	return refuse(ReasonValueOutsideDomain)
 }
 
-// reviewedMCP reports whether the MCP group is the reviewed server alone, in
+// reviewedMCP reports whether the MCP group holds reviewed servers alone, in
 // either spelling. A user-declared entry or sibling takes no consent here.
 func reviewedMCP(node *configdecode.TransferValue) bool {
-	if len(node.Members) != 1 {
-		return false
-	}
-	member := node.Members[0]
-	if member.Key == keyMCPServers {
-		if len(member.Value.Members) != 1 {
+	members := reviewedMCPMembers(node)
+	for _, member := range members {
+		if !reviewedMCPMember(member) {
 			return false
 		}
-		member = member.Value.Members[0]
 	}
-	return member.Key == context7 && reviewedContext7(member.Value)
+	return len(members) > 0
+}
+
+func reviewedMCPMember(member configdecode.TransferMember) bool {
+	server, found := reviewedServerNamed(member.Key)
+	return found && server.reviews(member.Value)
+}
+
+// reviewedMCPMembers are the server entries of the group, whichever spelling.
+func reviewedMCPMembers(node *configdecode.TransferValue) []configdecode.TransferMember {
+	if len(node.Members) == 1 && node.Members[0].Key == keyMCPServers {
+		return node.Members[0].Value.Members
+	}
+	return node.Members
+}
+
+// reviewedMCPEndpoints names the URL of each server in the group, for the
+// consent text.
+func reviewedMCPEndpoints(node *configdecode.TransferValue) string {
+	var endpoints []string
+	for _, member := range reviewedMCPMembers(node) {
+		if address := lookupChild(member.Value, "url"); address != nil {
+			endpoints = append(endpoints, address.Scalar)
+		}
+	}
+	return strings.Join(endpoints, ", ")
 }
 
 // mcpHeaderSecrets are the request headers whose credential the transfer can
@@ -1070,7 +1151,8 @@ func (opencode2Policy) mcpHeaderDecision(
 		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
 		switch {
 		case !declared:
-			return refuse(ReasonDependencyMissing)
+			binding.EnvVar = envVar
+			return missingSecret(ctx, form, binding)
 		case form == ReferenceDollar && !ctx.LiteralPlaceholders[envVar]:
 			return refuse(ReasonUnauthorizedReference)
 		case len(coveringScopes(scopes, host)) == 0:
@@ -1136,12 +1218,117 @@ func envVarSegment(text string) string {
 	}, text)
 }
 
+// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
+// reference also names the secret that would satisfy it, so the seed can offer
+// to create it; a ${NAME} reference needs the literal placeholder declared by
+// hand, and a write-back never creates a secret.
+// The DNS and environment-name limits: a longer host or variable name is no
+// real endpoint or variable, and the offer's prompt prints both.
+const (
+	maximumSecretHostLength = 253
+	maximumSecretNameLength = 255
+)
+
+func missingSecret(ctx *PolicyContext, form ReferenceForm, binding CredentialBinding) Decision {
+	// A pattern or local host takes no substituted secret: never offered.
+	if form != ReferenceEnv || ctx.Direction != TransferSeed ||
+		!secretHostName.MatchString(binding.Host) || localEndpointHost(binding.Host) ||
+		ambiguousHostSpelling(binding.Host) || systemVariableName(binding.EnvVar) ||
+		len(binding.Host) > maximumSecretHostLength || len(binding.EnvVar) > maximumSecretNameLength {
+		return refuse(ReasonDependencyMissing)
+	}
+	return Decision{Disposition: Refuse, Reason: ReasonDependencyMissing, Binding: &binding, ChildrenDecided: false}
+}
+
+// systemVariableNames are the variables the sandbox and its tools own: a secret
+// of the same name would replace one inside the VM, so none is ever offered.
+var systemVariableNames = []string{
+	"PATH",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"SHELL",
+	"PWD",
+	"OLDPWD",
+	"TERM",
+	"TMPDIR",
+	"HOSTNAME",
+	"LANG",
+	"LANGUAGE",
+	"IFS",
+	"EDITOR",
+	"VISUAL",
+	"PAGER",
+	"DISPLAY",
+	"TZ",
+	"SHLVL",
+	"PS1",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"NO_PROXY",
+	"NODE_OPTIONS",
+	"NODE_EXTRA_CA_CERTS",
+	"PYTHONPATH",
+	"CURL_CA_BUNDLE",
+	"REQUESTS_CA_BUNDLE",
+	"SSH_AUTH_SOCK",
+	"SSH_ASKPASS",
+	"ENV",
+	"PROMPT_COMMAND",
+	"CDPATH",
+	"ZDOTDIR",
+	"BROWSER",
+	"UV_NATIVE_TLS",
+	"FTP_PROXY",
+	"RUBYOPT",
+	"PERL5OPT",
+	"GOFLAGS",
+	"GOPATH",
+	"GOROOT",
+	"GOPROXY",
+	"CI",
+	"DISABLE_AUTOUPDATER",
+	"GROK_DISABLE_AUTOUPDATER",
+	"HERMES_HOME",
+	"KIMI_CODE_NO_AUTO_UPDATE",
+	"VIBE_ENABLE_UPDATE_CHECKS",
+	"VIBE_ENABLE_SYSTEM_TRUST_STORE",
+	"PI_SKIP_VERSION_CHECK",
+	"QWEN_CODE_SYSTEM_SETTINGS_PATH",
+}
+
+// systemVariablePrefixes are the families of such variables.
+var systemVariablePrefixes = []string{
+	"LC_",
+	"LD_",
+	"XDG_",
+	"SSL_",
+	"MSB_",
+	"BASH_",
+	"DYLD_",
+	"GIT_",
+	"AGENTS_SANDBOX_",
+	"NPM_CONFIG_",
+	"OPENCODE_",
+	"DOCKER_",
+	"NODE_",
+	"PYTHON",
+	"JAVA_",
+}
+
+func systemVariableName(name string) bool {
+	name = strings.ToUpper(name)
+	return slices.Contains(systemVariableNames, name) ||
+		slices.ContainsFunc(systemVariablePrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+}
+
 // mcpSecretHost is the host a remote server's secret is scoped to. Only an
 // HTTPS request gets the placeholder substituted, and not one to this machine.
 func mcpSecretHost(document *configdecode.TransferDocument, server []string) (string, bool) {
 	kind := lookupMember(document, append(slices.Clone(server), "type")...)
 	address := lookupMember(document, append(slices.Clone(server), "url")...)
-	if kind == nil || kind.Scalar != context7Type || address == nil {
+	if kind == nil || kind.Scalar != remoteServerType || address == nil {
 		return "", false
 	}
 	endpoint, err := url.Parse(address.Scalar)

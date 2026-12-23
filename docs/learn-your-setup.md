@@ -65,10 +65,13 @@ after a learning session; every other agent uses the default copy in both cases.
 as skipped. Any other `opencode*` file is reported and not copied.
 
 The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
-`oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can
+`oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
+include the remote GitHub server (`https://api.githubcopilot.com/mcp/` or its `/readonly` variant, with
+`type: "remote"`, `oauth: false`, and an `Authorization` header as the only header) under `mcp.servers.github` or the
+legacy `mcp.github`; the token is stored as a secret like any other MCP header token. It can
 also include `@fro.bot/opencode-plugin@0.1.0` as the only entry in `plugins` or legacy `plugin`. The plugin runs
 code inside OpenCode and provides session-history tools. Local commands, other endpoints, credential fields,
-local plugins, and plugin options are outside these reviewed forms. A Context7 entry
+local plugins, and plugin options are outside these reviewed forms. A Context7 or GitHub entry
 in another form is handled like any other MCP server: you can declare it in the import dialog, and it then gets no
 consent question of its own. Its environment is
 refused, as is any `oauth` value other than `false`.
@@ -79,7 +82,9 @@ secret (`PRIVATE-TOKEN`, `X-Auth-Token`, `Ocp-Apim-Subscription-Key`). A bare va
 `Token`, becomes `${MCP_<SERVER>_TOKEN}` with the scheme kept (`_API_KEY` for `X-API-Key`; otherwise the header's own
 name), and the secret is sent only to the server's host, in that header.
 The import dialog names each header and host before you accept; a server that a saved `learn.safe-key-patterns` entry
-already covers is not asked about again. After the import, agents-sandbox lists every header token it stored. A server
+already covers, and the reviewed GitHub entry, are not asked about again. The reviewed GitHub entry stores its
+token, scoped to `api.githubcopilot.com` and the `Authorization` header, without a question. After the import,
+agents-sandbox lists every header token it stored. A server
 that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
 credential, such as `X-Project`, is an ordinary setting you can declare in the import dialog. Cookies, `Host`, and
 `Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
@@ -110,7 +115,11 @@ host models.dev records, else the reviewed default host of providers such as `an
 account-bound provider such as `azure` needs a `baseURL`. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
-`NAME` for that host, read with the same precedence as at startup. A `${NAME}` reference also needs that declaration's
+`NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`
+secret whose host variable `NAME` is set is offered first: the prompt names each variable and its host (and header),
+never a value, and accepting stores the variable's value as a secret for this repository, sent only to that host. The
+variable is read again when the import runs; one that is no longer set refuses the import. A non-interactive run, a
+declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the import is refused or, when only an entry you may leave out holds it, that entry is left out. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, or a key for a plain-`http` or local host. A `${NAME}` reference also needs that declaration's
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 
@@ -236,7 +245,7 @@ so every clone of it shares the same settings. It proposes:
   or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
   opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
-  configured is asked about before it is saved. The same applies to adding the reviewed Context7 server or Fro Bot
+  configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
   plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
   These additions require a launcher snippet and no config sibling such as an `opencode.json` supplied by `home:`
   or eligible for direct host provisioning, even when direct host provisioning is off. Write-back also skips these

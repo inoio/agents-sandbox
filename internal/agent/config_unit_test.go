@@ -1,0 +1,103 @@
+package agent_test
+
+import (
+	"path"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+)
+
+func opencode2ConfigUnit(t *testing.T) (agent.Agent, agent.ConfigUnit) {
+	t.Helper()
+	profile, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+	unit, ok := agent.ConfigUnitOf(profile)
+	require.True(t, ok)
+	return profile, unit
+}
+
+func TestOpencode2ConfigUnitNamesTheFilesItReadsTogether(t *testing.T) {
+	t.Parallel()
+	_, unit := opencode2ConfigUnit(t)
+
+	require.Equal(t, ".config/opencode", unit.Dir)
+	require.Equal(t, []string{"config.json", "opencode.json", "opencode.jsonc"}, unit.Files)
+	require.Equal(t, []string{"config.json"}, unit.Uncopied)
+	require.Equal(t, "opencode.jsonc", unit.Managed)
+	require.Equal(t, []string{
+		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
+	}, unit.HomePaths())
+	require.Equal(t, ".config/opencode/opencode.jsonc", unit.ManagedPath())
+	require.True(t, unit.Copies("opencode.json"))
+	require.False(t, unit.Copies("config.json"))
+	require.False(t, unit.Copies("opencode.yaml"))
+	require.True(t, unit.Reads("config.json"))
+	require.False(t, unit.Reads("opencode.yaml"))
+}
+
+// TestConfigUnitAgreesWithTheProfile pins the facts the profile states beside
+// the unit: its merged config path, the names the merged config supersedes, and
+// the paths read back and provisioned. A profile that names a file the unit
+// leaves out, or a unit file the profile never reads back, fails here.
+func TestConfigUnitAgreesWithTheProfile(t *testing.T) {
+	t.Parallel()
+	profile, unit := opencode2ConfigUnit(t)
+	merger, ok := profile.(agent.ConfigMerger)
+	require.True(t, ok)
+
+	require.Equal(t, filepath.Join("/home/dev", unit.ManagedPath()), merger.VMConfigPath("/home/dev"))
+	require.Contains(t, unit.Files, unit.Managed)
+	require.False(t, slices.Contains(unit.Uncopied, unit.Managed), "the managed file is copied")
+	for _, home := range unit.HomePaths() {
+		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
+		require.True(t, provisionCovers(profile, home), "provisioning covers %s", home)
+	}
+}
+
+func readBackCovers(profile agent.Agent, home string) bool {
+	reader, ok := agent.AsReadBackDescriber(profile)
+	if !ok {
+		return false
+	}
+	for _, pattern := range reader.ReadBackPaths() {
+		if matched, _ := path.Match(pattern, home); matched {
+			return true
+		}
+	}
+	return false
+}
+
+func provisionCovers(profile agent.Agent, home string) bool {
+	provisioner, ok := profile.(agent.Provisioner)
+	if !ok {
+		return false
+	}
+	for _, rule := range provisioner.ProvisionRules() {
+		if rel, within := cutDir(home, rule.Dir); within && agent.SelectProvisionRule(rule, rel, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func cutDir(home, dir string) (string, bool) {
+	if len(home) > len(dir) && home[:len(dir)] == dir && home[len(dir)] == '/' {
+		return home[len(dir)+1:], true
+	}
+	return "", false
+}
+
+func TestConfigUnitOfReportsAProfileWithoutAUnit(t *testing.T) {
+	t.Parallel()
+	profile, ok := agent.Lookup("claude-code")
+	require.True(t, ok)
+
+	unit, declared := agent.ConfigUnitOf(profile)
+
+	require.False(t, declared)
+	require.Empty(t, unit.Files)
+}

@@ -29,31 +29,36 @@ reverse.
 | 2 | `upgrade-check`    | `cmd.runStartupStages` → `checkForUpgrade`             | launcher release, root state → self-upgrade, `updates.launcher`   |
 | 3 | `prune`            | `cmd.registerStartupMaintenance` → `maintenance.Group` → `pruning.AutoPrune` | msb VMs/volumes/images, home states → reclaimed artifacts         |
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
-| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt → build version |
-| 6 | `ensure-image`     | `prepare.ensureImageStage` → `image.EnsureImage`       | build plan, Docker → runner image, `ImageInfo` with content ref   |
-| 7 | `ensure-home`      | `prepare.ensureHomeStage` → `volume.ResolveHomeVolume` | state, live VM mounts → home volume, `HomeState`, agent version   |
-| 8 | `plan-reconfig`    | `prepare.planReconfigStage`                            | fingerprints, live VM config → recreate/restart, home action      |
-| 9 | `ensure-vm`        | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → image loaded in msb, VM up |
-| 10 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
-| 11 | `attach`          | `session.runAttach` / `session.runServeOnlySession`    | VM, target → interactive session or serve-only keeper that holds the VM with `Touch` |
+| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, dead building pending marker → build version, optional upgrade candidate (non-prompting, no offered write) |
+| 6 | `plan-image`       | `prepare.planImageStage` → `image.PlanImage`/`BuildImage` | build plan, Docker, optional absent-image upgrade version choice → `ImagePlan`, current image info, reasons, explicit don't-offer mark (absent target materialized) |
+| 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PlanHomeVolume` / `volume.Manager.CommitHomeVolumePlan` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version; provisional fresh-home state deferred to `ensure-image` |
+| 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, stale reasons + upgrade cause, policy/flags → one `imageDisposition`, target plan, explicit don't-offer mark; background task registered |
+| 9 | `ensure-image`     | `prepare.materializeImageDecision`/`image.BuildImage` and `prepare.commitPendingFreshHome`/`volume.Manager.CommitHomeVolumePlan` | disposition, plan, provisional fresh-home state → materialized target when `now`, final image info, deferred fresh home volume/`HomeState`, agent version, explicit don't-offer mark |
+| 10 | `plan-reconfig`   | `prepare.planReconfigFromAssessment`                   | assessed fingerprints, live VM config → recreate/restart, home action |
+| 11 | `ensure-vm`       | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → image loaded in msb, VM up |
+| 12 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
+| 13 | `attach`          | `session.runAttach` / `session.runServeOnlySession`    | VM, target → interactive session or serve-only keeper that holds the VM with `Touch` |
 
 Stages 1–3 run in `cmd` before `session.Run`/`session.Shell`: `preflight` and `upgrade-check` complete there, while
 `prune` is only registered there and starts once the session's `ensure-vm` has created or found its VM. Stages
-4–10 are the ordered `lifecycle.Stage` list in `prepare.PrepareSandbox`, run by one loop (`lifecycle.Run`); each
+4–12 are the ordered `lifecycle.Stage` list in `prepare.PrepareSandbox`, run by one loop (`lifecycle.Run`); each
 element calls one named `…Stage` step with the values it reads and hands its typed result (`sessionIdentity`,
-`versionDecision`, `preparedHome`, `reconfigPlan`) to the stages after it. There is no shared `State` bag: a step sees
-only what its signature names. Stage 11 runs in `session`.
+`versionDecision`, `imageDecision`, `preparedHome`, `reconfigAssessment`, `reconfigPlan`) to the stages after it. There is no shared `State` bag: a step sees
+only what its signature names. Stage 13 runs in `session`.
 
 **Packages.** The layering is `cmd` → `session` → `prepare` → `vm` (`specs/architecture/package-boundaries.md`). `prepare` owns
-stages 4–10, the `--dry-run` preview and the decisions only they make: the agent version and upgrade prompt
-(`resolveBuildVersion`), the reconfig decision and home action (`resolveReconfigDecision`, `applyReconfigHomeAction`)
-and the fingerprints. `vm` holds the capabilities that act on a project VM; `prepare` reaches them only through `vm`'s
-exported API (`FindProjectVM`, `ProjectVMName`, `ProjectVMHomeVolume`, `EnsureProjectVM`, `SetUpSandbox`).
+stages 4–12, the `--dry-run` preview and the decisions only they make: the agent version and upgrade candidate
+(`resolveBuildVersion`), the single image rebuild decision and background registration (`resolveImageDisposition`),
+the reconfig decision and home action (`resolveReconfigDecision`, `applyReconfigHomeAction`) and the fingerprints.
+`vm` holds the capabilities that act on a project VM; `prepare` reaches them only through `vm`'s exported API
+(`FindProjectVM`, `ProjectVMName`, `ProjectVMHomeVolume`, `EnsureProjectVM`, `SetUpSandbox`).
 
 Two inputs are loaded once per startup and shared by every consumer instead of being re-read: the host env/secret
-files (`loadEnvFingerprints`, at the start of `ensure-home`; consumed by its state seed, `plan-reconfig` and
-`ensure-vm`) and the merged agent config files (`reprovision.LoadConfigFiles`, at the start of `plan-reconfig`;
-consumed by it and `setup-sandbox`).
+files (`loadEnvFingerprints`, at the start of `ensure-home`; consumed by its state seed, `resolve-image-disposition`,
+`plan-reconfig`, and `ensure-vm`) and the merged agent config files (`reprovision.LoadConfigFiles`, in
+`resolve-image-disposition`'s `assessReconfig`; consumed by `plan-reconfig` and `setup-sandbox`). The
+memory/disk raise offers run once in that same assessment, so the final decision uses the final desired
+configuration.
 
 **Trace.** `cmd` creates a `lifecycle.Trace` per `run`/`shell` (`newLifecycleTrace`, a test seam) and passes it down as
 `RunOptions.Trace`; every stage records its id when it is reached, before its work runs. A stage a mode turns into a
@@ -102,13 +107,22 @@ hold it without waiting and fail on contention; the modes are stated in
 
 **Background maintenance.** Stage 3 and any later startup sweep run under `maintenance.Group`: `cmd` registers each
 named task before the session, the session starts the group once `prepareSandbox` returns (`RunOptions.StartMaintenance`),
-and `cmd` drains it after `session.Run`/`session.Shell`. A task receives only `termio.Reporter` and writes into a
-per-task recorder, so no task can reach the terminal while the attach owns it. `Drain` waits up to 5 s for natural
-completion, then cancels and waits another 2 s; a task that outlives that bound is reported as `did not finish` — the
-drain stops waiting but cannot terminate it, so a task must honor cancellation to actually stop — and its
-drain-induced cancellation is not reported as a failure. Replay is in registration order after the
-session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a warned
-`maintenance:` line and never changes the session's exit status. The group's context is detached from the caller's, so
+and `cmd` drains it after `session.Run`/`session.Shell`. `prepare` registers a deferred runner-image rebuild through
+`RunOptions.RegisterMaintenance` (the group's `RegisterOutliving`), before the group starts, as an outliving task named
+`image rebuild`. A task receives only `termio.Reporter` and writes into a per-task recorder, so no task can reach the
+terminal while the attach owns it. `Drain` waits up to 5 s for natural completion of bounded tasks, then cancels them
+and waits another 2 s; a task that outlives that bound is reported as `did not finish` — the drain stops waiting but
+cannot terminate it, so a task must honor cancellation to actually stop — and its drain-induced cancellation is not
+reported as a failure. Outliving task draining runs concurrently with bounded draining: an outliving task that is
+still running prints one notice naming it and that Ctrl-C cancels it, then waits for completion, and SIGINT/SIGTERM
+cancels it immediately (even while bounded tasks are still draining) and reports a non-fatal `cancelled` warning naming
+the kept outcome: `kept current image` when the build did not complete, or `kept completed build for next start` when
+cancellation followed Docker build success. If the task has not finished when the cancellation grace expires, Drain
+reports `cancellation requested; task has not finished` instead of claiming an outcome. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
+order after the session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a
+warned `maintenance:` line and never changes the session's exit status. Background image work never touches the
+running VM and never writes `HomeState`; pending-image markers are prune/adoption state only and clearing one never
+changes `offered_versions`. The group's context is detached from the caller's, so
 a serve-only teardown does not abort a pending sweep. The one-time legacy runtime notice (`runtimemigration.ShowNotice`)
 is shown at the same post-drain point: after a prepared, non-preview session, and only when the migration decision is
 made or there is nothing left to decide.
@@ -117,43 +131,119 @@ made or there is nothing left to decide.
 slug, checkout slug) before any artifact is touched, so every later stage keys on the checkout slug. Pre-split
 legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/worktrees/worktree-layout.md`.
 
-**`resolve-version`.** Decides the agent release to bake: an explicit pin, else the release the existing image's label
-reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
-exception: the tool does not own it, so `resolveBuildVersion` returns its recorded version before the pin, skipping
-label recovery and the upgrade prompt (empty when nothing is recorded, leaving resolution to the build). The
-`--dry-run` preview (`PreviewSandbox` over `resolveStaticAgentVersion`) follows the same static
-precedence. Folds legacy updater state. Its only
-`HomeState` writes copy the authority into the cache (a stale or empty `agent_version` is rewritten from the
-label) and mark an offered upgrade when state already exists.
-Prevents a stale `agent_version` cache from selecting a release older than the image already holds; an explicit pin
-may intentionally select an older release. See `specs/state/upgrade-state.md`, `specs/state/upgrade-state.md`.
+**`resolve-version`.** Non-interactive resolver of the agent release to bake: an explicit pin, else the release the
+existing image's label reports, else the `agent_version` cache. It reconciles the baseline from the image label, runs
+the upgrade check, and returns the build version plus an optional `agentUpgrade{current, target}` candidate without
+prompting or writing `offered_versions`; the candidate is withheld when the target is already offered, state is
+unreadable (warned), the agent is user-provided, an explicit pin or `--no-rebuild` applies, or no newer release exists.
+A user-provided agent is the one exception: the tool does not own it, so `resolveBuildVersion` returns its recorded
+version before the pin, skipping label recovery and the upgrade check (empty when nothing is recorded, leaving
+resolution to the build). A dead `building` pending marker is cleared here (not under `--dry-run-vm`) only after the
+key's background-job lock proves the job inactive; a live job's marker is preserved, and clearing never touches
+offered versions. Built or loaded markers are left for adoption. The `--dry-run` preview (`PreviewSandbox` over
+`resolveStaticAgentVersion`) follows the same static precedence. Folds legacy updater state. Its `HomeState` writes
+copy the authority into the `agent_version` cache (a stale or empty cache is rewritten from the label) and never write
+`offered_versions` or create state. Prevents a stale `agent_version` cache from selecting a release older than the
+image already holds; an explicit pin may intentionally select an older release. See `specs/state/upgrade-state.md`.
 
-**`ensure-image`.** Builds or reuses the runner Docker image (`image.EnsureImage`) and returns `ImageInfo` carrying the
-Docker tag, the content-addressed msb ref, the digest and the baked agent version. The build stamps the resolved
-release as the image's `agent-version` label, the version authority. It does not load the image into msb: the stage
-that first needs it there loads it under that ref (`image.EnsureLoaded`), skipping the load when the cached content
-already matches. Guarantees a Docker image whose content every later stage refers to by the same ref. See
+**`plan-image`.** Computes the runner-image plan (`image.PlanImage`) without building or contacting the network
+(except a deferred version resolution) and returns the desired tag, source signature, build decision and reasons, plus
+the current `ImageInfo` when the local Docker tag exists. If no current image exists, it resolves the mandatory version
+choice first — with an upgrade candidate, an interactive non-`--dry-run-vm` run chooses building the upgrade target
+now or building the current version now and recording an explicit don't-offer mark; a non-interactive run (including
+`--dry-run-vm`) logs availability and builds the current version — then materializes the target immediately and returns
+it as the run image; the mandatory first build
+stays off the deferral path. It clears a pending-image marker whose source signature was superseded by the desired
+source only while the key's background-job lock proves no live job holds it and no completed marker still matches the
+currently published image, and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
-**`ensure-home`.** Offers the opt-in legacy runtime-home copy, then resolves the project's home volume: state, else the
-live VM's mounted volume, else a freshly created and prefilled one with a fingerprint-seeded state
-(`volume.Manager.ResolveHomeVolume`); prefilling a fresh volume loads the runner image into msb for a throwaway task
-sandbox. Once state exists it records the deferred offered-upgrade mark and copies the baked agent version from
-`ImageInfo` into the `agent_version` cache as the writer of record (`persistOfferedVersion`, `persistAgentVersion`),
-independent of whether the profile can report its version in the VM. Guarantees a `HomeState` that names the volume
-the VM will mount. Under `--dry-run-vm` a project without a home creates no volume and writes no state: it carries the
-would-be name and an in-memory, fingerprint-seeded state, so the first run with a VM creates and prefills the volume
-(#429). A concurrent first run that loses the state commit adopts the winner's volume and removes its own (#431). See
-`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`, `specs/volumes/runtime-home-decoupling.md`,
-`specs/volumes/legacy-runtime-migration.md`.
+**`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before resolving the home
+volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
+resolves the project's home volume when one exists: recorded state, else the live VM's mounted
+volume, else an existing volume recoverable from it (`volume.PlanHomeVolume`/`volume.Manager.CommitHomeVolumePlan`).
+When the home would be
+created fresh, `ensure-home` defers it: it returns an empty volume name, a pending-create flag, and a provisional
+fingerprint-seeded `HomeState` carrying the current image digest. Assessment and `resolve-image-disposition` still
+see the current image. `ensure-image` commits and prefills the fresh volume from
+the final run image (the built target when the disposition is `now`, or the kept current image for
+`background`/`keep`), so `plan-reconfig` sees the committed volume; a live VM mounting a different home volume is
+recreated with the new one. Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
+recovered home it copies the run image's baked agent version from `ImageInfo` into the `agent_version` cache as the
+writer of record (`persistAgentVersion`), independent of whether the profile can report its version in the VM; a
+deferred fresh home gets that write from `commitPendingFreshHome` in `ensure-image`. An explicit don't-offer mark is
+persisted in `ensure-image` (`persistOfferedVersion`) after the image and home are settled, for both existing and
+deferred fresh homes, and never under `--dry-run-vm`. By the time `ensure-image` commits a deferred fresh home,
+`HomeState` names the volume the VM will mount. Under `--dry-run-vm` a project without a home creates no volume and
+writes no state: it carries the would-be name and an in-memory, fingerprint-seeded state, so the first run with a VM
+creates and prefills the volume (#429). A concurrent first run that loses the state commit adopts the winner's volume
+and removes its own (#431). See `specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`,
+`specs/volumes/runtime-home-decoupling.md`, `specs/volumes/legacy-runtime-migration.md`.
 
-**`plan-reconfig`.** Reads the live VM once (`readLiveProjectVM`: lookup, persisted config, agent config files),
-compares the desired fingerprints and image with the persisted ones and those facts — including a durable
-`HomeState.PendingLiveModify` record, whose kind plans as changed independently of fingerprint equality — to decide
-recreate vs daemon restart vs live modify vs nothing (`resolveReconfigDecision`), then applies the resulting
-home-volume action (keep/migrate/reset) separately (`applyReconfigHomeAction`). Guarantees `ensure-vm` a decision whose
-home volume is final, and the VM handle the decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a
-migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
+**`resolve-image-disposition`.** Loads the merged agent config once, reads the live VM once (`readLiveProjectVM`:
+lookup, persisted config, agent config files), and offers the recorded memory/disk raises once through
+`assessReconfig`, producing the shared reconfig assessment and effective run options. It then owns the single rebuild
+decision for the run: a pending marker targeting the upgrade version suppresses the duplicate upgrade cause when it is
+`built` or `loaded` and still matches the currently published image, or `building` with a live background job (a dead
+`building` marker does not); before that suppression an unpinned plan whose observed current image label differs from
+its planned target replans from the observed current version, while an explicit pin stays authoritative;
+`--dry-run-vm` logs any
+available upgrade and treats it as non-interactive (no prompt, task, marker, or offered write).
+It combines the stale `ImagePlan.Reasons` and the optional upgrade cause into one cause list, one eligibility check,
+one dialog, and one target plan. Background is eligible when a current image exists, a maintenance registrar and
+background image store are available, the per-key background-job lock is free at disposition (probed; a live job for
+another target omits the background option), no `--rebuild` or changed explicit tool-managed `--agent-version` pin
+applies, and not `--dry-run-vm`; VM liveness and reconfig recreate/restart no longer gate it. Stale-only causes follow
+`image.rebuild` (`now`, `background`, `ask`; unset defaults to `now`, and an empty environment variable is treated as
+unset while an empty config-file value is rejected by validation; explicit `background` still defers non-interactively
+while eligible; `ask` prompts once on an eligible interactive run and falls back to `now` non-interactively or when
+ineligible). An upgrade cause always prompts interactively regardless of `image.rebuild`; non-interactively it logs
+availability and keeps the current version while any stale cause still follows `image.rebuild` for that current
+version. The single dialog offers `Rebuild now`, `Rebuild in background` when eligible, `Skip this rebuild`, and with
+an upgrade cause `Skip and don't offer <target> again`; rebuild-now/background target the upgrade version when an
+upgrade cause exists, and skip keeps the current image/version for this run only. `--rebuild` forces a rebuild now with
+no background or skip; with an upgrade cause it offers rebuilding the upgrade or rebuilding the current version
+without offering the target again (recording the explicit don't-offer mark). Under configured `ask`, a `now` or
+`background` answer may offer to remember `image.rebuild` in the user layer once the final disposition is settled (so
+a fallback to `now` does not remember `background`); skip and don't-offer never offer remember. A configured `now` or
+`background` answer prints one info line naming `image.rebuild` and the final settled disposition, suppressed when an
+interactive upgrade prompt drove the decision. `background` registers the outliving `image rebuild` task via
+`RunOptions.RegisterMaintenance` after the final eligibility check, falling back to `now` when no registrar/store is
+available, eligibility was lost, or task registration rejects it; its pre-build failure/cancellation clears the marker and its post-build
+failure/cancellation keeps the `built` marker, writing no offered mark either way.
+`--no-rebuild` keeps its reuse path. Only an explicit don't-offer choice returns an offered mark, persisted later in
+`ensure-image`. See `specs/runner-image/image-build.md`.
+
+**`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the
+per-key build lock and fails closed on an inspection error) only when the disposition is `now` and the plan still
+needs a build; the absent-image target was already materialized by `plan-image`, and `background`/`keep` keep the
+current image. It then commits a fresh home volume deferred by `ensure-home`, creating and prefilling it from the
+final run image before `plan-reconfig`/`ensure-vm` so the new volume's `/home/dev` files always match the image the
+VM mounts. Returns the final `ImageInfo` carrying the Docker tag, the content-addressed msb ref, the digest and the
+baked agent version. `ensure-home` records the initial current-image agent version for an existing or recovered home;
+for a deferred fresh home, `ensure-image`'s `commitPendingFreshHome` records it after committing the volume. After a
+`now` build changes the image version, `materializeImageDecision` records the final image's agent version again (for
+an existing or recovered home). The stage also persists the explicit don't-offer mark for an upgrade (`OfferedVersion`)
+after materializing and committing any deferred fresh home, never under `--dry-run-vm`; no mark is persisted when the
+user merely accepted a rebuild or skipped it. A non-deferred home state still aligns its digest to the final run image when
+there is no running VM to recreate, whether the state was fresh, recovered, or pre-existing. The build stamps the resolved release as the image's `agent-version` label,
+the version authority. The stage itself does not load the image into msb: the stage that first needs it there loads it
+under that ref (`image.EnsureLoaded`), skipping the load when the cached content already matches — except that
+committing a deferred fresh home volume (`commitPendingFreshHome`) creates and prefills it from the final image, whose
+prefill imports the image and calls `image.EnsureLoaded` before its throwaway task sandbox. Guarantees a Docker image
+whose content every later stage refers to by the same ref. See `specs/runner-image/image-build.md`,
+`specs/runner-image/image-composition.md`.
+
+**`plan-reconfig`.** Uses the assessment's already-read live VM (`liveProjectVM`), config files, and effective options
+to decide recreate vs daemon restart vs live modify vs nothing against the final run image (`resolveReconfigDecision`),
+including a durable `HomeState.PendingLiveModify` record whose kind plans as changed independently of fingerprint
+equality, then applies the resulting home-volume action (keep/migrate/reset) separately (`applyReconfigHomeAction`). A
+background choice never changes the recreate/restart decision: `plan-reconfig`/`ensure-vm` apply the same
+recreate/restart and home action on the current image this run (including a stopped or absent VM started/recreated on
+the current image with this run's desired configuration), while only the image build/adoption is deferred; a `now`
+switch to a changed image follows the existing recreate and home-volume policy. Guarantees `ensure-vm` a decision
+whose home volume is final, and the VM handle the decision was read from (`reconfigPlan.existingVM`). Under
+`--dry-run-vm` a migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
 
 **`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, starting from the handle `plan-reconfig` read
 instead of looking the VM up again on the ordinary path. A live env/mount apply runs first under the exclusive
@@ -177,8 +267,9 @@ held and before `EnsureProjectVM` returns (never for connect/start). `prepare.en
 callback that persists all desired fingerprints and clears any pending live-modify record (`persistConfigHashes` →
 `persistFingerprints`) and the plan's owned pending state, because the fresh VM boots and runs fresh setup instead of
 resuming a live mutation; the held project lock excludes live-modify writers, so it cannot erase a newer pending record.
-Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
-(`specs/vm/startup-keepalive.md`). Skipped under `--dry-run-vm` (no VM, nil sandbox). See
+When a VM is actually created or recreated on the image a pending-image marker targets, the marker is cleared here;
+reading the new tag alone never clears it. Returns the boot kind. A connected VM is held with a `Touch` keeper through
+reconciliation (`specs/vm/startup-keepalive.md`). Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
 adopted (`adr/0003-warm-start-snapshots.md`).
@@ -242,37 +333,42 @@ Each value has one writer of record. A reader never re-derives it from a second 
   effective slug before any artifact is touched. `prune`'s pre-resolved retain keys are a best-effort projection of it,
   not a second authority. (`specs/identity/checkout-identity.md`)
 - **Agent version.** Authority: the runner image's `agent-version` label. `HomeState.agent_version` is a cache that
-  follows it. Writer of record: the image-ensuring path — `ensure-image` surfaces `ImageInfo.AgentVersion` and
-  `ensure-home` persists it once state exists; `build` writes it through `image.Build`. `resolve-version`'s
-  reconciliation copies the label into the cache and is never the only writer. Boot provenance in `setup-sandbox` is a
-  separate source, not label recovery: on a fresh boot `recordImageProvenance` records the agent and docker sources and,
-  for a tool-provided agent, detects the running agent's version via its `VersionCmd()` and writes that detected value
-  to the cache. Every registered profile, `hermes` included, has the same three sources and none has a distinct one: an
-  `UpgradeChecker` resolves the release, `ImageSpec.VersionArg` bakes it into the label, and a `VersionProvider`
-  reports it in the VM at boot. `internal/agent/version_sources_test.go` fails for a profile that lacks one.
+  follows it. Writer of record: the image-ensuring path — `ensure-image` surfaces `ImageInfo.AgentVersion`; `ensure-home`
+  persists the initial current-image version for an existing or recovered home, and after a `now` build changes it
+  `materializeImageDecision` persists the final version (for a deferred fresh home, `ensure-image`'s
+  `commitPendingFreshHome` persists it); `build` writes it through `image.Build`. `resolve-version`'s reconciliation copies the label into
+  the cache and is never the only writer. Boot provenance in `setup-sandbox` is a separate source, not label recovery:
+  on a fresh boot `recordImageProvenance` records the agent and docker sources and, for a tool-provided agent, detects
+  the running agent's version via its `VersionCmd()` and writes that detected value to the cache. Every registered
+  profile, `hermes` included, has the same three sources and none has a distinct one: an `UpgradeChecker` resolves the
+  release, `ImageSpec.VersionArg` bakes it into the label, and a `VersionProvider` reports it in the VM at boot.
+  `internal/agent/version_sources_test.go` fails for a profile that lacks one.
   (`specs/state/upgrade-state.md`)
 - **Runner image ref.** Content-addressed; the authority is the Docker image ID, which equals the msb config digest.
-  Writer: `ensure-image`. The Docker tag is a stable name, never an identity. (`specs/runner-image/image-build.md`)
+  Writer: `plan-image` for the mandatory absent-image build, `ensure-image` for a `now` materialization; later stages
+  read the resulting `ImageInfo`. The Docker tag is a stable name, never an identity.
+  (`specs/runner-image/image-build.md`)
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
-  `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
+  `ensure-home` for an existing or recovered home and `ensure-image`'s `commitPendingFreshHome` for a deferred fresh
+  home, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
 - **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
-  through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`,
-  and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`),
-  except for the immediate-completion paths that owe no setup follow-up: a connected daemonless env update commits
-  once verification succeeds (`completeLiveModify`, `internal/sandbox/vm/live_modify.go`), and a connected mount
-  no-op with no prior pending record commits the verified fingerprint before setup. A live env/mount action writes
-  the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or
-  follow-up (`ensure-vm`); opposing kind is rejected fail-closed. At setup entry and before the Docker/ready hook
-  phases and daemon restarts, `setup-sandbox` verifies the persisted record still matches this launch's kind + token,
-  failing closed without the gated follow-up, forced restart, or completion on a replaced record or check error;
-  startup-phase hooks run between the entry check and the mid-pipeline recheck. For a change that owes a setup
-  follow-up, the verified fingerprint + record clear commit in one token-checked transaction from the completion
-  callback after provisioning, the daemon restart/boot-scoped setup, and an active parent context (a canceled ready
-  hook retains the record). Every other state rewrite carries fingerprints forward unchanged;
-  a fresh creation/recreation writes all desired fingerprints and clears any pending record under the lock. Read by
-  `plan-reconfig`, which treats the record's kind as changed independently of the persisted fingerprint.
-  (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
+  through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`
+  (or `ensure-image`'s `commitPendingFreshHome` for a deferred fresh home), and otherwise committed per applied live
+  env/mount change only after the owed follow-up succeeds (`setup-sandbox`), except for the immediate-completion paths
+  that owe no setup follow-up: a connected daemonless env update commits once verification succeeds
+  (`completeLiveModify`, `internal/sandbox/vm/live_modify.go`), and a connected mount no-op with no prior pending record
+  commits the verified fingerprint before setup. A live env/mount action writes the durable pre-mutation
+  `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or follow-up (`ensure-vm`);
+  opposing kind is rejected fail-closed. At setup entry and before the Docker/ready hook phases and daemon restarts,
+  `setup-sandbox` verifies the persisted record still matches this launch's kind + token, failing closed without the
+  gated follow-up, forced restart, or completion on a replaced record or check error; startup-phase hooks run between
+  the entry check and the mid-pipeline recheck. For a change that owes a setup follow-up, the verified fingerprint +
+  record clear commit in one token-checked transaction from the completion callback after provisioning, the daemon
+  restart/boot-scoped setup, and an active parent context (a canceled ready hook retains the record). Every other state
+  rewrite carries fingerprints forward unchanged; a fresh creation/recreation writes all desired fingerprints and clears
+  any pending record under the lock. Read by `plan-reconfig`, which treats the record's kind as changed independently of
+  the persisted fingerprint. (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.
 
 ## Liveness
@@ -297,14 +393,36 @@ the principle as follows:
 
 | Artifact     | Reclaimed when                                                                                       | Retained by                                                                     |
 |--------------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
-| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it, or its key's kept VM exposes no reference; its key is in `RetainKeys`; used within the age, unless its key is in `ToPrune` |
+| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it, or its key's kept VM exposes no reference; its key is in `RetainKeys`; retained by a live pending-image marker; used within the age, unless its key is in `ToPrune` |
 | Home volume  | its key is not kept (`keepsVolume`), it is older than the age, and neither a `HomeState` references it nor an adoption claim names it — in `volume prune` only (`PruneVolumes`); the purge removes a planned volume by name (`RemoveVolume`), never the `prune` stage | a kept key (`keepsVolume`: a kept VM's key or one in `RetainKeys`) regardless of age; a referencing `HomeState`; an adoption claim naming it |
 | Project VM   | stopped and older than the age — including the current invocation's own VM                             | running, or stopped within the age                                              |
 | Runtime memory backings | older than the age (`PruneStorage`, the runtime's own age-based sweep) | newer than the age; not key-aware |
 | Task sandbox | stopped                                                                                               | running; never counts toward its project's liveness                             |
 
+A key's live pending-image marker (a `state.PendingImage` sidecar younger than the prune age, or any marker whose
+per-key background-job lock is held by a live job) retains every runner image of its key while building, retains the
+pending content reference and any `reused_ref` recorded before loading when built/loaded, and defers the native
+image-data prune; the Docker-image pass is skipped while any per-key background-job lock is held or any live building
+marker exists, so a held job lock defers the Docker sweep even when its key carries a completed `built`/`loaded`
+marker. An expired marker with no live job is cleared by a mutating prune and no longer retains anything. `PruneState`
+snapshots the held job-lock keys alongside the markers in `buildPruneState` and refreshes both in
+`pruneImagesUnderLock`, propagating a lock-check error rather than treating a live job as dead; a held lock counts as
+live for `hasLivePendingImage`, `hasLiveBuildingPendingImage`, `keepsPendingImage`, and native-image-prune gating. Marker mutations take the shared
+pending-image coordination lock, and the image phase takes it exclusively across refreshing the marker snapshot and
+the destructive sweeps, so a reservation, loaded ref, or reused ref published after an earlier snapshot cannot be
+reclaimed. Expiring a marker re-reads it and re-checks expiry under the state locks while the per-key job lock is
+held, so a fresh replacement marker written after the snapshot is preserved, and a marker whose per-key background job
+still holds its job-liveness lock is left intact. Markers are prune/adoption state only and have no trigger or
+offered-version coupling; clearing an expired marker never touches `offered_versions`. Adoption clears the marker
+only for a `built` or `loaded` marker, only after a VM is created/recreated on the target digest/ref (or its source
+signature when a post-build inspection failure left digest/ref empty), and only under the per-key job lock so a live
+job's progress update cannot race a cleared marker; a `building` reservation never matches adoption. A marker
+superseded by a newer desired source clears best-effort under the same job-lock check unless it is a completed marker
+still matching the currently published image.
+
 `keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key's kept VM exposes
-no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → its key is in `ToPrune`
+no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → a live pending-image marker
+retains it (keep) → its key is in `ToPrune`
 (reclaim) → it parses an agent and was used within the age (keep) → reclaim. The current invocation's key therefore wins
 over a `ToPrune` entry for the same key. A kept VM whose `SandboxHandle.Image` is empty — its config was unreadable, or
 its rootfs source did not decode — keeps every image of its key from the launcher's removal, because no candidate can
@@ -334,9 +452,10 @@ it can reclaim them. `ImageRemove` collects the manifests and layers its own ref
 claim because it is busy stays behind with the removal still succeeding, so a deferred sweep leaves the orphans of
 interrupted removals and any busy backing. It also skips an entry it cannot claim, so a concurrent
 pull, import, or export leaves the pass partial: `ImagePruneReport.SkippedInUse` counts those busy entries, not data
-retained for a sandbox or snapshot. It additionally runs only outside `--dry-run` and when `RetainKeys` is empty,
-because a `run` may still be loading the image it retains a key for: a `run` with retained keys defers it, as does a
-batch `prune` that leaves a stale VM in place — the only left-in-place outcome `keeping` adds.
+retained for a sandbox or snapshot. It additionally runs only outside `--dry-run`, when no live pending-image marker exists, and when `RetainKeys` is empty,
+because a `run` may still be loading the image it retains a key for and a background build may still need its pending
+image: a `run` with retained keys defers it, as does a batch `prune` that leaves a stale VM in place — the only
+left-in-place outcome `keeping` adds.
 
 Docker images are reclaimed one by one: each enumerated dangling candidate is re-inspected, kept when it vanished or gained a tag since the list, and otherwise removed by its image id. The launcher never calls a daemon-wide image prune. That prune deletes the containerd leases that protect another process's in-flight image export, so a concurrent `run` fails with `cannot export Docker image: … lease "…": not found` (moby/moby#53321). A failed removal is warned and skipped; the report names only the images actually removed.
 
@@ -357,8 +476,10 @@ stale, keeps the built image and does not reimport it, and fails when the run pa
 | `prune`            | yes                  | report only                   | yes                                   | as `run`          |
 | `resolve-identity` | yes                  | read-only adoption            | read-only adoption                    | as `run`          |
 | `resolve-version`  | yes                  | read-only (no upgrade check)  | yes                                   | as `run`          |
-| `ensure-image`     | yes                  | build decision only           | yes (builds)                          | as `run`          |
+| `plan-image`       | yes                  | read-only build decision      | yes (materializes an absent target)   | as `run`          |
 | `ensure-home`      | yes                  | read-only probe               | recover/reuse only; no new home       | as `run`          |
+| `resolve-image-disposition` | yes         | —                             | yes (resolves `now`, no prompt/task)  | as `run`          |
+| `ensure-image`     | yes (materializes when `now`, commits deferred fresh home) | build decision only | yes (materializes `now`; no new home) | as `run`          |
 | `plan-reconfig`    | yes                  | —                             | yes, home action uncommitted          | as `run`          |
 | `ensure-vm`        | yes                  | —                             | skipped                               | as `run`          |
 | `setup-sandbox`    | yes                  | —                             | skipped                               | as `run`          |
@@ -369,8 +490,9 @@ stale, keeps the built image and does not reimport it, and fails when the run pa
   `prepare.PrepareSandbox` is ever entered. No build, pull, network version lookup, volume, state write or VM. Its
   report-only prune is bounded by the maintenance drain and still makes no changes.
 - **`--dry-run-vm`** prepares for real through `plan-reconfig` (the KVM-less mode) and stops before `ensure-vm`. It
-  builds the Docker image but loads nothing into msb and never creates a home volume; a fresh project's state stays
-  in memory. It reports a configured `max-lifetime`.
+  builds the Docker image (always resolving the disposition `now`, never prompting or registering a background task)
+  but loads nothing into msb and never creates a home volume; a fresh project's state stays in memory. It reports a
+  configured `max-lifetime`.
 - **`--serve-only`** runs every stage; `attach` is replaced by the lease-holding keeper.
 
 ## Invariants
@@ -388,6 +510,8 @@ A change to any stage must keep all of these. Each names the spec that owns the 
   reference or adoption claim records it (Liveness).
 - The image's `agent-version` label is the version authority; a cache that disagrees is rewritten, never built toward
   (`specs/state/upgrade-state.md`).
+- `offered_versions` is written only for an explicit don't-offer-again choice, and no background task writes
+  `HomeState` (`specs/state/upgrade-state.md`).
 - The msb image ref is a pure function of `(slug, agent, docker image ID)` (`specs/runner-image/image-build.md`).
 - A state rewrite preserves the fields it does not own, through the locked transaction API, and never holds a state lock
   across msb I/O (`specs/state/state-model.md`).

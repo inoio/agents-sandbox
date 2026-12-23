@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -26,6 +27,22 @@ func imageRefCandidates(info ImageInfo) []string {
 		candidates = append(candidates, ref)
 	}
 	return candidates
+}
+
+// reusableImageRef returns the first candidate reference whose cached content
+// matches info, or the empty string when no candidate can be reused. It is the
+// reuse selection shared by EnsureLoaded and the background load's pre-load
+// protection record.
+func reusableImageRef(ctx context.Context, mclient msb.ImageStore, info ImageInfo) string {
+	for _, candidate := range imageRefCandidates(info) {
+		if mclient.ImageGet(ctx, candidate) != nil {
+			continue
+		}
+		if cachedCandidateMatches(ctx, mclient, candidate, info) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // LoadUI is the role set EnsureLoaded needs: level logging and a progress
@@ -56,16 +73,60 @@ func EnsureLoaded(
 	info ImageInfo,
 	ui LoadUI,
 ) (ImageInfo, error) {
+	release, err := acquireImageLoadLock(ctx, info)
+	if err != nil {
+		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", err)
+	}
+	defer release()
+	return ensureLoadedLocked(ctx, dclient, mclient, info, ui)
+}
+
+// acquireImageLoadLock takes the per-key image build lock when info carries a
+// complete structured identity; an ImageInfo without one has no key to lock.
+func acquireImageLoadLock(ctx context.Context, info ImageInfo) (func(), error) {
+	if info.Identity.Slug == "" || info.Identity.Agent == "" {
+		return func() {}, nil
+	}
+	return state.AcquireImageBuildLock(ctx, state.Key{
+		Slug:  info.Identity.Slug,
+		Agent: info.Identity.Agent,
+	})
+}
+
+// ensureLoadedLocked performs EnsureLoaded's cache selection and load; its
+// caller holds the key's image build lock when info names a key.
+func ensureLoadedLocked(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	info ImageInfo,
+	ui termio.Progress,
+) (ImageInfo, error) {
+	reusedRef := reusableImageRef(ctx, mclient, info)
+	return ensureLoadedWithReusedRef(ctx, dclient, mclient, info, reusedRef, ui)
+}
+
+// ensureLoadedWithReusedRef performs the load for an already-settled reusable
+// cache reference. A non-empty reusedRef is returned directly, so a caller that
+// reserved it in a pending marker never selects a different reference.
+func ensureLoadedWithReusedRef(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	info ImageInfo,
+	reusedRef string,
+	ui termio.Progress,
+) (ImageInfo, error) {
+	if reusedRef != "" {
+		info.Ref = reusedRef
+		ui.Verbosef("microsandbox image %s is up to date", reusedRef)
+		return info, nil
+	}
 	anyCandidateCached := false
 	for _, candidate := range imageRefCandidates(info) {
-		if mclient.ImageGet(ctx, candidate) != nil {
-			continue
-		}
-		anyCandidateCached = true
-		if cachedCandidateMatches(ctx, mclient, candidate, info) {
-			info.Ref = candidate
-			ui.Verbosef("microsandbox image %s is up to date", candidate)
-			return info, nil
+		if mclient.ImageGet(ctx, candidate) == nil {
+			anyCandidateCached = true
+			break
 		}
 	}
 	if info.Ref == "" {

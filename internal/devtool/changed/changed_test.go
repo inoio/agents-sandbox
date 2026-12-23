@@ -367,7 +367,11 @@ func TestMapTargets(t *testing.T) {
 		{name: "ignored agents sandbox config", files: []string{".agents-sandbox/Dockerfile"}, want: nil},
 		{name: "ignored agents config", files: []string{".agents/tool.txt"}, want: nil},
 		{name: "ignored opencode config", files: []string{"opencode.jsonc"}, want: nil},
-		{name: "ignored codecov config", files: []string{".codecov.yml"}, want: nil},
+		{
+			name:  "codecov config selects coverage-patch-test",
+			files: []string{".codecov.yml"},
+			want:  []string{"coverage-patch-test"},
+		},
 		{name: "ignored coderabbit config", files: []string{".coderabbit.yaml"}, want: nil},
 	}
 	for _, tt := range cases {
@@ -488,7 +492,7 @@ func TestIsIgnoredConfig(t *testing.T) {
 		{path: ".agents-sandbox/Dockerfile", want: true},
 		{path: ".agents/tool.txt", want: true},
 		{path: "opencode.jsonc", want: true},
-		{path: ".codecov.yml", want: true},
+		{path: ".codecov.yml", want: false},
 		{path: ".coderabbit.yaml", want: true},
 		{path: "README.md", want: false},
 	}

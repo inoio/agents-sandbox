@@ -3,6 +3,7 @@ package journeys
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -212,6 +213,7 @@ func launcherInvocation(c *Context, launcherArgs, agentArgs []string) (string, [
 	arguments := launchArgv(c, launcherArgs, agentArgs)
 	//testenv:allow the journey launcher runs under the host environment it isolates from
 	environment := driver.IsolatedEnv(c.Root, c.Home, os.Environ())
+	environment = withHostEnv(c, environment)
 	if c.Browser != nil {
 		environment = c.Browser.FirstOnPath(environment)
 	}
@@ -659,7 +661,15 @@ const agentEnv = "AGENTS_SANDBOX_AGENT"
 // journey's agent through the launcher's agent variable, which covers the
 // zero-pending fallback `config learn` uses.
 func commandEnv(c *Context, inherited []string) []string {
-	return append(driver.IsolatedEnv(c.Root, c.Home, inherited), agentEnv+"="+c.Agent)
+	return withHostEnv(c, append(driver.IsolatedEnv(c.Root, c.Home, inherited), agentEnv+"="+c.Agent))
+}
+
+// withHostEnv appends the variables StepSetHostEnv set, in name order.
+func withHostEnv(c *Context, environment []string) []string {
+	for _, name := range slices.Sorted(maps.Keys(c.HostEnv)) {
+		environment = append(environment, name+"="+c.HostEnv[name])
+	}
+	return environment
 }
 
 // commandArgv is the argv StepLaunchCommand builds: the built binary, the command

@@ -23,24 +23,23 @@ start
 :Pre-flight checks (doctor)\nDocker, KVM, microsandbox runtime;
 :Auto-prune\nremove stale VMs, volumes, images (once per process);
 
-if (newer agent available?\nchecked once per day & per version;\nuser-provided agents skip this check) then (yes)
-    :Prompt: rebuild runner image?\nRebuild / Keep / Quit;
-    if (rebuild chosen?) then (yes)
-        :Build runner image\nresolve a real version if unpinned;\nbase + project layers;
-    else (no)
-        :Reuse cached image\nno rebuild needed;
+:Resolve agent version & plan runner image\ncheck once/day for a newer release;\nif image absent: mandatory version choice + build now;
+:Home volume verify\nread state file, check home volume\n(with runtime-migration offer); defer fresh-home creation;
+if (volume exists?) then (no)
+    :Defer fresh home volume\ncreate/prefill in ensure-image from the final image;
+else (yes)
+endif
+
+:Runner-image decision (current image exists)\nstale image causes, available upgrade, recorded raises;
+if (needs rebuild or upgrade offered?) then (yes)
+    :Unified rebuild dialog\n(interactive upgrade or eligible ask)\nrebuild now / rebuild in background / skip\n(plus don't-offer for an upgrade; configured now/background bypasses);
+    if (rebuild now?) then (yes)
+        :Build runner image now\nresolve a real version if unpinned;\nbase + project layers;
+    else (background or skip)
+        :Keep current image\nbackground task builds for adoption next start;
     endif
 else (no)
-    if (image not cached or changed) then (yes)
-        :Build runner image\nresolve a real version if unpinned;\nbase + project layers;
-    else (no)
-        :Reuse cached image\nno rebuild needed;
-    endif
-endif
-:Home volume verify\nread state file, check home volume;
-if (volume exists?) then (no)
-    :Create home volume\nprefill from runner image;
-else (yes)
+    :Reuse cached image\nno rebuild needed;
 endif
 
 :Detect config changes\ncompare image, env, secrets, network, mounts,\nagent config and any PendingLiveModify record;

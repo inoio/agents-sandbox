@@ -158,7 +158,7 @@ func TestSeedKeepsACopyWhoseOnlyFailureFollowedTheRename(t *testing.T) {
 	}
 
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"share":"disabled"}`}, {"opencode.jsonc", `{"share":"manual"}`},
+		{"opencode.json", `{"share":"disabled"}`}, {"opencode.jsonc", `{"snapshot":true}`},
 	}, SeedOptions{})
 
 	require.ErrorContains(t, err, "wrote 2 file(s) whose durability could not be confirmed")
@@ -572,7 +572,11 @@ func TestSeedInstallsTheUnitWholeOrNotAtAll(t *testing.T) {
 	facts := Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true}
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(`{"share":"disabled"}`), 0o600))
+		content := `{"share":"disabled"}`
+		if name == "opencode.jsonc" {
+			content = `{"snapshot":true}`
+		}
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		facts.HostFiles = append(facts.HostFiles, path)
 	}
 	managedDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
@@ -691,7 +695,11 @@ func TestSeedKeepsReportingAPatternAnEarlierMemberCouldNotSave(t *testing.T) {
 	var hostFiles []string
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(`{"theme":"x"}`), 0o600))
+		content := `{"theme":"x"}`
+		if name == "opencode.jsonc" {
+			content = `{"snapshot":true}`
+		}
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		hostFiles = append(hostFiles, path)
 	}
 
@@ -778,9 +786,9 @@ func TestSeedRefusesASpellingPairSplitAcrossTheUnit(t *testing.T) {
 
 	_, _, err = opencode2SeedInOrder(t, [][2]string{
 		{"opencode.json", `{"permission":{"edit":"deny"}}`},
-		{"opencode.jsonc", `{"permission":{"read":"allow"}}`},
+		{"opencode.jsonc", `{"snapshot":true}`},
 	}, SeedOptions{})
-	require.NoError(t, err, "one spelling in both files is not split")
+	require.NoError(t, err, "one spelling in one file is not split")
 }
 
 func TestSeedMigratesTheCredentialsOfEveryMember(t *testing.T) {
@@ -1252,7 +1260,7 @@ func TestSeedReportsACopyItCouldNotRollBack(t *testing.T) {
 	removeManagedCopy = func(string) error { return errors.New("read-only file system") }
 
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"share":"disabled"}`}, {"opencode.jsonc", `{"share":"manual"}`},
+		{"opencode.json", `{"share":"disabled"}`}, {"opencode.jsonc", `{"snapshot":true}`},
 	}, SeedOptions{})
 
 	require.ErrorContains(t, err, "left 1 managed config file(s) from a failed install in place")
@@ -1948,4 +1956,43 @@ func TestSeedStoresAHeaderTokenUnderASavedPattern(t *testing.T) {
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
 	require.NotContains(t, managed, "tok-AAAAAAAAAAAA")
+}
+
+func TestSeedRefusesMembersThatOverlapLikeTheWriteBack(t *testing.T) {
+	for name, members := range map[string][][2]string{
+		"one value in two members": {
+			{"opencode.json", `{"share":"manual"}`}, {"opencode.jsonc", `{"share":"auto"}`},
+		},
+		"an ordered group split across members": {
+			{"opencode.json", `{"permission":{"read":"allow"}}`}, {"opencode.jsonc", `{"permission":{"edit":"deny"}}`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			slugDir, _, err := opencode2SeedInOrder(t, members, SeedOptions{})
+
+			require.ErrorContains(t, err, "ambiguous")
+			_, installed := managedOpencode2(slugDir, "opencode.json")
+			require.False(t, installed)
+		})
+	}
+}
+
+func TestSeedAcceptsMembersThatSetDifferentValues(t *testing.T) {
+	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"share":"manual"}`}, {"opencode.jsonc", `{"snapshot":true}`},
+	}, SeedOptions{})
+
+	require.NoError(t, err)
+	_, installed := managedOpencode2(slugDir, "opencode.json")
+	require.True(t, installed)
+}
+
+func TestSeedReportsASpellingSplitOnce(t *testing.T) {
+	_, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"permission":{"edit":"deny"}}`},
+		{"opencode.jsonc", `{"permissions":[{"action":"edit","resource":"*","effect":"deny"}]}`},
+	}, SeedOptions{})
+
+	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "it is ambiguous"))
 }

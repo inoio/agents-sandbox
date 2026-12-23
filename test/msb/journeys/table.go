@@ -11,6 +11,7 @@ var Journeys = []Journey{
 	configLearnJourney,
 	attributionJourney,
 	strictWriteBackJourney,
+	strictSeedJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -64,16 +65,16 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 
 // learnBlockers records why a harness is not driven by the learn-mode
 // journeys although the slice (#852) covered it: the product either learns no
-// host-scoped credential on it yet, or its config transfer is about to be
-// replaced (#849), so the journeys would pin behaviour that will change.
+// host-scoped credential on it yet, or its config transfer has no reviewed
+// policy yet, so a journey cannot cover it.
 var learnBlockers = map[string]string{
 	"claude-code": "learn mode on this harness waits for the product: its read-back reads only the OAuth login " +
 		"store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821",
 	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
-		"learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path " +
-		"policy, which does not exist yet (#849, #873)",
+		"learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, " +
+		"which does not exist yet (#873)",
 	"pi": "learn mode on this harness waits for the product: its read-back withholds models.json, where a " +
-		"custom provider's key lives, until provider headers are classified (#820, #849)",
+		"custom provider's key lives, until provider headers are classified (#1356)",
 }
 
 // The fallback reasons per journey family.
@@ -98,6 +99,8 @@ var Exemptions = map[string]map[string]string{
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
 	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
 		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
+	strictSeedJourney.Name: exemptionsFor(strictSeedJourney,
+		"only opencode2 has a reviewed seed policy for the strict config transfer (#1224)", nil),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
 	loginJourney.Name:            exemptionsFor(loginJourney, loginReason, nil),
 	mcpLoginJourney.Name:         exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),

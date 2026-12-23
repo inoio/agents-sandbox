@@ -200,6 +200,7 @@ const (
 	prReviewStateTest           = "pr-review-state-test"
 	requestCoderabbitReviewTest = "request-coderabbit-review-test"
 	waitForReviewTest           = "wait-for-review-test"
+	coveragePatchTest           = "coverage-patch-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -263,6 +264,13 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/wait_for_greptile_test.go":         {"wait-for-greptile-test"},
 	"scripts/wait-for-checks.sh":                     {"wait-for-checks-test"},
 	"test/scripts/wait_for_checks_test.go":           {"wait-for-checks-test"},
+	"scripts/coverage-patch.sh":                      {coveragePatchTest},
+	"test/scripts/coverage_patch_test.go":            {coveragePatchTest},
+	".codecov.yml":                                   {coveragePatchTest},
+	"scripts/check-base-merge.sh":                    {"check-base-merge-test"},
+	"test/scripts/check_base_merge_test.go":          {"check-base-merge-test"},
+	"scripts/fetch-base.sh":                          {"fetch-base-test"},
+	"test/scripts/fetch_base_test.go":                {"fetch-base-test"},
 	"scripts/brain-check.sh":                         {"brain-check", "brain-check-test"},
 	"test/scripts/brain_check_test.go":               {"brain-check", "brain-check-test"},
 	"scripts/backport-audit.sh":                      {"backport-audit-test"},
@@ -288,6 +296,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 	case shellMatch("ci/deadcodecheck/*", path):
 		add("deadcode-test")
 		return true
+	case shellMatch("internal/coveragepatch/*", path):
+		add(coveragePatchTest)
+		return true
 	default:
 		return false
 	}
@@ -308,7 +319,6 @@ func isIgnoredConfig(path string) bool {
 	return shellMatch(".agents-sandbox/*", path) ||
 		shellMatch(".agents/*", path) ||
 		path == "opencode.jsonc" ||
-		path == ".codecov.yml" ||
 		path == ".coderabbit.yaml"
 }
 

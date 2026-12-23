@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the per-startup project-VM reconfiguration decision: fingerprint-backed change detection, the recreate, daemon-restart, live-env, and extra-mount tiers, change visibility and attached-client prompts, the pre-mutation PendingLiveModify record and verified-fingerprint commit, the fingerprint-preservation invariant, and the per-project creation lock.'
-read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMountsStrict, prompts/warnings), HomeState.PendingLiveModify or begin/completePendingLiveModify, the env/secret/network/mount fingerprints or their display entries, nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
+read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMountsStrict, prompts/warnings), HomeState.PendingLiveModify or begin/completePendingLiveModify, the env/secret/network/mount fingerprints or their display entries, nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, whether a background image rebuild changes recreate/restart, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
 ---
 
 # Project-VM reconfiguration decision
@@ -120,6 +120,12 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   verified fingerprint and clear the record. A stale-fingerprint env no-op on a daemon VM still owes the daemon
   restart and defers the commit; a connected daemonless env no-op or an already-connected mount no-op with no pending
   record has no follow-up and commits immediately.
+
+## Fresh-home recreate trigger
+
+`ensure-image` commits and prefills a deferred fresh home volume (`commitPendingFreshHome`) before `plan-reconfig` runs, so the home volume name the decision compares is final (`specs/vm/lifecycle.md`). When the live VM already mounts a different home volume, `PlanReconfig` (`homeVolumeChange`) records a recreate with the home-volume change: a migration or reset points state at a new volume, which the running VM cannot adopt in place. When the live VM mounts no home volume there is no trigger. Home-volume recreate decisions follow the configuration and home rules below.
+
+A background image rebuild never changes the recreate/restart decision. `resolveReconfigDecision` plans against the run image actually started: a `background` or per-run `keep` disposition keeps the current image, so any recreate/restart or home-volume action the desired configuration requires applies on the current image this run (including a stopped or absent VM started/recreated on it), and only the image build/adoption is deferred to a later start that recreates the VM.
 
 ## Change visibility (#230)
 

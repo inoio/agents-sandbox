@@ -33,6 +33,8 @@ const (
 	ReasonUnsupportedFormat  TransferReason = "unsupported-format"
 	ReasonInvalidSyntax      TransferReason = "invalid-syntax"
 	ReasonAmbiguousDocument  TransferReason = "ambiguous-document"
+	// ReasonSplitMCPServer marks an MCP server that two members give an endpoint.
+	ReasonSplitMCPServer     TransferReason = "split-mcp-server"
 	ReasonUnsupportedFile    TransferReason = "unsupported-file"
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"
@@ -75,7 +77,8 @@ type Decision struct {
 	Disposition Disposition
 	Reason      TransferReason
 	// Binding names the credential a StaticCredential or AuthorizedReference
-	// decision binds; nil for every other disposition.
+	// decision binds, and the secret a refusal for a missing declaration
+	// lacks; nil otherwise.
 	Binding *CredentialBinding
 	// ChildrenDecided marks a container whose every child a row decides, so
 	// the shape rules for the container as a whole do not apply.
@@ -312,12 +315,25 @@ type TransferResult struct {
 	// Declarable holds the decoded path of each unsupported-path refusal, in
 	// refusal order: what the user tier could authorize.
 	Declarable []DeclarablePath
-	Approved   [][]string
+	// Missing names the secret each {env:NAME} reference lacks, in document
+	// order; the seed may offer to create them.
+	Missing  []MissingSecret
+	Approved [][]string
 	// Omitted holds the decoded path of each entry the walk left out.
 	Omitted [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
+}
+
+// MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
+// the env-var name, the host it would be sent to, the one header it would be
+// limited to (empty for any), and the path of the reference.
+type MissingSecret struct {
+	EnvVar      string
+	Host        string
+	HeaderField string
+	Path        []string
 }
 
 // DeclarablePath is an unreviewed path the walk refused: its decoded key path,
@@ -346,6 +362,7 @@ type transferWalk struct {
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
+	missing      []MissingSecret
 	omitted      [][]string
 }
 
@@ -363,6 +380,7 @@ func Transfer(req TransferRequest) TransferResult {
 		Refusals:   walk.refusals,
 		Approved:   walk.approved,
 		Declarable: walk.declarable,
+		Missing:    walk.missing,
 		Automatic:  walk.automatic,
 		Omitted:    walk.omitted,
 	}
@@ -606,6 +624,13 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
+		// Only a missing declaration refuses with a binding: the secret that would satisfy it.
+		if decision.Binding != nil {
+			v.walk.missing = append(v.walk.missing, MissingSecret{
+				EnvVar: decision.Binding.EnvVar, Host: decision.Binding.Host,
+				HeaderField: decision.Binding.HeaderField, Path: slices.Clone(decoded),
+			})
+		}
 		v.refuse(decision.Reason, rendered, node.Offset)
 		return
 	}
@@ -675,6 +700,7 @@ func (v *transferVisitor) descendantsRefuse(
 		return false
 	}
 	v.walk.refusals = append(v.walk.refusals, trial.refusals...)
+	v.walk.missing = append(v.walk.missing, trial.missing...)
 	v.unnamed = trialVisitor.unnamed
 	return true
 }

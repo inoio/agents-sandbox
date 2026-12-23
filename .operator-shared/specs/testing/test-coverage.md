@@ -89,9 +89,44 @@ tests never execute is the failure mode this catches.
 
 ## Verification
 
-`make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate and
-neither computes patch coverage — the per-PR patch number comes only from Codecov. So there is nothing to run locally
-that reproduces the check exactly; the honest local substitute is reading `go tool cover -func` output for the files a
-change touches and confirming every added line appears. Read the profile `make coverage` writes, never one taken with
-`-coverpkg`: CI measures each package by its own tests only, so a line only another package's tests execute is a
-patch miss.
+`make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate.
+Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/fetch-base.sh <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
+disabled, automatic maintenance suppressed) and pass the pinned commit quoted with `make coverage-patch BASE="$base"` (default
+`origin/main`; pass the PR's base branch for a stacked or release PR) to turn the local profile into a deterministic
+pre-push patch-coverage check. An unprefixed `<base>` branch name is resolved as `origin/<base>` when an origin
+remote exists and fetched first (explicit `origin/...` refs are fetched
+too; a full commit SHA, another remote's ref, or a `refs/...` ref is used as given without fetching it, so fetch that
+remote first, and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
+the default `make coverage`
+profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
+computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. Before fetching an `origin/`
+base, a symbolic remote-tracking ref such as `origin/HEAD` is resolved to its target branch, and the fully qualified
+tracking ref printed by `fetch-base.sh` is used for the merge-base and diff so a tag or local branch named like
+`origin/<base>` cannot shadow it. The script also runs directly
+against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
+origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`
+(exit 2), including ignored matches, because the profile, config, and go.mod are read from the working tree while the
+diff is committed `BASE...HEAD`; commit those changes first. That cleanliness probe disables optional index locks,
+uses an empty hooks path, sets `core.fsmonitor=false`, and clears inherited pathspec-mode variables, so it neither
+writes the index nor runs a repository hook or fsmonitor command; the script also checks cleanliness before
+`--check-clean` returns. Run this check only in a checkout whose Git configuration you trust: its Git commands honor
+repository-local configuration. The diff is taken with plumbing `git diff-tree -M` between the merge-base and `HEAD`, so renames are matched
+instead of reported as delete-plus-add, and `.gitattributes` diff drivers (textconv or binary), external-diff
+configuration, color, and path-prefix settings cannot alter or hide added lines.
+
+The helper reads the top-level `ignore` globs from `.codecov.yml` (including the `**` path semantics used by
+its patterns), ignores non-Go files and `_test.go` lines (they never appear in the profile), and omits added
+lines outside every statement block, such as blank lines and comments. A production `.go` file absent from the
+profile has no statement blocks and therefore contributes no coverable added lines; keep the profile fresh relative
+to the diff (the `make coverage-patch` target regenerates it) and keep Go files, `.codecov.yml`, and `go.mod` clean
+against HEAD, since regenerating the profile alone does not make it match the committed diff. An added line is covered when at least
+one statement block covering it has `numStmt > 0` and `count > 0`; it is uncovered when it falls inside at least one statement
+block with `numStmt > 0` and every covering block has `count == 0`. It prints every uncovered added line (path,
+line number, and source line when available) sorted by path and line, then a concise summary. It exits 1 when any
+uncovered added line exists, 0 when clean, and 2 on a usage or input error.
+
+The local check uses the branch's own diff against `BASE`, while Codecov anchors its per-line report to the PR head
+merged with its base branch. Bring the branch up to date with its base before running `coverage-patch` so the trees and
+line numbers align; a branch behind its base can still show a spurious `codecov/patch` miss even when the local check
+is clean. Read the profile `make coverage` writes, never one taken with `-coverpkg`: CI measures each package by its
+own tests only, so a line only another package's tests execute is a patch miss.

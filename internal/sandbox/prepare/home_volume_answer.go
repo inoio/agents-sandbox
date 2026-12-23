@@ -34,7 +34,20 @@ func homeVolumePolicy(
 func rememberHomeVolumeAnswer(
 	paths configpaths.ConfigPaths, opts options.RunOptions, k state.Key, answer string,
 ) (string, error) {
-	key := viperconfig.KeyHomeVolumeOnImageChange
+	return rememberConfigAnswer(paths, opts, k, viperconfig.KeyHomeVolumeOnImageChange, answer)
+}
+
+// rememberConfigAnswer writes answer for key into the user config layer that
+// owns it. It refuses to rewrite a project config (shared with the team) that
+// sets the key, and PersistSetting refuses an environment variable that would
+// override the write.
+func rememberConfigAnswer(
+	paths configpaths.ConfigPaths,
+	opts options.RunOptions,
+	k state.Key,
+	key string,
+	answer string,
+) (string, error) {
 	slug := opts.ConfigSlug
 	if slug == "" {
 		slug = k.Slug

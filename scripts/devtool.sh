@@ -3,8 +3,8 @@
 # names an already-built executable instead.
 set -eu
 
-script_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
-repo_root=$(CDPATH= cd "$script_dir/.." && pwd -P)
+script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+repo_root=$(CDPATH='' cd "$script_dir/.." && pwd -P)
 
 if [ -z "${DEVTOOL_REPO_ROOT:-}" ]; then
 	DEVTOOL_REPO_ROOT=$repo_root
@@ -27,10 +27,8 @@ work_dir=$(mktemp -d "${TMPDIR:-/tmp}/agents-sandbox-devtool.XXXXXX") || {
 	echo "devtool: create temporary build directory failed" >&2
 	exit 1
 }
-cleanup() {
-	rm -rf "$work_dir"
-}
-trap cleanup EXIT HUP INT TERM
+trap 'rm -rf "$work_dir"' EXIT
+trap 'rm -rf "$work_dir"; exit 1' HUP INT TERM
 
 goflags=-trimpath
 if [ -n "${GOFLAGS:-}" ]; then

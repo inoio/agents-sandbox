@@ -1,12 +1,9 @@
 package scripts
 
 import (
-	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -174,7 +171,8 @@ func fakePRNumberGh(t *testing.T, number string) string {
 	return dir
 }
 
-// runRepositoryMake runs a target from the repository Makefile inside dir.
+// runRepositoryMake runs a target from the repository Makefile inside dir,
+// supplying the lazily built devtool binary through DEVTOOL.
 func runRepositoryMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
 	root := repositoryRoot(t)
@@ -184,34 +182,5 @@ func runRepositoryMake(t *testing.T, dir string, extraEnv map[string]string, arg
 	trackDevtoolInputs(t, root)
 	overlay := map[string]string{"DEVTOOL": devtoolBinary(t)}
 	maps.Copy(overlay, extraEnv)
-	environ := overlayEnvironment(
-		os.Environ(),
-		overlay,
-	) //testenv:allow make needs the caller's PATH and toolchain selection
-	filtered := make([]string, 0, len(environ)+1)
-	for _, entry := range environ {
-		if !strings.HasPrefix(entry, "MAKEFLAGS=") {
-			filtered = append(filtered, entry)
-		}
-	}
-	filtered = append(filtered, "MAKEFLAGS=")
-
-	commandArgs := append([]string{
-		"-s", "-C", dir, "-f", filepath.Join(repositoryRoot(t), "Makefile"),
-	}, args...)
-	command := exec.Command("make", commandArgs...)
-	command.Env = filtered
-	var stdout, stderr strings.Builder
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
-	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String()}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-		result.Status = exitErr.ExitCode()
-		return result
-	}
-	if err != nil {
-		t.Fatalf("run make: %v", err)
-	}
-	return result
+	return runMakeTarget(t, dir, overlay, args...)
 }

@@ -1,6 +1,6 @@
 ---
-description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Reporter/Confirmer/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI, role composites for multi-role domain operations — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
-read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, a role composite, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
+description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Reporter/Confirmer/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI, role composites for multi-role domain operations, and Progress/BackgroundProgress for deferred image work — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
+read_if: 'Changing a termio role interface, `termio.UI` or `New`, `termio.Progress`/`termio.BackgroundProgress`, which UI surface a caller depends on, a role composite, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
 ---
 
 # termio UI seam and backend contract
@@ -22,8 +22,17 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 | `SpinnerFactory` | `Spinner`, `Spinnerf` | progress spinners |
 | `TerminalState` | `SetLevel`, `SetAssumeYes`, `SetQuiet`, `Quiet` | CLI settings applied to the single printer |
 | `Streams` | `StdOut`, `StdErr` | raw streams handed to subprocesses and other writers |
+| `Progress` | embeds `Logger`, `SpinnerFactory` | image build/load and background-materialization logging plus progress spinners |
 
-`UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `New` returns
+`UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `Progress` composes
+`Logger` + `SpinnerFactory` for the image build/load functions that need both diagnostics and spinners without terminal
+ownership: `BuildImage`, `EnsureImageWithClient`, `EnsureLoaded`, `Build`, and their internal build/load helpers.
+`PlanImage` takes `termio.Logger` (planning emits diagnostics but no spinners), `EnsureImage`/`EnsureImageWithClient`
+take the `BuildUI`/`LoadUI` (`Logger` + `SpinnerFactory`) composition rather than `termio.UI`, and
+`MaterializeBackgroundWithJobLock` takes a task `termio.Reporter` and adapts it through
+`termio.BackgroundProgress` into a `Progress` for the build/load helpers. That adapter is single-writer: it records
+`Info`/`Infof` as verbose output, maps warnings/errors to warnings, and returns immediate no-op spinners so background
+work never writes spinner frames to the attached terminal. `New` returns
 `UI` because the CLI wiring root threads one value through every command builder; a consumer that only logs
 takes a `termio.Logger` in its signature, and so on. `Confirmer` is the narrow role for functions that only
 ask a yes/no question; `Prompter` embeds it so its method set is unchanged. `Reporter` is the write-only
@@ -155,7 +164,7 @@ No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, s
 `vm.LifecycleUI`). No `Streams`-only consumer exists: stream consumers also log, so they compose
 `termio.Logger` + `termio.Streams`, adding `termio.SpinnerFactory` for build work (`cmd`'s `buildUI`) and
 `termio.Prompter` for the attach path (`session.attachUI`). `upgrade.Upgrade` takes `termio.Logger`;
-only `upgrade.Check`'s `Options` still holds a `termio.UI`.
+only `upgrade.Check`'s `Options` still holds a `termio.UI`. `MaterializeBackgroundWithJobLock` adapts its task `termio.Reporter` through `termio.BackgroundProgress` into `termio.Progress` (`Logger` + `SpinnerFactory`) so a background build logs through the recorder and never spins on the attached terminal.
 
 ## Non-goals
 

@@ -71,7 +71,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `image/` — Runner image build, Dockerfile, fetch, inspect, tags
 
-- `build.go` (options, `ImageInfo`, build plan, `EnsureImage`/`Build`), `from_stages.go` (FROM/stage parsing), `docker_build.go` (Docker build, build context, failure classification), `load.go` (`EnsureLoaded` into msb), `base_digest.go` (base-image digest/pull), `fetch.go`, `image.go`, `format.go`, `inspect.go`, `inspect_detail.go` (`InspectImage`), `list.go`, `remove.go`, `references.go` (`InUseImageReferences`: the fail-closed in-use guard), `tags.go`, `embed.go` (embedded base assets and `guestcmd` production sources) — image build/inspect/list/remove pipeline
+- `build.go` (options, `ImageInfo`, build plan, `EnsureImage`/`Build`), `plan.go` (`PlanImage`/`BuildImage` split, per-key build-lock recheck and superseded-plan guard), `background.go` (`MaterializeBackgroundWithJobLock`, pending-marker progress and completed-marker preservation), `from_stages.go` (FROM/stage parsing), `docker_build.go` (Docker build, build context, failure classification), `load.go` (`EnsureLoaded` into msb, reusable cache-ref selection), `base_digest.go` (base-image digest/pull), `fetch.go`, `image.go`, `format.go`, `inspect.go`, `inspect_detail.go` (`InspectImage`), `list.go`, `remove.go`, `references.go` (`InUseImageReferences`: the fail-closed in-use guard), `tags.go`, `embed.go` (embedded base assets and `guestcmd` production sources) — image build/inspect/list/remove pipeline
 - `dockerfile.go`, `dockerfile_lines.go`, `instructions.go`, `project_dockerfile.go`, `warn.go` — `RenderDockerfile` stage composition (including the always-emitted `agents-sandbox-guest` helper stage) and the project-Dockerfile parse/docker-decision (`specs/runner-image/image-composition.md`)
 - `preview.go` — `PreviewImage`: the `--dry-run` image plan (`specs/architecture/dry-run-preview.md`)
 - `cache_refresh.go`, `cache_refresh_test.go` — `RefreshRunnerImages`/`EnsureCacheFresh`: the post-msb-crossing runner-image cache refresh, keyed on a marker and serialized by a lock in the private runtime home (`specs/runner-image/image-cache-refresh.md`)
@@ -135,7 +135,8 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 - `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity and builds the state key), the startup keeper held from `ensure-vm` through `setup-sandbox`, and the returned `Session` (which exposes the sandbox resource surface: `Resizer`, `BootMaxMemoryMiB`, `OfferBootMaxMemoryMiB`, plus `ReleaseStartupKeepAlive`/`Cleanup` for the handoff; `specs/vm/startup-keepalive.md`)
 - `preview.go` — `PreviewSandbox`/`Preview`: the read-only `--dry-run` variant of the same stages
-- `upgrade.go`, `upgrade_state.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`)
+- `upgrade.go`, `upgrade_state.go` — the resolve-version stage (`resolveBuildVersion`, `availableAgentUpgrade`, `ResolveAgentVersionForBuild` shared with `build`) and the stale-marker startup recovery
+- `image_disposition.go` — the unified runner-image rebuild decision (`resolveImageDisposition`, `pendingImageTargetsUpgrade`, background task registration and remember/skip handling)
 - `reconfig.go` — the plan-reconfig decision: `readLiveProjectVM`, `resolveReconfigDecision`, `applyReconfigHomeAction`
 - `run_envstate.go`, `shared_git_dir_mount.go` — fingerprint persistence and the shared-git-dir mount for an outside-worktree checkout
 - `prepare_sandbox_flow_test.go` (the prepare flow through `PrepareSandbox`), `prepare_sandbox_flow_integration_test.go` — flow and `integration`-tagged tests
@@ -200,6 +201,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 - `home_txn.go`, `root_txn.go` — the locked transaction API (`specs/state/state-model.md`): `WithHomeState`/`RecoverHomeState`/`WithRootState`/`RemoveHomeStateIf` plus the lockless reads
 - `homelock.go`, `rootlock.go`, `lockkeys.go`, `lockregistry.go`, `projectvmlock.go` — the per-document lock files and the per-project VM lock (`ProjectVMLockDir` → `ensure-vm.lock`)
 - `claim.go`, `clientlock.go` — client leases and claims
+- `pending_image.go`, `pending_image_lock.go` — the keyed pending-image sidecar and its lock coordination (shared marker/prune lock, per-key background-job lock and read-only job-lock probes)
 - `fingerprint.go`, `agent_version.go`, `root_repair.go` — the config fingerprint, the `agent_version` baseline writer (`specs/state/upgrade-state.md`), and root-state repair
 - `move.go` — `SlugDir` and `MoveSlugDir`: a project's state slug directory, and the recursive merge that migrates a legacy origin-keyed state onto its checkout slug, returning the source-relative paths it could not move (#144).
 - `references.go` — fail-closed project-state reference scan: `HomeVolumeReferences` and `ImageReferences` (the image analogue), both built on the shared `projectStateReferences` walk

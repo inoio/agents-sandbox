@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -532,7 +533,7 @@ func absentImageDockerMock(t *testing.T) {
 		ImageInspectFn: func(
 			context.Context, string, ...client.ImageInspectOption,
 		) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{}, errors.New("no such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 	})
 }

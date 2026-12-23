@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -32,7 +33,7 @@ type UnitRefusal struct {
 // pair refuse the unit, since the harness's order across its files is not a
 // reviewed fact.
 func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
-	var members []unitDocument
+	var members []UnitDocument
 	for _, file := range files {
 		format, known := configdecode.FormatFor(path.Base(file.Path))
 		if !known {
@@ -46,24 +47,27 @@ func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.Transfer
 			return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonValueOutsideDomain)}
 		}
 		if !policy.FileSupported(file.Path) {
-			if holdsComparedPath(policy, document.Root, nil) {
+			if HoldsComparedPath(policy, document.Root, nil) {
 				return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
 			}
 			continue
 		}
-		members = append(members, unitDocument{file: file.Path, document: document})
+		members = append(members, UnitDocument{File: file.Path, Document: document})
 	}
-	return mergeUnit(policy, members)
+	return MergeUnit(policy, members)
 }
 
-// unitDocument is a parsed unit member the transfer copies.
-type unitDocument struct {
-	file     string
-	document *configdecode.TransferDocument
+// UnitDocument is a parsed unit member the transfer copies, by its path.
+type UnitDocument struct {
+	File     string
+	Document *configdecode.TransferDocument
 }
 
-// mergeUnit merges the members in order into one effect, refusing any overlap.
-func mergeUnit(policy TransferPolicy, members []unitDocument) (*configdecode.TransferDocument, *UnitRefusal) {
+// MergeUnit merges the members in order into one effect, refusing any overlap:
+// one value in two members, an ordered group split across them, or the two
+// spellings of one pair. The seed and the write-back both decide a unit's shape
+// here.
+func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.TransferDocument, *UnitRefusal) {
 	effect := &configdecode.TransferDocument{
 		Format: configdecode.FormatJSON,
 		Root: &configdecode.TransferValue{
@@ -72,15 +76,12 @@ func mergeUnit(policy TransferPolicy, members []unitDocument) (*configdecode.Tra
 		},
 	}
 	for _, member := range members {
-		if !mergeDisjoint(policy, effect.Root, member.document.Root, nil) {
-			return nil, &UnitRefusal{File: member.file, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+		if !mergeDisjoint(policy, effect.Root, member.Document.Root, nil) {
+			return nil, &UnitRefusal{File: member.File, Refusal: FileRefusal(ReasonAmbiguousDocument)}
 		}
 	}
-	for _, pair := range policy.SpellingPairs() {
-		if lookupMember(effect, strings.Split(pair[0], ".")...) != nil &&
-			lookupMember(effect, strings.Split(pair[1], ".")...) != nil {
-			return nil, &UnitRefusal{File: members[len(members)-1].file, Refusal: FileRefusal(ReasonAmbiguousDocument)}
-		}
+	if refusal := splitSpelling(policy, members); refusal != nil {
+		return nil, refusal
 	}
 	return effect, nil
 }
@@ -111,16 +112,58 @@ func mergeDisjoint(policy TransferPolicy, target, source *configdecode.TransferV
 	return true
 }
 
-// holdsComparedPath reports whether any path in the tree is one the policy's
+// HoldsComparedPath reports whether any path in the tree is one the policy's
 // write-back compares.
-func holdsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
+func HoldsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
-		if policy.Compare(memberPath) != CompareNone || holdsComparedPath(policy, member.Value, memberPath) {
+		if policy.Compare(memberPath) != CompareNone || HoldsComparedPath(policy, member.Value, memberPath) {
 			return true
 		}
 	}
 	return false
+}
+
+// SplitRefusal refuses a unit whose members split one setting between them:
+// the two spellings of one pair, one provider, or an MCP server's endpoint. The
+// harness merges its files, so one member's baseURL or endpoint would redirect
+// another's secret away from the host it is scoped to. It names the member
+// that completes the split. A member the transfer never copies may take part.
+func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
+	if refusal := splitSpelling(policy, members); refusal != nil {
+		return refusal
+	}
+	documents := make([]*configdecode.TransferDocument, 0, len(members))
+	for _, member := range members {
+		documents = append(documents, member.Document)
+	}
+	if index, split := SplitProviderMember(documents); split {
+		return &UnitRefusal{File: members[index].File, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+	}
+	if index, split := SplitMCPServerMember(documents); split {
+		return &UnitRefusal{File: members[index].File, Refusal: FileRefusal(ReasonSplitMCPServer)}
+	}
+	return nil
+}
+
+// splitSpelling refuses members that hold both spellings of one pair, naming
+// the first member holding the second spelling.
+func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
+	for _, pair := range policy.SpellingPairs() {
+		first, second := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
+		var holdsFirst bool
+		var secondFile string
+		for _, member := range members {
+			holdsFirst = holdsFirst || lookupMember(member.Document, first...) != nil
+			if secondFile == "" && lookupMember(member.Document, second...) != nil {
+				secondFile = member.File
+			}
+		}
+		if holdsFirst && secondFile != "" {
+			return &UnitRefusal{File: secondFile, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+		}
+	}
+	return nil
 }
 
 // ReadUnit reads the policy's unit files that exist under home. A member that
@@ -143,4 +186,20 @@ func ReadUnit(home string, policy WriteBackPolicy) ([]UnitFile, *UnitRefusal) {
 		files = append(files, UnitFile{Path: rel, Content: content})
 	}
 	return files, nil
+}
+
+// configUnitOf is the config unit the named harness's profile declares. A
+// policy cannot review a harness whose profile names no unit, so a missing
+// profile or capability stops the program instead of leaving the policy with an
+// empty file set that supports nothing.
+func configUnitOf(agentName string) agent.ConfigUnit {
+	profile, found := agent.Lookup(agentName)
+	if !found {
+		panic("transfer: no agent profile named " + agentName)
+	}
+	unit, declared := agent.ConfigUnitOf(profile)
+	if !declared {
+		panic("transfer: agent " + agentName + " declares no config unit")
+	}
+	return unit
 }

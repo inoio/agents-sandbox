@@ -1,8 +1,10 @@
 package pruning
 
 import (
+	"cmp"
 	"context"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -25,35 +27,65 @@ import (
 // age, so a run never destroys the image or volume it is about to use. Tasks
 // holds the transient task sandboxes to reclaim; they are deliberately kept out
 // of the key maps so a leftover task can never mark its still-active project as
-// stale.
+// stale. PendingImages holds the keyed pending-image markers: a live building
+// marker retains all runner refs of its key, a live built/loaded marker retains
+// its pending ref and any reused cache ref recorded before loading, and any live
+// marker defers the native image prune. LiveJobKeys holds the keys whose
+// background-job lock is held: any held lock defers the Docker sweep, even when
+// the key has a completed marker, and retains its refs. Expired markers are
+// ignored for retention and cleared by a mutating prune.
 //
 // Age is the staleness threshold the snapshot was built with, reused by image
 // retention as the window in which a project's cached image variant counts as
-// reusable. A zero Age disables recency retention, so callers must build the
-// state via buildPruneState rather than constructing a PruneState literal.
+// reusable and by pending-image markers as their expiry window. A zero Age
+// disables recency retention and treats every pending marker as expired, so
+// callers must build the state via buildPruneState rather than constructing a
+// PruneState literal.
 type PruneState struct {
-	Age        time.Duration
-	ToPrune    map[state.Key]msb.SandboxHandle
-	ToKeep     map[state.Key]msb.SandboxHandle
-	RetainKeys map[state.Key]struct{}
-	Tasks      []msb.SandboxHandle
+	Age           time.Duration
+	ToPrune       map[state.Key]msb.SandboxHandle
+	ToKeep        map[state.Key]msb.SandboxHandle
+	RetainKeys    map[state.Key]struct{}
+	Tasks         []msb.SandboxHandle
+	PendingImages map[state.Key]state.PendingImage
+	LiveJobKeys   map[state.Key]struct{}
 }
 
-// buildPruneState snapshots the project VMs and task sandboxes and records the
-// keys the current invocation retains, so every liveness input is built here.
+// buildPruneState snapshots the project VMs, task sandboxes, and pending-image
+// markers and records the keys the current invocation retains, so every
+// liveness input is built here.
 func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key) (PruneState, error) {
 	result := PruneState{
-		Age:        age,
-		ToPrune:    map[state.Key]msb.SandboxHandle{},
-		ToKeep:     map[state.Key]msb.SandboxHandle{},
-		RetainKeys: keySet(retain),
-		Tasks:      nil,
+		Age:           age,
+		ToPrune:       map[state.Key]msb.SandboxHandle{},
+		ToKeep:        map[state.Key]msb.SandboxHandle{},
+		RetainKeys:    keySet(retain),
+		Tasks:         nil,
+		PendingImages: nil,
+		LiveJobKeys:   nil,
 	}
 	handles, err := msb.Get().ListSandboxes(ctx, nil)
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
 		return result, err
 	}
+	pendingImages, err := state.PendingImages()
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
+		return result, err
+	}
+	result.PendingImages = pendingImages
+	probeKeys, probeErr := pendingImageJobProbeKeys(pendingImages)
+	if probeErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
+		return result, probeErr
+	}
+	liveJobKeys, liveErr := state.LivePendingImageJobKeys(probeKeys)
+	if liveErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
+		return result, liveErr
+	}
+	result.LiveJobKeys = liveJobKeys
 	for _, h := range handles {
 		identity := noteIdentity(h)
 		if identity.Slug == "" {
@@ -140,13 +172,162 @@ func (pruneState PruneState) keepsVolume(key state.Key) bool {
 	return retained
 }
 
+// pendingImageLiveForKey reports whether key's marker is live: either created
+// within the prune age or backed by a live background job holding its lock.
+func (pruneState PruneState) pendingImageLiveForKey(key state.Key, pending state.PendingImage) bool {
+	if pending.LiveAt(time.Now(), pruneState.Age) {
+		return true
+	}
+	_, liveJob := pruneState.LiveJobKeys[key]
+	return liveJob
+}
+
+// hasLivePendingImage reports whether any pending-image marker is within the
+// prune age or held by a live background job.
+func (pruneState PruneState) hasLivePendingImage() bool {
+	if len(pruneState.LiveJobKeys) > 0 {
+		return true
+	}
+	for _, pending := range pruneState.PendingImages {
+		if pending.LiveAt(time.Now(), pruneState.Age) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLiveBuildingPendingImage reports whether the Docker sweep must stand
+// down: any held background-job lock, or any key with a live building marker.
+// A background job can hold its lock while its key still carries a completed
+// marker (for example when it rebuilds over a changed local base), and a Docker
+// build may still be producing or referencing dangling layers, so any held lock
+// defers the Docker sweep for the pass.
+func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
+	if len(pruneState.LiveJobKeys) > 0 {
+		return true
+	}
+	for key, pending := range pruneState.PendingImages {
+		if pending.Status == state.PendingImageStatusBuilding &&
+			pruneState.pendingImageLiveForKey(key, pending) {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingImageJobProbeKeys returns every key whose background-job lock must be
+// probed: keys with pending-image markers and keys with a job-lock file, so a
+// lock acquired at disposition before its task writes a marker still counts as
+// live. The result is sorted for deterministic probing.
+func pendingImageJobProbeKeys(pending map[state.Key]state.PendingImage) ([]state.Key, error) {
+	lockKeys, err := state.PendingImageJobLockKeys()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[state.Key]struct{}, len(pending)+len(lockKeys))
+	keys := make([]state.Key, 0, len(pending)+len(lockKeys))
+	for key := range pending {
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	for _, key := range lockKeys {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, comparePendingImageKeys)
+	return keys, nil
+}
+
+// sortedPendingImageKeys returns the pending-image map's keys in stable order so
+// retention and cleanup traverse markers deterministically.
+func sortedPendingImageKeys(pending map[state.Key]state.PendingImage) []state.Key {
+	keys := slices.Collect(maps.Keys(pending))
+	slices.SortFunc(keys, comparePendingImageKeys)
+	return keys
+}
+
+// comparePendingImageKeys orders keys by slug and then agent.
+func comparePendingImageKeys(a, b state.Key) int {
+	if bySlug := cmp.Compare(a.Slug, b.Slug); bySlug != 0 {
+		return bySlug
+	}
+	return cmp.Compare(a.Agent, b.Agent)
+}
+
+// keepsPendingImage reports whether a runner image reference is retained by a
+// live pending-image marker: a building marker retains every runner ref of its
+// key, while a built or loaded marker retains its pending ref and the cache ref
+// recorded for reuse before loading.
+func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
+	if _, live := pruneState.LiveJobKeys[key]; live {
+		if _, marked := pruneState.PendingImages[key]; !marked {
+			return true
+		}
+	}
+	if pending := pruneState.PendingImages[key]; pending.Status == state.PendingImageStatusBuilding &&
+		pruneState.pendingImageLiveForKey(key, pending) {
+		return true
+	}
+	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
+		pending := pruneState.PendingImages[key]
+		if !pruneState.pendingImageLiveForKey(key, pending) {
+			continue
+		}
+		if pending.Status != state.PendingImageStatusBuilt &&
+			pending.Status != state.PendingImageStatusLoaded {
+			continue
+		}
+		if pending.Ref != "" && pending.Ref == ref {
+			return true
+		}
+		if pending.ReusedRef != "" && pending.ReusedRef == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// clearExpiredPendingImages removes markers older than the prune age from the
+// state root. Only a mutating prune calls it; expired markers are ignored for
+// retention even on a dry run. The marker is re-read and re-checked for expiry
+// under the state locks while the key's background-job lock is held, so a fresh
+// replacement written after the snapshot is preserved and a live job's marker is
+// left intact. Markers are prune/adoption state only, so clearing one never
+// touches HomeState.
+func (pruneState PruneState) clearExpiredPendingImages() []error {
+	var errs []error
+	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
+		pending := pruneState.PendingImages[key]
+		if pruneState.pendingImageLiveForKey(key, pending) {
+			continue
+		}
+		releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !acquired {
+			continue
+		}
+		if err := state.ClearExpiredPendingImage(key, time.Now(), pruneState.Age); err != nil {
+			errs = append(errs, err)
+		}
+		releaseJob()
+	}
+	return errs
+}
+
 // allowsNativeImagePrune reports whether the runtime's native image-data prune
 // may run. It reclaims cached image data that no sandbox references and cannot
-// honor RetainKeys, so it would discard the very image a retaining invocation
-// (a `run`/`shell`, pre-loading) is about to use. Retaining nothing is necessary,
-// not sufficient: nativePruneSpares has to allow the sweep too.
+// honor RetainKeys or pending-image markers, so it would discard the very image
+// a retaining invocation (a `run`/`shell`, pre-loading) or a pending background
+// build is about to use. Retaining nothing is necessary, not sufficient:
+// nativePruneSpares has to allow the sweep too.
 func (pruneState PruneState) allowsNativeImagePrune() bool {
-	return len(pruneState.RetainKeys) == 0
+	return len(pruneState.RetainKeys) == 0 && !pruneState.hasLivePendingImage()
 }
 
 // keepImage reports whether an msb image reference should be retained. artifact
@@ -154,11 +335,11 @@ func (pruneState PruneState) allowsNativeImagePrune() bool {
 // reference once and passes it in, so a reference read back from the microsandbox
 // cache is never parsed twice). A ref a kept sandbox still holds is always
 // retained, as is every ref of a kept sandbox that holds none (its reference is
-// unknown), and one whose key the current invocation is about to use (the run's
-// own project, so a run never reclaims the image it is about to import).
-// Otherwise the ref survives while it parses an agent and was used within the
-// prune age; a ref whose key is being pruned, an agent-less ref, and an aged-out
-// one are surplus.
+// unknown), one whose key the current invocation is about to use (the run's
+// own project, so a run never reclaims the image it is about to import), and
+// one retained by a live pending-image marker. Otherwise the ref survives while
+// it parses an agent and was used within the prune age; a ref whose key is being
+// pruned, an agent-less ref, and an aged-out one are surplus.
 func keepImage(
 	imageHandle msb.ImageHandle,
 	artifact naming.ArtifactInfo,
@@ -173,6 +354,9 @@ func keepImage(
 		return true
 	}
 	if _, retain := pruneState.RetainKeys[key]; retain {
+		return true
+	}
+	if pruneState.keepsPendingImage(imageHandle.Reference(), key) {
 		return true
 	}
 	if pruneState.retires(key) {

@@ -3,7 +3,6 @@ package prepare
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -12,10 +11,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
-
-// errUpgradeQuit signals the user chose to abort the session because of the
-// pending image upgrade.
-var errUpgradeQuit = errors.New("agent upgrade cancelled")
 
 // agentLatestVersion resolves an agent's newest release for the upgrade check.
 // It is the same resolution the image build uses for a deferred version
@@ -92,96 +87,178 @@ func resolveStaticAgentVersion(
 	return recorded, false, false
 }
 
-// resolveBuildVersion decides the agent version to bake into the runner
-// image before the image is built, so a normal run never builds twice (once
-// for the current version and once for an upgrade). It returns the target
-// version, whether that version is a freshly chosen upgrade, and the release
-// whose prompt was shown this run (empty when none was offered).
+// agentUpgrade is a newer agent release available for this project: the
+// recovered current version and the release an upgrade would build.
+type agentUpgrade struct {
+	current string
+	target  string
+}
+
+// resolveBuildVersion resolves the agent version to bake into the runner image
+// and returns an upgrade candidate without prompting or writing offered_versions.
 //
 // A user-provided agent wins over an explicit pin: the tool does not own such an
 // agent, so a rebuild would not change its version and any pin is ignored. An
 // explicit pin on a tool-managed agent skips the update check entirely. An agent
 // without an upgrade checker uses the current recorded version without any check.
-// Otherwise the update check runs first and may offer to rebuild with a newer
-// release, deciding the final version up front. A forced rebuild (--rebuild) only
-// bypasses the cache; it does not suppress the update check.
+// Otherwise the update check runs once and returns a newer release candidate
+// when one is available and not already offered. A forced rebuild (--rebuild)
+// only bypasses the image cache; it does not suppress the update check.
 //
-// The current version comes from this project's per-(slug, agent) HomeState, so
-// the prompt can only ever name this project's version, never another project's.
-// It is reconciled against this project's existing image label before the check
+// The current version comes from this project's per-(slug, agent) HomeState and
+// is reconciled against this project's existing image label before the check
 // (see resolveStaticAgentVersion): a missing baseline is recovered, and one that
 // disagrees with a present image is a stale cache the label overrides.
-//
-// The offered release is returned because the offered set must be persisted
-// after the home volume is resolved: pendingUpgrade can only record it when a
-// state file already exists, and a state lost before this run is recreated
-// later in PrepareSandbox. Without the deferred record, a "don't remind again"
-// choice would be forgotten for that project.
 func resolveBuildVersion(
 	ctx context.Context,
 	dclient docker.Client,
 	k state.Key,
 	a agent.Resolved,
+	skipVM bool,
 	ui promptUI,
 	opts options.RunOptions,
-) (string, bool, string, error) {
-	// Without an upgrade checker there is nothing to check against; reuse the
-	// recorded version so the image identity stays stable. An explicit pin still
-	// wins, so only take this shortcut when none was requested.
-	if a.Upgrade == nil && opts.AgentVersion == "" {
-		return currentAgentVersion(k), false, "", nil
-	}
+) (versionDecision, error) {
+	reconcileStaleBackgroundImageMarker(k, skipVM, ui)
 
 	// A user-provided agent is not owned by the tool: a rebuild would not
 	// change its version, so never check or offer an upgrade, and ignore any pin.
 	// If no version was recorded, leave it empty so the image build can resolve a
 	// real version if the current base image does not provide the agent.
-	version, userProvided, recoveredLabel := resolveStaticAgentVersion(
+	if version, userProvided := ResolveAgentVersionForBuild(k, opts.AgentVersion); userProvided {
+		return versionDecision{buildVersion: version, userProvided: true, upgrade: nil}, nil
+	}
+
+	// An explicitly pinned version is authoritative: never check for an upgrade.
+	if opts.AgentVersion != "" {
+		return versionDecision{buildVersion: opts.AgentVersion, userProvided: false, upgrade: nil}, nil
+	}
+
+	// Without an upgrade checker there is nothing to check against; reuse the
+	// recorded version so the image identity stays stable.
+	if a.Upgrade == nil {
+		return versionDecision{buildVersion: currentAgentVersion(k), userProvided: false, upgrade: nil}, nil
+	}
+
+	current, _, recoveredLabel := resolveStaticAgentVersion(
 		k,
-		opts.AgentVersion,
+		"",
 		func() (string, bool) {
 			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
 		},
 	)
-	if userProvided {
-		return version, false, "", nil
-	}
-
-	// An explicitly pinned version is authoritative: never prompt for an upgrade.
-	if opts.AgentVersion != "" {
-		return version, false, "", nil
-	}
 	if recoveredLabel {
-		if err := state.RecordAgentVersion(k, version); err != nil {
+		if err := state.RecordAgentVersion(k, current); err != nil {
 			ui.Verbosef("could not record recovered agent version: %v", err)
 		}
 	}
-
-	current := version
 	if current == "" {
 		// No recorded baseline and no existing image to recover one from (e.g.,
-		// first run): resolve latest at build time rather than prompting against
+		// first run): resolve latest at build time rather than checking against
 		// an unknown version.
-		return "", false, "", nil
+		// gomutants:disable-next-line RETURN_ZERO reason="versionDecision{} is already the zero value"
+		return versionDecision{}, nil
 	}
 	// Accepting an upgrade would rebuild the image --no-rebuild keeps.
 	if opts.NoRebuild {
-		return current, false, "", nil
+		return versionDecision{buildVersion: current, userProvided: false, upgrade: nil}, nil
 	}
 
-	latest, offer := pendingUpgrade(ctx, a, k, ui, current, agentLatestVersionFor(opts.Seams))
+	upgrade := availableAgentUpgrade(
+		ctx, a, k, current, agentLatestVersionFor(opts.Seams), ui,
+	)
+	return versionDecision{buildVersion: current, userProvided: false, upgrade: upgrade}, nil
+}
+
+// availableAgentUpgrade returns the newer release candidate for this project, or
+// nil when there is none, when the upgrade check is deferred, or when the release
+// was already offered for this project. It reads HomeState without writing it:
+// offered_versions is recorded only when the user explicitly chooses not to be
+// offered the release again. A state read error warns and suppresses the offer.
+func availableAgentUpgrade(
+	ctx context.Context,
+	a agent.Resolved,
+	k state.Key,
+	current string,
+	latestVersion func(context.Context, agent.Agent) (string, error),
+	ui termio.Logger,
+) *agentUpgrade {
+	if a.Upgrade == nil || current == "" {
+		return nil
+	}
+	entry, checked := checkAgentUpgrade(ctx, a.Profile, ui, latestVersion)
+	if !checked {
+		return nil
+	}
+	latest := entry.LatestVersion
+	newer, newerErr := a.Upgrade.NewerThan(latest, current)
+	if newerErr != nil || !newer {
+		// An empty or unparsable version never fails the session.
+		return nil
+	}
+
+	offer := false
+	if readErr := state.WithHomeState(k, func(hs *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			offer = true
+			return false, nil
+		}
+		offer = !hs.Offered(latest)
+		return false, nil
+	}); readErr != nil {
+		ui.Warnf("could not read project state: %v (continuing)", readErr)
+		return nil
+	}
 	if !offer {
-		return current, false, "", nil
+		return nil
 	}
+	return &agentUpgrade{current: current, target: latest}
+}
 
-	upgrade, promptErr := promptUpgrade(ui, a.Profile, current, latest)
-	if promptErr != nil {
-		return "", false, "", promptErr
+// logAvailableAgentUpgrade prints the informational line a non-interactive run
+// shows instead of offering an available agent upgrade.
+func logAvailableAgentUpgrade(ui termio.Logger, agentName string, upgrade *agentUpgrade) {
+	ui.Infof(
+		"%s %s available (image has %s); run 'agents-sandbox build' to upgrade",
+		agentName,
+		upgrade.target,
+		upgrade.current,
+	)
+}
+
+// reconcileStaleBackgroundImageMarker clears a building pending-image marker
+// left by a process that stopped mid-job so the next run's background work or
+// adoption starts clean. It proves no job is active through the key's
+// background-job lock and leaves a live job's marker untouched. Built and loaded
+// markers represent a successful background image waiting for adoption and are
+// left for adoption to clear; skipVM leaves every marker untouched. Markers are
+// prune/adoption state only, so clearing one never touches offered versions.
+func reconcileStaleBackgroundImageMarker(k state.Key, skipVM bool, ui termio.Logger) {
+	if skipVM {
+		return
 	}
-	if upgrade {
-		return latest, true, latest, nil
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return
 	}
-	return current, false, latest, nil
+	if !acquired {
+		return
+	}
+	defer releaseJob()
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if pending.Status != state.PendingImageStatusBuilding {
+		return
+	}
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
+	}
 }
 
 // ResolveAgentVersionForBuild applies the one agent-version precedence shared by
@@ -196,103 +273,6 @@ func ResolveAgentVersionForBuild(k state.Key, requestedVersion string) (string, 
 	return requestedVersion, false
 }
 
-// promptUpgrade offers to rebuild the runner image with a newer release. It
-// reports whether the user chose the upgrade, or an error when the user aborts.
-// A non-interactive session logs the availability but keeps the current version.
-func promptUpgrade(ui promptUI, a agent.Agent, current, latest string) (bool, error) {
-	if !ui.IsInteractive() {
-		ui.Infof(
-			"%s %s available (image has %s); run 'agents-sandbox build' to upgrade",
-			a.Name(),
-			latest,
-			current,
-		)
-		return false, nil
-	}
-
-	prompt := fmt.Sprintf("Rebuild the runner image with %s %s? (current image has %s)", a.Name(), latest, current)
-	choices := []termio.Choice{
-		{Label: "Rebuild", Key: "r", Description: "Upgrade " + a.Name() + " " + current + " → " + latest},
-		{Label: "Keep", Key: "k", Description: "Keep " + a.Name() + " " + current + ", don't remind again"},
-		{Label: "Quit", Key: "q", Description: "Abort this session"},
-	}
-	choice, err := ui.Select(prompt, choices, "r")
-	if err != nil {
-		return false, err
-	}
-	switch choice {
-	case "r":
-		return true, nil
-	case "q":
-		return false, errUpgradeQuit
-	default:
-		return false, nil
-	}
-}
-
-// pendingUpgrade resolves whether a newer version is available and should be
-// offered for rebuild. The network check and its cached latest version are
-// machine-global (RootState), while the once-per-version offered gate is
-// per-project (HomeState), so the prompt never names another project's version.
-//
-// The two documents are written in two separate transactions, never nested: the
-// host-only root lock is taken only to read and to write the network-check
-// bookkeeping, never across the version request itself (see checkAgentUpgrade),
-// and is released before the home transaction records the offered mark. Within
-// the home document, reading the offered set and appending the new release happen
-// in one transaction, so the offer is claimed atomically and concurrent launches
-// cannot both prompt. A held root lock (e.g. an in-flight runtime-home copy
-// campaign) defers the whole step to the next run rather than racing it. An
-// offline or failed check never fails the session and leaves the once-per-day
-// window open. It requires an upgrade checker: resolveBuildVersion never asks
-// for an agent without one.
-func pendingUpgrade(
-	ctx context.Context,
-	a agent.Resolved,
-	k state.Key,
-	ui termio.Logger,
-	currentVersion string,
-	latestVersion func(context.Context, agent.Agent) (string, error),
-) (string, bool) {
-	entry, checked := checkAgentUpgrade(ctx, a.Profile, ui, latestVersion)
-	if !checked {
-		return "", false
-	}
-	latest := entry.LatestVersion
-	newer, newerErr := a.Upgrade.NewerThan(latest, currentVersion)
-	if newerErr != nil || !newer {
-		// An empty or unparsable version never fails the session.
-		return "", false
-	}
-
-	// Claim the offer for this (project, release) atomically: check and mark
-	// inside a single home transaction, so two concurrent launches of the same
-	// project cannot both pass the "already offered" gate and show the prompt.
-	// The transaction never creates a state — it runs before home resolution, so
-	// creating one here would leave a fingerprint-less partial state that poisons
-	// that step's recovery. When no state exists yet we still offer; the
-	// deferred persistOfferedVersion records the mark after home resolution.
-	offer := false
-	if writeErr := state.WithHomeState(k, func(hs *state.HomeState, exists bool) (bool, error) {
-		if !exists {
-			offer = true
-			return false, nil
-		}
-		if hs.Offered(latest) {
-			return false, nil
-		}
-		hs.MarkOffered(latest)
-		offer = true
-		return true, nil
-	}); writeErr != nil {
-		ui.Warnf("could not read or persist project state: %v (continuing)", writeErr)
-	}
-	if !offer {
-		return "", false
-	}
-	return latest, true
-}
-
 // checkAgentUpgrade runs the machine-global version check and returns this
 // agent's cached check state. The host-only root lock is never held across the
 // version request: the cached state is read under a non-blocking transaction to
@@ -303,7 +283,7 @@ func pendingUpgrade(
 // The bool is true whenever the cached state was read — even for a checker-less
 // agent, in which case the returned state is the zero value (no entry is ever
 // persisted without a checker), so a caller must also consult whether a checker
-// exists (as pendingUpgrade does). The bool is false when the check could not run
+// exists (as availableAgentUpgrade does). The bool is false when the check could not run
 // — the lock was held, the root state was unreadable, or the version request
 // failed — or when the profile rejects the fetched release — and the caller must
 // then defer the upgrade step. A root-state write failure is warned and does not

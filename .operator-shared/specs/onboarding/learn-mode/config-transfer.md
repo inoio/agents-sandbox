@@ -11,7 +11,8 @@ The contract covers the first-run host seed and the after-run managed-config wri
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
 agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
 unit. A provider or model one copied member declares resolves in another member's references; a provider declared
-in two members refuses the unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
+in two members refuses the unit. The seed and the write-back decide a unit's shape through one implementation in
+`transfer` (`SplitRefusal`, `MergeUnit`), so they accept and refuse the same member sets. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
@@ -164,9 +165,17 @@ structural and secrecy checks.
 The OpenCode v2.2.5 [config normalizer](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/core/src/config/normalize.ts)
 accepts both `plugin` and `plugins` and distinguishes native `mcp.servers` from the legacy name map.
 
+A reviewed MCP server is an entry under its fixed name with exactly the fields its row lists; any other entry under
+that name is an unevaluated path the user tier decides, and a name outside the table is one too. The table of reviewed
+servers is data (`reviewedServers` in `opencode2_policy.go`): one row per server, both spellings, the exact endpoints.
+Sources: Context7's endpoint is the one its entry has always named; GitHub's endpoint, `/readonly` variant, and PAT
+header are from the [GitHub MCP server setup page](https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/set-up-the-github-mcp-server)
+and [remote-server.md](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md), read 2026-12-22.
+
 | Policy row | Host seed | Write-back |
 | --- | --- | --- |
 | `mcp.servers.context7` or legacy `mcp.context7` | Admits `type: "remote"`, the exact endpoint `https://mcp.context7.com/mcp`, and `oauth: false`, all required. The reviewed entry has no other fields. Mixed spellings of this server refuse. | An unchanged group stays fixed. The first server when `mcp` is absent or `{}` needs consent naming the exact endpoint. The native form can also extend `{"servers":{}}`. Write the group intact. |
+| `mcp.servers.github` or legacy `mcp.github` | Admits `type: "remote"`, the endpoint `https://api.githubcopilot.com/mcp/` or `https://api.githubcopilot.com/mcp/readonly`, `oauth: false`, and a `headers` table holding the `Authorization` header alone, all required. The header is a credential header like any other (below): a literal is stored as `MCP_GITHUB_TOKEN`, scoped to `api.githubcopilot.com` and that header; a `Bearer {env:NAME}` reference needs the declaration or the secret offer. An entry without the header, with `oauth` absent or any other value, with another header (the `X-MCP-*` headers choose toolsets and modes and are not reviewed), another path, a data-residency `ghe.com` endpoint, or any other field is an unevaluated path. | As the Context7 row; the consent names every reviewed server's endpoint in the group. A literal token in the header is refused on write-back. |
 | `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
 
 Replacement, removal, or reordering of configured integrations refuses write-back. The first addition must also
@@ -189,7 +198,7 @@ offering the write and again before committing it. The merge must keep the propo
 and still match what the user reviewed. A proposal whose integration fails these checks is offered without the
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
-A Context7 entry in any other shape, a local command among them, is an unevaluated
+A reviewed server's entry in any other shape, a local command among them, is an unevaluated
 path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
 refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
 OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
@@ -222,12 +231,13 @@ member-key checks still run on it. `mcp-header-unsupported`
 names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
 `env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
 
-A server two unit members both give a `type` or `url` refuses the unit: no write-back could merge them.
+A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them.
 
 The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
 header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
-pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers
-is not asked about again, as a provider key is moved without a question. The installed value uses `${NAME}`, the secret's placeholder, which
+pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers,
+and a reviewed server whose row admits its token header (GitHub), are not asked about again, as a provider key is moved
+without a question: the seed stores the scoped token and reports it afterwards. The installed value uses `${NAME}`, the secret's placeholder, which
 OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
 different values or hosts refuse.
 

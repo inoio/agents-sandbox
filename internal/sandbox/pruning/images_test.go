@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	imagetypes "github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -33,6 +37,7 @@ func keepImageFor(
 }
 
 func TestPruneImages(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	now := time.Now()
 	old := time.Now().Add(-15 * 24 * time.Hour)
 	older := time.Now().Add(-30 * 24 * time.Hour)
@@ -256,6 +261,7 @@ func TestPruneImagesSkipsNonRunnerReferences(t *testing.T) {
 // ownership (naming.IsRunnerImageRef), so the documented "never arbitrary cached
 // images" guarantee is global.
 func TestPruneImagesSkipsHashlessSingleSegmentImage(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	for _, ref := range []string{"manually-loaded:latest", "agents-sandbox/runner-manual:latest"} {
 		t.Run(ref, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -291,6 +297,7 @@ func TestPruneImagesSkipsHashlessSingleSegmentImage(t *testing.T) {
 }
 
 func TestKeepImageNotReferencedWhenKeyAlsoPruned(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
 	pruneState := PruneState{
 		ToKeep: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{
@@ -308,6 +315,7 @@ func TestKeepImageNotReferencedWhenKeyAlsoPruned(t *testing.T) {
 // rule needs an agent: a ref that only has the suffix (so it parses with an
 // empty agent) is not a live per-agent tag and must be reclaimed.
 func TestKeepImageDropsLatestSuffixWithoutAgent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const ref = "proj-1mjusbm3wikhb0-latest"
 	pruneState := PruneState{ToKeep: map[state.Key]msb.SandboxHandle{
 		{Slug: ref, Agent: ""}: &msbtest.MockSandboxHandle{
@@ -395,6 +403,7 @@ func TestPruneImagesKeepsRecentImageOfVmLessProject(t *testing.T) {
 }
 
 func TestRenderImageReport(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	RenderImageReport(ui, ImageReport{
 		MSBImagesPruned:    2,
@@ -434,6 +443,7 @@ func TestRenderImageReport(t *testing.T) {
 }
 
 func TestPruneImagesRunsNativePruneAfterReferenceCleanup(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	t.Run("normal prune", func(t *testing.T) {
 		events := make([]string, 0, 2)
 		client := &msbtest.MockMsbClient{
@@ -516,6 +526,7 @@ func TestPruneImagesRunsNativePruneAfterReferenceCleanup(t *testing.T) {
 // TestPruneImagesCapturesNativeReport pins that the native image-prune report
 // is captured rather than discarded.
 func TestPruneImagesCapturesNativeReport(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	physical := uint64(2048)
 	client := &msbtest.MockMsbClient{
 		ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
@@ -540,6 +551,7 @@ func TestPruneImagesCapturesNativeReport(t *testing.T) {
 // TestPruneImagesUnknownNativeBytesStayNil pins the nil-not-zero convention for
 // the native report's byte count.
 func TestPruneImagesUnknownNativeBytesStayNil(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	client := &msbtest.MockMsbClient{
 		ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
 			return &msb.ImagePruneReport{SkippedInUse: 1}, nil
@@ -558,6 +570,7 @@ func TestPruneImagesUnknownNativeBytesStayNil(t *testing.T) {
 }
 
 func TestRenderImageReportSurfacesNativePruneReport(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	physical := uint64(2048)
 	ui := &termiotest.Mock{}
 	RenderImageReport(ui, ImageReport{MSBImagesPruned: 1, SkippedInUse: 4, BytesReclaimed: &physical}, false)
@@ -571,6 +584,7 @@ func TestRenderImageReportSurfacesNativePruneReport(t *testing.T) {
 // appears: for a skipped-in-use count of exactly one, or for known bytes with no
 // skips, not only when both hold.
 func TestRenderImageReportDataLineBoundaries(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	one := uint64(1)
 	cases := []struct {
 		name     string
@@ -596,6 +610,7 @@ func TestRenderImageReportDataLineBoundaries(t *testing.T) {
 // TestRenderImageReportUnknownBytesRenderDash pins that an unknown physical
 // reclamation renders as "-", not "0".
 func TestRenderImageReportUnknownBytesRenderDash(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	RenderImageReport(ui, ImageReport{MSBImagesPruned: 1, SkippedInUse: 2}, false)
 	joined := strings.Join(ui.OutCalls, "\n")
@@ -606,6 +621,7 @@ func TestRenderImageReportUnknownBytesRenderDash(t *testing.T) {
 
 // TestKeepImagePerAgent verifies that image retention is keyed per (slug, agent).
 func TestKeepImagePerAgent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	// The per-agent tag for a kept (slug, opencode) is kept while it is recent,
 	// while the same project's pi tag is not retained when pi has no kept VM.
 	pruneState := PruneState{
@@ -643,6 +659,7 @@ func TestKeepImagePerAgent(t *testing.T) {
 // rule: a kept sandbox holds its exact content ref, so it survives any age — a
 // running VM must never lose the image it is using.
 func TestKeepImageKeepsRefHeldByKeptSandboxRegardlessOfAge(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const ref = "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31"
 	pruneState := PruneState{
 		Age: time.Hour,
@@ -660,6 +677,7 @@ func TestKeepImageKeepsRefHeldByKeptSandboxRegardlessOfAge(t *testing.T) {
 // dead key's content ref is surplus, but a live key's ref used within the prune
 // age is exactly the variant a toggling user reuses.
 func TestKeepImageKeepsRecentVariantOfLiveKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
@@ -680,6 +698,7 @@ func TestKeepImageKeepsRecentVariantOfLiveKey(t *testing.T) {
 // TestKeepImageDropsAgedVariantOfLiveKey bounds a live project's cache: a
 // variant not used within the window is reclaimed even while the project lives.
 func TestKeepImageDropsAgedVariantOfLiveKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	pruneState := PruneState{
 		Age: 24 * time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
@@ -702,6 +721,7 @@ func TestKeepImageDropsAgedVariantOfLiveKey(t *testing.T) {
 // images, so a ref used within the prune age survives the run's own startup
 // prune instead of being reclaimed and reimported.
 func TestKeepImageKeepsRecentRefOfVmLessKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	pruneState := PruneState{Age: time.Hour}
 	handle := &msbtest.MockImageHandle{
 		Reference_:  "built-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
@@ -716,6 +736,7 @@ func TestKeepImageKeepsRecentRefOfVmLessKey(t *testing.T) {
 // is still reclaimed once it ages out, so a retired project's images do not
 // linger past the prune window.
 func TestKeepImageDropsAgedRefOfVmLessKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	pruneState := PruneState{Age: time.Hour}
 	handle := &msbtest.MockImageHandle{
 		Reference_:  "gone-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
@@ -731,6 +752,7 @@ func TestKeepImageDropsAgedRefOfVmLessKey(t *testing.T) {
 // pruned in the same pass and the image has aged out, so a run never destroys
 // the image it is about to import.
 func TestKeepImageRetainsCurrentRunKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
 	pruneState := PruneState{
 		Age:        time.Hour,
@@ -750,6 +772,7 @@ func TestKeepImageRetainsCurrentRunKey(t *testing.T) {
 // age disables the recency rule entirely, so only refs held by a kept sandbox
 // survive.
 func TestKeepImageHasNoRecencyProtectionWhenAgeZero(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	pruneState := PruneState{
 		ToKeep: map[state.Key]msb.SandboxHandle{
 			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
@@ -767,6 +790,7 @@ func TestKeepImageHasNoRecencyProtectionWhenAgeZero(t *testing.T) {
 }
 
 func TestImageWithinAge(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	now := time.Now()
 	ref := "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31"
 
@@ -827,6 +851,7 @@ func TestImageWithinAge(t *testing.T) {
 // agent is not a live per-agent tag, so a live key's fresh agent-less ref is
 // reclaimed rather than protected by recency.
 func TestKeepImageDropsAgentlessRefOfLiveKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const ref = "proj-1mjusbm3wikhb0-latest"
 	pruneState := PruneState{
 		Age: time.Hour,
@@ -1102,6 +1127,7 @@ func TestPruneImagesKeepsImagesOfKeptVMWithUnknownRef(t *testing.T) {
 // protecting the image it is about to load — must therefore not run it; the
 // deferred data is reclaimed by a later prune that retains nothing.
 func TestPruneImagesSkipsNativePruneWhenRetaining(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
 	removed := false
 	pruned := false
@@ -1161,6 +1187,7 @@ func TestPruneImagesSkipsForeignAndReports(t *testing.T) {
 }
 
 func TestPruneImagesErrorReturnsZeroReport(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	client := &msbtest.MockMsbClient{ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
 		return nil, errors.New("list boom")
 	}}
@@ -1267,6 +1294,7 @@ func managedDanglingImage(id string, createdAt time.Time) imagetypes.Summary {
 // enumerates every managed dangling image older than the age and neither
 // inspects nor removes one.
 func TestPruneDockerImagesDryRunListsCandidatesWithoutRemoving(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	inspected := false
 	removed := false
 	mock := &dockertest.MockDockerClient{
@@ -1309,6 +1337,7 @@ func TestPruneDockerImagesDryRunListsCandidatesWithoutRemoving(t *testing.T) {
 // daemon-wide ImagePrune (whose lease sweep breaks a concurrent image export,
 // moby/moby#53321).
 func TestPruneDockerImagesRemovesEachCandidateIndividually(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	old := time.Now().Add(-48 * time.Hour)
 	var removedIDs []string
 	var removeOpts []mobyclient.ImageRemoveOptions
@@ -1349,6 +1378,7 @@ func TestPruneDockerImagesRemovesEachCandidateIndividually(t *testing.T) {
 // replaces the old daemon-side dangling filter: a candidate that gained a tag
 // between the list and the removal is kept, not deleted by id.
 func TestPruneDockerImagesSkipsCandidateRetaggedBeforeRemoval(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
@@ -1378,6 +1408,7 @@ func TestPruneDockerImagesSkipsCandidateRetaggedBeforeRemoval(t *testing.T) {
 // inspect fails (another process removed it) is skipped without an error and
 // without a warning.
 func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
@@ -1386,7 +1417,7 @@ func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
 			}}, nil
 		},
 		ImageInspectFn: func(context.Context, string, ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
-			return mobyclient.ImageInspectResult{}, errors.New("no such image")
+			return mobyclient.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
 			t.Error("a vanished image must not be removed")
@@ -1410,6 +1441,7 @@ func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
 // not end the sweep: the eligible candidates listed after it are still removed
 // and reported.
 func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	old := time.Now().Add(-48 * time.Hour)
 	var removedIDs []string
 	mock := &dockertest.MockDockerClient{
@@ -1427,7 +1459,7 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 				inspect.RepoTags = []string{"example/project:latest"}
 				return inspect, nil
 			case "sha256:vanished":
-				return mobyclient.ImageInspectResult{}, errors.New("no such image")
+				return mobyclient.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return mobyclient.ImageInspectResult{}, nil
 		},
@@ -1455,6 +1487,7 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 // sweep: a failing removal is warned about and skipped, while the other
 // candidates are still removed and reported.
 func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	old := time.Now().Add(-48 * time.Hour)
 	ui := &termiotest.Mock{}
 	mock := &dockertest.MockDockerClient{
@@ -1492,6 +1525,7 @@ func TestPruneDockerImagesWarnsAndContinuesWhenARemovalFails(t *testing.T) {
 // candidate produces: Type StaleTypeDockerImage, Name = image id, no slug, and
 // StaleFor measured from Created.
 func TestPruneDockerImagesReportsDetails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	created := time.Now().Add(-48 * time.Hour)
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
@@ -1528,6 +1562,7 @@ func TestPruneDockerImagesReportsDetails(t *testing.T) {
 // TestPruneDockerImagesHonorsAge pins that a fresh managed dangling image is not
 // a candidate: it is neither inspected nor removed.
 func TestPruneDockerImagesHonorsAge(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	age := 24 * time.Hour
 	var listed mobyclient.ImageListOptions
 	var removedIDs []string
@@ -1565,6 +1600,7 @@ func TestPruneDockerImagesHonorsAge(t *testing.T) {
 // TestPruneDockerImagesListErrorReturnsError pins that a failed candidate list
 // fails the phase with no count and no details.
 func TestPruneDockerImagesListErrorReturnsError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{}, errBoom
@@ -1618,6 +1654,7 @@ func TestPruneImagesIncludesDockerDetailsInReport(t *testing.T) {
 // candidate predicate directly: a managed, dangling image newer than the age is
 // not a candidate, even on a dry-run that lists rather than prunes.
 func TestPruneDockerImagesExcludesFreshManagedImages(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	mock := &dockertest.MockDockerClient{
 		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
 			return mobyclient.ImageListResult{Items: []imagetypes.Summary{
@@ -1641,6 +1678,7 @@ func TestPruneDockerImagesExcludesFreshManagedImages(t *testing.T) {
 // image-data prune, which drops every ref whose manifest no sandbox holds, runs
 // only when it cannot take a runner ref the launcher retained.
 func TestPruneImagesNativeSweepSparesRetainedRefs(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const (
 		held    = "agents-sandbox/runner-held-1mjusbm3wikhb0:opencode-latest"
 		recent  = "agents-sandbox/runner-idle-1mjusbm3wikhb0:opencode-latest"
@@ -1733,6 +1771,7 @@ func TestPruneImagesNativeSweepSparesRetainedRefs(t *testing.T) {
 // key defers the sweep on its own: a run may still be loading the image it
 // retains, which no listed ref can show.
 func TestPruneImagesRetainedKeyDefersNativeSweepEvenWhenSpared(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const held = "agents-sandbox/runner-held-1mjusbm3wikhb0:opencode-latest"
 	key := state.Key{Slug: "held-1mjusbm3wikhb0", Agent: "opencode"}
 	swept := false
@@ -1754,5 +1793,637 @@ func TestPruneImagesRetainedKeyDefersNativeSweepEvenWhenSpared(t *testing.T) {
 	}
 	if swept {
 		t.Error("a retained key must defer the native sweep even when it would spare every retained ref")
+	}
+}
+
+func seedPendingImage(t *testing.T, k state.Key, pending state.PendingImage) {
+	t.Helper()
+	if err := state.WritePendingImage(k, pending); err != nil {
+		t.Fatalf("WritePendingImage(%+v): %v", k, err)
+	}
+}
+
+func TestPruneImagesRetainsBuildingKeyImagesAndSkipsDockerSweep(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		slug      = "proj-1mjusbm3wikhb0"
+		otherSlug = "other-1mjusbm3wikhb0"
+	)
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	seedPendingImage(t, key, state.PendingImage{
+		Status:    state.PendingImageStatusBuilding,
+		CreatedAt: time.Now(),
+	})
+	client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+		&msbtest.MockImageHandle{
+			Reference_: "agents-sandbox/runner-" + slug + ":opencode-latest",
+			CreatedAt_: old,
+		},
+		&msbtest.MockImageHandle{
+			Reference_: slug + ":opencode.9f2c1a7b4d6e0f31",
+			CreatedAt_: old,
+		},
+		&msbtest.MockImageHandle{
+			Reference_: "agents-sandbox/runner-" + otherSlug + ":opencode-latest",
+			CreatedAt_: old,
+		},
+	}}
+	msbtest.WithMsbMock(t, client)
+	dockerListed := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			dockerListed = true
+			return mobyclient.ImageListResult{}, nil
+		},
+	})
+
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 1 {
+		t.Errorf("MSBImagesPruned = %d, want 1 (only another key's image)", r.MSBImagesPruned)
+	}
+	if len(client.RemovedImages) != 1 ||
+		client.RemovedImages[0].Ref != "agents-sandbox/runner-"+otherSlug+":opencode-latest" {
+		t.Errorf("RemovedImages = %v, want only another key's image", client.RemovedImages)
+	}
+	if dockerListed {
+		t.Error("pruneDockerImages must be skipped while a building pending marker is live")
+	}
+	if r.DockerImagesPruned != 0 {
+		t.Errorf("DockerImagesPruned = %d, want 0", r.DockerImagesPruned)
+	}
+	if _, err := state.ReadPendingImage(key); err != nil {
+		t.Errorf("live building marker was cleared: %v", err)
+	}
+}
+
+func TestPruneImagesDefersDockerSweepWhileJobLockHeldWithCompletedMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+	surplusRef := slug + ":opencode.0011223344556677"
+	old := time.Now().Add(-48 * time.Hour)
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer releaseJob()
+	seedPendingImage(t, key, state.PendingImage{
+		Status:    state.PendingImageStatusBuilt,
+		Ref:       pendingRef,
+		CreatedAt: old,
+	})
+	client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+		&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+		&msbtest.MockImageHandle{Reference_: surplusRef, CreatedAt_: old},
+	}}
+	msbtest.WithMsbMock(t, client)
+	dockerListed := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			dockerListed = true
+			return mobyclient.ImageListResult{}, nil
+		},
+	})
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if dockerListed {
+		t.Error("pruneDockerImages must be skipped while a background-job lock is held")
+	}
+	if r.DockerImagesPruned != 0 {
+		t.Errorf("DockerImagesPruned = %d, want 0", r.DockerImagesPruned)
+	}
+	if len(client.RemovedImages) != 1 || client.RemovedImages[0].Ref != surplusRef {
+		t.Errorf("RemovedImages = %v, want only %s", client.RemovedImages, surplusRef)
+	}
+	marker, err := state.ReadPendingImage(key)
+	if err != nil {
+		t.Fatalf("completed marker was cleared: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusBuilt || marker.Ref != pendingRef {
+		t.Errorf("pending marker = %+v, want completed built marker preserved", marker)
+	}
+}
+
+func TestPruneImagesRetainsBuiltAndLoadedPendingRef(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	for _, status := range []string{
+		state.PendingImageStatusBuilt,
+		state.PendingImageStatusLoaded,
+	} {
+		t.Run(status, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			const slug = "proj-1mjusbm3wikhb0"
+			key := state.Key{Slug: slug, Agent: "opencode"}
+			pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+			surplusRef := slug + ":opencode.0011223344556677"
+			old := time.Now().Add(-48 * time.Hour)
+			seedPendingImage(t, key, state.PendingImage{
+				Status:    status,
+				Ref:       pendingRef,
+				CreatedAt: time.Now(),
+			})
+			client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+				&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+				&msbtest.MockImageHandle{Reference_: surplusRef, CreatedAt_: old},
+			}}
+			msbtest.WithMsbMock(t, client)
+			dockertest.WithNoopDockerMock(t)
+
+			pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+			if err != nil {
+				t.Fatalf("buildPruneState: %v", err)
+			}
+			r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+			if err != nil {
+				t.Fatalf("PruneImages: %v", err)
+			}
+			if r.MSBImagesPruned != 1 {
+				t.Errorf("MSBImagesPruned = %d, want 1 (only the other aged ref)", r.MSBImagesPruned)
+			}
+			if len(client.RemovedImages) != 1 || client.RemovedImages[0].Ref != surplusRef {
+				t.Errorf("RemovedImages = %v, want only %s", client.RemovedImages, surplusRef)
+			}
+			if _, err := state.ReadPendingImage(key); err != nil {
+				t.Errorf("live %s marker was cleared: %v", status, err)
+			}
+		})
+	}
+}
+
+func TestPruneImagesExpiresOldPendingMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+	old := time.Now().Add(-48 * time.Hour)
+	seedPendingImage(t, key, state.PendingImage{
+		Status:    state.PendingImageStatusBuilt,
+		Ref:       pendingRef,
+		CreatedAt: old,
+	})
+	client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+		&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+	}}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	dryReport, err := PruneImages(context.Background(), docker.Get(), pruneState, true, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages dry run: %v", err)
+	}
+	if dryReport.MSBImagesPruned != 1 {
+		t.Errorf("dry-run MSBImagesPruned = %d, want 1 (expired marker stops retaining)", dryReport.MSBImagesPruned)
+	}
+	if len(client.RemovedImages) != 0 {
+		t.Errorf("dry run removed images: %v", client.RemovedImages)
+	}
+	if _, err := state.ReadPendingImage(key); err != nil {
+		t.Fatalf("dry run cleared pending marker: %v", err)
+	}
+
+	report, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if report.MSBImagesPruned != 1 {
+		t.Errorf("MSBImagesPruned = %d, want 1", report.MSBImagesPruned)
+	}
+	if len(client.RemovedImages) != 1 || client.RemovedImages[0].Ref != pendingRef {
+		t.Errorf("RemovedImages = %v, want %s", client.RemovedImages, pendingRef)
+	}
+	if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage after prune error = %v, want ErrPendingImageNotFound", err)
+	}
+	if _, err := os.Stat(state.PendingImagePath(key)); !os.IsNotExist(err) {
+		t.Errorf("expired marker file still exists: %v", err)
+	}
+}
+
+func TestPruneImagesDefersNativePruneWhilePendingMarkerLive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Run("live marker defers native prune", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		seedPendingImage(t, key, state.PendingImage{
+			Status:    state.PendingImageStatusBuilding,
+			CreatedAt: time.Now(),
+		})
+		nativeCalls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+				nativeCalls++
+				return &msb.ImagePruneReport{}, nil
+			},
+		})
+		dockertest.WithNoopDockerMock(t)
+
+		pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+		if err != nil {
+			t.Fatalf("buildPruneState: %v", err)
+		}
+		if _, err := PruneImages(
+			context.Background(),
+			docker.Get(),
+			pruneState,
+			false,
+			&termiotest.Mock{},
+		); err != nil {
+			t.Fatalf("PruneImages: %v", err)
+		}
+		if nativeCalls != 0 {
+			t.Errorf("native ImagePrune calls = %d, want 0 while a live pending marker exists", nativeCalls)
+		}
+	})
+
+	t.Run("expired marker allows native prune", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		seedPendingImage(t, key, state.PendingImage{
+			Status:    state.PendingImageStatusBuilt,
+			CreatedAt: time.Now().Add(-48 * time.Hour),
+		})
+		nativeCalls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+				nativeCalls++
+				return &msb.ImagePruneReport{}, nil
+			},
+		})
+		dockertest.WithNoopDockerMock(t)
+
+		pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+		if err != nil {
+			t.Fatalf("buildPruneState: %v", err)
+		}
+		if _, err := PruneImages(
+			context.Background(),
+			docker.Get(),
+			pruneState,
+			false,
+			&termiotest.Mock{},
+		); err != nil {
+			t.Fatalf("PruneImages: %v", err)
+		}
+		if nativeCalls != 1 {
+			t.Errorf("native ImagePrune calls = %d, want 1 after the marker expired", nativeCalls)
+		}
+		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+			t.Errorf("expired marker was not cleared: %v", err)
+		}
+	})
+
+	t.Run("cleared marker allows native prune", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		seedPendingImage(t, key, state.PendingImage{
+			Status:    state.PendingImageStatusBuilding,
+			CreatedAt: time.Now(),
+		})
+		if err := state.ClearPendingImage(key); err != nil {
+			t.Fatalf("ClearPendingImage: %v", err)
+		}
+		nativeCalls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+				nativeCalls++
+				return &msb.ImagePruneReport{}, nil
+			},
+		})
+		dockertest.WithNoopDockerMock(t)
+
+		pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+		if err != nil {
+			t.Fatalf("buildPruneState: %v", err)
+		}
+		if _, err := PruneImages(
+			context.Background(),
+			docker.Get(),
+			pruneState,
+			false,
+			&termiotest.Mock{},
+		); err != nil {
+			t.Fatalf("PruneImages: %v", err)
+		}
+		if nativeCalls != 1 {
+			t.Errorf("native ImagePrune calls = %d, want 1 once the marker is gone", nativeCalls)
+		}
+	})
+}
+
+func TestWarnPendingImageClearErrorsReportsEveryError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	warnPendingImageClearErrors(
+		context.Background(),
+		ui,
+		[]error{errors.New("first boom"), errors.New("second boom")},
+	)
+	joined := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(joined, "first boom") || !strings.Contains(joined, "second boom") {
+		t.Errorf("WarnCalls = %v, want both clear failures reported", ui.WarnCalls)
+	}
+}
+
+func TestPruneImagesRefreshesPendingMarkersUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+		&msbtest.MockImageHandle{
+			Reference_: "agents-sandbox/runner-" + slug + ":opencode-latest",
+			CreatedAt_: old,
+		},
+	}}
+	nativeCalls := 0
+	client.ImagePruneFn = func(context.Context) (*msb.ImagePruneReport, error) {
+		nativeCalls++
+		return &msb.ImagePruneReport{}, nil
+	}
+	msbtest.WithMsbMock(t, client)
+	dockerListed := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			dockerListed = true
+			return mobyclient.ImageListResult{}, nil
+		},
+	})
+
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	// A background job reserves after buildPruneState snapshotted no markers.
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilding, CreatedAt: time.Now(),
+	})
+
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 0 || len(client.RemovedImages) != 0 {
+		t.Errorf("PruneImages removed %d images (%v), want the late reservation to retain its key",
+			r.MSBImagesPruned, client.RemovedImages)
+	}
+	if nativeCalls != 0 {
+		t.Errorf("native ImagePrune calls = %d, want 0 while a late building marker is live", nativeCalls)
+	}
+	if dockerListed {
+		t.Error("docker sweep ran despite the late live building marker")
+	}
+}
+
+func TestPruneImagesRefreshesLiveJobKeysUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	ref := slug + ":opencode.9f2c1a7b4d6e0f31"
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilding, CreatedAt: old,
+	})
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	client := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{Reference_: ref, CreatedAt_: old},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+
+	// Pass a stale snapshot with no live-job keys: the under-lock refresh must
+	// observe the held job lock itself and retain the expired building marker.
+	r, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: 24 * time.Hour}, false, &termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 0 || len(client.RemovedImages) != 0 {
+		t.Errorf("pruned %d images %v, want the under-lock live job to retain refs",
+			r.MSBImagesPruned, client.RemovedImages)
+	}
+}
+
+func TestPruneImagesDryRunWritesNoLocks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, CreatedAt: time.Now(),
+	})
+	jobLockPath := filepath.Join(state.ProjectVMLockDir(key), "image-rebuild-job.lock")
+	if err := os.RemoveAll(filepath.Dir(jobLockPath)); err != nil {
+		t.Fatalf("clear job lock dir: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(configpaths.Get().UserStateDir(), "locks")); err != nil {
+		t.Fatalf("clear locks dir: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+
+	if _, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: time.Hour}, true, &termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("PruneImages dry run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configpaths.Get().UserStateDir(), "locks")); !os.IsNotExist(err) {
+		t.Errorf("dry run created locks dir (stat err = %v), want no lock writes", err)
+	}
+	if _, err := os.Stat(jobLockPath); !os.IsNotExist(err) {
+		t.Errorf("dry run created job lock file (stat err = %v), want no probe writes", err)
+	}
+}
+
+func TestPruneImagesLockAndMarkerRefreshErrors(t *testing.T) {
+	t.Run("canceled context fails lock acquisition", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := PruneImages(ctx, docker.Get(), PruneState{Age: time.Hour}, false, &termiotest.Mock{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PruneImages(canceled) error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("pending marker refresh error returns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		path := state.PendingImagePath(key)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir marker dir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("status: [\n"), 0o600); err != nil {
+			t.Fatalf("write corrupt marker: %v", err)
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		dockertest.WithNoopDockerMock(t)
+		_, err := PruneImages(context.Background(), docker.Get(), PruneState{Age: time.Hour}, false, &termiotest.Mock{})
+		if err == nil {
+			t.Fatal("PruneImages error = nil, want pending marker refresh error")
+		}
+	})
+}
+
+func TestPruneImagesTreatsLiveJobWithExpiredMarkerAsLive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+	seedPendingImage(t, key, state.PendingImage{
+		Status:    state.PendingImageStatusBuilding,
+		CreatedAt: old,
+	})
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	client := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+		},
+		ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+			t.Error("native ImagePrune must be deferred while a live job holds the marker lock")
+			return &msb.ImagePruneReport{}, nil
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockerListed := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			dockerListed = true
+			return mobyclient.ImageListResult{}, nil
+		},
+	})
+
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 0 || len(client.RemovedImages) != 0 {
+		t.Errorf("pruned %d images %v, want expired building marker with live job to retain key refs",
+			r.MSBImagesPruned, client.RemovedImages)
+	}
+	if dockerListed {
+		t.Error("docker image sweep must be skipped while a live building job holds its lock")
+	}
+	if _, err := state.ReadPendingImage(key); err != nil {
+		t.Errorf("live job marker was cleared: %v", err)
+	}
+}
+
+func TestPruneImagesLiveJobRetainsExpiredBuiltRefAndDefersNativePrune(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+	surplusRef := slug + ":opencode.0011223344556677"
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, Ref: pendingRef, CreatedAt: old,
+	})
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	client := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+			&msbtest.MockImageHandle{Reference_: surplusRef, CreatedAt_: old},
+		},
+		ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+			t.Error("native ImagePrune must be deferred while a live job holds the marker lock")
+			return &msb.ImagePruneReport{}, nil
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 1 || len(client.RemovedImages) != 1 ||
+		client.RemovedImages[0].Ref != surplusRef {
+		t.Errorf("pruned %d images %v, want only %s removed", r.MSBImagesPruned, client.RemovedImages, surplusRef)
+	}
+	if _, err := state.ReadPendingImage(key); err != nil {
+		t.Errorf("live job marker was cleared: %v", err)
+	}
+}
+
+func TestPruneImagesPropagatesPendingImageJobLockErrorOnRefresh(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, CreatedAt: time.Now(),
+	})
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+
+	if _, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: time.Hour}, false, &termiotest.Mock{},
+	); err == nil {
+		t.Fatal("PruneImages error = nil, want pending-image job lock error")
+	}
+}
+
+func TestPruneImagesPropagatesPendingImageLockEnumerationError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := filepath.Dir(filepath.Dir(state.KeyDir(state.Key{Slug: "proj", Agent: "opencode"})))
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write locks file: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	if _, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: time.Hour}, true, &termiotest.Mock{},
+	); err == nil {
+		t.Fatal("PruneImages error = nil, want lock enumeration error")
 	}
 }
