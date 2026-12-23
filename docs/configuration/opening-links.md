@@ -60,7 +60,9 @@ on to the agent too.
 
 If that port is already in use on your computer, agents-sandbox can't listen on it and refuses the sign-in link. The
 agent then falls back to its other login options: Claude Code and pi ask you to paste a code or the final URL, and
-opencode2 offers a device-code login for some providers, and Codex offers a device-code login.
+opencode2 offers a device-code login for some providers, and Codex offers a device-code login. oh-my-pi's MCP
+sign-in uses port 3000 by default; if port 3000 is in use, set `oauth.callbackPort` in oh-my-pi's config to another
+port.
 
 Sign-in pages that only show a code, such as device-code logins, open like any other link.
 

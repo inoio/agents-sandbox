@@ -1,6 +1,10 @@
 package journeys
 
-import "github.com/inoio/agents-sandbox/test/msb/driver"
+import (
+	"fmt"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
 
 // The pi family's agent names: pi and its fork oh-my-pi.
 const (
@@ -41,6 +45,12 @@ func piHarness() Harness {
 // ohMyPiSetupSnippet is the launcher snippet oh-my-pi's journey settings go in;
 // the launcher merges config*.yml snippets into its config.yml.
 const ohMyPiSetupSnippet = "config-journeys.yml"
+
+// ohMyPiCallbackPortSnippet is the launcher snippet that pins oh-my-pi's OAuth
+// callback listener to a journey-chosen port. oh-my-pi's MCP sign-in default is
+// port 3000, which a developer's host service may already hold; the journey
+// picks a free host loopback port for the forwarder.
+const ohMyPiCallbackPortSnippet = "config-journeys-oauth.yml"
 
 // ohMyPiSetupOverlayPath is the journey-owned omp overlay, VM-home-relative, and
 // the guest-absolute path a run loads it from with a repeated --config. It turns
@@ -92,6 +102,11 @@ func ohMyPiHarness() Harness {
 	harness.MCP = &MCPFacts{
 		HomeFiles: func(name, url string) map[string]string {
 			return map[string]string{ohMyPiMCPConfigPath: piMCPConfig(name, url)}
+		},
+		CallbackPortSnippets: func(port int) map[string]string {
+			return map[string]string{
+				ohMyPiCallbackPortSnippet: fmt.Sprintf("oauth:\n  callbackPort: %d\n", port),
+			}
 		},
 		LoginCommand: func(name string) string {
 			return "omp -p " + shellQuote("/mcp reauth "+name)

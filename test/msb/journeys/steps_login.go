@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -81,12 +82,29 @@ func StepAssertLoginLinkOpened() Step {
 				if err != nil {
 					return false, err
 				}
+				if err := configuredCallbackPortProblem(login, c.OAuthCallbackPort); err != nil {
+					return false, err
+				}
 				c.Browser.taken++
 				c.Login = login
 				return true, nil
 			}, nothing)
 		},
 	}
+}
+
+// configuredCallbackPortProblem reports a login link whose callback port is
+// not the free port the journey configured for the harness, or nil when no
+// port was configured or the link names it.
+func configuredCallbackPortProblem(login *LoginLink, configuredPort int) error {
+	if configuredPort == 0 || login.Callback.Port() == strconv.Itoa(configuredPort) {
+		return nil
+	}
+	return fmt.Errorf(
+		"the login link names callback port %s, not the configured callback port %d",
+		login.Callback.Port(),
+		configuredPort,
+	)
 }
 
 // StepBrowserReturnsToCallback does what the browser does after a sign-in: it

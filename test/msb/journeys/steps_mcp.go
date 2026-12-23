@@ -1,11 +1,15 @@
 package journeys
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -29,6 +33,16 @@ func StepStartStubOAuthServer() Step {
 				return errors.New("start the stub OAuth server before seeding the home and the launcher env, " +
 					"so they provision its test CA")
 			}
+			if mcp.CallbackPortSnippets != nil {
+				port, portErr := freeLoopbackCallbackPort()
+				if portErr != nil {
+					return portErr
+				}
+				c.OAuthCallbackPort = port
+				if seedErr := seedAgentSnippets(c, mcp.CallbackPortSnippets(port)); seedErr != nil {
+					return seedErr
+				}
+			}
 			stub, err := StartStubOAuthServer(c.TB, mcp.TLS)
 			if err != nil {
 				return err
@@ -39,19 +53,68 @@ func StepStartStubOAuthServer() Step {
 	}
 }
 
+// freeLoopbackCallbackPort returns a non-privileged port free on the host's
+// IPv4 loopback and, where the host has one, its IPv6 loopback, so the
+// launcher's callback forwarder can bind both after the harness starts its
+// listener inside the VM.
+func freeLoopbackCallbackPort() (int, error) {
+	var lastErr error
+	for range 8 {
+		port, err := probeFreeLoopbackCallbackPort()
+		if err == nil {
+			return port, nil
+		}
+		lastErr = err
+	}
+	return 0, fmt.Errorf("find a free host loopback callback port: %w", lastErr)
+}
+
+func probeFreeLoopbackCallbackPort() (int, error) {
+	//testenv:allow the probe binds a real host loopback listener to find a free port
+	ipv4, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, fmt.Errorf("listen on the host's IPv4 loopback: %w", err)
+	}
+	defer ipv4.Close()
+	_, portText, err := net.SplitHostPort(ipv4.Addr().String())
+	if err != nil {
+		return 0, fmt.Errorf("resolve the probed callback port: %w", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return 0, fmt.Errorf("resolve the probed callback port: %w", err)
+	}
+	//testenv:allow the probe checks the same port on the host's IPv6 loopback
+	ipv6, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort("::1", portText))
+	switch {
+	case err == nil:
+		_ = ipv6.Close()
+	case errors.Is(err, syscall.EADDRINUSE):
+		return 0, fmt.Errorf("port %d is not free on the host's IPv6 loopback: %w", port, err)
+	default:
+		// No IPv6 loopback on this host: the host forwarder then binds IPv4 only.
+	}
+	return port, nil
+}
+
+// seedAgentSnippets writes launcher snippets into the journey's agent config
+// dir, the same way declareMCPServer and StepConfigureLauncherEnv seed them.
+func seedAgentSnippets(c *Context, snippets map[string]string) error {
+	if len(snippets) == 0 {
+		return nil
+	}
+	profile, ok := agent.Lookup(c.Agent)
+	if !ok {
+		return fmt.Errorf("unknown agent %q", c.Agent)
+	}
+	return driver.SeedAgentSnippets(c.Home, profile.ConfigDirName(), snippets)
+}
+
 // declareMCPServer declares the stub MCP server at url the harness's way: its
 // launcher snippets and its project files (the adapter's MCP facts).
 func declareMCPServer(c *Context, mcp MCPFacts, url string) error {
 	if mcp.Snippets != nil {
-		profile, ok := agent.Lookup(c.Agent)
-		if !ok {
-			return fmt.Errorf("unknown agent %q", c.Agent)
-		}
-		if err := driver.SeedAgentSnippets(
-			c.Home,
-			profile.ConfigDirName(),
-			mcp.Snippets(stubMCPServerName, url),
-		); err != nil {
+		if err := seedAgentSnippets(c, mcp.Snippets(stubMCPServerName, url)); err != nil {
 			return err
 		}
 	}

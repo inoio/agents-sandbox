@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v4"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 )
@@ -88,6 +90,41 @@ func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
 	args := ohMyPi.Drive.LaunchArgs
 	if at := slices.Index(args, "--config"); at < 0 || at+1 >= len(args) || args[at+1] != ohMyPiSetupOverlayGuestPath {
 		t.Errorf("oh-my-pi LaunchArgs = %v, want --config %s", args, ohMyPiSetupOverlayGuestPath)
+	}
+}
+
+func TestOhMyPiMCPLoginPinsAFreeCallbackPort(t *testing.T) {
+	mcp := Harnesses[ohMyPiAgentName].MCP
+	if mcp == nil || mcp.CallbackPortSnippets == nil {
+		t.Fatal("oh-my-pi's MCP facts declare no callback-port snippet")
+	}
+	profile, ok := agent.Lookup(ohMyPiAgentName)
+	if !ok {
+		t.Fatal("oh-my-pi is not registered")
+	}
+	merger, ok := profile.(agent.ConfigMerger)
+	if !ok {
+		t.Fatal("oh-my-pi does not merge config snippets")
+	}
+	snippets := mcp.CallbackPortSnippets(45123)
+	if len(snippets) != 1 {
+		t.Fatalf("callback-port snippets = %v, want one snippet", snippets)
+	}
+	for name, content := range snippets {
+		if !configmerge.SnippetNameMatches(merger.SnippetPattern(), name) {
+			t.Errorf("callback-port snippet %q does not match oh-my-pi's pattern %q", name, merger.SnippetPattern())
+		}
+		var config struct {
+			OAuth struct {
+				CallbackPort int `yaml:"callbackPort"`
+			} `yaml:"oauth"`
+		}
+		if err := yaml.Unmarshal([]byte(content), &config); err != nil {
+			t.Fatalf("callback-port snippet is not YAML: %v\n%s", err, content)
+		}
+		if config.OAuth.CallbackPort != 45123 {
+			t.Errorf("oauth.callbackPort = %d, want 45123; snippet:\n%s", config.OAuth.CallbackPort, content)
+		}
 	}
 }
 

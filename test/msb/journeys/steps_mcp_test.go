@@ -3,11 +3,15 @@ package journeys
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -215,6 +219,73 @@ func TestStepStartStubOAuthServerRefusesOnlyALateTLSStub(t *testing.T) {
 		!strings.Contains(err.Error(), "declares no MCP facts") {
 		t.Errorf("a harness without MCP facts: err = %v, want the missing-facts error", err)
 	}
+}
+
+func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
+	c := &Context{
+		TB:      t,
+		Agent:   ohMyPiAgentName,
+		Harness: Harnesses[ohMyPiAgentName],
+		Home:    t.TempDir(),
+		Project: t.TempDir(),
+	}
+	if err := StepStartStubOAuthServer().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if c.OAuthCallbackPort == 0 {
+		t.Fatal("the OAuth server started without choosing a free callback port for oh-my-pi")
+	}
+	matches, err := filepath.Glob(filepath.Join(c.Home, "*", "*", "*", ohMyPiCallbackPortSnippet))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf(
+			"callback-port snippet %s: matches %v, err %v; want one seeded snippet",
+			ohMyPiCallbackPortSnippet,
+			matches,
+			err,
+		)
+	}
+	content, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		OAuth struct {
+			CallbackPort int `yaml:"callbackPort"`
+		} `yaml:"oauth"`
+	}
+	if err := yaml.Unmarshal(content, &config); err != nil {
+		t.Fatalf("seeded callback-port snippet is not YAML: %v\n%s", err, content)
+	}
+	if config.OAuth.CallbackPort != c.OAuthCallbackPort {
+		t.Errorf(
+			"seeded oauth.callbackPort = %d, want the chosen free port %d",
+			config.OAuth.CallbackPort,
+			c.OAuthCallbackPort,
+		)
+	}
+	//testenv:allow the test verifies the chosen callback port is free by binding the host loopback
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.OAuthCallbackPort)))
+	if err != nil {
+		t.Errorf("chosen callback port %d is not free on host loopback: %v", c.OAuthCallbackPort, err)
+	} else {
+		_ = listener.Close()
+	}
+}
+
+func TestFreeLoopbackCallbackPortIsFreeOnHostLoopback(t *testing.T) {
+	port, err := freeLoopbackCallbackPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if port < 1024 {
+		t.Errorf("callback port = %d, want a non-privileged port", port)
+	}
+	//testenv:allow the test verifies the returned callback port is free by binding the host loopback
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatalf("chosen callback port %d is not free: %v", port, err)
+	}
+	_ = listener.Close()
 }
 
 // declareMCPServer reports where a declaration fails: an unknown agent for
