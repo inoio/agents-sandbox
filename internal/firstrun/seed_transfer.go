@@ -662,7 +662,7 @@ func (run seedRun) refusingEntries(
 		trial.omit = map[string][]transfer.OmitEntry{member.hostPath: {entry}}
 		after := trial.transferMember(policy, members, member, patterns, declared)
 		removed := removedRefusals(base.result.Refusals, after.result.Refusals)
-		if len(removed) == 0 || undeclarable(after) >= undeclarable(base) {
+		if len(removed) == 0 {
 			continue
 		}
 		highest, _ := transfer.Highest(removed)

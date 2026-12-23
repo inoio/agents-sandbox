@@ -1041,6 +1041,22 @@ func assertSetupOwnerAvailable(t *testing.T, key state.Key) {
 	release()
 }
 
+// declineLeavingOut answers the omission prompt no and every other confirmation
+// with answer, so a test of the declare offer is not swallowed by the omission
+// offer that comes first.
+func declineLeavingOut(answer bool) func(string) bool {
+	return func(prompt string) bool {
+		return answer && !strings.Contains(prompt, "cannot import:")
+	}
+}
+
+// declareOfferCalls returns the confirmation prompts that are not the omission offer.
+func declareOfferCalls(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(prompt string) bool {
+		return strings.Contains(prompt, "cannot import:")
+	})
+}
+
 // TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
 // seed for opencode2 with a host config holding a local MCP server, an
 // unreviewed path: the interactive run offers it once, and accepting writes the
@@ -1071,7 +1087,7 @@ func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
 			ui.IsInteractiveResult = true
-			ui.ConfirmResult = accept
+			ui.ConfirmFn = declineLeavingOut(accept)
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 				return string(firstrun.ChoiceLearnFromHost), nil
 			}
@@ -1079,8 +1095,11 @@ func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 
-			if len(ui.ConfirmCalls) != 1 {
-				t.Errorf("Confirm calls = %d, want the declare offer asked once", len(ui.ConfirmCalls))
+			if len(declareOfferCalls(ui.ConfirmCalls)) != 1 {
+				t.Errorf(
+					"Confirm calls = %d, want the declare offer asked once",
+					len(declareOfferCalls(ui.ConfirmCalls)),
+				)
 			}
 			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
 			_, statErr := os.Stat(managed)
@@ -1222,7 +1241,7 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
 			ui.IsInteractiveResult = true
-			ui.ConfirmResult = true
+			ui.ConfirmFn = declineLeavingOut(true)
 			ui.ConfirmErr = tc.confirmErr
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 				return string(firstrun.ChoiceLearnFromHost), nil
@@ -1231,14 +1250,14 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 				t.Fatalf("run: %v", err)
 			}
 
-			if asked := len(ui.ConfirmCalls) == 1; asked != tc.wantAsked {
+			if asked := len(declareOfferCalls(ui.ConfirmCalls)) == 1; asked != tc.wantAsked {
 				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
 			}
 			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
 			if saved := strings.Contains(string(config), "safe-key-patterns"); saved != tc.wantSaved {
 				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
 			}
-			prompt := strings.Join(ui.ConfirmCalls, "\n")
+			prompt := strings.Join(declareOfferCalls(ui.ConfirmCalls), "\n")
 			if tc.wantAbsent != "" && strings.Contains(prompt, tc.wantAbsent) {
 				t.Errorf("confirmation prompt = %q, want no %q", prompt, tc.wantAbsent)
 			}

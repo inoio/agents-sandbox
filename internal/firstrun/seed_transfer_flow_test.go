@@ -2107,3 +2107,77 @@ func TestStrictSeedKeepsRefusingAClaudeCodeCredentialHelperWhenOmissionIsDecline
 	require.Empty(t, result.OmittedEntries)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
 }
+
+func TestStrictSeedLeavesOutClaudeCodeHooksAndImportsTheRest(t *testing.T) {
+	var offers []OmitOffer
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/bin/notify"}]}]}}`,
+		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, "hooks", strings.Join(offers[0].Entries[0].Location, "."))
+	require.Equal(t, [][]string{{"hooks"}}, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "notify")
+}
+
+func acceptEveryDeclaration(offer DeclareOffer) ([]string, bool) {
+	var patterns []string
+	for index := range offer.Paths {
+		if pattern, ok := offer.Pattern(index); ok {
+			patterns = append(patterns, pattern)
+		}
+	}
+	return patterns, true
+}
+
+func TestStrictSeedOffersToDeclareClaudeCodeHooksAfterTheOmissionIsDeclined(t *testing.T) {
+	declareOffers := 0
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[]}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return false },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, declareOffers)
+	require.Empty(t, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), `"hooks"`)
+}
+
+func TestStrictSeedMakesNoDeclareOfferForAnEntryTheUserLeftOut(t *testing.T) {
+	declareOffers := 0
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","statusLine":{"type":"command","command":"x"}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return true },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Zero(t, declareOffers)
+	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+}
+
+func TestStrictSeedKeepsRefusingWhenARuleNamesALeftOutClaudeCodeServer(t *testing.T) {
+	offered := false
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { offered = true; return true }})
+
+	require.Error(t, err)
+	require.False(t, offered)
+	require.Empty(t, result.OmittedEntries)
+}
