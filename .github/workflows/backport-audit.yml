@@ -9,8 +9,8 @@ name: backport-audit
 # forgotten port is surfaced, never enforced: a red run here reports debt and
 # blocks nothing.
 #
-# The detector (`scripts/backport-audit.sh`) and the porter
-# (`scripts/open-backport-pr.sh`) apply the grace period and the already-open-
+# The detector (`devtool backport-audit`) and the porter
+# (`devtool open-backport-pr`) apply the grace period and the already-open-
 # backport-PR noise rule themselves; this workflow only sequences them and
 # reports.
 on:
@@ -56,6 +56,10 @@ jobs:
           # commits of the labeled pull requests, so it needs the full history,
           # not the single checked-out branch.
           fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Fetch the release branches
         # A full-history checkout still leaves the release branches to the local
         # resolver only when their refs exist; fetch them explicitly.
@@ -72,7 +76,7 @@ jobs:
         # release branch at all.
         run: |
           status=0
-          scripts/backport-audit.sh > backport-audit-raw.txt 2>&1 || status=$?
+          ./scripts/devtool.sh backport-audit > backport-audit-raw.txt 2>&1 || status=$?
           if [ "$status" -eq 0 ]; then
             : > backport-debt.txt
             exit 0
@@ -157,7 +161,7 @@ jobs:
             fi
             echo "::group::Porting ${number} (${title})"
             status=0
-            BACKPORT_TRACKER_ISSUE="${TRACKER:-}" scripts/open-backport-pr.sh "$pr" || status=$?
+            BACKPORT_TRACKER_ISSUE="${TRACKER:-}" ./scripts/devtool.sh open-backport-pr "$pr" || status=$?
             case "$status" in
               0) echo "Opened the backport pull request for ${number}." ;;
               3) echo "The fix in ${number} is already fully ported onto the release branch; nothing was opened." ;;
