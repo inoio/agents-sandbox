@@ -6,7 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
@@ -25,6 +28,10 @@ var (
 	changedSelectAll   = changed.SelectAll
 
 	releaseLatestBranch = release.LatestBranch
+
+	backportAudit = backport.RunAudit
+	backportOpen  = backport.RunOpen
+	nowEpoch      = func() int64 { return time.Now().Unix() }
 
 	workingDirectory = os.Getwd
 )
@@ -133,6 +140,67 @@ changed-files, whose exit 3 (unresolvable branch base) becomes ./... here while
 its other failures propagate; 2 on a usage error or a non-repository --repo.
 `
 
+const (
+	helpShort = "-h"
+	helpLong  = "--help"
+)
+
+const rootHelp = `devtool - repository maintenance helpers.
+
+Usage:
+  devtool <subcommand> [options]
+
+Subcommands:
+  changed-files       Print the paths a diff touched, one per line.
+  changed-packages    Print the Go package directories a diff touched.
+  changed-targets     Map the changed files to the make check targets to run.
+  release-branch      Print the highest release branch as "major minor ref name".
+  backport-audit      Report merged needs-backport PRs missing from the newest release line.
+  open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
+
+Exit status: 0 on success (each command documents its other clean or domain
+exit codes); 2 on a usage error; git and gh failures propagate their stderr and
+non-zero exit status.
+`
+
+const backportAuditHelp = `devtool backport-audit - report fixes merged to the default branch but not ported to the latest release line.
+
+Usage:
+  devtool backport-audit
+
+Environment:
+  BACKPORT_AUDIT_REPO            Repository to inspect (default: .).
+  BACKPORT_AUDIT_DEFAULT_BRANCH  Base branch fixes merge into (default: main).
+  BACKPORT_AUDIT_LABEL           Label marking a fix for backporting (default: needs-backport).
+  BACKPORT_AUDIT_GRACE_SECONDS   Skip PRs merged this recently (default: 7200).
+  BACKPORT_AUDIT_NOW             Current time in epoch seconds (default: now).
+  BACKPORT_AUDIT_PAGE_LIMIT      Rows requested per expected-set query and the truncation cap (default: 5000).
+
+Output: one "#<number>	<title>	<url>	missing:<n>	open:<url>" line per debt PR.
+
+Exit status: 0 clean or no release branch; 1 debt found; 2 usage error, a
+truncated page, a merge commit absent from the local clone, or an unreadable
+commit/patch-id; other gh/git failures propagate their stderr and exit status.
+`
+
+const openBackportPRHelp = `devtool open-backport-pr - port a fix merged to the default branch onto the newest release line and open the backport pull request.
+
+Usage:
+  devtool open-backport-pr <PR_NUMBER>
+
+Environment:
+  BACKPORT_REPO            Repository to operate on (default: .).
+  BACKPORT_RELEASE_BRANCH  Release branch to port onto (default: latest release/<major>.<minor>).
+  BACKPORT_BRANCH_PREFIX   Prefix for the backport branch (default: backport/).
+  BACKPORT_TRACKER_ISSUE   Issue number referenced as "Part of #<n>" in the PR body.
+
+Exit status: 0 branch pushed and PR opened; 1 cannot port (no release branch,
+unknown or unmerged PR, no commits, conflict, or not a repository); 2 usage
+error; 3 already fully ported; 4 PR opened but the carried changelog fragment
+could not be renamed and pushed, or another gh/git failure propagates its stderr
+and exit status.
+`
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
@@ -141,11 +209,14 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr",
 		)
 		return 2
 	}
 	switch args[0] {
+	case helpShort, helpLong:
+		fmt.Fprint(stdout, rootHelp)
+		return 0
 	case "changed-files":
 		return runChangedFiles(args[1:], stdout, stderr)
 	case "changed-packages":
@@ -154,10 +225,133 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runChangedTargets(args[1:], stdout, stderr, getenv)
 	case "release-branch":
 		return runReleaseBranch(args[1:], stdout, stderr)
+	case "backport-audit":
+		return runBackportAudit(args[1:], stdout, stderr, getenv)
+	case "open-backport-pr":
+		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
 	}
+}
+
+func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	for _, argument := range args {
+		switch argument {
+		case helpShort, helpLong:
+			fmt.Fprint(stdout, backportAuditHelp)
+			return 0
+		default:
+			fmt.Fprintf(stderr, "backport-audit: unexpected argument: %s\n", argument)
+			return 2
+		}
+	}
+	graceSeconds, ok := parseInt64Environment(getenv, "BACKPORT_AUDIT_GRACE_SECONDS", 7200, stderr)
+	if !ok {
+		return 2
+	}
+	now := nowEpoch()
+	if raw := getenv("BACKPORT_AUDIT_NOW"); raw != "" {
+		parsed, valid := parseEnvironmentInteger(raw, "BACKPORT_AUDIT_NOW", stderr)
+		if !valid {
+			return 2
+		}
+		now = parsed
+	}
+	pageLimit, ok := parseEnvironmentInt(getenv, "BACKPORT_AUDIT_PAGE_LIMIT", 5000, stderr)
+	if !ok {
+		return 2
+	}
+	options := backport.AuditOptions{
+		Repo:          environmentOrDefault(getenv, "BACKPORT_AUDIT_REPO", "."),
+		DefaultBranch: environmentOrDefault(getenv, "BACKPORT_AUDIT_DEFAULT_BRANCH", "main"),
+		Label:         environmentOrDefault(getenv, "BACKPORT_AUDIT_LABEL", "needs-backport"),
+		GraceSeconds:  graceSeconds,
+		NowEpoch:      now,
+		PageLimit:     pageLimit,
+	}
+	return backportAudit(options, stdout, stderr)
+}
+
+func runOpenBackportPR(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 1 && (args[0] == helpShort || args[0] == helpLong) {
+		fmt.Fprint(stdout, openBackportPRHelp)
+		return 0
+	}
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, "open-backport-pr: expected a pull request number")
+		return 2
+	}
+	number, ok := parsePullRequestNumber(args[0])
+	if !ok {
+		fmt.Fprintf(stderr, "open-backport-pr: expected a pull request number: %s\n", args[0])
+		return 2
+	}
+	options := backport.OpenOptions{
+		Repo:          environmentOrDefault(getenv, "BACKPORT_REPO", "."),
+		ReleaseBranch: getenv("BACKPORT_RELEASE_BRANCH"),
+		BranchPrefix:  environmentOrDefault(getenv, "BACKPORT_BRANCH_PREFIX", "backport/"),
+		TrackerIssue:  getenv("BACKPORT_TRACKER_ISSUE"),
+	}
+	return backportOpen(options, number, stdout, stderr)
+}
+
+func environmentOrDefault(getenv func(string) string, name, fallback string) string {
+	if value := getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func parseInt64Environment(
+	getenv func(string) string,
+	name string,
+	fallback int64,
+	stderr io.Writer,
+) (int64, bool) {
+	raw := getenv(name)
+	if raw == "" {
+		return fallback, true
+	}
+	return parseEnvironmentInteger(raw, name, stderr)
+}
+
+func parseEnvironmentInteger(raw, name string, stderr io.Writer) (int64, bool) {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		fmt.Fprintf(stderr, "backport-audit: invalid %s: %v\n", name, err)
+		return 0, false
+	}
+	return value, true
+}
+
+func parseEnvironmentInt(
+	getenv func(string) string,
+	name string,
+	fallback int,
+	stderr io.Writer,
+) (int, bool) {
+	raw := getenv(name)
+	if raw == "" {
+		return fallback, true
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		fmt.Fprintf(stderr, "backport-audit: invalid %s: %v\n", name, err)
+		return 0, false
+	}
+	return value, true
+}
+
+func parsePullRequestNumber(value string) (int, bool) {
+	if value == "" || value[0] < '1' {
+		return 0, false
+	}
+	number, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, false
+	}
+	return number, true
 }
 
 func runChangedFiles(args []string, stdout, stderr io.Writer) int {
@@ -299,7 +493,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 			}
 			repo = remaining[0]
 			remaining = remaining[1:]
-		case "-h", "--help":
+		case helpShort, helpLong:
 			fmt.Fprintln(stdout, "Usage: devtool release-branch [--repo DIR]")
 			return 0
 		default:
@@ -409,7 +603,7 @@ func parseChangedOption(
 			return changedOptionFailure
 		}
 		options.withStatus = true
-	case "-h", "--help":
+	case helpShort, helpLong:
 		writeChangedHelp(program, stdout)
 		return changedOptionHelp
 	case "local", "branch":
