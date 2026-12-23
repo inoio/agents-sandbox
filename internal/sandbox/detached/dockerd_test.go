@@ -531,10 +531,12 @@ func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 }
 
 // TestStartDockerdPreparesTheRootlessRuntimeAsRoot pins the root-side setup the
-// rootless engine needs on every launch, in order: it runs as root before the
-// fuse-overlayfs probe (which runs as dev), it checks for /dev/net/tun, creates
-// the dev-only runtime and data directories, and links the default socket. It
-// leaves the device modes to the runtime, which sets both devices to 0666.
+// rootless engine needs on every launch, in order: the launcher checks for
+// /dev/net/tun, then the guest helper creates the dev-only runtime and data
+// directories, sets their owner, sets the runtime mode, and replaces the
+// default socket link. All of it runs as root before the fuse-overlayfs probe
+// (which runs as dev), and it leaves the device modes to the runtime, which
+// sets both devices to 0666.
 func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
@@ -546,32 +548,49 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 
 	_, _ = StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 
-	prepareAt := slices.Index(sb.commands, dockerdRootlessPrepareCmd)
+	tunAt := slices.Index(sb.commands, dockerdTunCheckCmd)
 	probeAt := slices.Index(sb.commands, fuseOverlayfsProbeCmd)
-	if prepareAt < 0 || probeAt < 0 || prepareAt > probeAt {
-		t.Fatalf("commands = %v, want the prepare step before the fuse-overlayfs probe", sb.commands)
+	if tunAt < 0 || probeAt < 0 || tunAt > probeAt {
+		t.Fatalf("commands = %v, want the /dev/net/tun check before the fuse-overlayfs probe", sb.commands)
 	}
-	if sb.users[prepareAt] != guest.RootUser {
-		t.Errorf("prepare ran as %q, want %q", sb.users[prepareAt], guest.RootUser)
+	if sb.users[tunAt] != guest.RootUser {
+		t.Errorf("/dev/net/tun check ran as %q, want %q", sb.users[tunAt], guest.RootUser)
 	}
 	if sb.users[probeAt] != "dev" {
 		t.Errorf("fuse-overlayfs probe ran as %q, want %q (the engine's user)", sb.users[probeAt], "dev")
 	}
-	for _, want := range []string{
-		"set -e",
-		"[ -c /dev/net/tun ] || { echo 'error: /dev/net/tun is missing; the rootless engine needs it for container networking' >&2; exit 1; }",
-		"mkdir -p /run/agents-sandbox/docker /var/lib/agents-sandbox/docker",
-		"chown dev:dev /run/agents-sandbox/docker /var/lib/agents-sandbox/docker",
-		"chmod 0700 /run/agents-sandbox/docker",
-		"ln -sfn /run/agents-sandbox/docker/docker.sock /var/run/docker.sock",
-	} {
-		if !strings.Contains(dockerdRootlessPrepareCmd, want) {
-			t.Errorf("dockerdRootlessPrepareCmd missing %q:\n%s", want, dockerdRootlessPrepareCmd)
-		}
+	if !strings.Contains(dockerdTunCheckCmd, "/dev/net/tun") ||
+		!strings.Contains(
+			dockerdTunCheckCmd,
+			"error: /dev/net/tun is missing; the rootless engine needs it for container networking",
+		) {
+		t.Errorf("dockerdTunCheckCmd = %q, want the preserved /dev/net/tun check and message", dockerdTunCheckCmd)
 	}
-	if strings.Contains(dockerdRootlessPrepareCmd, "/dev/fuse") ||
-		strings.Contains(dockerdRootlessPrepareCmd, "chmod 0666") {
-		t.Errorf("prepare = %q, want the device modes left to the runtime", dockerdRootlessPrepareCmd)
+	if strings.Contains(dockerdTunCheckCmd, "/dev/fuse") ||
+		strings.Contains(dockerdTunCheckCmd, "chmod 0666") {
+		t.Errorf("check = %q, want the device modes left to the runtime", dockerdTunCheckCmd)
+	}
+
+	wantExecs := [][]string{
+		{"mkdir", dockerdRuntimeDir, dockerdDataRoot},
+		{"chown", "dev:dev", dockerdRuntimeDir, dockerdDataRoot},
+		{"chmod", "0700", dockerdRuntimeDir},
+		{"ln", dockerdRuntimeDir + "/docker.sock", dockerdDefaultSocket},
+	}
+	if len(sb.execCalls) != len(wantExecs) {
+		t.Fatalf("helper exec calls = %+v, want %d prepare calls", sb.execCalls, len(wantExecs))
+	}
+	for index, want := range wantExecs {
+		call := sb.execCalls[index]
+		if call.command != guest.HelperPath {
+			t.Errorf("exec %d command = %q, want %q", index, call.command, guest.HelperPath)
+		}
+		if !slices.Equal(call.args, want) {
+			t.Errorf("exec %d args = %v, want %v", index, call.args, want)
+		}
+		if call.user != guest.RootUser {
+			t.Errorf("exec %d ran as %q, want %q", index, call.user, guest.RootUser)
+		}
 	}
 }
 
@@ -585,7 +604,7 @@ func TestStartDockerdFailsWhenThePrepareStepFails(t *testing.T) {
 		ExecDetachedCalls: detached,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-			dockerdRootlessPrepareCmd: msbtest.NewTestResult(
+			dockerdTunCheckCmd: msbtest.NewTestResult(
 				false,
 				1,
 				"",
@@ -607,12 +626,12 @@ func TestStartDockerdFailsWhenThePrepareStepFails(t *testing.T) {
 	}
 }
 
-// TestStartDockerdWrapsARootlessSetupTransportError pins that a shell transport
-// failure while checking for or preparing the rootless engine aborts with its
-// cause and launches nothing, rather than reading as a missing entrypoint or a
-// readiness timeout.
+// TestStartDockerdWrapsARootlessSetupTransportError pins that a shell or helper
+// transport failure while checking for or preparing the rootless engine aborts
+// with its cause and launches nothing, rather than reading as a missing
+// entrypoint or a readiness timeout.
 func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
-	for _, failing := range []string{dockerdRootlessCheckCmd, dockerdRootlessPrepareCmd} {
+	for _, failing := range []string{dockerdRootlessCheckCmd, dockerdTunCheckCmd} {
 		t.Run(failing, func(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			sentinel := errors.New("transport boom")
@@ -639,6 +658,61 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 				t.Errorf("the engine must not launch after a setup failure, got %+v", *detached)
 			}
 		})
+	}
+
+	t.Run("helper", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		sentinel := errors.New("helper transport boom")
+		detached := &[]msbtest.MockDetachedCall{}
+		sb := &msbtest.MockSandbox{
+			ExecDetachedCalls: detached,
+			ExecErr:           sentinel,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+		}
+
+		present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("error = %v, want it to wrap the helper transport cause", err)
+		}
+		if !present {
+			t.Error("present = false, want true for an image with dockerd")
+		}
+		if len(*detached) != 0 {
+			t.Errorf("the engine must not launch after a helper failure, got %+v", *detached)
+		}
+	})
+}
+
+// TestStartDockerdWrapsARootlessPrepareCommandFailure pins that a failing
+// helper command names the rootless prepare step and preserves the helper's
+// sanitized diagnostic.
+func TestStartDockerdWrapsARootlessPrepareCommandFailure(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	detached := &[]msbtest.MockDetachedCall{}
+	sb := &msbtest.MockSandbox{
+		ExecDetachedCalls: detached,
+		ExecOut: map[string]msb.ShellResult{
+			guest.HelperPath + " mkdir " + dockerdRuntimeDir + " " + dockerdDataRoot: msbtest.NewTestResult(
+				false, 1, "", "mkdir failed: permission denied\n", nil,
+			),
+		},
+		ShellOut: map[string]msb.ShellResult{
+			dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err == nil || !strings.Contains(err.Error(), "prepare the rootless Docker engine") ||
+		!strings.Contains(err.Error(), "mkdir failed: permission denied") {
+		t.Fatalf("error = %v, want the rootless prepare failure with its helper diagnostic", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if len(*detached) != 0 {
+		t.Errorf("the engine must not launch after a failed prepare, got %+v", *detached)
 	}
 }
 

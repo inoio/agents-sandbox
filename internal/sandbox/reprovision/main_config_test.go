@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -71,7 +72,7 @@ func TestProvisionMergesASnippetChangeBesideTheAgentsSettings(t *testing.T) {
 	if string(fs.Writes[codexBase]) != "model = \"gpt-5.5\"\n" {
 		t.Errorf("base = %q, want the launcher's new content", fs.Writes[codexBase])
 	}
-	if !slices.Contains(execCalls, "chmod 0600 "+codexBase) {
+	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0600 "+codexBase) {
 		t.Errorf("exec calls = %v, want the base kept private", execCalls)
 	}
 }
@@ -339,7 +340,9 @@ func TestProvisionWithoutLauncherContentLeavesAnUnreadableMainConfig(t *testing.
 func TestProvisionWritesNoModeForAMainConfigWithoutOne(t *testing.T) {
 	execCalls := provisionInto(t, msbtest.NewTestFS(nil), codexConfigFiles("model = \"gpt-5\"\n"))
 
-	if slices.ContainsFunc(execCalls, func(call string) bool { return strings.HasSuffix(call, codexMainConfig) }) {
+	if slices.ContainsFunc(execCalls, func(call string) bool {
+		return strings.HasPrefix(call, guest.HelperPath+" chmod ") && strings.HasSuffix(call, codexMainConfig)
+	}) {
 		t.Errorf("exec calls = %v, want no chmod of the main config", execCalls)
 	}
 }
@@ -675,10 +678,13 @@ func TestLauncherHomeFilesAreUnknownBeforeProvisioning(t *testing.T) {
 // files stay root-owned is not provisioned, though its config was reconciled.
 func TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver(t *testing.T) {
 	cf := codexConfigFiles("model = \"gpt-5\"\n")
-	sb := &msbtest.MockSandbox{
-		FSValue_:   msbtest.NewTestFS(nil),
-		ShellCalls: &[]string{},
-		ShellErr:   errors.New("chown boom"),
+	sb := &failingExecSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_:   msbtest.NewTestFS(nil),
+			ShellCalls: &[]string{},
+		},
+		verb: "chown",
+		err:  errors.New("chown boom"),
 	}
 
 	err := Provision(context.Background(), sb, cf, testLogger(t))

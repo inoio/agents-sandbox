@@ -120,8 +120,9 @@ stage builds on it, while the node, agent, docker, buildx, compose, and guest st
 independent of your image. See [Runner Image]({% link runner-image.md %}) for the contract: the base
 must provide `/bin/sh` unconditionally, a `sh` on `PATH` for the volume scripts, a POSIX login shell for the `dev` user
 (the launcher runs that shell for attach and volume-edit sessions), `tar` for home-volume creation and migration, the
-docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. The build checks its runtime
-prerequisites, so a missing one fails early with its name.
+docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. It does not need `chmod`,
+`chown`, `mkdir`, or `ln`: the bundled guest helper performs the launcher's file mode, ownership, directory, and
+symlink operations. The build checks its runtime prerequisites, so a missing one fails early with its name.
 
 ## Precedence
 

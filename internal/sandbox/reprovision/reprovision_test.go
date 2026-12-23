@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -89,16 +90,25 @@ func TestProvisionChownsHomeFiles(t *testing.T) {
 		t.Error("opencode config was not written")
 	}
 
-	if len(calls) != 1 {
-		t.Fatalf("expected 1 chown shell call, got %d: %v", len(calls), calls)
+	if len(calls) != 0 {
+		t.Fatalf("expected no shell calls, got %d: %v", len(calls), calls)
 	}
-	wantChown := "chown -R dev:dev /home /home/dev /home/dev/.config /home/dev/.config/opencode " +
+	var chownCalls []string
+	for _, call := range execCalls {
+		if strings.HasPrefix(call, guest.HelperPath+" chown --recursive ") {
+			chownCalls = append(chownCalls, call)
+		}
+	}
+	if len(chownCalls) != 1 {
+		t.Fatalf("expected 1 chown helper call, got %d: %v", len(chownCalls), execCalls)
+	}
+	wantChown := guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/.config /home/dev/.config/opencode " +
 		"/home/dev/.config/opencode/opencode.jsonc /home/dev/.config/tool /home/dev/.config/tool/cfg.toml " +
 		"/home/dev/.gitconfig"
-	if calls[0] != wantChown {
-		t.Errorf("shell command = %q, want %q", calls[0], wantChown)
+	if chownCalls[0] != wantChown {
+		t.Errorf("chown call = %q, want %q", chownCalls[0], wantChown)
 	}
-	if !slices.Contains(execCalls, "chmod 0755 /home/dev/.gitconfig") {
+	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0755 /home/dev/.gitconfig") {
 		t.Errorf("exec calls = %v, want home-file chmod", execCalls)
 	}
 }
@@ -136,7 +146,7 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 
 	var chmodCalls [][]string
 	for _, call := range execCalls {
-		if strings.HasPrefix(call, "chmod ") {
+		if strings.HasPrefix(call, guest.HelperPath+" chmod ") {
 			chmodCalls = append(chmodCalls, strings.Fields(call))
 		}
 	}
@@ -145,13 +155,13 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 	}
 	wantByMode := map[string][]string{"0644": mode0644Paths, "0755": mode0755Paths}
 	for _, call := range chmodCalls {
-		mode := call[1]
+		mode := call[2]
 		want, ok := wantByMode[mode]
 		if !ok {
 			t.Errorf("unexpected chmod mode %q in %v", mode, call)
 			continue
 		}
-		got := append([]string(nil), call[2:]...)
+		got := append([]string(nil), call[3:]...)
 		wantSorted := append([]string(nil), want...)
 		slices.Sort(got)
 		slices.Sort(wantSorted)
@@ -220,14 +230,14 @@ func TestWriteFileGroupAppliesModesBeforeAWriteFailure(t *testing.T) {
 	wantPath := writtenFiles[0]
 	var chmodCalls [][]string
 	for _, call := range execCalls {
-		if strings.HasPrefix(call, "chmod ") {
+		if strings.HasPrefix(call, guest.HelperPath+" chmod ") {
 			chmodCalls = append(chmodCalls, strings.Fields(call))
 		}
 	}
 	if len(chmodCalls) != 1 {
 		t.Fatalf("chmod calls = %v, want one for the file written before the failure", chmodCalls)
 	}
-	if got := chmodCalls[0]; got[1] != "0600" || len(got) != 3 || got[2] != wantPath {
+	if got := chmodCalls[0]; got[2] != "0600" || len(got) != 4 || got[3] != wantPath {
 		t.Errorf("chmod call = %v, want 0600 %s", got, wantPath)
 	}
 }
@@ -242,7 +252,7 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
-			"chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
+			guest.HelperPath + " chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
 		},
 	}
 
@@ -255,13 +265,17 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 // TestProvisionNoFilesSkipsChown verifies that Provision does not run a chown
 // when there are no files to provision.
 func TestProvisionNoFilesSkipsChown(t *testing.T) {
-	var calls []string
-	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &calls}
+	var shellCalls, execCalls []string
+	sb := &msbtest.MockSandbox{
+		FSValue_:   msbtest.NewTestFS(nil),
+		ShellCalls: &shellCalls,
+		ExecCalls:  &execCalls,
+	}
 	if err := Provision(context.Background(), sb, &ConfigFiles{}, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if len(calls) != 0 {
-		t.Errorf("expected no shell call, got %v", calls)
+	if len(shellCalls) != 0 || len(execCalls) != 0 {
+		t.Errorf("calls = shell %v, exec %v; want none", shellCalls, execCalls)
 	}
 }
 
@@ -273,7 +287,11 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	cf := &ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.gitconfig": []byte("x\n")}}
 	fs := msbtest.NewTestFS(nil)
 	fs.WriteErr = writeErr
-	sb := &msbtest.MockSandbox{FSValue_: fs, ShellErr: chownErr}
+	sb := &failingExecSandbox{
+		MockSandbox: &msbtest.MockSandbox{FSValue_: fs},
+		verb:        "chown",
+		err:         chownErr,
+	}
 
 	err := Provision(context.Background(), sb, cf, testLogger(t))
 	if !errors.Is(err, writeErr) {
@@ -282,6 +300,25 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	if !errors.Is(err, chownErr) {
 		t.Errorf("Provision error does not wrap chown error: %v", err)
 	}
+}
+
+type failingExecSandbox struct {
+	*msbtest.MockSandbox
+
+	verb string
+	err  error
+}
+
+func (s *failingExecSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == s.verb {
+		return nil, s.err
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
@@ -366,7 +403,7 @@ func TestProvisionAppliesProvisionedFileMode(t *testing.T) {
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if !slices.Contains(execCalls, "chmod 0755 "+path) {
+	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0755 "+path) {
 		t.Errorf("exec calls = %v, want chmod for %s", execCalls, path)
 	}
 }
@@ -381,7 +418,7 @@ func TestProvisionReturnsChmodError(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
-			"chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
+			guest.HelperPath + " chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
 		},
 	}
 
@@ -417,7 +454,7 @@ func TestProvisionReturnsMirrorChmodError(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
-			"chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
+			guest.HelperPath + " chmod 0755 " + path: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
 		},
 	}
 
@@ -451,7 +488,7 @@ func TestProvisionWritesMirror(t *testing.T) {
 			t.Errorf("mirror file %s was not written", p)
 		}
 	}
-	if !slices.Contains(execCalls, "chmod 0755 "+launcherPath) {
+	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0755 "+launcherPath) {
 		t.Errorf("exec calls = %v, want chmod for %s", execCalls, launcherPath)
 	}
 }
@@ -521,13 +558,13 @@ func TestProvisionReturnsErrorWhenProvisionedWriteFails(t *testing.T) {
 	}
 }
 
-// TestChownPathsReportsUnsuccessfulShell verifies the error branch when the
-// chown shell command reports a failed (non-zero) exit status.
-func TestChownPathsReportsUnsuccessfulShell(t *testing.T) {
-	cmd := "chown -R dev:dev /a /b"
+// TestChownPathsReportsUnsuccessfulHelper verifies the error branch when the
+// chown helper reports a failed (non-zero) exit status.
+func TestChownPathsReportsUnsuccessfulHelper(t *testing.T) {
+	cmd := guest.HelperPath + " chown --recursive dev:dev /a /b"
 	sb := &msbtest.MockSandbox{
 		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
+		ExecOut: map[string]msb.ShellResult{
 			cmd: msbtest.NewTestResult(false, 1, "", "permission denied", nil),
 		},
 	}
@@ -593,14 +630,14 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 		name      string
 		cf        *ConfigFiles
 		failPath  string
-		execErr   error
+		execOut   map[string]msb.ShellResult
 		wantChown string
 	}{
 		{
 			name:      "an intermediate directory creation fails",
 			cf:        &ConfigFiles{Provisioned: map[string][]byte{"/home/dev/.config/tool/cfg.toml": []byte("k=v\n")}},
 			failPath:  "/home/dev",
-			wantChown: "chown -R dev:dev /home",
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home",
 		},
 		{
 			name: "chmod after a write fails",
@@ -608,20 +645,24 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 				HomeFiles: map[string][]byte{"/home/dev/run.sh": []byte("#!/bin/sh\n")},
 				Modes:     map[string]os.FileMode{"/home/dev/run.sh": 0o755},
 			},
-			execErr:   errors.New("chmod boom"),
-			wantChown: "chown -R dev:dev /home /home/dev /home/dev/run.sh",
+			execOut: map[string]msb.ShellResult{
+				guest.HelperPath + " chmod 0755 /home/dev/run.sh": msbtest.NewTestResult(
+					false, 1, "", "chmod failed", nil,
+				),
+			},
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/run.sh",
 		},
 		{
 			name:      "directory creation fails",
 			cf:        &ConfigFiles{Provisioned: map[string][]byte{"/home/dev/.config/tool/cfg.toml": []byte("k=v\n")}},
 			failPath:  "/home/dev/.config/tool",
-			wantChown: "chown -R dev:dev /home /home/dev /home/dev/.config",
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/.config",
 		},
 		{
 			name:      "merged config directory creation fails",
 			cf:        &ConfigFiles{HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedPath},
 			failPath:  "/home/dev/.config/opencode",
-			wantChown: "chown -R dev:dev /home /home/dev /home/dev/.config",
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/.config",
 		},
 		{
 			name: "a later write fails",
@@ -630,22 +671,28 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 				Provisioned: map[string][]byte{"/home/dev/cfg.toml": []byte("k=v\n")},
 			},
 			failPath:  "/home/dev/cfg.toml",
-			wantChown: "chown -R dev:dev /home /home/dev /home/dev/.gitconfig",
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/.gitconfig",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			sb := &msbtest.MockSandbox{
-				FSValue_:   pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: tc.failPath},
-				ShellCalls: &calls,
-				ExecErr:    tc.execErr,
+				FSValue_:  pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: tc.failPath},
+				ExecCalls: &calls,
+				ExecOut:   tc.execOut,
 			}
 			if err := Provision(context.Background(), sb, tc.cf, testLogger(t)); err == nil {
 				t.Fatal("Provision error = nil, want the failure")
 			}
-			if len(calls) != 1 || calls[0] != tc.wantChown {
-				t.Errorf("chown calls = %v, want [%q]", calls, tc.wantChown)
+			var chownCalls []string
+			for _, call := range calls {
+				if strings.HasPrefix(call, guest.HelperPath+" chown --recursive ") {
+					chownCalls = append(chownCalls, call)
+				}
+			}
+			if len(chownCalls) != 1 || chownCalls[0] != tc.wantChown {
+				t.Errorf("chown calls = %v, want [%q]", chownCalls, tc.wantChown)
 			}
 		})
 	}

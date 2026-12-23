@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -94,14 +95,18 @@ func TestProvisionAppliesStateDefaultsOnlyWhenTheyChangeSomething(t *testing.T) 
 	if fs.Writes[temporary] == nil {
 		t.Fatal("the state default was not written")
 	}
-	if !slices.Equal(exec, []string{"chmod 0600 " + temporary}) ||
-		!slices.Equal(fs.Renames, []msbtest.MockRenameCall{{Source: temporary, Destination: claudeState}}) ||
-		len(shell) != 1 || !strings.HasSuffix(shell[0], " "+claudeState) {
+	if len(shell) != 0 {
+		t.Errorf("shell = %v, want none", shell)
+	}
+	if len(exec) != 2 ||
+		exec[0] != guest.HelperPath+" chmod 0600 "+temporary ||
+		!strings.HasPrefix(exec[1], guest.HelperPath+" chown --recursive dev:dev ") ||
+		!strings.HasSuffix(exec[1], " "+claudeState) ||
+		!slices.Equal(fs.Renames, []msbtest.MockRenameCall{{Source: temporary, Destination: claudeState}}) {
 		t.Errorf(
-			"exec = %v, renames = %v, shell = %v; want the state file made private, renamed into place, and chowned",
+			"exec = %v, renames = %v; want the state file made private, renamed into place, and chowned",
 			exec,
 			fs.Renames,
-			shell,
 		)
 	}
 
@@ -174,10 +179,10 @@ func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 	fs := msbtest.NewTestFS(
 		map[string][]byte{claudeState: []byte(`{"projects":{"/workspace":{"hasTrustDialogAccepted":true}}}`)},
 	)
-	var shell []string
+	var exec []string
 	if err := Provision(
 		context.Background(),
-		&msbtest.MockSandbox{FSValue_: fs, ShellCalls: &shell},
+		&msbtest.MockSandbox{FSValue_: fs, ExecCalls: &exec},
 		cf,
 		testLogger(t),
 	); err != nil {
@@ -186,8 +191,9 @@ func TestProvisionAppliesEveryStateDefault(t *testing.T) {
 	if fs.Writes[other+stateTempSuffix] == nil {
 		t.Error("a later state default was skipped after a settled one")
 	}
-	if len(shell) != 1 || shell[0] != "chown -R dev:dev /home /home/dev /home/dev/.other.json" {
-		t.Errorf("shell = %v, want the created dirs and the state file chowned", shell)
+	wantChown := guest.HelperPath + " chown --recursive dev:dev /home /home/dev /home/dev/.other.json"
+	if !slices.Contains(exec, wantChown) {
+		t.Errorf("exec = %v, want %q", exec, wantChown)
 	}
 }
 
@@ -198,28 +204,41 @@ func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 	writeFailing.WriteErr = writeErr
 	cases := map[string]struct {
 		fs        msb.SandboxFS
+		failVerb  string
 		execErr   error
 		wantErr   error
 		wantChown string
 	}{
 		"mkdir": {
-			pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: "/home/dev"},
-			nil,
-			nil,
-			"chown -R dev:dev /home",
+			fs:        pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: "/home/dev"},
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home",
 		},
-		"write": {writeFailing, nil, writeErr, "chown -R dev:dev /home /home/dev"},
-		"chmod": {msbtest.NewTestFS(nil), chmodErr, chmodErr, "chown -R dev:dev /home /home/dev"},
+		"write": {
+			fs:        writeFailing,
+			wantErr:   writeErr,
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev",
+		},
+		"chmod": {
+			fs:        msbtest.NewTestFS(nil),
+			failVerb:  "chmod",
+			execErr:   chmodErr,
+			wantErr:   chmodErr,
+			wantChown: guest.HelperPath + " chown --recursive dev:dev /home /home/dev",
+		},
 	}
 	for name, tc := range cases {
-		var shell []string
-		sb := &msbtest.MockSandbox{FSValue_: tc.fs, ShellCalls: &shell, ExecErr: tc.execErr}
+		var exec []string
+		mock := &msbtest.MockSandbox{FSValue_: tc.fs, ExecCalls: &exec}
+		var sb msb.SandboxExecutor = mock
+		if tc.failVerb != "" {
+			sb = &failingExecSandbox{MockSandbox: mock, verb: tc.failVerb, err: tc.execErr}
+		}
 		err := Provision(context.Background(), sb, cf, testLogger(t))
 		if err == nil || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
 			t.Errorf("%s: Provision = %v, want the wrapped failure", name, err)
 		}
-		if len(shell) != 1 || shell[0] != tc.wantChown {
-			t.Errorf("%s: shell = %v, want %q for what was made before the failure", name, shell, tc.wantChown)
+		if !slices.Contains(exec, tc.wantChown) {
+			t.Errorf("%s: exec = %v, want %q for what was made before the failure", name, exec, tc.wantChown)
 		}
 	}
 }
@@ -364,10 +383,11 @@ func TestMaterializeMergesIntoAnExistingStateFile(t *testing.T) {
 func TestProvisionReportsRenameFailures(t *testing.T) {
 	cf := &ConfigFiles{StateDefaults: []StateDefault{{VMPath: claudeState, Keys: workspaceTrust()}}}
 	chmodFailing := &msbtest.MockSandbox{
-		FSValue_:   msbtest.NewTestFS(nil),
-		ShellCalls: &[]string{},
+		FSValue_: msbtest.NewTestFS(nil),
 		ExecOut: map[string]msb.ShellResult{
-			"chmod 0600 " + claudeState + stateTempSuffix: msbtest.NewTestResult(false, 1, "", "chmod failed", nil),
+			guest.HelperPath + " chmod 0600 " + claudeState + stateTempSuffix: msbtest.NewTestResult(
+				false, 1, "", "chmod failed", nil,
+			),
 		},
 	}
 	renameFailingFS := msbtest.NewTestFS(nil)

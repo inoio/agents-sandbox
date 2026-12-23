@@ -767,3 +767,26 @@ Scenario: curl-less-notify
   # check
   Then the launcher output never reports a missing curl command
 ```
+
+## no-coreutils-custom-base
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the no-coreutils custom-base acceptance journey drives opencode2's guest helper paths (#263)
+
+```gherkin
+Scenario: no-coreutils-custom-base
+  Given the journey runs on a Docker-enabled project of its own (no-coreutils)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the launcher is configured
+  When the user runs `agents-sandbox shell --docker`
+  Then the no-coreutils base has helper-prepared home and Docker state
+  When the user stops the project VM
+  And the no-coreutils project Dockerfile is present for the volume command
+  When the user migrates the home volume
+  # check
+  Then the migrated home volume keeps the marker on the no-coreutils base
+```

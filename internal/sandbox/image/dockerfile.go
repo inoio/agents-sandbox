@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -21,6 +22,12 @@ import (
 // managedBaseRef and managedBaseDockerRef are the base image references
 // recognized in a project Dockerfile's final stage. They are replaced with the
 // embedded base tools block; the docker variant also implies docker support.
+// dockerMergeGuestHelperPath is the temporary guest-helper location available
+// to the docker merge blocks, which can run inside the user body before the
+// final helper copy. The block removes it after linking and recording
+// provenance.
+const dockerMergeGuestHelperPath = "/tmp/agents-sandbox-guest"
+
 const (
 	managedBaseRef       = "agents-sandbox/runner-base"
 	managedBaseDockerRef = "agents-sandbox/runner-base-docker"
@@ -124,7 +131,11 @@ func hostOpenerBlock() string {
 	fmt.Fprintf(&block, "COPY %s %s\n", hostOpenerShimAsset, hostOpenerShimDest)
 	links := make([]string, 0, len(hostOpenerShimAliases))
 	for _, alias := range hostOpenerShimAliases {
-		links = append(links, fmt.Sprintf("ln -sf xdg-open %s", path.Join(path.Dir(hostOpenerShimDest), alias)))
+		links = append(links, fmt.Sprintf(
+			"%s ln xdg-open %s",
+			guest.HelperPath,
+			path.Join(path.Dir(hostOpenerShimDest), alias),
+		))
 	}
 	fmt.Fprintf(&block, "RUN %s\n", strings.Join(links, " && "))
 	block.WriteString("ENV BROWSER=\"xdg-open\"\n")
@@ -684,6 +695,12 @@ func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (
 // toolBin, so a custom base's own toolBin targets are untouched.
 func dockerMergeBlock(compose bool) string {
 	var block strings.Builder
+	fmt.Fprintf(
+		&block,
+		"COPY --from=%s /out/agents-sandbox-guest %s\n",
+		guestStageAlias,
+		dockerMergeGuestHelperPath,
+	)
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
 	if compose {
@@ -691,6 +708,7 @@ func dockerMergeBlock(compose bool) string {
 	}
 	block.WriteString(dockerPluginLinkBlock(compose))
 	block.WriteString(dockerAdoptionBlock())
+	fmt.Fprintf(&block, "RUN rm -f %s\n", dockerMergeGuestHelperPath)
 	return block.String()
 }
 
@@ -758,10 +776,10 @@ func dockerPluginLinkBlock(compose bool) string {
       if [ -e %s ] || [ -L %s ]; then \
         echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
       fi; \
-      ln -s %s %s; \
+      %s ln %s %s; \
     fi`,
 			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
-			plugin.binary, dest)
+			dockerMergeGuestHelperPath, plugin.binary, dest)
 	}
 	block.WriteString("\nUSER dev\n")
 	for i, plugin := range plugins {
@@ -792,7 +810,7 @@ func pluginProbeMarker(name string) string {
 // runs as dev and owns its socket.
 func dockerAdoptionBlock() string {
 	return fmt.Sprintf(`USER root
-RUN set -e; mkdir -p /etc/agents-sandbox; \
+RUN set -e; %s mkdir /etc/agents-sandbox; \
     bin="$(command -v dockerd 2>/dev/null || true)"; \
     case "$bin" in %s/*) echo tool ;; *) echo user ;; esac \
       > /etc/agents-sandbox/docker-source; \
@@ -807,7 +825,7 @@ RUN set -e; mkdir -p /etc/agents-sandbox; \
         { echo "error: rootless docker prerequisite missing: $p" >&2; exit 1; }; \
     done; \
     for f in /etc/subuid /etc/subgid; do grep -q '^dev:' "$f" || echo 'dev:100000:65536' >> "$f"; done
-`, toolDir)
+`, dockerMergeGuestHelperPath, toolDir)
 }
 
 // agentAdoptionBlock records whether the agent was provided by the base (user)
@@ -816,11 +834,11 @@ RUN set -e; mkdir -p /etc/agents-sandbox; \
 // resolves outside toolDir.
 func agentAdoptionBlock(a agent.Resolved) string {
 	return fmt.Sprintf(`USER root
-RUN set -e; mkdir -p /etc/agents-sandbox; \
+RUN set -e; %s mkdir /etc/agents-sandbox; \
     bin="$(command -v %s 2>/dev/null || true)"; \
     case "$bin" in %s/*) echo tool ;; *) echo user ;; esac \
       > /etc/agents-sandbox/agent-source
-`, agentBinary(a), toolDir)
+`, guest.HelperPath, agentBinary(a), toolDir)
 }
 
 // launcherGuestTool is an in-VM tool one of the launcher's own features invokes,

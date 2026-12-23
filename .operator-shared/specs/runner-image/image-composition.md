@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse` verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse` verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse` and filesystem verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse` or filesystem verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -110,10 +110,10 @@ group still gets one, and when `USER_GID` is already taken (macOS `dialout`/20) 
 the name still resolves to it. This matters because the production classic builder (`client.ImageBuild`) fails on an
 unresolvable `--chown` group name, where BuildKit silently falls back to the user's primary group. Guaranteeing the group
 adds no custom-base requirement — `shadow-utils` is already one (`docs/runner-image.md`) — and the runtime home-volume
-scripts (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume`) already run `chown -R dev:dev`, which needs the same
-group: a base that pre-creates a `dev` user without a `dev` group already fails first-run prefill/migrate, so guaranteeing
-the group only makes the build and the runtime agree and moves any failure to build time. Agents that do not set
-`OwnsToolTree` get the plain, root-owned copy.
+helper steps (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume` call `guesthelper.ChownRecursive` with
+`dev:dev`) need the same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run
+prefill/migrate, so guaranteeing the group only makes the build and the runtime agree and moves any failure to build
+time. Agents that do not set `OwnsToolTree` get the plain, root-owned copy.
 
 ### Pinned versions are rendered into the content
 
@@ -185,7 +185,7 @@ Resulting cache behaviour:
 
 ## Guest helper contract
 
-The helper is the single guest-side HTTP surface for the launcher. It is one multi-verb binary at
+The helper is the single guest-side HTTP and filesystem surface for the launcher. It is one multi-verb binary at
 `/opt/agents-sandbox/bin/agents-sandbox-guest` (mode `0755`, root-owned, no setuid/capabilities), invoked as
 `agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
 shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
@@ -194,6 +194,17 @@ unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's
 `2` with the flag error, the verb's flag usage, and `invalid request` on stderr; malformed requests exit `2` with only
 `invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
 diagnostic or flag usage (no verbose logging or request/response dumps).
+
+The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode> <path>...`, `chown
+[--recursive] <user:group> <path>...`, `mkdir <path>...` (parents included, existing directories tolerated), and `ln
+<target> <link>` (replacing an existing non-directory link or file; refusing a directory). Owner resolution accepts
+numeric ids or names, recursive chown walks real directories without following symlinks, and failures exit `1` with a
+sanitized diagnostic (`<verb> failed` plus a short permission/not-found/directory cause, never the path). The host seam
+`guesthelper` runs them with `ExecRequest{User: guest.RootUser}`: `Chmod` groups paths by mode in provisioning,
+`ChownRecursive` owns provisioned paths and copied home volumes, `Chown` owns rootless-Docker directories, `MkdirAll` and
+`SymlinkReplace` prepare them, and the rendered Dockerfile uses the same verbs (a temporary copy early in the Docker
+merge block, the installed helper for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`,
+`mkdir`, or `ln` at build or run time.
 
 **Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
 keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
@@ -266,12 +277,15 @@ or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stder
 `msbSdk.WithExecStdinBytes`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
 `WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option).
 
-**Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper on newly built images, a custom
-base needs no `curl` for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is
-still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
-(`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
-`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no shell missing-curl diagnostic (`curl: command
-not found` or `curl: not found`) appears in the output.
+**Curl-less and coreutils-less custom bases.** Because every launcher guest HTTP/SSE and filesystem path uses this helper
+on newly built images, a custom base needs no `curl`, `chmod`, `chown`, `mkdir`, or `ln` for opencode2, notifications,
+host-opener callback replay, home provisioning, rootless Docker preparation, or home-volume copies; `tar` (and the POSIX
+shell/shadow-utils base contract) is still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim`
+and runs the helper in the final image (`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the
+opencode2 `worktree-session` and `notify` flows on a curl-less `debian:trixie-slim` fixture and assert no shell
+missing-curl diagnostic (`curl: command not found` or `curl: not found`) appears in the output. The
+`no-coreutils-custom-base` journey builds a docker-enabled `debian:trixie-slim` fixture with those four commands removed
+and checks helper-prepared home mode/ownership, rootless-Docker directories/socket, and a migrated home volume.
 
 ## Node dependency
 

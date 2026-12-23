@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -615,8 +616,8 @@ func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
 		"COPY " + hostOpenerShimAsset + " /usr/local/bin/xdg-open",
-		"RUN ln -sf xdg-open /usr/local/bin/x-www-browser",
-		"ln -sf xdg-open /usr/local/bin/sensible-browser",
+		"RUN " + guest.HelperPath + " ln xdg-open /usr/local/bin/x-www-browser",
+		guest.HelperPath + " ln xdg-open /usr/local/bin/sensible-browser",
 		`ENV BROWSER="xdg-open"`,
 	} {
 		if !strings.Contains(final, want) {
@@ -1746,8 +1747,8 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + ";",
 		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
 		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
-		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
-		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
+		dockerMergeGuestHelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		dockerMergeGuestHelperPath + " ln " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
 		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
@@ -1817,7 +1818,7 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
-		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		dockerMergeGuestHelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage missing %q; got:\n%s", want, final)
@@ -1848,7 +1849,10 @@ func TestRenderDockerfilePluginLinkPreservesBaseTargets(t *testing.T) {
 		{"docker-compose", composeBinary, pluginProbeMarker("compose")},
 	} {
 		preserveIdx := strings.Index(final, "if [ -e "+plugin.marker+" ]; then")
-		linkIdx := strings.Index(final, "ln -s "+plugin.binary+" "+pluginDir+"/"+plugin.name+";")
+		linkIdx := strings.Index(
+			final,
+			dockerMergeGuestHelperPath+" ln "+plugin.binary+" "+pluginDir+"/"+plugin.name+";",
+		)
 		if preserveIdx < 0 || linkIdx < 0 {
 			t.Fatalf("final stage missing preserve/link step for %s; got:\n%s", plugin.name, final)
 		}
@@ -1901,7 +1905,7 @@ RUN set -e; \
       if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
         echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
       fi; \
-      ln -s %[4]s %[1]s/docker-buildx; \
+      %[6]s ln %[4]s %[1]s/docker-buildx; \
     fi; \
     if [ -e %[3]s ]; then \
       rm -f %[3]s; \
@@ -1909,7 +1913,7 @@ RUN set -e; \
       if [ -e %[1]s/docker-compose ] || [ -L %[1]s/docker-compose ]; then \
         echo "error: pre-existing docker compose plugin is not working: %[1]s/docker-compose" >&2; exit 1; \
       fi; \
-      ln -s %[5]s %[1]s/docker-compose; \
+      %[6]s ln %[5]s %[1]s/docker-compose; \
     fi
 USER dev
 RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
@@ -1918,7 +1922,7 @@ RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }; \
     docker compose version >/dev/null 2>&1 || \
       { echo "error: docker compose plugin is unavailable after linking %[1]s/docker-compose" >&2; exit 1; }
-`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary)
+`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary, dockerMergeGuestHelperPath)
 	if got := dockerPluginLinkBlock(true); got != wantCompose {
 		t.Errorf("dockerPluginLinkBlock(true) =\n%q\nwant:\n%q", got, wantCompose)
 	}
@@ -1937,14 +1941,14 @@ RUN set -e; \
       if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
         echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
       fi; \
-      ln -s %[3]s %[1]s/docker-buildx; \
+      %[4]s ln %[3]s %[1]s/docker-buildx; \
     fi
 USER dev
 RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
     export DOCKER_CONFIG="$config"; \
     docker buildx version >/dev/null 2>&1 || \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }
-`, pluginDir, buildxMarker, buildxBinary)
+`, pluginDir, buildxMarker, buildxBinary, dockerMergeGuestHelperPath)
 	if got := dockerPluginLinkBlock(false); got != wantDockerOnly {
 		t.Errorf("dockerPluginLinkBlock(false) =\n%q\nwant:\n%q", got, wantDockerOnly)
 	}

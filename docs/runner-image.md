@@ -297,9 +297,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
-  absolute path, so a custom base needs no `curl` for those features. A VM retained from a pre-helper image (including
-  under `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
+  replay) and its direct-argv filesystem operations (mode and ownership changes, directory creation, and symlink
+  replacement for home provisioning, rootless Docker preparation, and home-volume copies). The runner copies the binary
+  to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by absolute path, so a custom base needs no
+  `curl`, `chmod`, `chown`, `mkdir`, or `ln` for those features. A VM retained from a pre-helper image (including under
+  `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -380,6 +382,9 @@ base stage. The custom base must meet these requirements:
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
   build naming the tool.
+- **No `chmod`, `chown`, `mkdir`, or `ln` requirement**: the runner and the launcher use the bundled
+  `agents-sandbox-guest` helper for file modes, ownership, directory creation, and symlink replacement, so a custom base
+  does not need those commands.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
@@ -569,7 +574,7 @@ FROM ubuntu:24.04
 # A base using Docker's default shell must already provide /bin/sh before this
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
-# base, and the bundled guest helper replaces any in-VM curl use.
+# base, and the bundled guest helper replaces any in-VM curl and filesystem-command use.
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 
