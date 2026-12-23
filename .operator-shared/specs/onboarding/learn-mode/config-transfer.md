@@ -110,7 +110,7 @@ structural and secrecy checks.
   path refuses. Members must not overlap — one value set in two members, one ordered group split across them, or
   the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
   files is not a reviewed fact. The merged members are the candidate effect.
-- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`) whose value the session
+- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`; declared on the policy's row beside its authorization and consent, so the three cannot drift) whose value the session
   added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for the explicitly
    consented additions below; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the

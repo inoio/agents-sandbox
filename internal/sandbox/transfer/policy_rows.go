@@ -1,0 +1,244 @@
+package transfer
+
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
+
+import (
+	"slices"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+)
+
+// segment matches one segment of a row's key path: a member name the row
+// spells, a name from a reviewed vocabulary or grammar, or any
+// candidate-controlled name.
+type segment struct {
+	names []string
+	match func(string) bool
+	// static marks a name the policy itself spells, so a refusal may show it.
+	static bool
+	// shown marks a name of a reviewed grammar, which a refusal may show too.
+	shown func(string) bool
+}
+
+// shows reports whether a refusal location may print name.
+func (s segment) shows(name string) bool {
+	return s.shown != nil && s.shown(name)
+}
+
+// named matches the member names the row spells.
+func named(names ...string) segment {
+	return segment{names: names, match: nil, static: true, shown: nil}
+}
+
+// vocabulary matches a name from a reviewed vocabulary, which a refusal may show.
+func vocabulary(match func(string) bool) segment {
+	return segment{names: nil, match: match, static: true, shown: nil}
+}
+
+// mcpServerKey matches any MCP server id, showing it in a refusal when it
+// fits the server-name grammar, and applies accept to the ids it matches.
+func mcpServerKey(accept func(string) bool) segment {
+	return segment{names: nil, match: accept, static: false, shown: opencode2MCPName.MatchString}
+}
+
+// matching matches a candidate-controlled name of a reviewed shape.
+func matching(match func(string) bool) segment {
+	return segment{names: nil, match: match, static: false, shown: nil}
+}
+
+// headerKey matches any header name, showing it in a refusal when it is a plain
+// token name.
+var headerKey = segment{names: nil, match: nil, static: false, shown: httpHeaderName.MatchString}
+
+// anyKey matches any candidate-controlled name: a provider, model, or MCP
+// server id.
+var anyKey = segment{names: nil, match: nil, static: false, shown: nil}
+
+func (s segment) matches(name string) bool {
+	switch {
+	case s.names != nil:
+		return slices.Contains(s.names, name)
+	case s.match != nil:
+		return s.match(name)
+	}
+	return true
+}
+
+// rowDecision decides the value a row matched.
+type rowDecision func(
+	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision
+
+// rowConsent reports the individual consent a write-back addition at a row's
+// path needs.
+type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
+
+// policyRow is one reviewed path of a policy. A row decides the path its
+// segments spell; a deeper row also decides every path below it. A nil decision
+// leaves the path unreviewed while naming its segments. The row also carries the
+// write-back rules for its path, so authorization, comparison, and consent are
+// one definition: compare holds the path (and, for compareBelow, everything
+// below it) at the baseline's value, and consent names what an addition at the path needs.
+type policyRow struct {
+	path    []segment
+	deeper  bool
+	decide  rowDecision
+	compare CompareMode
+	// compareBelow extends compare to every path below the row's.
+	compareBelow bool
+	consent      rowConsent
+}
+
+// comparingExactly returns the row with an exact write-back comparison of its
+// path alone.
+func (r policyRow) comparingExactly() policyRow {
+	r.compare = CompareExact
+	return r
+}
+
+// comparingBelow returns the row with the write-back comparison of its path and
+// everything below it.
+func (r policyRow) comparingBelow(mode CompareMode) policyRow {
+	r.compare, r.compareBelow = mode, true
+	return r
+}
+
+// consenting returns the row with the consent an addition at its path needs.
+func (r policyRow) consenting(consent rowConsent) policyRow {
+	r.consent = consent
+	return r
+}
+
+// matches reports whether the row decides keyPath.
+func (r policyRow) matches(keyPath []string) bool {
+	if len(keyPath) < len(r.path) || len(keyPath) > len(r.path) && !r.deeper {
+		return false
+	}
+	return r.spells(keyPath)
+}
+
+// spells reports whether the row's segments match keyPath's, as far as both go.
+func (r policyRow) spells(keyPath []string) bool {
+	for index, step := range r.path[:min(len(r.path), len(keyPath))] {
+		if !step.matches(keyPath[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func row(decide rowDecision, path ...segment) policyRow {
+	return policyRow{path: path, deeper: false, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+}
+
+func rowAndBelow(decide rowDecision, path ...segment) policyRow {
+	return policyRow{path: path, deeper: true, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+}
+
+// Decisions that read only the value.
+func valueRow(decide func(*configdecode.TransferValue) Decision) rowDecision {
+	return func(_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+		return decide(node)
+	}
+}
+
+// reviewedScalarRow admits the one reviewed value and leaves any other to the
+// user tier.
+func reviewedScalarRow(kind configdecode.TransferKind, scalars ...string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		if node.Kind == kind && slices.Contains(scalars, node.Scalar) {
+			return allow()
+		}
+		return unreviewed()
+	})
+}
+
+// pathRow adapts a decision that needs the key path and the context.
+func pathRow(decide func([]string, *configdecode.TransferValue, *PolicyContext) Decision) rowDecision {
+	return func(_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+		return decide(keyPath, node, ctx)
+	}
+}
+
+func inSetRow(values []string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
+}
+
+func numberRow(low, high float64, integer bool) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision { return numberIn(node, low, high, integer) })
+}
+
+func refuseRow(reason TransferReason) rowDecision {
+	return valueRow(func(*configdecode.TransferValue) Decision { return refuse(reason) })
+}
+
+// rowTable is a policy's ordered rows with the lookups every row-based policy
+// shares: the first row that matches a path decides it.
+type rowTable struct {
+	rows []policyRow
+	// receiver is passed to every decision; the rows a policy shares with
+	// opencode2 read nothing from it.
+	receiver opencode2Policy
+}
+
+// decide runs the first matching row; a path no row matches is unreviewed.
+func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	for _, candidate := range t.rows {
+		if candidate.matches(keyPath) {
+			if candidate.decide == nil {
+				return unreviewed()
+			}
+			return candidate.decide(t.receiver, keyPath, node, ctx)
+		}
+	}
+	return unreviewed()
+}
+
+// compareMode is the comparison of the first row that carries one and covers
+// keyPath: it spells keyPath, or a prefix of it for a row that compares below.
+func (t rowTable) compareMode(keyPath []string) CompareMode {
+	for _, candidate := range t.rows {
+		if candidate.compare == CompareNone || !candidate.spells(keyPath) {
+			continue
+		}
+		if len(candidate.path) <= len(keyPath) && (candidate.compareBelow || len(candidate.path) == len(keyPath)) {
+			return candidate.compare
+		}
+	}
+	return CompareNone
+}
+
+// consentFor is the consent of the first row that matches keyPath and carries one.
+func (t rowTable) consentFor(
+	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	for _, candidate := range t.rows {
+		if candidate.consent != nil && candidate.matches(keyPath) {
+			return candidate.consent(p, keyPath, node, ctx)
+		}
+	}
+	return Consent{}, false
+}
+
+// staticSegment reports whether a row spells the last segment of keyPath itself.
+func (t rowTable) staticSegment(keyPath []string) bool {
+	last := len(keyPath) - 1
+	for _, candidate := range t.rows {
+		if len(candidate.path) > last && candidate.path[last].static && candidate.spells(keyPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// shownSegment reports whether a row's grammar lets a refusal print the last
+// segment of keyPath although no row spells it.
+func (t rowTable) shownSegment(keyPath []string) bool {
+	last := len(keyPath) - 1
+	for _, candidate := range t.rows {
+		if len(candidate.path) > last && candidate.path[last].shows(keyPath[last]) && candidate.spells(keyPath) {
+			return true
+		}
+	}
+	return false
+}
