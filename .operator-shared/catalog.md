@@ -211,6 +211,9 @@
 - `plans/2026-12-23-devtool-backport-port.md`
   - Description: Design for #1381: replace the backport audit and porter shell scripts with flat devtool subcommands while preserving workflow semantics and parity harness coverage.
   - Read If: Before implementing #1381, or changing `backport-audit.yml`, release patch-id containment, or the `backport-audit-test` / `open-backport-pr-test` harnesses.
+- `plans/2026-12-23-devtool-backport-plan.md`
+  - Description: TDD implementation plan for #1381: git patch-id helpers, backport audit/porter packages, devtool CLI, parity harness migration, workflow wiring, and script removal.
+  - Read If: Executing #1381 task-by-task; adding `git.PatchIDs`/`LogHashes`/`CommitExists`, `backport.RunAudit`/`RunOpen`, or updating changed-target mappings for devtool tests.
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
