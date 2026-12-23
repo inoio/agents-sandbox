@@ -118,8 +118,8 @@ func autogrowMaxMiB(opts options.RunOptions) uint32 {
 	return ceilingMiB
 }
 
-// diskProbeTimeout bounds the in-guest df, so a wedged guest cannot hang the
-// end of a session.
+// diskProbeTimeout bounds the in-guest disk probe, so a wedged guest cannot
+// hang the end of a session.
 const diskProbeTimeout = 10 * time.Second
 
 // postSessionScanTimeout bounds the end-of-serve OOM/metrics scan, so a wedged
@@ -127,10 +127,11 @@ const diskProbeTimeout = 10 * time.Second
 // cancelled.
 const postSessionScanTimeout = 10 * time.Second
 
-// offerDiskRaiseAfterAttach probes the VM's disk limits with an in-guest df and
-// offers to raise any that ran short. It runs after every attach end except a
-// signal, since disk pressure rarely ends a session. Best-effort: a failed probe
-// or state read is logged at verbose and offers nothing.
+// offerDiskRaiseAfterAttach probes the VM's disk limits through the guest
+// helper's disk verb and offers to raise any that ran short. It runs after every
+// attach end except a signal, since disk pressure rarely ends a session.
+// Best-effort: a failed probe or state read is logged at verbose and offers
+// nothing. A pre-helper retained image has no disk probe and degrades here.
 func offerDiskRaiseAfterAttach(
 	ctx context.Context,
 	k state.Key,
@@ -144,6 +145,10 @@ func offerDiskRaiseAfterAttach(
 	result, err := sb.Exec(probeCtx, command, args, msb.ExecRequest{})
 	if err != nil {
 		ui.Verbosef("disk probe failed: %v (continuing)", err)
+		return
+	}
+	if !result.Success() {
+		ui.Verbosef("disk probe failed: exit code %d (continuing)", result.ExitCode())
 		return
 	}
 	var markers map[string]state.DiskPressureState
