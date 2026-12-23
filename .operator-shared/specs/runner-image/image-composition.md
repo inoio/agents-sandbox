@@ -216,8 +216,11 @@ spool directory, and `msb-trust chrome` runs `mkdir -p` when it creates a Chrome
 outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner normalizes every
 helper ancestor to `root:root` `0755` after the user body, and the helper cannot be replaced by the runtime user.
 
-**Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
-keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
+**Pre-helper retained images.** Only released images are supported as retained images; the helper has never shipped at
+an earlier path in a release, so an image built from an unreleased snapshot with the helper at
+`/opt/agents-sandbox/bin/agents-sandbox-guest` is not covered and must be rebuilt (including under `--no-rebuild`).
+A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image) keeps an image without the helper.
+Every image built before the helper verified `curl` in its final stage, so the host
 seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
 `sb.Exec`/`sb.ExecStream`. The fallback preserves the request method (explicitly emitting `--request` with GET as the
@@ -244,7 +247,12 @@ image is rebuilt.
 **Deprecated: pre-helper retained-image compatibility.** The `curl` HTTP/SSE fallback for pre-helper retained images is
 deprecated and eligible for removal in 0.10.0. It exists only so images built before the helper keep HTTP and SSE calls
 working without a rebuild; current-image code paths must not depend on it, and retained pre-helper images need a rebuild
-for filesystem setup and the disk probe.
+for filesystem setup and the disk probe. Because a pre-helper image cannot complete helper-backed setup before a
+background task starts, the image disposition does not offer background or skip for such a stale image and rebuilds now.
+
+**Guest-helper capability label.** A rendered runner image carries `org.agents-sandbox.guest-helper=filesystem`; the
+image disposition reads the label to decide whether a stale current image may be kept. Released images without the label
+are pre-helper and force the synchronous rebuild described above.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`, and

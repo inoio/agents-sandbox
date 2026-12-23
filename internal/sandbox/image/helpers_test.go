@@ -80,6 +80,7 @@ func seededRunnerLabels(t *testing.T, baseLabel string) map[string]string {
 	identity.BaseImage = baseLabel
 	labels := identityLabels(identity)
 	labels[dockerfileIDLabelKey] = plan.dockerfileID
+	labels[guestHelperLabelKey] = guestHelperLabelValue
 	return labels
 }
 

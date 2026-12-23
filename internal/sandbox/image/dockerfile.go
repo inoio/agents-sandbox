@@ -154,6 +154,15 @@ const (
 	managedLabelValue = "true"
 )
 
+// guestHelperLabelKey and guestHelperLabelValue mark a runner image that carries
+// the protected guest helper with the filesystem verbs at guest.HelperPath.
+// Older images have no label and cannot keep running when helper-backed setup
+// is required, so the image disposition gates deferral on this marker.
+const (
+	guestHelperLabelKey   = "org.agents-sandbox.guest-helper"
+	guestHelperLabelValue = "filesystem"
+)
+
 // dockerfileIDLabelKey is the image label carrying the content identity of the
 // baked runner image, used to skip rebuilds when nothing that affects the
 // image has changed.
@@ -1053,6 +1062,7 @@ ENV PATH="/home/dev/.local/bin:${PATH}"
 ENV AGENTS_SANDBOX_IMAGE_PATH="${PATH}"
 WORKDIR /workspace
 LABEL %s=%s
+LABEL %s=%s
 LABEL org.agents-sandbox.base=$BASE_IMAGE
 LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID
 LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH
@@ -1061,7 +1071,7 @@ LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER
 LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
-		hostOpenerBlock(), managedLabelKey, managedLabelValue)
+		hostOpenerBlock(), managedLabelKey, managedLabelValue, guestHelperLabelKey, guestHelperLabelValue)
 }
 
 // RenderProjectDockerfile renders the runner Dockerfile exactly as it would be

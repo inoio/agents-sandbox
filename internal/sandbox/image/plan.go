@@ -242,13 +242,14 @@ func imageInfoFromInspection(
 		ContentID: imageContentID(imageID),
 	}
 	return ImageInfo{
-		DockerTag:    rTag,
-		Ref:          identity.Ref(),
-		Identity:     identity,
-		Digest:       imageID,
-		DockerfileID: dockerfileID,
-		Env:          env,
-		AgentVersion: agentReleaseFromLabels(labels),
+		DockerTag:            rTag,
+		Ref:                  identity.Ref(),
+		Identity:             identity,
+		Digest:               imageID,
+		DockerfileID:         dockerfileID,
+		Env:                  env,
+		AgentVersion:         agentReleaseFromLabels(labels),
+		GuestHelperSupported: labels[guestHelperLabelKey] == guestHelperLabelValue,
 	}
 }
 

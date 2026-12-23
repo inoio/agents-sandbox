@@ -149,6 +149,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -359,6 +360,7 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -1910,8 +1912,11 @@ func newOriginClone(t *testing.T) string {
 // opencode2 agent label and optional environment entries.
 func opencodeImageConfig(env ...string) *dockerspec.DockerOCIImageConfig {
 	return &dockerspec.DockerOCIImageConfig{
-		Env:    env,
-		Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+		Env: env,
+		Labels: map[string]string{
+			"org.agents-sandbox.agent": "opencode2",
+			guestHelperLabel:           guestHelperFilesystem,
+		},
 	}
 }
 
@@ -1965,6 +1970,7 @@ func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVer
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -2532,10 +2538,12 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	newLabels := map[string]string{
 		dockerfileIDLabel: desiredID,
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	built := false
 	buildCalls := 0
@@ -2625,7 +2633,7 @@ type freshHomeStaleImageFixture struct {
 	builtVersion  *string
 }
 
-func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeStaleImageFixture {
+func installFreshHomeStaleImageFixture(t *testing.T, latest string, preHelper ...bool) *freshHomeStaleImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(newOriginClone(t))
@@ -2652,14 +2660,20 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeSt
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
+	if len(preHelper) > 0 && preHelper[0] {
+		delete(oldLabels, guestHelperLabel)
 	}
 	currentLabels := map[string]string{
 		dockerfileIDLabel: desiredCurrentID,
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	upgradeLabels := map[string]string{
 		dockerfileIDLabel: desiredUpgradeID,
 		agentVersionLabel: "2.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	buildCalls := 0
 	builtVersion := ""
@@ -3613,6 +3627,7 @@ func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -3927,6 +3942,7 @@ func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          dockerfileID,
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -4090,6 +4106,50 @@ func TestPrepareSandboxFreshHomeHonorsBackgroundDisposition(t *testing.T) {
 	}
 }
 
+func TestPrepareSandboxFreshHomePreHelperImageRebuildsInsteadOfDeferring(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0", true)
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("image.rebuild=background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 || *fixture.builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one synchronous 1.0.0 build",
+			*fixture.buildCalls, *fixture.builtVersion)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %+v, want no deferred rebuild for a pre-helper image", *tasks)
+	}
+	if got := fixture.prefillImages(); !slices.Equal(got, []string{fixture.currentRef}) {
+		t.Errorf("home prefill images = %v, want rebuilt target %q", got, fixture.currentRef)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.currentDigest {
+		t.Errorf("HomeState ImageDigest = %q, want rebuilt %q", hs.ImageDigest, fixture.currentDigest)
+	}
+	if got := sess.ImageDigest; got != fixture.currentDigest {
+		t.Errorf("session ImageDigest = %q, want rebuilt %q", got, fixture.currentDigest)
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "lacks the guest helper") {
+		t.Errorf("VerboseCalls = %v, want the pre-helper rebuild reason", ui.VerboseCalls)
+	}
+}
+
 func TestPrepareSandboxFreshHomeAskNowBuildsBeforePrefill(t *testing.T) {
 	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
 	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
@@ -4222,8 +4282,16 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 
 	const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
 	const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
-	oldLabels := map[string]string{dockerfileIDLabel: desiredCurrentID, agentVersionLabel: "1.0.0"}
-	newLabels := map[string]string{dockerfileIDLabel: desiredUpgradeID, agentVersionLabel: "2.0.0"}
+	oldLabels := map[string]string{
+		dockerfileIDLabel: desiredCurrentID,
+		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
+	newLabels := map[string]string{
+		dockerfileIDLabel: desiredUpgradeID,
+		agentVersionLabel: "2.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
 	var built atomic.Bool
 	buildCalls := 0
 	dockerMock := &dockertest.MockDockerClient{

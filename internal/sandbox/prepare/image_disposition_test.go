@@ -37,9 +37,10 @@ func staleDispositionPlan(reasons ...string) image.ImagePlan {
 		NeedsBuild:   true,
 		Reasons:      reasons,
 		Current: image.ImageInfo{
-			DockerTag:    "img:tag",
-			Digest:       "sha256:old",
-			AgentVersion: "1.0.0",
+			DockerTag:            "img:tag",
+			Digest:               "sha256:old",
+			AgentVersion:         "1.0.0",
+			GuestHelperSupported: true,
 		},
 		HasCurrent: true,
 	}
@@ -173,6 +174,81 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveImageDispositionForcesRebuildForPreHelperImage(t *testing.T) {
+	preHelperPlan := func() image.ImagePlan {
+		plan := staleDispositionPlan()
+		plan.Current.GuestHelperSupported = false
+		return plan
+	}
+
+	t.Run("background policy rebuilds now", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("pre-helper rebuild must not prompt")
+			return "", nil
+		}
+		got, err := resolveImageDisposition(dispositionRequest(
+			preHelperPlan(), options.RunOptions{ImageRebuild: "background"}, &ui,
+		))
+		if err != nil {
+			t.Fatalf("resolveImageDisposition: %v", err)
+		}
+		if got.disposition != imageDispositionNow || got.prompted || got.remember {
+			t.Errorf("decision = %+v, want now without prompt or remember", got)
+		}
+	})
+
+	t.Run("ask rebuilds now without offering skip", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("a plan that cannot be kept must not prompt")
+			return "", nil
+		}
+		got, err := resolveImageDisposition(dispositionRequest(
+			preHelperPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui,
+		))
+		if err != nil {
+			t.Fatalf("resolveImageDisposition: %v", err)
+		}
+		if got.disposition != imageDispositionNow || got.prompted {
+			t.Errorf("decision = %+v, want now without prompt", got)
+		}
+	})
+
+	t.Run("upgrade prompt offers only rebuild now", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		var choices []termio.Choice
+		ui.SelectFn = func(_ string, gotChoices []termio.Choice, _ string) (string, error) {
+			choices = gotChoices
+			return "1", nil
+		}
+		req := dispositionRequest(preHelperPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui)
+		req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+		got, err := resolveImageDisposition(req)
+		if err != nil {
+			t.Fatalf("resolveImageDisposition: %v", err)
+		}
+		if got.disposition != imageDispositionNow || !got.useUpgrade || !got.prompted {
+			t.Errorf("decision = %+v, want now using the upgrade", got)
+		}
+		if len(choices) != 2 {
+			t.Fatalf("choices = %+v, want two rebuild-now choices", choices)
+		}
+		for _, choice := range choices {
+			if strings.Contains(strings.ToLower(choice.Label), "background") ||
+				strings.Contains(strings.ToLower(choice.Label), "skip") {
+				t.Errorf("choice %q offers deferral for a pre-helper image", choice.Label)
+			}
+		}
+	})
 }
 
 func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {

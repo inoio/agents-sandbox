@@ -3063,6 +3063,21 @@ func TestBackgroundRebuildEligibleEarlyRejections(t *testing.T) {
 			want:     true,
 		},
 		{
+			name:    "pre-helper stale image",
+			opts:    options.RunOptions{RegisterMaintenance: registrar},
+			dclient: docker.Get(),
+			home:    preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{
+				Plan: image.ImagePlan{
+					HasCurrent: true,
+					NeedsBuild: true,
+					Current:    image.ImageInfo{Digest: "sha256:old"},
+				},
+				RunInfo: image.ImageInfo{Digest: "sha256:old"},
+			},
+			want: false,
+		},
+		{
 			name:     "no registrar",
 			opts:     options.RunOptions{},
 			dclient:  docker.Get(),

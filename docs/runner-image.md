@@ -143,6 +143,10 @@ or disk raise, config, or mount change), and the rebuilt image is adopted when a
 attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
 the background choice is omitted so you are never promised a second build.
 
+A current image that predates the guest helper's filesystem verbs cannot be kept: fresh-home prefill or rootless Docker
+setup would fail before a background task starts. Such an image always rebuilds now; background is ineligible and skip
+is not offered, including in the upgrade dialog.
+
 The `image.rebuild` setting controls stale-image causes:
 
 - `now` — rebuild before connecting, as before.
@@ -302,9 +306,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   and home-volume copies). The runner copies the binary to `/usr/libexec/agents-sandbox/agents-sandbox-guest` and
   enforces a root-owned, dev-unwritable ancestor chain after your Dockerfile body runs; the launcher invokes it by
   absolute path, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for those features. A VM
-  retained from a pre-helper image (including under `--no-rebuild`) falls back to its legacy `curl` path for HTTP and
-  SSE calls; its filesystem setup requires a rebuilt image, and its disk probe is absent, so disk-pressure detection
-  degrades until the image is rebuilt. The retained-image curl fallback is deprecated and eligible for removal in
+  retained from a released pre-helper image (including under `--no-rebuild`) falls back to its legacy `curl` path for
+  HTTP and SSE calls; its filesystem setup requires a rebuilt image, and its disk probe is absent, so disk-pressure
+  detection degrades until the image is rebuilt. Only released images are supported as retained images: an image built
+  from an unreleased snapshot that carried the helper at the old `/opt/agents-sandbox/bin/agents-sandbox-guest` path is
+  not supported and must be rebuilt. The retained-image curl fallback is deprecated and eligible for removal in
   0.10.0.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable

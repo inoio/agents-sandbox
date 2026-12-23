@@ -80,6 +80,9 @@ type ImageInfo struct {
 	// AgentVersion is the agent release the image reports via its
 	// agent-version label; empty for a missing or non-release label.
 	AgentVersion string
+	// GuestHelperSupported reports that the image carries the protected guest
+	// helper with the filesystem verbs at guest.HelperPath.
+	GuestHelperSupported bool
 }
 
 // BuildUI is the role set runner-image building needs, aliasing LoadUI's level

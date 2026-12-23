@@ -1162,6 +1162,7 @@ func resolveImageDispositionStage(
 			session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
 		)
 	}
+	reportGuestHelperRebuild(decision.Plan, ui)
 	outcome, err := resolveImageDisposition(imageDispositionRequest{
 		Plan:      decision.Plan,
 		Upgrade:   upgrade,
@@ -1207,6 +1208,14 @@ func resolveImageDispositionStage(
 	}
 	decision.Disposition = disposition
 	return assessment, releaseJob, nil
+}
+
+// reportGuestHelperRebuild explains the forced synchronous disposition for a
+// stale current image that predates the guest helper.
+func reportGuestHelperRebuild(plan image.ImagePlan, ui termio.Logger) {
+	if requiresGuestHelperRebuild(plan) {
+		ui.Verbosef("current runner image lacks the guest helper; rebuilding now before setup")
+	}
 }
 
 // planUpgradeTarget plans the upgrade target version without a network lookup.
@@ -1310,7 +1319,8 @@ func backgroundRebuildSupported(
 ) bool {
 	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
 		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
-		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
+		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) ||
+		requiresGuestHelperRebuild(decision.Plan) {
 		return false
 	}
 	return true

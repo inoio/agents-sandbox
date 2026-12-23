@@ -651,6 +651,7 @@ func TestRenderDockerfileManagedComposition(t *testing.T) {
 		`ENV PATH="${PATH}:/opt/agents-sandbox/bin"`,
 		"groupadd -f -g \"$USER_GID\" dev",
 		"LABEL org.agents-sandbox.managed=true",
+		"LABEL " + guestHelperLabelKey + "=" + guestHelperLabelValue,
 		"WORKDIR /workspace",
 	} {
 		if !strings.Contains(s, want) {
