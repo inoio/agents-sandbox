@@ -8,7 +8,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 ## Coverage
 
 - `cmd/agents-sandbox/` — the Cobra CLI
-- `cmd/devtool/` — the stdlib Go helper behind the changed-file tools
+- `cmd/devtool/` — the stdlib Go helper behind the changed-file and backport tools
 
 ## Architecture
 
@@ -17,7 +17,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 
 ## `cmd/devtool` Index
 
-- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `scripts/devtool.sh` builds it into a fresh temporary directory and runs it, and an external `DEVTOOL` is validated and run instead. `main.go` dispatches `changed-files`, `changed-packages`, `changed-targets`, and `release-branch`, owns option parsing/help/exit codes, resolves the Makefile root for `changed-targets` from `--make-root` or `DEVTOOL_REPO_ROOT` (set by the launcher; never `--repo` or the caller's working directory), and forwards git stderr. `main_test.go` holds seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/`.
+- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `scripts/devtool.sh` builds it into a fresh temporary directory and runs it, and an external `DEVTOOL` is validated and run instead. `main.go` dispatches `changed-files`, `changed-packages`, `changed-targets`, `release-branch`, `backport-audit`, and `open-backport-pr`, owns option parsing/root and per-command help/exit codes, resolves the Makefile root for `changed-targets` from `--make-root` or `DEVTOOL_REPO_ROOT` (set by the launcher; never `--repo` or the caller's working directory), and forwards git and gh stderr. `main_test.go` holds seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/` (`backport/` owns the backport audit/porter and raw-JSON gh parsing; `git/` holds shared patch-id/commit helpers; `release/` owns release-branch resolution).
 
 ## `cmd/agents-sandbox` Index
 

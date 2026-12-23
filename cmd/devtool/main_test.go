@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
@@ -27,17 +30,20 @@ func stub[T any](t *testing.T, target *T, fake T) {
 }
 
 type testSeams struct {
-	isRepository func(string) bool
-	headExists   func(string) bool
-	stderr       func(error) string
-	exitStatus   func(error) int
-	files        func(changed.Options) ([]string, error)
-	packages     func(string, string, changed.Mode) ([]string, error)
-	fullTargets  func(string, string) ([]string, error)
-	mapTargets   func([]string, []string) []string
-	selectAll    func([]string) []string
-	latestBranch func(string) (release.Branch, bool, error)
-	getwd        func() (string, error)
+	isRepository  func(string) bool
+	headExists    func(string) bool
+	stderr        func(error) string
+	exitStatus    func(error) int
+	files         func(changed.Options) ([]string, error)
+	packages      func(string, string, changed.Mode) ([]string, error)
+	fullTargets   func(string, string) ([]string, error)
+	mapTargets    func([]string, []string) []string
+	selectAll     func([]string) []string
+	latestBranch  func(string) (release.Branch, bool, error)
+	getwd         func() (string, error)
+	backportAudit func(backport.AuditOptions, io.Writer, io.Writer) int
+	backportOpen  func(backport.OpenOptions, int, io.Writer, io.Writer) int
+	nowEpoch      func() int64
 }
 
 func withSeams(t *testing.T, seams testSeams) {
@@ -79,6 +85,19 @@ func withSeams(t *testing.T, seams testSeams) {
 	if seams.getwd == nil {
 		seams.getwd = func() (string, error) { panic("unexpected workingDirectory call") }
 	}
+	if seams.backportAudit == nil {
+		seams.backportAudit = func(backport.AuditOptions, io.Writer, io.Writer) int {
+			panic("unexpected backportAudit call")
+		}
+	}
+	if seams.backportOpen == nil {
+		seams.backportOpen = func(backport.OpenOptions, int, io.Writer, io.Writer) int {
+			panic("unexpected backportOpen call")
+		}
+	}
+	if seams.nowEpoch == nil {
+		seams.nowEpoch = time.Now().Unix
+	}
 	stub(t, &gitIsRepository, seams.isRepository)
 	stub(t, &gitHeadExists, seams.headExists)
 	stub(t, &gitStderr, seams.stderr)
@@ -90,6 +109,9 @@ func withSeams(t *testing.T, seams testSeams) {
 	stub(t, &changedSelectAll, seams.selectAll)
 	stub(t, &releaseLatestBranch, seams.latestBranch)
 	stub(t, &workingDirectory, seams.getwd)
+	stub(t, &backportAudit, seams.backportAudit)
+	stub(t, &backportOpen, seams.backportOpen)
+	stub(t, &nowEpoch, seams.nowEpoch)
 }
 
 func envMap() func(string) string {
@@ -149,7 +171,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1199,4 +1221,319 @@ func TestRunOutputWriteErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunRootHelp(t *testing.T) {
+	for _, arg := range []string{"-h", "--help"} {
+		var stdout, stderr bytes.Buffer
+		status := run([]string{arg}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("%s status = %d, want 0", arg, status)
+		}
+		for _, want := range []string{"backport-audit", "open-backport-pr", "exit"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("%s stdout = %q, want %q", arg, stdout.String(), want)
+			}
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("%s stderr = %q, want empty", arg, stderr.String())
+		}
+	}
+}
+
+func TestParsePullRequestNumber(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  int
+	}{
+		{value: "1", want: 1},
+		{value: "7", want: 7},
+		{value: "9", want: 9},
+		{value: "10", want: 10},
+		{value: "99", want: 99},
+	} {
+		got, ok := parsePullRequestNumber(test.value)
+		if !ok || got != test.want {
+			t.Errorf("parsePullRequestNumber(%q) = (%d, %v), want (%d, true)", test.value, got, ok, test.want)
+		}
+	}
+	for _, value := range []string{
+		"", "0", "07", "7a", "7:", "7/", "-1", "+1", "a7", "1 ", "1.2", "7_",
+		"999999999999999999999999999999999999",
+	} {
+		got, ok := parsePullRequestNumber(value)
+		if ok || got != 0 {
+			t.Errorf("parsePullRequestNumber(%q) = (%d, %v), want (0, false)", value, got, ok)
+		}
+	}
+}
+
+func TestParseEnvironmentIntegers(t *testing.T) {
+	var stderr bytes.Buffer
+	value, ok := parseEnvironmentInteger("9223372036854775807", "LIMIT", &stderr)
+	if !ok || value != 9223372036854775807 {
+		t.Fatalf("parseEnvironmentInteger(max int64) = (%d, %v), want (9223372036854775807, true)", value, ok)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	value, ok = parseEnvironmentInteger("not-a-number", "LIMIT", &stderr)
+	if ok || value != 0 {
+		t.Fatalf("parseEnvironmentInteger(invalid) = (%d, %v), want (0, false)", value, ok)
+	}
+	stderr.Reset()
+	intValue, intOK := parseEnvironmentInt(func(string) string { return "not-a-number" }, "LIMIT", 0, &stderr)
+	if intOK || intValue != 0 {
+		t.Fatalf("parseEnvironmentInt(invalid) = (%d, %v), want (0, false)", intValue, intOK)
+	}
+}
+
+func TestNowEpochDefault(t *testing.T) {
+	before := time.Now().Unix()
+	got := nowEpoch()
+	after := time.Now().Unix()
+	if got < before || got > after {
+		t.Fatalf("nowEpoch() = %d, want between %d and %d", got, before, after)
+	}
+}
+
+func TestRunBackportAudit(t *testing.T) {
+	t.Run("help", func(t *testing.T) {
+		for _, arg := range []string{"-h", "--help"} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"backport-audit", arg}, &stdout, &stderr, envMap())
+			if status != 0 {
+				t.Fatalf("%s status = %d, want 0", arg, status)
+			}
+			if !strings.Contains(stdout.String(), "devtool backport-audit") {
+				t.Errorf("%s stdout = %q", arg, stdout.String())
+			}
+		}
+	})
+
+	t.Run("unknown argument", func(t *testing.T) {
+		withSeams(t, testSeams{})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"backport-audit", "bogus"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if want := "backport-audit: unexpected argument: bogus\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+
+	t.Run("defaults", func(t *testing.T) {
+		var got backport.AuditOptions
+		withSeams(t, testSeams{
+			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+				got = options
+				return 0
+			},
+			nowEpoch: func() int64 { return 1234 },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"backport-audit"}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		want := backport.AuditOptions{
+			Repo: ".", DefaultBranch: "main", Label: "needs-backport",
+			GraceSeconds: 7200, NowEpoch: 1234, PageLimit: 5000,
+		}
+		if got != want {
+			t.Fatalf("options = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		var got backport.AuditOptions
+		withSeams(t, testSeams{
+			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+				got = options
+				return 0
+			},
+		})
+		env := envValues(map[string]string{
+			"BACKPORT_AUDIT_REPO":           "/repo",
+			"BACKPORT_AUDIT_DEFAULT_BRANCH": "develop",
+			"BACKPORT_AUDIT_LABEL":          "backport-me",
+			"BACKPORT_AUDIT_GRACE_SECONDS":  "9",
+			"BACKPORT_AUDIT_NOW":            "42",
+			"BACKPORT_AUDIT_PAGE_LIMIT":     "7",
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"backport-audit"}, &stdout, &stderr, env)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+		}
+		want := backport.AuditOptions{
+			Repo: "/repo", DefaultBranch: "develop", Label: "backport-me",
+			GraceSeconds: 9, NowEpoch: 42, PageLimit: 7,
+		}
+		if got != want {
+			t.Fatalf("options = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("invalid env values", func(t *testing.T) {
+		for _, name := range []string{
+			"BACKPORT_AUDIT_GRACE_SECONDS",
+			"BACKPORT_AUDIT_NOW",
+			"BACKPORT_AUDIT_PAGE_LIMIT",
+		} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run(
+				[]string{"backport-audit"}, &stdout, &stderr,
+				envValues(map[string]string{name: "not-a-number"}),
+			)
+			if status != 2 {
+				t.Fatalf("%s status = %d, want 2", name, status)
+			}
+			if !strings.Contains(stderr.String(), name) {
+				t.Errorf("%s stderr = %q, want env var named", name, stderr.String())
+			}
+		}
+		for _, name := range []string{"BACKPORT_AUDIT_GRACE_SECONDS", "BACKPORT_AUDIT_NOW", "BACKPORT_AUDIT_PAGE_LIMIT"} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run(
+				[]string{"backport-audit"}, &stdout, &stderr,
+				envValues(map[string]string{name: "999999999999999999999999999999999999"}),
+			)
+			if status != 2 {
+				t.Fatalf("%s overflow status = %d, want 2", name, status)
+			}
+			if !strings.Contains(stderr.String(), name) {
+				t.Errorf("%s overflow stderr = %q, want env var named", name, stderr.String())
+			}
+		}
+	})
+
+	t.Run("propagates status", func(t *testing.T) {
+		withSeams(t, testSeams{
+			backportAudit: func(backport.AuditOptions, io.Writer, io.Writer) int { return 7 },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"backport-audit"}, &stdout, &stderr, envMap())
+		if status != 7 {
+			t.Fatalf("status = %d, want 7", status)
+		}
+	})
+}
+
+func TestRunOpenBackportPR(t *testing.T) {
+	t.Run("help", func(t *testing.T) {
+		for _, arg := range []string{"-h", "--help"} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"open-backport-pr", arg}, &stdout, &stderr, envMap())
+			if status != 0 {
+				t.Fatalf("%s status = %d, want 0", arg, status)
+			}
+			if !strings.Contains(stdout.String(), "devtool open-backport-pr") {
+				t.Errorf("%s stdout = %q", arg, stdout.String())
+			}
+		}
+	})
+
+	t.Run("missing argument", func(t *testing.T) {
+		withSeams(t, testSeams{})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"open-backport-pr"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if want := "open-backport-pr: expected a pull request number\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+
+	t.Run("extra argument", func(t *testing.T) {
+		withSeams(t, testSeams{})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"open-backport-pr", "7", "8"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if want := "open-backport-pr: expected a pull request number\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+
+	t.Run("invalid argument", func(t *testing.T) {
+		for _, value := range []string{"0", "7a", "-1", "07", "999999999999999999999999999999999999"} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"open-backport-pr", value}, &stdout, &stderr, envMap())
+			if status != 2 {
+				t.Fatalf("%q status = %d, want 2", value, status)
+			}
+			want := "open-backport-pr: expected a pull request number: " + value + "\n"
+			if stderr.String() != want {
+				t.Fatalf("%q stderr = %q, want %q", value, stderr.String(), want)
+			}
+		}
+	})
+
+	t.Run("defaults", func(t *testing.T) {
+		var gotOptions backport.OpenOptions
+		var gotNumber int
+		withSeams(t, testSeams{
+			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+				gotOptions = options
+				gotNumber = number
+				return 0
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"open-backport-pr", "7"}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		want := backport.OpenOptions{Repo: ".", BranchPrefix: "backport/"}
+		if gotOptions != want || gotNumber != 7 {
+			t.Fatalf("options=%+v number=%d, want %+v 7", gotOptions, gotNumber, want)
+		}
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		var gotOptions backport.OpenOptions
+		withSeams(t, testSeams{
+			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+				gotOptions = options
+				return 0
+			},
+		})
+		env := envValues(map[string]string{
+			"BACKPORT_REPO":           "/repo",
+			"BACKPORT_RELEASE_BRANCH": "release/1.2",
+			"BACKPORT_BRANCH_PREFIX":  "port/",
+			"BACKPORT_TRACKER_ISSUE":  "42",
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"open-backport-pr", "7"}, &stdout, &stderr, env)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+		}
+		want := backport.OpenOptions{
+			Repo: "/repo", ReleaseBranch: "release/1.2", BranchPrefix: "port/", TrackerIssue: "42",
+		}
+		if gotOptions != want {
+			t.Fatalf("options = %+v, want %+v", gotOptions, want)
+		}
+	})
+
+	t.Run("propagates status", func(t *testing.T) {
+		withSeams(t, testSeams{
+			backportOpen: func(backport.OpenOptions, int, io.Writer, io.Writer) int { return 3 },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"open-backport-pr", "7"}, &stdout, &stderr, envMap())
+		if status != 3 {
+			t.Fatalf("status = %d, want 3", status)
+		}
+	})
 }
