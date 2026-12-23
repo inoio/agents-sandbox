@@ -231,7 +231,7 @@ globs_from_changes_regex() {
   # producer into the first-line reader: the reader exits early, the producer
   # loses the write race and dies of SIGPIPE, and `pipefail` turns a real match
   # into exit 141 with no output at all.
-  while IFS= read -r candidate; do
+  while IFS= read -r candidate || [[ -n "$candidate" ]]; do
     if [[ "$candidate" == *"grep -vqE"* ]]; then
       line="$candidate"
       break
@@ -374,7 +374,7 @@ declared_events="$(
 )"
 
 used_events="$(
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     while [[ "$line" =~ github\.event_name[[:space:]]*[!=]=[[:space:]]*\'([a-z_]+)\' ]]; do
       printf '%s\n' "${BASH_REMATCH[1]}"
       line="${line#*"${BASH_REMATCH[0]}"}"
@@ -450,7 +450,7 @@ fi
 # whole-file grep would false-positive on it.
 workflow_section_pattern='^jobs:[[:space:]]*$'
 job_key_pattern='^  [A-Za-z0-9_-]+:[[:space:]]*$'
-non_space_pattern='^[^[:space:]]'
+non_space_pattern='^[^[:space:]#]'
 
 # cache_ci_jobs writes each ci.yml job block into work_dir once, so the many
 # job_block calls below read a file instead of spawning an awk per lookup.
