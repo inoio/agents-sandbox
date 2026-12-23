@@ -10,13 +10,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
-func TestSafeEntryNameShowsOnlyPlainLowercaseNamesThatDoNotReadAsSecrets(t *testing.T) {
+func TestSafeEntryNameShowsOnlyPlainNamesThatDoNotReadAsSecrets(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"jira", "a", "my-server_2", "0day"} {
+	for _, name := range []string{"jira", "a", "my-server_2", "0day", "Jira", "apiKeyHelper", "ANTHROPIC_CUSTOM_HEADERS"} {
 		require.True(t, SafeEntryName(name), name)
 	}
 	for _, name := range []string{
-		"", "Jira", "my server", "_x", "-x", "my.server", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa",
+		"", "my server", "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd", "_x", "-x", "my.server", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa",
 		"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "a" + string(make([]byte, 64)),
 	} {
 		require.False(t, SafeEntryName(name), name)

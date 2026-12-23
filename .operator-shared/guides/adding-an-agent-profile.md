@@ -84,7 +84,7 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   - for a harness with a strict transfer policy, its `ConfigUnit()` (unit files, the ones never copied, the managed
     file, the provider key, the credential stores, the retired files): the profile's config names, managed path,
     read-back and provisioning paths, the login-store classification in `readback`, and the policy's
-    `FileSupported`, `UnitMember`, `UnitFiles`, `ManagedFile` and provider key derive from it.
+    `FileSupported`, `UnitMember`, `UnitFiles`, `ManagedFile` and provider key derive from it. claude-code is the second harness with a unit and policy (seed only).
 
   The CLI, runoptions, image, and readback contract tests derive their agent lists from the registry.
 - **Harness:** the `driver.Specs` entry and the Ctrl-C/Ctrl-D comment; the quit-key table, the buffer split, the

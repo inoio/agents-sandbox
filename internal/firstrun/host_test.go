@@ -183,7 +183,7 @@ func TestHostFilesFindsProvisionedConfig(t *testing.T) {
 // TestHostFilesWithholdsClaudeCodeSettings pins that a host
 // ~/.claude/settings.json is not seedable: it can hold credentials in shapes
 // the seed cannot classify (custom auth headers, a proxy URL with userinfo,
-// hook commands), so it is withheld until that classification exists.
+// hook commands), so the heuristic seed withholds it; the strict transfer reviews it.
 func TestHostFilesWithholdsClaudeCodeSettings(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".claude/settings.json", `{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x-api-key: sk-x"}}`)
@@ -192,7 +192,7 @@ func TestHostFilesWithholdsClaudeCodeSettings(t *testing.T) {
 		t.Fatal("claude-code is not registered")
 	}
 
-	files, sourceHash := HostFiles(claude, hostHome, true)
+	files, sourceHash := HostFiles(claude, hostHome, false)
 
 	if len(files) != 0 || sourceHash != "" {
 		t.Errorf("HostFiles = %v (%q), want the host settings.json withheld", files, sourceHash)

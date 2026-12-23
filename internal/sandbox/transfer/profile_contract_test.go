@@ -44,6 +44,6 @@ func TestConfigUnitOfStopsForAnAgentWithoutAUnit(t *testing.T) {
 		"transfer: no agent profile named no-such-agent",
 		func() { configUnitOf("no-such-agent") },
 	)
-	require.PanicsWithValue(t, "transfer: agent claude-code declares no config unit",
-		func() { configUnitOf("claude-code") }, "a profile that declares no unit")
+	require.PanicsWithValue(t, "transfer: agent pi declares no config unit",
+		func() { configUnitOf("pi") }, "a profile that declares no unit")
 }
