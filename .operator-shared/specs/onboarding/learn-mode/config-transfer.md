@@ -11,8 +11,11 @@ The contract covers the first-run host seed and the after-run managed-config wri
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
 agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
 unit. A provider or model one copied member declares resolves in another member's references; a provider declared
-in two members refuses the unit. The seed and the write-back decide a unit's shape through one implementation in
-`transfer` (`SplitRefusal`, `MergeUnit`), so they accept and refuse the same member sets. Rejection of a candidate does not prevent independent, valid candidates from being considered.
+in two members refuses the unit. The seed and the write-back parse, walk, merge and refuse a unit through one implementation in
+`transfer` (`WalkUnit`, `SplitRefusal`, `MergeUnit`), so they accept and refuse the same member sets: each copied member
+walks with the other copied members' documents in view, and an uncopied member (config.json) is parsed and refuses the
+unit when it holds a compared path or refers to an entry the seed leaves out. Reading the host files and rendering the
+refusals stay in the callers. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
@@ -231,7 +234,7 @@ member-key checks still run on it. `mcp-header-unsupported`
 names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
 `env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
 
-A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them.
+A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 
 The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
 header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a

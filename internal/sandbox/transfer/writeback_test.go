@@ -815,3 +815,14 @@ func TestWriteBackRefusesAnMCPServerTwoMembersGiveAnEndpoint(t *testing.T) {
 
 	require.Contains(t, refusalReasons(result), ReasonSplitMCPServer)
 }
+
+func TestWriteBackRefusesASpellingSplitPastAnUncopiedMember(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"compaction":{"reserved":1}}`)},
+		{Path: unitJSONC, Content: []byte(`{"compaction":{"buffer":1}}`)},
+	})
+
+	require.Equal(t, []TransferReason{ReasonAmbiguousDocument}, refusalReasons(result))
+	require.Equal(t, []string{unitJSONC}, []string{result.Refusals[0].File})
+}

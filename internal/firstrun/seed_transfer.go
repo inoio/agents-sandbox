@@ -44,11 +44,11 @@ type DeclareOffer struct {
 // a later member is named too.
 func (run seedRun) headerSecrets(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
-	declared envsecret.TransferDeclarations, unit parsedUnit,
+	declared envsecret.TransferDeclarations,
 ) []transfer.HeaderSecret {
 	var secrets []transfer.HeaderSecret
 	for _, member := range members {
-		file, _ := run.transferMember(policy, member, patterns, declared, unit)
+		file := run.transferMember(policy, members, member, patterns, declared)
 		secrets = append(secrets, headerSecretsOf(file)...)
 	}
 	return secrets
@@ -215,7 +215,7 @@ func (run seedRun) offerLaterDeclarations(
 		run.omit = collected.omit
 	}
 	if opts.Declare != nil {
-		run.offerDeclarations(collected, policy, members, declared, parseUnit(policy, members), opts)
+		run.offerDeclarations(collected, policy, members, declared, opts)
 	}
 }
 
@@ -223,12 +223,13 @@ func (run seedRun) offerLaterDeclarations(
 // is an unreviewed path and records what the user accepted in collected.
 func (run seedRun) offerDeclarations(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate,
-	declared envsecret.TransferDeclarations, unit parsedUnit, opts SeedOptions,
+	declared envsecret.TransferDeclarations, opts SeedOptions,
 ) {
 	for _, member := range members {
 		// A passing or unreadable member has no declarable refusal, so the
 		// offer below skips it.
-		file, _ := run.transferMember(policy, member, slices.Concat(opts.Patterns, collected.patterns), declared, unit)
+		file := run.transferMember(
+			policy, members, member, slices.Concat(opts.Patterns, collected.patterns), declared)
 		offer, offered, undeclarable, ok := run.declareOffer(file)
 		collected.undeclarable += undeclarable
 		if !ok {
@@ -239,7 +240,7 @@ func (run seedRun) offerDeclarations(
 			compiled, _ := keypattern.Compile(candidate.pattern)
 			patterns = append(patterns, compiled)
 		}
-		offer.HeaderSecrets = run.headerSecrets(policy, members, patterns, declared, unit)
+		offer.HeaderSecrets = run.headerSecrets(policy, members, patterns, declared)
 		raw, accepted := opts.Declare(offer)
 		if !accepted {
 			continue
@@ -267,10 +268,9 @@ func (run seedRun) offerMissingSecrets(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
 	declared envsecret.TransferDeclarations, opts SeedOptions,
 ) []transfer.MissingSecret {
-	unit := parseUnit(policy, members)
 	var missing []transfer.MissingSecret
 	for _, member := range members {
-		file, _ := run.transferMember(policy, member, patterns, declared, unit)
+		file := run.transferMember(policy, members, member, patterns, declared)
 		missing = append(missing, file.result.Missing...)
 	}
 	offerable := run.offerableSecrets(missing, declared)
@@ -555,18 +555,17 @@ type omittedEntry struct {
 func (run seedRun) offerOmissions(
 	policy transfer.TransferPolicy, members []seedCandidate, declared envsecret.TransferDeclarations, opts SeedOptions,
 ) (map[string][]transfer.OmitEntry, []omittedEntry) {
-	unit := parseUnit(policy, members)
 	omit := map[string][]transfer.OmitEntry{}
 	var omitted []omittedEntry
 	for _, member := range members {
-		base, _ := run.transferMember(policy, member, opts.Patterns, declared, unit)
-		culprits := run.refusingEntries(policy, member, base, opts.Patterns, declared, unit)
+		base := run.transferMember(policy, members, member, opts.Patterns, declared)
+		culprits := run.refusingEntries(policy, members, member, base, opts.Patterns, declared)
 		if len(culprits) == 0 {
 			continue
 		}
 		fixed := run
 		fixed.omit = map[string][]transfer.OmitEntry{member.hostPath: entriesOf(culprits)}
-		after, _ := fixed.transferMember(policy, member, opts.Patterns, declared, unit)
+		after := fixed.transferMember(policy, members, member, opts.Patterns, declared)
 		if undeclarable(after) > 0 || run.unitRefersToOmitted(members, member, fixed) {
 			continue
 		}
@@ -649,8 +648,8 @@ func entriesOf(entries []refusingEntry) []transfer.OmitEntry {
 // refusingEntries returns the omittable entries of a refused member whose
 // omission alone removes at least one refusal.
 func (run seedRun) refusingEntries(
-	policy transfer.TransferPolicy, member seedCandidate, base transferredFile,
-	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations, unit parsedUnit,
+	policy transfer.TransferPolicy, members []seedCandidate, member seedCandidate, base transferredFile,
+	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations,
 ) []refusingEntry {
 	var entries []refusingEntry
 	if len(base.result.Refusals) == 0 {
@@ -661,7 +660,7 @@ func (run seedRun) refusingEntries(
 		entry := transfer.OmitEntry{Path: path, Fingerprint: transfer.EntryFingerprint(base.result.Original, path)}
 		trial := run
 		trial.omit = map[string][]transfer.OmitEntry{member.hostPath: {entry}}
-		after, _ := trial.transferMember(policy, member, patterns, declared, unit)
+		after := trial.transferMember(policy, members, member, patterns, declared)
 		removed := removedRefusals(base.result.Refusals, after.result.Refusals)
 		if len(removed) == 0 || undeclarable(after) >= undeclarable(base) {
 			continue
@@ -755,17 +754,17 @@ func (run seedRun) transferSeedUnit(
 		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
 	}
 	patterns := slices.Concat(loaded, decl.patterns)
-	parsed := parseUnit(policy, members)
 	var walked []transferredFile
-	for _, member := range members {
-		file, refusal := run.transferMember(policy, member, patterns, declared, parsed)
-		if refusal != "" {
-			unit.refusals = append(unit.refusals, refusal)
+	var kept transfer.UnitWalk
+	for _, result := range run.walkSeedUnit(policy, members, patterns, declared) {
+		if result.refusal != "" {
+			unit.refusals = append(unit.refusals, result.refusal)
 			continue
 		}
-		walked = append(walked, file)
+		walked = append(walked, result.file)
+		kept.Members = append(kept.Members, result.walked)
 	}
-	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, decl)...)
+	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
 	if len(unit.refusals) > 0 {
 		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
 			"Existing managed config and secrets are unchanged."
@@ -817,148 +816,130 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 	return true
 }
 
-// transferMember walks one member and returns its refusal text, empty when it
-// passes. A member the transfer does not copy (config.json) passes only while
-// it holds no path the write-back would hold fixed.
+// seedMemberWalk is one member's outcome of the unit walk.
+type seedMemberWalk struct {
+	file transferredFile
+	// walked is the shared walk's member; zero for a member that was unreadable.
+	walked transfer.WalkedMember
+	// refusal is the member's rendered refusal text, empty when it passes.
+	refusal string
+}
+
+// walkSeedUnit reads every member and walks the unit through the shared unit
+// walk, once, with the loaded and accepted patterns. A member the transfer does
+// not copy (config.json) passes only while it holds no path the write-back would
+// hold fixed; an unreadable or over-cap member refuses on its own.
+func (run seedRun) walkSeedUnit(
+	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations,
+) []seedMemberWalk {
+	results := make([]seedMemberWalk, len(members))
+	var files []transfer.UnitFile
+	var readable []int
+	for index, member := range members {
+		results[index].file = transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
+		content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
+		if !ok {
+			// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
+			results[index].refusal = fmt.Sprintf(
+				"Did not copy `%s`: it is unreadable or over the %d-byte cap.",
+				member.hostPath,
+				readback.MaxHashedBytes,
+			)
+			continue
+		}
+		// The host path names the member: the relative path is not unique, and
+		// the policy reads only its base name.
+		files = append(files, transfer.UnitFile{Path: member.hostPath, Content: content})
+		readable = append(readable, index)
+	}
+	walk := transfer.WalkUnit(transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed, Files: files,
+		Shared: transfer.TransferRequest{
+			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
+			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
+			OmitNames: omittedNames(run.omit),
+		},
+		Adjust: func(position int, request *transfer.TransferRequest) {
+			request.Omit = run.omit[members[readable[position]].hostPath]
+		},
+	})
+	for position, walked := range walk.Members {
+		index := readable[position]
+		results[index].walked = walked
+		hostPath := members[index].hostPath
+		if walked.Copied {
+			results[index].file.result = walked.Result
+			results[index].file.copied = true
+			results[index].refusal = transfer.Render(
+				hostPath,
+				run.agentName,
+				transfer.TransferSeed,
+				walked.Result.Refusals,
+			)
+			continue
+		}
+		if walked.Refusal != nil {
+			results[index].refusal = transfer.Render(
+				hostPath, run.agentName, transfer.TransferSeed, []transfer.TransferRefusal{walked.Refusal.Refusal})
+		}
+	}
+	return results
+}
+
+// transferMember returns one member's outcome of the unit walk.
 func (run seedRun) transferMember(
-	policy transfer.TransferPolicy, member seedCandidate, patterns []keypattern.Pattern,
-	declared envsecret.TransferDeclarations, unit parsedUnit,
-) (transferredFile, string) {
-	skipped := transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
-	content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
-	if !ok {
-		// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
-		return skipped, fmt.Sprintf(
-			"Did not copy `%s`: it is unreadable or over the %d-byte cap.", member.hostPath, readback.MaxHashedBytes)
-	}
-	request := transfer.TransferRequest{
-		Path: member.path, Content: content, Policy: policy, Direction: transfer.TransferSeed,
-		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
-		LiteralPlaceholders: declared.LiteralPlaceholders,
-		UnitDocuments:       unit.besides(member),
-		Omit:                run.omit[member.hostPath],
-		OmitNames:           omittedNames(run.omit),
-	}
-	if !policy.FileSupported(member.path) {
-		document, refusal := run.uncopiedMember(policy, member, request)
-		// The unit checks read its document, so it is kept although never copied.
-		skipped.result.Original = document
-		return skipped, refusal
-	}
-	result := transfer.Transfer(request)
-	file := transferredFile{seedCandidate: member, result: result, copied: true}
-	return file, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed, result.Refusals)
-}
-
-// parsedUnit maps a unit member's host path to its parsed document.
-type parsedUnit map[string]*configdecode.TransferDocument
-
-// parseUnit parses every member the transfer copies: a name only an uncopied
-// member (config.json) declares would not reach the sandbox. A member that
-// does not read or parse refuses on its own walk, so it declares nothing here.
-func parseUnit(policy transfer.TransferPolicy, members []seedCandidate) parsedUnit {
-	unit := parsedUnit{}
-	for _, member := range members {
-		if policy.FileSupported(member.path) {
-			// An unreadable member reads as no content, which does not parse,
-			// and a failed parse returns a nil document, which declares no name.
-			content, _ := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
-			format, _ := configdecode.FormatFor(member.path)
-			unit[member.hostPath], _ = configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
-		}
-	}
-	return unit
-}
-
-// besides returns the documents of the unit's other members.
-func (unit parsedUnit) besides(member seedCandidate) []*configdecode.TransferDocument {
-	var documents []*configdecode.TransferDocument
-	for hostPath, document := range unit {
-		if hostPath != member.hostPath {
-			documents = append(documents, document)
-		}
-	}
-	return documents
-}
-
-// uncopiedMember checks a unit member the transfer never copies and returns
-// its parsed document, or its refusal text: it refuses the unit when the
-// member holds a path the write-back holds fixed, since opencode2 would apply
-// it beside the managed config; otherwise it is skipped.
-func (run seedRun) uncopiedMember(
-	policy transfer.TransferPolicy, member seedCandidate, request transfer.TransferRequest,
-) (*configdecode.TransferDocument, string) {
-	format, _ := configdecode.FormatFor(member.path)
-	document, err := configdecode.ParseTransfer(format, request.Content, readback.MaxHashedBytes)
-	if err != nil || transfer.HoldsComparedPath(policy, document.Root, nil) {
-		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
-			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonUnsupportedFile)})
-	}
-	if transfer.ReferencesOmittedEntry(document, request.OmitNames) {
-		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
-			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonOmittedEntryReferenced)})
-	}
-	return document, ""
-}
-
-// crossMemberResidue refuses the unit when a literal one member's transfer
-// replaced by a secret still appears in another member's installed document:
-// each walk checks only its own. The check reads decoded values, so an
-// escaped character does not hide the literal.
-func crossMemberResidue(walked []transferredFile) string {
-	for _, source := range walked {
-		for _, credential := range source.result.Credentials {
-			for _, file := range walked {
-				// An uncopied member installs no document, so it never matches.
-				if transfer.DocumentContains(file.result.Installed, credential.Value) {
-					return transfer.Render(file.hostPath, "", transfer.TransferSeed,
-						[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonExcludedPath)})
-				}
-			}
-		}
-	}
-	return ""
+	policy transfer.TransferPolicy, members []seedCandidate, member seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations,
+) transferredFile {
+	index := slices.IndexFunc(
+		members,
+		func(candidate seedCandidate) bool { return candidate.hostPath == member.hostPath },
+	)
+	return run.walkSeedUnit(policy, members, patterns, declared)[index].file
 }
 
 // unitShapeRefusals refuses the unit the way the write-back does, through the
 // same transfer entry points: a setting split across members (a member the
 // transfer never copies takes part), then any overlap among the copied ones.
-func unitShapeRefusals(policy transfer.TransferPolicy, walked []transferredFile) []string {
-	var all, copied []transfer.UnitDocument
-	for _, file := range walked {
-		member := transfer.UnitDocument{File: file.hostPath, Document: file.result.Original}
-		all = append(all, member)
-		if file.copied {
-			copied = append(copied, member)
-		}
-	}
+func unitShapeRefusals(policy transfer.TransferPolicy, kept transfer.UnitWalk) []string {
 	var refusals []string
-	if refusal := transfer.SplitRefusal(policy, all); refusal != nil {
-		refusals = append(refusals, renderUnitRefusal(refusal))
+	split := transfer.SplitRefusal(policy, kept.Documents())
+	if split != nil {
+		refusals = append(refusals, renderUnitRefusal(split))
 	}
-	if _, refusal := transfer.MergeUnit(policy, copied); refusal != nil {
-		// The merge repeats a spelling split the first check already named.
-		if text := renderUnitRefusal(refusal); !slices.Contains(refusals, text) {
-			refusals = append(refusals, text)
+	if _, refusal := transfer.MergeUnit(policy, kept.Originals()); refusal != nil {
+		// The merge repeats a split the first check already named, possibly
+		// against another member.
+		if split == nil || split.Refusal.Reason != refusal.Refusal.Reason {
+			refusals = append(refusals, renderUnitRefusal(refusal))
 		}
 	}
 	return refusals
 }
 
 func renderUnitRefusal(refusal *transfer.UnitRefusal) string {
-	return transfer.Render(refusal.File, "", transfer.TransferSeed, []transfer.TransferRefusal{refusal.Refusal})
+	return transfer.Render(
+		refusal.File,
+		"",
+		transfer.TransferSeed,
+		[]transfer.TransferRefusal{refusal.Refusal},
+	)
 }
 
 // crossMemberRefusals are the refusals that only the walked members together
 // show: a setting split across them, a token the dialog did not name, and
 // residue one member leaves for another.
 func crossMemberRefusals(
-	policy transfer.TransferPolicy, walked []transferredFile, decl declarations,
+	policy transfer.TransferPolicy, walked []transferredFile, kept transfer.UnitWalk, decl declarations,
 ) []string {
-	refusals := unitShapeRefusals(policy, walked)
-	for _, refusal := range []string{
-		unofferedHeaderSecretRefusal(walked, decl), crossMemberResidue(walked),
-	} {
+	refusals := unitShapeRefusals(policy, kept)
+	residue := ""
+	if refusal := kept.Residue(); refusal != nil {
+		residue = renderUnitRefusal(refusal)
+	}
+	for _, refusal := range []string{unofferedHeaderSecretRefusal(walked, decl), residue} {
 		if refusal != "" {
 			refusals = append(refusals, refusal)
 		}
