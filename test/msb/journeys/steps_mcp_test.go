@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net"
@@ -8,10 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
-
-	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -226,6 +226,7 @@ func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
 		TB:      t,
 		Agent:   ohMyPiAgentName,
 		Harness: Harnesses[ohMyPiAgentName],
+		Stub:    &stubProvider{addr: "http://host.microsandbox.internal:4000"},
 		Home:    t.TempDir(),
 		Project: t.TempDir(),
 	}
@@ -235,31 +236,24 @@ func TestStepStartStubOAuthServerPinsOhMyPiToAFreeCallbackPort(t *testing.T) {
 	if c.OAuthCallbackPort == 0 {
 		t.Fatal("the OAuth server started without choosing a free callback port for oh-my-pi")
 	}
-	matches, err := filepath.Glob(filepath.Join(c.Home, "*", "*", "*", ohMyPiCallbackPortSnippet))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf(
-			"callback-port snippet %s: matches %v, err %v; want one seeded snippet",
-			ohMyPiCallbackPortSnippet,
-			matches,
-			err,
-		)
-	}
-	content, err := os.ReadFile(matches[0])
-	if err != nil {
-		t.Fatal(err)
+	content, ok := stubSeeds(c).HomeManifest[ohMyPiMCPConfigPath]
+	if !ok {
+		t.Fatalf("stub seeds lack %s", ohMyPiMCPConfigPath)
 	}
 	var config struct {
-		OAuth struct {
-			CallbackPort int `yaml:"callbackPort"`
-		} `yaml:"oauth"`
+		MCPServers map[string]struct {
+			OAuth struct {
+				CallbackPort int `json:"callbackPort"`
+			} `json:"oauth"`
+		} `json:"mcpServers"`
 	}
-	if err := yaml.Unmarshal(content, &config); err != nil {
-		t.Fatalf("seeded callback-port snippet is not YAML: %v\n%s", err, content)
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		t.Fatalf("seeded oh-my-pi MCP config is not JSON: %v\n%s", err, content)
 	}
-	if config.OAuth.CallbackPort != c.OAuthCallbackPort {
+	if got := config.MCPServers[stubMCPServerName].OAuth.CallbackPort; got != c.OAuthCallbackPort {
 		t.Errorf(
 			"seeded oauth.callbackPort = %d, want the chosen free port %d",
-			config.OAuth.CallbackPort,
+			got,
 			c.OAuthCallbackPort,
 		)
 	}
@@ -327,5 +321,163 @@ func TestDeclareMCPServerReportsFailures(t *testing.T) {
 	if err := declareMCPServer(&Context{Agent: claudeCodeAgentName, Project: project}, projectOnly, url); err == nil ||
 		!strings.Contains(err.Error(), "write ") || !errors.As(err, new(*fs.PathError)) {
 		t.Errorf("a project file that is a dir: err = %v, want the wrapped write error", err)
+	}
+}
+
+type fakeLoopbackAddr string
+
+func (a fakeLoopbackAddr) Network() string { return "tcp" }
+func (a fakeLoopbackAddr) String() string  { return string(a) }
+
+type fakeLoopbackListener struct {
+	addr    net.Addr
+	closed  bool
+	closeFn func()
+}
+
+func (l *fakeLoopbackListener) Accept() (net.Conn, error) { return nil, errors.New("accept") }
+func (l *fakeLoopbackListener) Close() error {
+	l.closed = true
+	if l.closeFn != nil {
+		l.closeFn()
+	}
+	return nil
+}
+func (l *fakeLoopbackListener) Addr() net.Addr { return l.addr }
+
+func TestFreeLoopbackCallbackPortRetriesEightTimes(t *testing.T) {
+	sentinel := errors.New("probe boom")
+	calls := 0
+	original := probeFreeLoopbackCallbackPort
+	t.Cleanup(func() { probeFreeLoopbackCallbackPort = original })
+	probeFreeLoopbackCallbackPort = func() (int, error) {
+		calls++
+		return 0, sentinel
+	}
+	port, err := freeLoopbackCallbackPort()
+	if port != 0 || !errors.Is(err, sentinel) {
+		t.Fatalf("freeLoopbackCallbackPort = (%d, %v), want (0, %v)", port, err, sentinel)
+	}
+	if calls != 8 {
+		t.Errorf("probe calls = %d, want 8 attempts", calls)
+	}
+}
+
+func TestFreeLoopbackCallbackPortReturnsTheFirstSuccess(t *testing.T) {
+	calls := 0
+	original := probeFreeLoopbackCallbackPort
+	t.Cleanup(func() { probeFreeLoopbackCallbackPort = original })
+	probeFreeLoopbackCallbackPort = func() (int, error) {
+		calls++
+		if calls < 3 {
+			return 0, errors.New("busy")
+		}
+		return 45123, nil
+	}
+	port, err := freeLoopbackCallbackPort()
+	if err != nil || port != 45123 {
+		t.Fatalf("freeLoopbackCallbackPort = (%d, %v), want (45123, nil)", port, err)
+	}
+	if calls != 3 {
+		t.Errorf("probe calls = %d, want 3", calls)
+	}
+}
+
+func TestProbeHostLoopbackCallbackPortErrorsAndIPv6Handling(t *testing.T) {
+	original := listenLoopback
+	t.Cleanup(func() { listenLoopback = original })
+
+	t.Run("ipv4 listen error", func(t *testing.T) {
+		sentinel := errors.New("listen boom")
+		listenLoopback = func(string) (net.Listener, error) { return nil, sentinel }
+		_, err := probeHostLoopbackCallbackPort()
+		if !errors.Is(err, sentinel) || !strings.Contains(err.Error(), "IPv4 loopback") {
+			t.Fatalf("probe error = %v, want the IPv4 listen error", err)
+		}
+	})
+
+	t.Run("split host port error", func(t *testing.T) {
+		listenLoopback = func(string) (net.Listener, error) {
+			return &fakeLoopbackListener{addr: fakeLoopbackAddr("not-host-port")}, nil
+		}
+		_, err := probeHostLoopbackCallbackPort()
+		if err == nil || !strings.Contains(err.Error(), "resolve the probed callback port") {
+			t.Fatalf("probe error = %v, want the port resolution error", err)
+		}
+	})
+
+	t.Run("atoi error", func(t *testing.T) {
+		listenLoopback = func(string) (net.Listener, error) {
+			return &fakeLoopbackListener{addr: fakeLoopbackAddr("127.0.0.1:not-a-port")}, nil
+		}
+		_, err := probeHostLoopbackCallbackPort()
+		if err == nil || !strings.Contains(err.Error(), "resolve the probed callback port") {
+			t.Fatalf("probe error = %v, want the port resolution error", err)
+		}
+	})
+
+	t.Run("ipv6 address in use", func(t *testing.T) {
+		calls := 0
+		listenLoopback = func(address string) (net.Listener, error) {
+			calls++
+			if calls == 1 {
+				return &fakeLoopbackListener{addr: fakeLoopbackAddr("127.0.0.1:45123")}, nil
+			}
+			if address != "[::1]:45123" {
+				t.Errorf("IPv6 probe address = %q, want [::1]:45123", address)
+			}
+			return nil, syscall.EADDRINUSE
+		}
+		_, err := probeHostLoopbackCallbackPort()
+		if !errors.Is(err, syscall.EADDRINUSE) ||
+			!strings.Contains(err.Error(), "not free on the host's IPv6 loopback") {
+			t.Fatalf("probe error = %v, want the IPv6 in-use error", err)
+		}
+	})
+
+	t.Run("ipv6 success closes listener", func(t *testing.T) {
+		ipv6 := &fakeLoopbackListener{addr: fakeLoopbackAddr("[::1]:45123")}
+		calls := 0
+		listenLoopback = func(address string) (net.Listener, error) {
+			calls++
+			if calls == 1 {
+				return &fakeLoopbackListener{addr: fakeLoopbackAddr("127.0.0.1:45123")}, nil
+			}
+			return ipv6, nil
+		}
+		port, err := probeHostLoopbackCallbackPort()
+		if err != nil || port != 45123 {
+			t.Fatalf("probe = (%d, %v), want (45123, nil)", port, err)
+		}
+		if !ipv6.closed {
+			t.Error("IPv6 probe listener was not closed after a successful check")
+		}
+	})
+
+	t.Run("no ipv6 loopback keeps ipv4 port", func(t *testing.T) {
+		other := errors.New("address family not supported")
+		calls := 0
+		listenLoopback = func(string) (net.Listener, error) {
+			calls++
+			if calls == 1 {
+				return &fakeLoopbackListener{addr: fakeLoopbackAddr("127.0.0.1:45124")}, nil
+			}
+			return nil, other
+		}
+		port, err := probeHostLoopbackCallbackPort()
+		if err != nil || port != 45124 {
+			t.Fatalf("probe = (%d, %v), want (45124, nil) when IPv6 is unavailable", port, err)
+		}
+	})
+}
+
+func TestSeedAgentSnippetsSkipsAnEmptyMap(t *testing.T) {
+	c := &Context{TB: t, Agent: "nonexistent-agent", Home: t.TempDir()}
+	if err := seedAgentSnippets(c, nil); err != nil {
+		t.Fatalf("seedAgentSnippets(nil) = %v, want nil for an empty snippet set", err)
+	}
+	if err := seedAgentSnippets(c, map[string]string{"config.yml": "x"}); err == nil ||
+		!strings.Contains(err.Error(), "unknown agent") {
+		t.Fatalf("seedAgentSnippets(nonempty) = %v, want unknown-agent error", err)
 	}
 }

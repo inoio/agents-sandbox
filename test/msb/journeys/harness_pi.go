@@ -1,10 +1,6 @@
 package journeys
 
-import (
-	"fmt"
-
-	"github.com/inoio/agents-sandbox/test/msb/driver"
-)
+import "github.com/inoio/agents-sandbox/test/msb/driver"
 
 // The pi family's agent names: pi and its fork oh-my-pi.
 const (
@@ -45,12 +41,6 @@ func piHarness() Harness {
 // ohMyPiSetupSnippet is the launcher snippet oh-my-pi's journey settings go in;
 // the launcher merges config*.yml snippets into its config.yml.
 const ohMyPiSetupSnippet = "config-journeys.yml"
-
-// ohMyPiCallbackPortSnippet is the launcher snippet that pins oh-my-pi's OAuth
-// callback listener to a journey-chosen port. oh-my-pi's MCP sign-in default is
-// port 3000, which a developer's host service may already hold; the journey
-// picks a free host loopback port for the forwarder.
-const ohMyPiCallbackPortSnippet = "config-journeys-oauth.yml"
 
 // ohMyPiSetupOverlayPath is the journey-owned omp overlay, VM-home-relative, and
 // the guest-absolute path a run loads it from with a repeated --config. It turns
@@ -100,13 +90,9 @@ func ohMyPiHarness() Harness {
 		StopKeys:       []byte{driver.CtrlC},
 	}
 	harness.MCP = &MCPFacts{
-		HomeFiles: func(name, url string) map[string]string {
-			return map[string]string{ohMyPiMCPConfigPath: piMCPConfig(name, url)}
-		},
-		CallbackPortSnippets: func(port int) map[string]string {
-			return map[string]string{
-				ohMyPiCallbackPortSnippet: fmt.Sprintf("oauth:\n  callbackPort: %d\n", port),
-			}
+		PinsCallbackPort: true,
+		HomeFiles: func(name, url string, callbackPort int) map[string]string {
+			return map[string]string{ohMyPiMCPConfigPath: ohMyPiMCPConfig(name, url, callbackPort)}
 		},
 		LoginCommand: func(name string) string {
 			return "omp -p " + shellQuote("/mcp reauth "+name)
@@ -172,7 +158,7 @@ func piFamilyHarness(modelsPath string) Harness {
 		},
 		MCP: &MCPFacts{
 			TLS: true,
-			HomeFiles: func(name, url string) map[string]string {
+			HomeFiles: func(name, url string, _ int) map[string]string {
 				return map[string]string{piMCPConfigPath: piMCPConfig(name, url)}
 			},
 			LoginCommand: func(name string) string { return "pi mcp login " + shellQuote(name) },
@@ -193,6 +179,18 @@ func piMCPConfig(name, url string) string {
 		"mcpServers": map[string]any{
 			name: map[string]string{"type": "http", "url": url},
 		},
+	})
+}
+
+// ohMyPiMCPConfig declares the MCP server for oh-my-pi, pinning its per-server
+// OAuth callback listener to callbackPort when nonzero.
+func ohMyPiMCPConfig(name, url string, callbackPort int) string {
+	server := map[string]any{"type": "http", "url": url}
+	if callbackPort != 0 {
+		server["oauth"] = map[string]any{"callbackPort": callbackPort}
+	}
+	return mustJSON(map[string]any{
+		"mcpServers": map[string]any{name: server},
 	})
 }
 

@@ -83,6 +83,7 @@ func StepAssertLoginLinkOpened() Step {
 					return false, err
 				}
 				if err := configuredCallbackPortProblem(login, c.OAuthCallbackPort); err != nil {
+					// gomutants:disable-next-line RETURN_TRUE reason="pollUntil returns a non-nil check error before consulting done"
 					return false, err
 				}
 				c.Browser.taken++

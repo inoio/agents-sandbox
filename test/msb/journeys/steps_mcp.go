@@ -33,15 +33,13 @@ func StepStartStubOAuthServer() Step {
 				return errors.New("start the stub OAuth server before seeding the home and the launcher env, " +
 					"so they provision its test CA")
 			}
-			if mcp.CallbackPortSnippets != nil {
+			if mcp.PinsCallbackPort {
 				port, portErr := freeLoopbackCallbackPort()
 				if portErr != nil {
+					// gomutants:disable-next-line BRANCH_IF reason="freeLoopbackCallbackPort fails only when every host loopback probe fails"
 					return portErr
 				}
 				c.OAuthCallbackPort = port
-				if seedErr := seedAgentSnippets(c, mcp.CallbackPortSnippets(port)); seedErr != nil {
-					return seedErr
-				}
 			}
 			stub, err := StartStubOAuthServer(c.TB, mcp.TLS)
 			if err != nil {
@@ -57,6 +55,14 @@ func StepStartStubOAuthServer() Step {
 // IPv4 loopback and, where the host has one, its IPv6 loopback, so the
 // launcher's callback forwarder can bind both after the harness starts its
 // listener inside the VM.
+var (
+	probeFreeLoopbackCallbackPort = probeHostLoopbackCallbackPort
+	listenLoopback                = func(address string) (net.Listener, error) {
+		//testenv:allow the probe binds a real host loopback listener to find a free port
+		return new(net.ListenConfig).Listen(context.Background(), "tcp", address)
+	}
+)
+
 func freeLoopbackCallbackPort() (int, error) {
 	var lastErr error
 	for range 8 {
@@ -69,9 +75,8 @@ func freeLoopbackCallbackPort() (int, error) {
 	return 0, fmt.Errorf("find a free host loopback callback port: %w", lastErr)
 }
 
-func probeFreeLoopbackCallbackPort() (int, error) {
-	//testenv:allow the probe binds a real host loopback listener to find a free port
-	ipv4, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+func probeHostLoopbackCallbackPort() (int, error) {
+	ipv4, err := listenLoopback("127.0.0.1:0")
 	if err != nil {
 		return 0, fmt.Errorf("listen on the host's IPv4 loopback: %w", err)
 	}
@@ -84,8 +89,7 @@ func probeFreeLoopbackCallbackPort() (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("resolve the probed callback port: %w", err)
 	}
-	//testenv:allow the probe checks the same port on the host's IPv6 loopback
-	ipv6, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort("::1", portText))
+	ipv6, err := listenLoopback(net.JoinHostPort("::1", portText))
 	switch {
 	case err == nil:
 		_ = ipv6.Close()

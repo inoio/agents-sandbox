@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.yaml.in/yaml/v4"
-
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 )
@@ -95,36 +93,43 @@ func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
 
 func TestOhMyPiMCPLoginPinsAFreeCallbackPort(t *testing.T) {
 	mcp := Harnesses[ohMyPiAgentName].MCP
-	if mcp == nil || mcp.CallbackPortSnippets == nil {
-		t.Fatal("oh-my-pi's MCP facts declare no callback-port snippet")
+	if mcp == nil || !mcp.PinsCallbackPort {
+		t.Fatal("oh-my-pi's MCP facts do not declare a pinned callback port")
 	}
-	profile, ok := agent.Lookup(ohMyPiAgentName)
+	if mcp.HomeFiles == nil {
+		t.Fatal("oh-my-pi's MCP facts declare no home files")
+	}
+	files := mcp.HomeFiles(stubMCPServerName, "http://host.example/mcp", 45123)
+	if len(files) != 1 {
+		t.Fatalf("oh-my-pi MCP home files = %v, want one file", files)
+	}
+	content, ok := files[ohMyPiMCPConfigPath]
 	if !ok {
-		t.Fatal("oh-my-pi is not registered")
+		t.Fatalf("oh-my-pi MCP home files lack %s: %v", ohMyPiMCPConfigPath, files)
 	}
-	merger, ok := profile.(agent.ConfigMerger)
-	if !ok {
-		t.Fatal("oh-my-pi does not merge config snippets")
-	}
-	snippets := mcp.CallbackPortSnippets(45123)
-	if len(snippets) != 1 {
-		t.Fatalf("callback-port snippets = %v, want one snippet", snippets)
-	}
-	for name, content := range snippets {
-		if !configmerge.SnippetNameMatches(merger.SnippetPattern(), name) {
-			t.Errorf("callback-port snippet %q does not match oh-my-pi's pattern %q", name, merger.SnippetPattern())
-		}
-		var config struct {
+	var config struct {
+		MCPServers map[string]struct {
+			Type  string `json:"type"`
+			URL   string `json:"url"`
 			OAuth struct {
-				CallbackPort int `yaml:"callbackPort"`
-			} `yaml:"oauth"`
-		}
-		if err := yaml.Unmarshal([]byte(content), &config); err != nil {
-			t.Fatalf("callback-port snippet is not YAML: %v\n%s", err, content)
-		}
-		if config.OAuth.CallbackPort != 45123 {
-			t.Errorf("oauth.callbackPort = %d, want 45123; snippet:\n%s", config.OAuth.CallbackPort, content)
-		}
+				CallbackPort int `json:"callbackPort"`
+			} `json:"oauth"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		t.Fatalf("oh-my-pi MCP config is not JSON: %v\n%s", err, content)
+	}
+	server, ok := config.MCPServers[stubMCPServerName]
+	if !ok {
+		t.Fatalf("oh-my-pi MCP config lacks %q:\n%s", stubMCPServerName, content)
+	}
+	if server.OAuth.CallbackPort != 45123 {
+		t.Errorf("oauth.callbackPort = %d, want 45123; config:\n%s", server.OAuth.CallbackPort, content)
+	}
+
+	withoutPort := mcp.HomeFiles(stubMCPServerName, "http://host.example/mcp", 0)[ohMyPiMCPConfigPath]
+	if strings.Contains(withoutPort, "callbackPort") {
+		t.Errorf("oh-my-pi MCP config without a pinned port carries callbackPort:\n%s", withoutPort)
 	}
 }
 
