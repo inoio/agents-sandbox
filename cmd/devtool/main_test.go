@@ -1241,6 +1241,42 @@ func TestRunRootHelp(t *testing.T) {
 	}
 }
 
+func TestParsePullRequestNumber(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  int
+	}{
+		{value: "1", want: 1},
+		{value: "7", want: 7},
+		{value: "9", want: 9},
+		{value: "10", want: 10},
+		{value: "99", want: 99},
+	} {
+		got, ok := parsePullRequestNumber(test.value)
+		if !ok || got != test.want {
+			t.Errorf("parsePullRequestNumber(%q) = (%d, %v), want (%d, true)", test.value, got, ok, test.want)
+		}
+	}
+	for _, value := range []string{
+		"", "0", "07", "7a", "7:", "7/", "-1", "+1", "a7", "1 ", "1.2", "7_",
+		"999999999999999999999999999999999999",
+	} {
+		got, ok := parsePullRequestNumber(value)
+		if ok || got != 0 {
+			t.Errorf("parsePullRequestNumber(%q) = (%d, %v), want (0, false)", value, got, ok)
+		}
+	}
+}
+
+func TestNowEpochDefault(t *testing.T) {
+	before := time.Now().Unix()
+	got := nowEpoch()
+	after := time.Now().Unix()
+	if got < before || got > after {
+		t.Fatalf("nowEpoch() = %d, want between %d and %d", got, before, after)
+	}
+}
+
 func TestRunBackportAudit(t *testing.T) {
 	t.Run("help", func(t *testing.T) {
 		for _, arg := range []string{"-h", "--help"} {
@@ -1340,6 +1376,20 @@ func TestRunBackportAudit(t *testing.T) {
 				t.Errorf("%s stderr = %q, want env var named", name, stderr.String())
 			}
 		}
+		for _, name := range []string{"BACKPORT_AUDIT_GRACE_SECONDS", "BACKPORT_AUDIT_NOW", "BACKPORT_AUDIT_PAGE_LIMIT"} {
+			withSeams(t, testSeams{})
+			var stdout, stderr bytes.Buffer
+			status := run(
+				[]string{"backport-audit"}, &stdout, &stderr,
+				envValues(map[string]string{name: "999999999999999999999999999999999999"}),
+			)
+			if status != 2 {
+				t.Fatalf("%s overflow status = %d, want 2", name, status)
+			}
+			if !strings.Contains(stderr.String(), name) {
+				t.Errorf("%s overflow stderr = %q, want env var named", name, stderr.String())
+			}
+		}
 	})
 
 	t.Run("propagates status", func(t *testing.T) {
@@ -1394,7 +1444,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 	})
 
 	t.Run("invalid argument", func(t *testing.T) {
-		for _, value := range []string{"0", "7a", "-1", "07"} {
+		for _, value := range []string{"0", "7a", "-1", "07", "999999999999999999999999999999999999"} {
 			withSeams(t, testSeams{})
 			var stdout, stderr bytes.Buffer
 			status := run([]string{"open-backport-pr", value}, &stdout, &stderr, envMap())

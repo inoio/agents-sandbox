@@ -1,6 +1,7 @@
 package backport
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -222,13 +223,26 @@ func renameFragments(
 	backportNumber, line, backportBranch string,
 	stderr io.Writer,
 ) int {
-	fragments, _ := filepath.Glob(
-		filepath.Join(options.Repo, "changelog.d", fmt.Sprintf("%d.*.md", pullRequest)),
-	)
+	entries, err := os.ReadDir(filepath.Join(options.Repo, "changelog.d"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(
+			stderr,
+			"open-backport-pr: could not read the changelog fragments for #%d; the PR is open but unrenamed\n",
+			pullRequest,
+		)
+		return 4
+	}
+	prefix := fmt.Sprintf("%d.", pullRequest)
+	var fragmentNames []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".md") {
+			fragmentNames = append(fragmentNames, name)
+		}
+	}
 	renamed := false
-	for _, fragment := range fragments {
-		fragmentName := filepath.Base(fragment)
-		suffix := strings.TrimPrefix(fragmentName, fmt.Sprintf("%d.", pullRequest))
+	for _, fragmentName := range fragmentNames {
+		suffix := strings.TrimPrefix(fragmentName, prefix)
 		destination := fmt.Sprintf("%s.%s", backportNumber, suffix)
 		if _, status := runGit(
 			options.Repo,

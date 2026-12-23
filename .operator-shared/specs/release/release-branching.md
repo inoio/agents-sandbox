@@ -70,8 +70,9 @@ The `release` skill runs these as the **tag precondition** for a micro release, 
 micro's changelog/tag commit:
 
 - **`devtool backport-audit`** — the audit. It reports, and `devtool open-backport-pr <n>` creates
-  a port (cherry-pick down, open the PR against the branch); the workflow runs both through
-  `./scripts/devtool.sh`. Both share `internal/devtool/release.LatestBranch` for the newest line and
+  a port (cherry-pick down, open the PR against the branch); the workflow builds devtool once
+  outside the checkout and runs both from that binary. Both share
+  `internal/devtool/release.LatestBranch` for the newest line and
   the patch-id/commit helpers in `internal/devtool/git`; `gh` responses are decoded as JSON in Go.
   Raw `gh`/git failures propagate stderr and exit status instead of reading as clean. The audit:
   - derives the **expected set** from merged `needs-backport` fixes on `main` — the union of merged
@@ -113,7 +114,10 @@ empty — is a no-op that pushes nothing and exits `3` (distinct from `0`, which
 pushed and a PR opened); the workflow reports it as "already fully ported" rather than "opened". After
 opening the PR it renames the carried `changelog.d/<n>.*.md` fragments to the backport PR's number,
 appends a line noting the backport, and pushes that second commit; if that push fails it exits `4`
-(the PR exists but fails the `changelog` slug check). It references the tracker as `Part of #<n>`
+(the PR exists but fails the `changelog` slug check). Exit `4` is also ambiguous because raw
+`gh`/git failures propagate their status and `gh` can itself exit `4` before any PR exists; the
+workflow's status-4 message therefore directs operators to stderr and the actual PR state. It
+references the tracker as `Part of #<n>`
 (non-closing, so merging a backport does not close the tracker) when `BACKPORT_TRACKER_ISSUE` is set.
 
 A porter run that hits a **real conflict** aborts and pushes nothing (exit `1`); it does not resume, so the

@@ -258,7 +258,7 @@ func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(strin
 		}
 		now = parsed
 	}
-	pageLimitValue, ok := parseInt64Environment(getenv, "BACKPORT_AUDIT_PAGE_LIMIT", 5000, stderr)
+	pageLimit, ok := parseEnvironmentInt(getenv, "BACKPORT_AUDIT_PAGE_LIMIT", 5000, stderr)
 	if !ok {
 		return 2
 	}
@@ -268,7 +268,7 @@ func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(strin
 		Label:         environmentOrDefault(getenv, "BACKPORT_AUDIT_LABEL", "needs-backport"),
 		GraceSeconds:  graceSeconds,
 		NowEpoch:      now,
-		PageLimit:     int(pageLimitValue),
+		PageLimit:     pageLimit,
 	}
 	return backportAudit(options, stdout, stderr)
 }
@@ -318,6 +318,24 @@ func parseInt64Environment(
 
 func parseEnvironmentInteger(raw, name string, stderr io.Writer) (int64, bool) {
 	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		fmt.Fprintf(stderr, "backport-audit: invalid %s: %v\n", name, err)
+		return 0, false
+	}
+	return value, true
+}
+
+func parseEnvironmentInt(
+	getenv func(string) string,
+	name string,
+	fallback int,
+	stderr io.Writer,
+) (int, bool) {
+	raw := getenv(name)
+	if raw == "" {
+		return fallback, true
+	}
+	value, err := strconv.Atoi(raw)
 	if err != nil {
 		fmt.Fprintf(stderr, "backport-audit: invalid %s: %v\n", name, err)
 		return 0, false

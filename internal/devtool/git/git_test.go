@@ -282,6 +282,46 @@ func TestDefaultRunCommand(t *testing.T) {
 	})
 }
 
+func TestDefaultRunInputCommand(t *testing.T) {
+	t.Run("captures stdout", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "git")
+		script := "#!/bin/sh\nprintf 'patch-id-out\\n'\n"
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
+		t.Setenv("PATH", dir)
+		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
+		if err != nil {
+			t.Fatalf("defaultRunInputCommand: %v", err)
+		}
+		if output != "patch-id-out\n" {
+			t.Fatalf("output = %q, want raw stdout", output)
+		}
+	})
+
+	t.Run("wraps exit error with stderr", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "git")
+		script := "#!/bin/sh\nprintf 'fatal: patch-id failed\\n' >&2\nexit 5\n"
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
+		t.Setenv("PATH", dir)
+		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
+		if output != "" {
+			t.Fatalf("output = %q, want empty", output)
+		}
+		commandErr, ok := errors.AsType[*CommandError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+		if commandErr.Stderr != "fatal: patch-id failed\n" || commandErr.ExitCode != 5 {
+			t.Fatalf("CommandError = %+v, want stderr and exit status 5", commandErr)
+		}
+	})
+}
+
 func TestDefaultNewExecCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	binary := filepath.Join(t.TempDir(), "git")

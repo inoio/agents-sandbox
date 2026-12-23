@@ -33,9 +33,11 @@ func defaultRunGH(args ...string) (string, error) {
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		exitCode := 1
+		exitCode := 2
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = max(exitErr.ExitCode(), 1)
+		} else if stderr.Len() == 0 {
+			stderr.WriteString(err.Error())
 		}
 		return "", &CommandError{Stderr: stderr.String(), ExitCode: exitCode}
 	}

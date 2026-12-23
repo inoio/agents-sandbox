@@ -114,8 +114,9 @@ func (g *ghRecorder) install(t *testing.T) {
 	})
 }
 
-func openDefaults() OpenOptions {
-	return OpenOptions{Repo: "repo", BranchPrefix: "backport/"}
+func openDefaults(t *testing.T) OpenOptions {
+	t.Helper()
+	return OpenOptions{Repo: t.TempDir(), BranchPrefix: "backport/"}
 }
 
 func TestRunOpenCleanAndBody(t *testing.T) {
@@ -125,8 +126,10 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{}
 		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = "repo"
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(options, 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
 		}
@@ -143,7 +146,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -161,7 +164,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 			gh := &ghRecorder{view: view}
 			gh.install(t)
 			var stdout, stderr bytes.Buffer
-			status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+			status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 			if status != 1 {
 				t.Fatalf("status = %d, want 1", status)
 			}
@@ -177,7 +180,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{view: ""}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.ReleaseBranch = "release/2.3"
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -199,7 +202,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{view: "m7"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -213,7 +216,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.TrackerIssue = "42"
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -249,7 +252,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -264,6 +267,47 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 }
 
 func TestRunOpenFailuresPropagate(t *testing.T) {
+	t.Run("release branch lookup failure propagates", func(t *testing.T) {
+		stub := newOpenGitStub(t)
+		stub.outputs["rev-parse --git-dir"] = ".git\n"
+		stub.errors["for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*"] = &git.CommandError{
+			Stderr:   "fatal: refs failed\n",
+			ExitCode: 128,
+		}
+		stub.install()
+		gh := &ghRecorder{}
+		gh.install(t)
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if !strings.Contains(stderr.String(), "fatal: refs failed") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if len(gh.calls) != 0 {
+			t.Fatalf("gh calls = %v, want none", gh.calls)
+		}
+	})
+
+	t.Run("gh create failure propagates", func(t *testing.T) {
+		stub := cleanOpenGitStub(t)
+		stub.install()
+		gh := &ghRecorder{
+			view:      "m7",
+			createErr: &CommandError{Stderr: "gh: create denied\n", ExitCode: 4},
+		}
+		gh.install(t)
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		if status != 4 {
+			t.Fatalf("status = %d, want 4", status)
+		}
+		if !strings.Contains(stderr.String(), "gh: create denied") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
 	t.Run("gh view failure propagates", func(t *testing.T) {
 		stub := newOpenGitStub(t)
 		stub.outputs["rev-parse --git-dir"] = ".git\n"
@@ -272,7 +316,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{viewErr: &CommandError{Stderr: "gh: auth failed\n", ExitCode: 4}}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4", status)
 		}
@@ -291,7 +335,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128", status)
 		}
@@ -312,7 +356,13 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 			stderr:  "fatal: branch log failed\n",
 		},
 		{name: "source patch-id failure", command: "show c1", stderr: "fatal: show failed\n"},
+		{
+			name:    "checkout failure",
+			command: "checkout -b backport/7-0.1 origin/release/0.1",
+			stderr:  "fatal: checkout failed\n",
+		},
 		{name: "subject read failure", command: "log -1 --format=%s c1", stderr: "fatal: subject failed\n"},
+		{name: "push failure", command: "push -u origin backport/7-0.1", stderr: "fatal: push failed\n"},
 	}
 	for _, test := range errorCases {
 		t.Run(test.name, func(t *testing.T) {
@@ -322,7 +372,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 			gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 			gh.install(t)
 			var stdout, stderr bytes.Buffer
-			status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+			status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 			if status != 128 {
 				t.Fatalf("status = %d, want 128", status)
 			}
@@ -343,7 +393,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -361,6 +411,41 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		}
 	})
 
+	t.Run("all picks empty cleanup failures propagate", func(t *testing.T) {
+		for _, test := range []struct {
+			name    string
+			command string
+		}{
+			{name: "restore checkout", command: "checkout --quiet -"},
+			{name: "delete branch", command: "branch -D backport/7-0.1"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				stub := cleanOpenGitStub(t)
+				for _, command := range []string{"cherry-pick -x c1", "cherry-pick -x c2"} {
+					stub.errors[command] = &git.CommandError{
+						Stderr:   "The previous cherry-pick is now empty\n",
+						ExitCode: 1,
+					}
+				}
+				stub.outputs["cherry-pick --abort"] = ""
+				stub.outputs["checkout --quiet -"] = ""
+				stub.outputs["branch -D backport/7-0.1"] = ""
+				stub.errors[test.command] = &git.CommandError{Stderr: "fatal: cleanup failed\n", ExitCode: 128}
+				stub.install()
+				gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+				gh.install(t)
+				var stdout, stderr bytes.Buffer
+				status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+				if status != 128 {
+					t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
+				}
+				if !strings.Contains(stderr.String(), "fatal: cleanup failed") {
+					t.Fatalf("stderr = %q", stderr.String())
+				}
+			})
+		}
+	})
+
 	t.Run("now empty pick is skipped and rest ports", func(t *testing.T) {
 		stub := cleanOpenGitStub(t)
 		stub.errors["cherry-pick -x c1"] = &git.CommandError{
@@ -372,7 +457,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -398,7 +483,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -417,7 +502,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -437,7 +522,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 3 {
 			t.Fatalf("status = %d, want 3; stderr=%q", status, stderr.String())
 		}
@@ -461,7 +546,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(), 7, &stdout, &stderr)
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
 		if status != 3 {
 			t.Fatalf("status = %d, want 3; stderr=%q", status, stderr.String())
 		}
@@ -509,13 +594,137 @@ func fragmentGitStub(t *testing.T) (*openGitStub, string) {
 	return stub, repo
 }
 
+func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
+	t.Run("literal repository path with metacharacters", func(t *testing.T) {
+		repo := filepath.Join(t.TempDir(), "repo[1]")
+		dir := filepath.Join(repo, "changelog.d")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir changelog.d: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "7.fixed.md"), []byte("The fix.\n"), 0o600); err != nil {
+			t.Fatalf("write fragment: %v", err)
+		}
+		stub := cleanOpenGitStub(t)
+		stub.handlers["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = func() (string, error) {
+			if err := os.Rename(filepath.Join(dir, "7.fixed.md"), filepath.Join(dir, "99.fixed.md")); err != nil {
+				return "", err
+			}
+			return "", nil
+		}
+		stub.outputs["add changelog.d"] = ""
+		stub.outputs["commit -q -m chore(changelog): name the backported fragment for this PR"] = ""
+		stub.outputs["push origin backport/7-0.1"] = ""
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "99.fixed.md")); err != nil {
+			t.Fatalf("renamed fragment missing: %v", err)
+		}
+	})
+
+	t.Run("fragment scan failure returns 4", func(t *testing.T) {
+		repo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(repo, "changelog.d"), []byte("not a directory\n"), 0o600); err != nil {
+			t.Fatalf("write changelog.d file: %v", err)
+		}
+		stub := cleanOpenGitStub(t)
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "https://github.com/o/r/pull/99") {
+			t.Fatalf("stdout = %q, want PR URL", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "could not read the changelog fragments for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("fragment move failure propagates", func(t *testing.T) {
+		stub, repo := fragmentGitStub(t)
+		delete(stub.handlers, "mv changelog.d/7.fixed.md changelog.d/99.fixed.md")
+		stub.errors["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = &git.CommandError{
+			Stderr: "fatal: mv failed\n", ExitCode: 128,
+		}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 128 {
+			t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
+		}
+	})
+
+	t.Run("fragment add failure propagates", func(t *testing.T) {
+		stub, repo := fragmentGitStub(t)
+		stub.errors["add changelog.d"] = &git.CommandError{Stderr: "fatal: add failed\n", ExitCode: 128}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 128 {
+			t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
+		}
+	})
+
+	t.Run("fragment note write failure returns 4", func(t *testing.T) {
+		stub, repo := fragmentGitStub(t)
+		dir := filepath.Join(repo, "changelog.d")
+		for _, name := range []string{"7.fixed.md", "7.changed.md"} {
+			command := fmt.Sprintf("mv changelog.d/%s changelog.d/99.%s", name, strings.TrimPrefix(name, "7."))
+			destination := filepath.Join(dir, "99."+strings.TrimPrefix(name, "7."))
+			stub.handlers[command] = func() (string, error) {
+				if err := os.Remove(filepath.Join(dir, name)); err != nil {
+					return "", err
+				}
+				if err := os.Mkdir(destination, 0o750); err != nil {
+					return "", err
+				}
+				return "", nil
+			}
+		}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "could not write the renamed fragment for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+}
+
 func TestRunOpenFragments(t *testing.T) {
 	t.Run("fragments renamed for backport PR", func(t *testing.T) {
 		stub, repo := fragmentGitStub(t)
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -547,7 +756,7 @@ func TestRunOpenFragments(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -568,7 +777,7 @@ func TestRunOpenFragments(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -592,7 +801,7 @@ func TestRunOpenFragments(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
-		options := openDefaults()
+		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
@@ -617,7 +826,7 @@ func TestRunOpenFragments(t *testing.T) {
 			stub.install()
 			gh := &ghRecorder{view: "m7", url: url}
 			gh.install(t)
-			options := openDefaults()
+			options := openDefaults(t)
 			options.Repo = repo
 			var stdout, stderr bytes.Buffer
 			status := RunOpen(options, 7, &stdout, &stderr)

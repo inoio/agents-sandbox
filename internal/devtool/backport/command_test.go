@@ -3,6 +3,10 @@ package backport
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,4 +37,87 @@ func TestCommandErrorHelpers(t *testing.T) {
 	if got := exitStatusOf(zero); got != 1 {
 		t.Fatalf("exitStatusOf zero status = %d, want 1", got)
 	}
+	exitErr := &exec.ExitError{Stderr: []byte("child stderr")}
+	if got := stderrOf(exitErr); got != "child stderr" {
+		t.Fatalf("stderrOf exit error = %q, want child stderr", got)
+	}
+}
+
+func TestCommandExitStatusExecExitError(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCommandExitHelperProcess$")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	cmd.Env = append(os.Environ(), "GH_COMMAND_EXIT_HELPER=1")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected helper process to fail")
+	}
+	if got := exitStatusOf(err); got != 7 {
+		t.Fatalf("exitStatusOf = %d, want 7", got)
+	}
+}
+
+func TestCommandExitHelperProcess(t *testing.T) {
+	//testenv:allow reads the helper-process guard the child sets
+	if os.Getenv("GH_COMMAND_EXIT_HELPER") != "1" {
+		t.Skip("helper process only")
+	}
+	os.Exit(7)
+}
+
+func writeFakeCommand(t *testing.T, dir, name, script string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o750); err != nil {
+		t.Fatalf("write fake %s: %v", name, err)
+	}
+}
+
+func TestDefaultRunGH(t *testing.T) {
+	t.Run("captures stdout", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeCommand(t, dir, "gh", "printf 'out\\n\\n'\n")
+		t.Setenv("PATH", dir)
+		output, err := defaultRunGH("pr", "view", "7")
+		if err != nil {
+			t.Fatalf("defaultRunGH: %v", err)
+		}
+		if output != "out" {
+			t.Fatalf("output = %q, want out", output)
+		}
+	})
+
+	t.Run("wraps exit error", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeCommand(t, dir, "gh", "printf 'gh: failed\\n' >&2\nexit 3\n")
+		t.Setenv("PATH", dir)
+		output, err := defaultRunGH("pr", "view", "7")
+		if output != "" {
+			t.Fatalf("output = %q, want empty", output)
+		}
+		commandErr, ok := errors.AsType[*CommandError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+		if commandErr.Stderr != "gh: failed\n" || commandErr.ExitCode != 3 {
+			t.Fatalf("CommandError = %+v, want stderr and exit status 3", commandErr)
+		}
+	})
+
+	t.Run("unstartable gh reports operational status and diagnostic", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		output, err := defaultRunGH("pr", "view", "7")
+		if output != "" {
+			t.Fatalf("output = %q, want empty", output)
+		}
+		commandErr, ok := errors.AsType[*CommandError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+		if commandErr.ExitCode != 2 {
+			t.Fatalf("ExitCode = %d, want 2", commandErr.ExitCode)
+		}
+		if !strings.Contains(commandErr.Stderr, "gh") {
+			t.Fatalf("Stderr = %q, want startup diagnostic", commandErr.Stderr)
+		}
+	})
 }

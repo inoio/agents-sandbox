@@ -3,6 +3,8 @@ package backport
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Debt is one missing-backport finding formatted for the audit output.
@@ -18,8 +20,17 @@ type Debt struct {
 func (d Debt) Line() string {
 	return fmt.Sprintf(
 		"#%d\t%s\t%s\tmissing:%d\topen:%s",
-		d.Number, d.Title, d.URL, d.Missing, d.OpenURL,
+		d.Number, escapeTSVField(d.Title), d.URL, d.Missing, d.OpenURL,
 	)
+}
+
+func escapeTSVField(value string) string {
+	return strings.NewReplacer(
+		"\\", "\\\\",
+		"\t", "\\t",
+		"\n", "\\n",
+		"\r", "\\r",
+	).Replace(value)
 }
 
 // BodyReferences reports whether body references the pull request number as
@@ -32,9 +43,6 @@ func BodyReferences(body string, number int, url string) bool {
 }
 
 func containsWord(haystack, needle string) bool {
-	if needle == "" {
-		return false
-	}
 	for offset := 0; offset <= len(haystack)-len(needle); {
 		index := strings.Index(haystack[offset:], needle)
 		if index < 0 {
@@ -42,8 +50,7 @@ func containsWord(haystack, needle string) bool {
 		}
 		start := offset + index
 		end := start + len(needle)
-		if (start == 0 || !isWordByte(haystack[start-1])) &&
-			(end == len(haystack) || !isWordByte(haystack[end])) {
+		if isWordBoundary(haystack, start, end) {
 			return true
 		}
 		offset = start + 1
@@ -51,11 +58,24 @@ func containsWord(haystack, needle string) bool {
 	return false
 }
 
-func isWordByte(value byte) bool {
-	return value == '_' ||
-		(value >= 'a' && value <= 'z') ||
-		(value >= 'A' && value <= 'Z') ||
-		(value >= '0' && value <= '9')
+func isWordBoundary(value string, start, end int) bool {
+	if start > 0 {
+		previous, _ := utf8.DecodeLastRuneInString(value[:start])
+		if isWordRune(previous) {
+			return false
+		}
+	}
+	if end < len(value) {
+		next, _ := utf8.DecodeRuneInString(value[end:])
+		if isWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func isWordRune(value rune) bool {
+	return value == '_' || unicode.IsLetter(value) || unicode.IsDigit(value)
 }
 
 // BranchName returns the backport branch name for a source pull request.

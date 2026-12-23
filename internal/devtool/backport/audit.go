@@ -256,6 +256,7 @@ func missingCommitCount(
 	}
 	commits, err := git.LogHashes(repo, mergeOID+"^1.."+mergeOID)
 	if err != nil {
+		writeGitFailure(stderr, err)
 		fmt.Fprintf(
 			stderr,
 			"backport-audit: could not read the commits of PR #%d (merge commit %s); fetch and rerun\n",
@@ -267,6 +268,7 @@ func missingCommitCount(
 	for _, sha := range commits {
 		patchID, err := git.PatchID(repo, sha)
 		if err != nil {
+			writeGitFailure(stderr, err)
 			fmt.Fprintf(
 				stderr,
 				"backport-audit: could not read the patch-id of %s (PR #%d); fetch and rerun\n",

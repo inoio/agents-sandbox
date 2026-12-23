@@ -60,6 +60,11 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
+      - name: Build devtool
+        # Build once outside the checkout: a port checks out a branch based on
+        # the release line, so rebuilding from the checkout after the first port
+        # could pick up a tree without these devtool commands.
+        run: go build -trimpath -o "${{ runner.temp }}/devtool" ./cmd/devtool
       - name: Fetch the release branches
         # A full-history checkout still leaves the release branches to the local
         # resolver only when their refs exist; fetch them explicitly.
@@ -76,7 +81,7 @@ jobs:
         # release branch at all.
         run: |
           status=0
-          ./scripts/devtool.sh backport-audit > backport-audit-raw.txt 2>&1 || status=$?
+          "${{ runner.temp }}/devtool" backport-audit > backport-audit-raw.txt 2>&1 || status=$?
           if [ "$status" -eq 0 ]; then
             : > backport-debt.txt
             exit 0
@@ -133,9 +138,12 @@ jobs:
         # The porter's status decides the message: 0 means the branch was pushed
         # and the PR opened, 3 means every source commit is already on the line
         # so nothing was opened, 1 means it could not port (conflict, unknown or
-        # unmerged PR, no release branch), 4 means the PR opened but its fragment
-        # could not be renamed (it fails the changelog slug check). Any other
-        # status is unexpected and is logged as a failure too, never as an
+        # unmerged PR, no release branch), and 4 is ambiguous: it means the PR
+        # opened but its fragment handoff did not land (it fails the changelog
+        # slug check), or a raw `gh`/git failure propagated exit status 4 before
+        # any PR was opened. The status-4 message therefore directs operators to
+        # stderr and the actual PR state instead of claiming a PR exists. Any
+        # other status is unexpected and is logged as a failure too, never as an
         # opened PR.
         #
         # A finding that already has an open backport PR is not re-ported: its
@@ -161,11 +169,11 @@ jobs:
             fi
             echo "::group::Porting ${number} (${title})"
             status=0
-            BACKPORT_TRACKER_ISSUE="${TRACKER:-}" ./scripts/devtool.sh open-backport-pr "$pr" || status=$?
+            BACKPORT_TRACKER_ISSUE="${TRACKER:-}" "${{ runner.temp }}/devtool" open-backport-pr "$pr" || status=$?
             case "$status" in
               0) echo "Opened the backport pull request for ${number}." ;;
               3) echo "The fix in ${number} is already fully ported onto the release branch; nothing was opened." ;;
-              4) echo "Opened a pull request for ${number} but could not rename its fragment; it stays in the tracker." ;;
+              4) echo "Backporting ${number} exited 4; check stderr and the actual PR state (a pull request may or may not be open, and its fragment may still need renaming); it stays in the tracker." ;;
               1) echo "Could not open a backport pull request for ${number}; it stays in the tracker." ;;
               *) echo "Backporting ${number} failed with an unexpected status (${status}); it stays in the tracker." ;;
             esac

@@ -12,6 +12,16 @@ func TestBodyReferences(t *testing.T) {
 	}{
 		{name: "number in text", body: "Backport of #7.", number: 7, url: "https://github.com/o/r/pull/7", want: true},
 		{name: "longer number does not match", body: "Backport of #70.", number: 7, url: "", want: false},
+		{name: "unicode letter after number", body: "Backport of #7é.", number: 7, url: "", want: false},
+		{name: "unicode letter before number", body: "é#7", number: 7, url: "", want: false},
+		{name: "punctuation after number", body: "Backport of #7.", number: 7, url: "", want: true},
+		{name: "space after number", body: "#7 next", number: 7, url: "", want: true},
+		{name: "dash after number", body: "#7-fix", number: 7, url: "", want: true},
+		{name: "letter after number", body: "#7a", number: 7, url: "", want: false},
+		{name: "uppercase letter after number", body: "#7Z", number: 7, url: "", want: false},
+		{name: "letter before number", body: "a#7", number: 7, url: "", want: false},
+		{name: "underscore before number", body: "_#7", number: 7, url: "", want: false},
+		{name: "underscore after number", body: "#7_", number: 7, url: "", want: false},
 		{name: "number in parentheses", body: "fix (#7)", number: 7, url: "", want: true},
 		{name: "number on its own line", body: "line\n#7\nline", number: 7, url: "", want: true},
 		{
@@ -38,6 +48,13 @@ func TestBodyReferences(t *testing.T) {
 		{
 			name:   "url followed by word char",
 			body:   "https://github.com/o/r/pull/7more",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   false,
+		},
+		{
+			name:   "url followed by unicode letter",
+			body:   "https://github.com/o/r/pull/7é",
 			number: 7,
 			url:    "https://github.com/o/r/pull/7",
 			want:   false,
@@ -70,6 +87,10 @@ func TestDebtLine(t *testing.T) {
 	if got, want := noOpen.Line(), "#7\tFix\tu\tmissing:1\topen:"; got != want {
 		t.Fatalf("Line() = %q, want %q", got, want)
 	}
+	escaped := Debt{Number: 7, Title: "a\tb\nc\rd\\e", URL: "u", Missing: 1}
+	if got, want := escaped.Line(), "#7\ta\\tb\\nc\\rd\\\\e\tu\tmissing:1\topen:"; got != want {
+		t.Fatalf("Line() = %q, want %q", got, want)
+	}
 }
 
 func TestFormatting(t *testing.T) {
@@ -90,11 +111,21 @@ func TestFormatting(t *testing.T) {
 	if got, want := BackportNote(7, "0.1"), "Backport of #7 to the 0.1 line."; got != want {
 		t.Fatalf("BackportNote = %q, want %q", got, want)
 	}
-	if got, want := BackportNumber("https://x/pull/99"), "99"; got != want {
-		t.Fatalf("BackportNumber = %q, want %q", got, want)
-	}
-	if got := BackportNumber("https://x/pull/no-number"); got != "" {
-		t.Fatalf("BackportNumber = %q, want empty", got)
+	for _, test := range []struct {
+		url  string
+		want string
+	}{
+		{url: "https://x/pull/99", want: "99"},
+		{url: "https://x/pull/1", want: "1"},
+		{url: "https://x/pull/9", want: "9"},
+		{url: "https://x/pull/0", want: "0"},
+		{url: "0", want: "0"},
+		{url: "", want: ""},
+		{url: "https://x/pull/no-number", want: ""},
+	} {
+		if got := BackportNumber(test.url); got != test.want {
+			t.Errorf("BackportNumber(%q) = %q, want %q", test.url, got, test.want)
+		}
 	}
 	for _, value := range []string{
 		"https://x/pull/99/",
