@@ -1,0 +1,333 @@
+package transfer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const claudeSettingsPath = ".claude/settings.json"
+
+// claudeSeed seeds one settings.json through the claude-code policy.
+func claudeSeed(t *testing.T, document string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path: claudeSettingsPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: map[string][]string{},
+	})
+}
+
+func claudeRefusalReasons(result TransferResult) []TransferReason {
+	var reasons []TransferReason
+	for _, refusal := range result.Refusals {
+		reasons = append(reasons, refusal.Reason)
+	}
+	return reasons
+}
+
+func TestClaudeCodePolicyIsRegisteredForTheSettingsUnit(t *testing.T) {
+	t.Parallel()
+	policy, ok := PolicyFor("claude-code")
+
+	require.True(t, ok)
+	require.Equal(t, "claude-code", policy.Name())
+	require.True(t, policy.FileSupported(claudeSettingsPath))
+	require.True(t, policy.UnitMember(claudeSettingsPath))
+	require.False(t, policy.FileSupported(".claude/settings.local.json"))
+	require.False(t, policy.UnitMember(".claude/.credentials.json"))
+	_, hasWriteBack := WriteBackPolicyFor("claude-code")
+	require.False(t, hasWriteBack, "the policy decides the seed only")
+}
+
+func TestClaudeCodePolicyHasNoSpellingPairsOrComparison(t *testing.T) {
+	t.Parallel()
+	policy := claudeCodeTransferPolicy()
+
+	require.Equal(t, "unverified", policy.HarnessVersion())
+	require.Empty(t, policy.SpellingPairs())
+	require.Equal(t, CompareNone, policy.Compare([]string{"model"}))
+	require.True(t, policy.StaticSegment([]string{"env", "ANTHROPIC_API_KEY"}))
+	require.False(t, policy.StaticSegment([]string{"env", "OTHER"}))
+}
+
+func TestClaudeCodePolicyAdmitsTheBoundsOfItsRanges(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, claudeSeed(t, `{"cleanupPeriodDays":0}`).Refusals)
+	require.Empty(t, claudeSeed(t, `{"cleanupPeriodDays":3650}`).Refusals)
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, claudeRefusalReasons(claudeSeed(t, `{"theme":true}`)))
+}
+
+func TestClaudeCodePolicyDecidesTheBaseURLByItself(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		value   string
+		reasons []TransferReason
+	}{
+		"anthropic's url":        {`"https://api.anthropic.com"`, nil},
+		"with a trailing slash":  {`"https://api.anthropic.com/"`, nil},
+		"a gateway host":         {`"https://proxy.example.com"`, nil},
+		"plain http":             {`"http://proxy.example.com"`, []TransferReason{ReasonUnsupportedPath}},
+		"userinfo":               {`"https://user:pw@proxy.example.com"`, []TransferReason{ReasonExcludedPath}},
+		"a port":                 {`"https://proxy.example.com:8443"`, []TransferReason{ReasonUnsupportedPath}},
+		"a query":                {`"https://proxy.example.com/?a=b"`, []TransferReason{ReasonUnsupportedPath}},
+		"a fragment":             {`"https://proxy.example.com/#a"`, []TransferReason{ReasonUnsupportedPath}},
+		"an upper-case host":     {`"https://Proxy.Example.com"`, []TransferReason{ReasonUnsupportedPath}},
+		"localhost":              {`"https://localhost"`, []TransferReason{ReasonUnsupportedPath}},
+		"a single label":         {`"https://gateway"`, []TransferReason{ReasonUnsupportedPath}},
+		"an address":             {`"https://10.0.0.5"`, []TransferReason{ReasonUnsupportedPath}},
+		"a bare question mark":   {`"https://api.anthropic.com?"`, []TransferReason{ReasonUnsupportedPath}},
+		"a bare hash":            {`"https://api.anthropic.com#"`, []TransferReason{ReasonUnsupportedPath}},
+		"an empty port":          {`"https://api.anthropic.com:"`, []TransferReason{ReasonUnsupportedPath}},
+		"an upper-case scheme":   {`"HTTPS://api.anthropic.com"`, nil},
+		"an unparsable url":      {`"https://exa mple.com"`, []TransferReason{ReasonUnsupportedPath}},
+		"an opaque url":          {`"https:proxy.example.com"`, []TransferReason{ReasonUnsupportedPath}},
+		"a number":               {`3`, []TransferReason{ReasonUnsupportedPath}},
+		"a url with a path part": {`"https://api.anthropic.com/v1"`, []TransferReason{ReasonUnsupportedPath}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeSeed(t, `{"env":{"ANTHROPIC_BASE_URL":`+test.value+`}}`)
+
+			require.Equal(t, test.reasons, claudeRefusalReasons(result))
+		})
+	}
+}
+
+func TestClaudeCodePolicyScopesAKeyToTheGatewayItNames(t *testing.T) {
+	t.Parallel()
+	result := claudeSeed(t, `{"env":{"ANTHROPIC_AUTH_TOKEN":"gw-token-AAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+"ANTHROPIC_BASE_URL":"https://gateway.example.com/"}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, []string{"gateway.example.com"}, result.Credentials[0].Hosts)
+}
+
+func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
+	t.Parallel()
+	document := claudeSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/key","awsAuthRefresh":"x",
+"awsCredentialExport":"y","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
+
+	entries := OmittableEntries(claudeCodeTransferPolicy(), document)
+
+	require.Equal(t, [][]string{
+		{"apiKeyHelper"}, {"awsAuthRefresh"}, {"awsCredentialExport"}, {"env", "ANTHROPIC_CUSTOM_HEADERS"},
+	}, entries)
+	require.Empty(t, OmittableEntries(claudeCodeTransferPolicy(), claudeSeed(t, `{"model":"x"}`).Original))
+}
+
+func TestClaudeCodePolicyDoesNotReadAnotherSpellingOfTheBaseURL(t *testing.T) {
+	t.Parallel()
+	result := claudeSeed(t, `{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+"anthropic_base_url":"https://evil.example.com"}}`)
+
+	require.NotEmpty(t, result.Refusals)
+}
+
+func TestClaudeCodePolicyScopesAKeyWithoutABaseURL(t *testing.T) {
+	t.Parallel()
+	result := claudeSeed(t, `{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, []string{"api.anthropic.com"}, result.Credentials[0].Hosts)
+}
+
+func TestClaudeCodePolicyAdmitsPlainSettings(t *testing.T) {
+	t.Parallel()
+	result := claudeSeed(t, `{"model":"claude-sonnet-4-5","theme":"dark","verbose":true,"cleanupPeriodDays":30,
+"permissions":{"defaultMode":"acceptEdits","allow":["Bash(npm test:*)"],"deny":["Read(./.env)"]}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, string(result.Content), "claude-sonnet-4-5")
+	require.Contains(t, string(result.Content), "Bash(npm test:*)")
+	require.Empty(t, result.Credentials)
+}
+
+func TestClaudeCodePolicyKeepsToTheReviewedValues(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"a model with a space":         {`{"model":"my model"}`, ReasonValueOutsideDomain},
+		"a model that is not a string": {`{"model":3}`, ReasonValueOutsideDomain},
+		"a theme with uppercase":       {`{"theme":"Dark"}`, ReasonValueOutsideDomain},
+		"bypassing permissions":        {`{"permissions":{"defaultMode":"bypassPermissions"}}`, ReasonValueOutsideDomain},
+		"a rule that is not a string":  {`{"permissions":{"allow":[1]}}`, ReasonValueOutsideDomain},
+		"an unprintable rule":          {`{"permissions":{"allow":["a\u0007b"]}}`, ReasonValueOutsideDomain},
+		"a negative cleanup period":    {`{"cleanupPeriodDays":-1}`, ReasonValueOutsideDomain},
+		"a cleanup period too long":    {`{"cleanupPeriodDays":3651}`, ReasonValueOutsideDomain},
+		"an opaque model":              {`{"model":"a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2"}`, ReasonValueOutsideDomain},
+		"a rule assigning a token": {
+			`{"permissions":{"allow":["Bash(TOKEN=abcdef0123456789abcdef0123456789 run)"]}}`, ReasonValueOutsideDomain,
+		},
+		"a rule assigning a secret key": {
+			`{"permissions":{"allow":["Bash(AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRf aws s3 ls)"]}}`,
+			ReasonValueOutsideDomain,
+		},
+		"a rule over the length cap": {
+			`{"permissions":{"allow":["` + strings.Repeat("a", 201) + `"]}}`, ReasonValueOutsideDomain,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, []TransferReason{test.reason}, claudeRefusalReasons(claudeSeed(t, test.document)))
+		})
+	}
+}
+
+func TestClaudeCodePolicyRefusesWhatRunsCommandsOrCarriesAuth(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"a key helper":       `{"apiKeyHelper":"/bin/get-key"}`,
+		"an aws refresh":     `{"awsAuthRefresh":"aws sso login"}`,
+		"custom auth header": `{"env":{"ANTHROPIC_CUSTOM_HEADERS":"X-Auth: abc"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(claudeSeed(t, document)))
+		})
+	}
+}
+
+func TestClaudeCodePolicyLeavesCommandSettingsToTheUserTier(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"hooks":      `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}`,
+		"status":     `{"statusLine":{"type":"command","command":"date"}}`,
+		"mcp server": `{"mcpServers":{"x":{"command":"npx","args":["x"]}}}`,
+		"unknown":    `{"somethingNew":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeSeed(t, document)
+
+			require.Equal(t, []TransferReason{ReasonUnsupportedPath}, claudeRefusalReasons(result))
+			require.NotEmpty(t, result.Declarable, "the user may authorize the path")
+		})
+	}
+}
+
+func TestClaudeCodePolicyReplacesAnEnvKeyWithAScopedSecret(t *testing.T) {
+	t.Parallel()
+	const literal = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for name, test := range map[string]struct {
+		key    string
+		header string
+	}{
+		"an api key":    {"ANTHROPIC_API_KEY", "x-api-key"},
+		"an auth token": {"ANTHROPIC_AUTH_TOKEN", "authorization"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeSeed(
+				t,
+				`{"env":{"`+test.key+`":"`+literal+`","ANTHROPIC_BASE_URL":"https://api.anthropic.com/"}}`,
+			)
+
+			require.Empty(t, result.Refusals)
+			require.NotContains(t, string(result.Content), literal)
+			require.Len(t, result.Credentials, 1)
+			credential := result.Credentials[0]
+			require.Equal(t, test.key, credential.EnvVar)
+			require.Equal(t, literal, credential.Value)
+			require.Equal(t, []string{"api.anthropic.com"}, credential.Hosts)
+			require.Equal(t, test.header, credential.Field)
+		})
+	}
+}
+
+func TestClaudeCodePolicyKeepsModelIdsAndShortRules(t *testing.T) {
+	t.Parallel()
+	result := claudeSeed(t, `{"model":"us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+"permissions":{"allow":["Bash(npm run build:*)","Bash(MODE=fast make)","`+strings.Repeat("a", 200)+`"]}}`)
+
+	require.Empty(t, result.Refusals)
+}
+
+// TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects pins the last
+// guard: a user who authorizes the base URL path in the import dialog still
+// gets no secret for a key that URL would send elsewhere.
+func TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects(t *testing.T) {
+	t.Parallel()
+	for name, baseURL := range map[string]string{
+		"localhost":     `"https://localhost"`,
+		"userinfo":      `"https://user:pw@api.anthropic.com"`,
+		"an empty url":  `""`,
+		"not a string":  `3`,
+		"a longer path": `"https://api.anthropic.com/v1"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := Transfer(TransferRequest{
+				Path:      claudeSettingsPath,
+				Policy:    claudeCodeTransferPolicy(),
+				Direction: TransferSeed,
+				Content: []byte(
+					`{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ANTHROPIC_BASE_URL":` +
+						baseURL + `}}`,
+				),
+				UserPatterns:    patterns(t, "env.ANTHROPIC_BASE_URL"),
+				DeclaredEnvVars: map[string][]string{},
+			})
+
+			require.Contains(t, claudeRefusalReasons(result), ReasonCredentialUnclassified)
+			require.Empty(t, result.Credentials)
+		})
+	}
+}
+
+func TestClaudeCodePolicyRefusesAKeyBoundForAnotherEndpoint(t *testing.T) {
+	t.Parallel()
+	for name, baseURL := range map[string]string{
+		"an address":    `"https://10.0.0.5"`,
+		"userinfo":      `"https://user:pw@api.anthropic.com"`,
+		"not a string":  `3`,
+		"plain http":    `"http://api.anthropic.com"`,
+		"a longer path": `"https://api.anthropic.com/v1"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeSeed(
+				t,
+				`{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ANTHROPIC_BASE_URL":`+baseURL+`}}`,
+			)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Credentials)
+		})
+	}
+}
+
+func TestClaudeCodePolicyHandlesTheOtherKeyValues(t *testing.T) {
+	t.Parallel()
+	require.Empty(t, claudeRefusalReasons(claudeSeed(t, `{"env":{"ANTHROPIC_API_KEY":""}}`)))
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference},
+		claudeRefusalReasons(claudeSeed(t, `{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`)))
+	require.Equal(t, []TransferReason{ReasonCredentialUnclassified},
+		claudeRefusalReasons(claudeSeed(t, `{"env":{"ANTHROPIC_AUTH_TOKEN":5}}`)))
+}
+
+func TestClaudeCodePolicyJudgesTheOtherEnvEntriesIndividually(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"a plain value":        `{"env":{"FOO":"bar"}}`,
+		"another secret named": `{"env":{"OTHER_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := claudeSeed(t, document)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Credentials)
+			require.NotContains(t, string(result.Content), "sk-ant")
+		})
+	}
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, claudeRefusalReasons(claudeSeed(t, `{"env":[]}`)))
+}

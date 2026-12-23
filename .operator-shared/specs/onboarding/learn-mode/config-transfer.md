@@ -22,7 +22,7 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
 gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
 seed and the after-run write-back, `config learn` included. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
@@ -297,6 +297,34 @@ Schema-authorized literals do not establish user intent: a value identical to an
 cannot be distinguished from a credential by intent. This is a bounded supported transfer schema, not
 prevention of arbitrary covert encoding by a malicious writer. That limitation does not authorize
 unrestricted identifiers, prompts, commands, permission resources, package selectors, or endpoint paths.
+
+### claude-code `settings.json` (seed only)
+
+`claudeCodePolicy` (`claude_policy.go`) decides the host seed of `~/.claude/settings.json`, the unit `agent.ConfigUnit`
+names for claude-code; it has no write-back, so `WriteBackPolicyFor("claude-code")` is false and a session's changes are
+not carried. Its rows were taken from claude-code's documented settings, not checked against a release
+(`HarnessVersion` is `unverified`).
+
+- **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
+  `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
+  `permissions.defaultMode` in `default`, `acceptEdits`, `plan`. `bypassPermissions` is the user tier's.
+- **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
+  secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
+  file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
+  guest variable's value; this was not run against claude-code (journey #1369). The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
+  (and the key scoped to its host) only as an `https` URL with a lowercase DNS name of at least two labels and a letter-led
+  top label, no port, userinfo, query, fragment or path beyond `/`. Any other base URL (http, local name, address)
+  refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
+  local-gateway route. A value that holds a reference refuses as unauthorized: claude-code has no reference form.
+- **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
+  unit (`excluded-path`); the policy lists them as omittable entries, so an interactive seed may offer to leave them
+  out and import the rest. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
+  included, are unreviewed: refused unless the user declares them, and the unit installs whole or not at all, so one
+  such path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
+  and a model name that is one long hex or base64 run are refused as secrets in disguise.
+- Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
+- The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
+  (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
 
 ## User-authorized paths
 

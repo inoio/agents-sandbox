@@ -69,7 +69,7 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 // policy yet, so a journey cannot cover it.
 var learnBlockers = map[string]string{
 	"claude-code": "learn mode on this harness waits for the product: its read-back reads only the OAuth login " +
-		"store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821",
+		"store and withholds settings.json, which only the strict first-run seed reviews (#821)",
 	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
 		"learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, " +
 		"which does not exist yet (#873)",
@@ -99,8 +99,11 @@ var Exemptions = map[string]map[string]string{
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
 	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
 		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
-	strictSeedJourney.Name: exemptionsFor(strictSeedJourney,
-		"only opencode2 has a reviewed seed policy for the strict config transfer (#1224)", nil),
+	strictSeedJourney.Name: exemptionsFor(
+		strictSeedJourney,
+		"the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)",
+		nil,
+	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
 	loginJourney.Name:            exemptionsFor(loginJourney, loginReason, nil),
 	mcpLoginJourney.Name:         exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),

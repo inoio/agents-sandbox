@@ -34,12 +34,17 @@ func OmittableEntries(policy TransferPolicy, document *configdecode.TransferDocu
 }
 
 // SafeEntryName reports whether a refusal prompt may print an entry id: a plain
-// lowercase name that does not read as a secret.
+// name that does not read as a secret or a mixed-case token.
 func SafeEntryName(name string) bool {
-	return entryName.MatchString(name) && !secretshape.LooksLikeSecretValue(name)
+	return entryName.MatchString(name) && !secretshape.LooksLikeSecretValue(name) &&
+		!mixedCaseWithDigit.MatchString(name)
 }
 
-var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+// mixedCaseWithDigit matches a name holding an upper-case letter and a digit,
+// the shape of a mixed-case token rather than a server or setting name.
+var mixedCaseWithDigit = regexp.MustCompile(`[A-Z].*[0-9]|[0-9].*[A-Z]`)
+
+var entryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 // ReasonMeaning is the one-line meaning of a refusal reason.
 func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason] }

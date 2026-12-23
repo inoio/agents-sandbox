@@ -207,7 +207,10 @@ func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
 }
 
 // transferPolicies registers each reviewed policy by harness name.
-var transferPolicies = map[string]func() TransferPolicy{"opencode2": opencode2TransferPolicy}
+var transferPolicies = map[string]func() TransferPolicy{
+	"opencode2":   opencode2TransferPolicy,
+	"claude-code": claudeCodeTransferPolicy,
+}
 
 // PolicyFor returns the reviewed transfer policy for a harness.
 func PolicyFor(agentName string) (TransferPolicy, bool) {

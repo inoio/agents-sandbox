@@ -326,12 +326,15 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 	var candidates []seedCandidate
 	var unmergeable []string
 	for _, hostPath := range f.HostFiles {
-		if readback.SkipsInlineCredentials(hostPath) {
+		path := hostRelativePath(hostHome, hostPath)
+		// A member of the strict transfer's reviewed unit is judged by the
+		// policy, even where the heuristic seed withholds the file.
+		reviewedUnitFile := transferUnitMember(f.Agent, path, f.StrictTransfer) && isUnitHomePath(f.Agent, path)
+		if readback.SkipsInlineCredentials(hostPath) && !reviewedUnitFile {
 			// The dotenv and the login stores are value stores: they are never
 			// copied, so their raw values cannot reach the managed scope.
 			continue
 		}
-		path := hostRelativePath(hostHome, hostPath)
 		if _, known := configdecode.FormatFor(path); !known {
 			// Not a config format: an expected skip, not a failure.
 			continue
@@ -652,6 +655,15 @@ func nativeEnvIndirectionKey(agentName string) string {
 		return ""
 	}
 	return describer.EnvIndirectionKey()
+}
+
+// isUnitHomePath reports whether rel is, by its whole home-relative path, a file
+// of the agent's config unit; a file that only shares a member's base name is not.
+func isUnitHomePath(agentName, rel string) bool {
+	profile, _ := agent.Lookup(agentName)
+	// An agent without a unit has no home paths.
+	unit, _ := agent.ConfigUnitOf(profile)
+	return slices.Contains(unit.HomePaths(), rel)
 }
 
 // hostRelativePath returns hostPath's path relative to hostHome, or its base

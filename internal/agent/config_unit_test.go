@@ -108,11 +108,26 @@ func cutDir(home, dir string) (string, bool) {
 
 func TestConfigUnitOfReportsAProfileWithoutAUnit(t *testing.T) {
 	t.Parallel()
-	profile, ok := agent.Lookup("claude-code")
+	profile, ok := agent.Lookup("pi")
 	require.True(t, ok)
 
 	unit, declared := agent.ConfigUnitOf(profile)
 
 	require.False(t, declared)
 	require.Empty(t, unit.Files)
+}
+
+func TestClaudeCodeConfigUnitNamesItsSettingsFile(t *testing.T) {
+	t.Parallel()
+	profile, ok := agent.Lookup("claude-code")
+	require.True(t, ok)
+
+	unit, declared := agent.ConfigUnitOf(profile)
+
+	require.True(t, declared)
+	require.Equal(t, []string{".claude/settings.json"}, unit.HomePaths())
+	require.Equal(t, ".claude/settings.json", unit.ManagedPath())
+	require.True(t, unit.Copies("settings.json"))
+	require.False(t, unit.Copies("settings.local.json"))
+	require.Equal(t, []string{".claude/.credentials.json"}, unit.CredentialStores)
 }
