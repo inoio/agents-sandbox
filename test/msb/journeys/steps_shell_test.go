@@ -32,16 +32,36 @@ func TestLaunchShellCommandReportsAMissingPrompt(t *testing.T) {
 }
 
 type fakeShellCommandSession struct {
-	exited    bool
-	writeErr  error
-	waitCode  int
-	waitErr   error
-	waitCalls int
+	exited         bool
+	exitAfterWrite bool
+	writeErr       error
+	waitCode       int
+	waitErr        error
+	waitCalls      int
 }
 
 func (session *fakeShellCommandSession) HasExited() bool { return session.exited }
 
-func (session *fakeShellCommandSession) Write([]byte) error { return session.writeErr }
+func (session *fakeShellCommandSession) Write([]byte) error {
+	if session.exitAfterWrite {
+		session.exited = true
+	}
+	return session.writeErr
+}
+
+// TestTypeUntilExitReturnsOnceTheShellExits pins that waiting for the shell
+// exit is not delayed by the retype interval: a command that exits right after
+// the input is typed must be observed at once, not after keyRetypeInterval.
+func TestTypeUntilExitReturnsOnceTheShellExits(t *testing.T) {
+	session := &fakeShellCommandSession{exitAfterWrite: true}
+	start := time.Now()
+	if err := typeUntilExit(session, []byte("true; exit\r"), 10*time.Second); err != nil {
+		t.Fatalf("typeUntilExit: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("typeUntilExit waited %s after the shell exited, want it to return at once", elapsed)
+	}
+}
 
 func (*fakeShellCommandSession) OutputTail() string { return "fake shell output" }
 

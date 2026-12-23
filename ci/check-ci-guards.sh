@@ -36,8 +36,10 @@ CODEQL_YML="$ROOT/.github/workflows/codeql.yml"
 CHANGELOG_CHECK="$ROOT/ci/check-changelog.sh"
 CLASSIFY_SH="$ROOT/ci/classify-changes.sh"
 
-violations_file="$(mktemp "${TMPDIR:-/tmp}/ci-guards-violations.XXXXXX")"
-trap 'rm -f "$violations_file"' EXIT
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci-guards.XXXXXX")"
+trap 'rm -rf "$work_dir"' EXIT
+violations_file="$work_dir/violations"
+: >"$violations_file"
 # Diagnostics go to stderr and their count to a file: several callers run the
 # derivation functions inside `$(...)`, where stdout is captured as the glob set
 # and a shell-variable increment would be lost.
@@ -63,15 +65,42 @@ has_token() {
   [[ "$1" == *"$2"* ]] || report "$3"
 }
 
-# block_matches BLOCK ERE: succeed when BLOCK has a line matching ERE. `grep`
-# reads its whole here-string (no `-q`), so the feed cannot die of SIGPIPE.
+# block_matches BLOCK ERE: succeed when BLOCK has a line matching ERE. Bash
+# matching instead of a per-call grep keeps the many small block checks from
+# spawning a process each; the regex still matches within one line.
 block_matches() {
-  grep -E "$2" >/dev/null <<<"$1"
+  local line
+  while IFS= read -r line; do
+    [[ "$line" =~ $2 ]] && return 0
+  done <<<"$1"
+  return 1
 }
 
 # block_matches_fixed BLOCK STRING: succeed when BLOCK contains STRING.
 block_matches_fixed() {
-  grep -F "$2" >/dev/null <<<"$1"
+  [[ "$1" == *"$2"* ]]
+}
+
+# matching_lines BLOCK ERE: print the lines of BLOCK that match ERE.
+matching_lines() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$line" =~ $2 ]]; then
+      printf '%s\n' "$line"
+    fi
+  done <<<"$1"
+  return 0
+}
+
+# lines_containing BLOCK STRING: print the lines of BLOCK that contain STRING.
+lines_containing() {
+  local line
+  while IFS= read -r line; do
+    if [[ "$line" == *"$2"* ]]; then
+      printf '%s\n' "$line"
+    fi
+  done <<<"$1"
+  return 0
 }
 
 # A producer piped into an early-exit reader is a flake, not an error: the
@@ -90,7 +119,7 @@ block_matches_fixed() {
 early_exit_reader_pipe='(^|[^|])\|[^|]*(\bhead\b|grep[^|]*[[:space:]]-[[:alpha:]]*[qm])'
 
 refuse_early_exit_reader_pipes() {
-  local root list file record line text
+  local root list file text line
   if ! root="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)"; then
     report "cannot list the tracked shell scripts under $ROOT (is it a git checkout?)"
     return
@@ -98,26 +127,26 @@ refuse_early_exit_reader_pipes() {
   # A file, not a variable: a path list is NUL-delimited, and a shell variable
   # cannot hold a NUL. Without -z git C-quotes a non-ASCII path
   # (`"caf\303\251.sh"`), which the read below cannot open.
-  list="$(mktemp "${TMPDIR:-/tmp}/ci-guards-scripts.XXXXXX")"
+  list="$work_dir/scripts"
   if ! git -C "$root" ls-files -z --full-name '*.sh' >"$list"; then
-    rm -f "$list"
     report "cannot list the tracked shell scripts under $root"
     return
   fi
   while IFS= read -r -d '' file; do
     [[ -n "$file" ]] || continue
-    if ! record="$(awk '/^[[:space:]]*#/ { next } /pipe-guard: ok/ { next } { printf "%d:%s\n", FNR, $0 }' "$root/$file" 2>&1)"; then
-      report "cannot read $file: $record"
+    if [[ ! -r "$root/$file" ]]; then
+      report "cannot read $file: unreadable"
       continue
     fi
-    while IFS= read -r record; do
-      line="${record%%:*}"
-      text="${record#*:}"
+    line=0
+    while IFS= read -r text || [[ -n "$text" ]]; do
+      line=$((line + 1))
+      [[ "$text" =~ ^[[:space:]]*# ]] && continue
+      [[ "$text" == *"pipe-guard: ok"* ]] && continue
       [[ "$text" =~ $early_exit_reader_pipe ]] || continue
       report "$file:$line pipes a producer into an early-exit reader (SIGPIPE under pipefail fails the run)"
-    done <<<"$record"
+    done <"$root/$file"
   done <"$list"
-  rm -f "$list"
 }
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
@@ -197,15 +226,17 @@ globs_from_paths_ignore() {
 # fails loudly rather than being silently dropped, so a site that gains an
 # exemption it does not model is caught.
 globs_from_changes_regex() {
-  local line regex alt body
-  # `awk … exit`, not a grep quiet-and-stop mode (`-q -m1`) and not a producer
-  # into the first-line reader: the reader exits early, the producer loses the
-  # write race and dies of SIGPIPE, and `pipefail` turns a real match into exit
-  # 141 with no output at all. Whether a grep with `-q -m1` drains its input
-  # before exiting is a build property (GNU grep drains it from 3.12 on), so the
-  # hazard surfaces on some builds only. `awk` reads every record itself, so
-  # nothing is left writing into a closed pipe.
-  line="$(awk -F 'grep -vqE' 'NF > 1 { print; exit }' "$CLASSIFY_SH")"
+  local line="" regex alt body candidate
+  # A here-string read, not a grep quiet-and-stop mode (`-q -m1`) and not a
+  # producer into the first-line reader: the reader exits early, the producer
+  # loses the write race and dies of SIGPIPE, and `pipefail` turns a real match
+  # into exit 141 with no output at all.
+  while IFS= read -r candidate; do
+    if [[ "$candidate" == *"grep -vqE"* ]]; then
+      line="$candidate"
+      break
+    fi
+  done <"$CLASSIFY_SH"
   # Parameter expansion, not a `sed` pipeline: the segment would name a quiet
   # grep in its argument, and a reader named in an argument is exactly the false
   # positive the pipe scan errs towards.
@@ -300,13 +331,8 @@ assert_canonical() {
 # carry the canonical set; a block that disappears entirely is a site lost, not a
 # drift the surviving blocks can stand in for.
 assert_paths_ignore_blocks() {
-  local site="$1" file="$2" expected="$3" block="" line n=0 globs raw found
+  local site="$1" file="$2" expected="$3" block="" line n=0 globs raw
   raw="$(globs_from_paths_ignore "$file")"
-  if [[ -n "$raw" ]]; then
-    found=$((1 + $(printf '%s\n' "$raw" | grep -c '^--block--$' || true)))
-  else
-    found=0
-  fi
   while IFS= read -r line; do
     if [[ "$line" == '--block--' ]]; then
       n=$((n + 1))
@@ -317,11 +343,13 @@ assert_paths_ignore_blocks() {
       block+="$line"$'\n'
     fi
   done <<<"$raw"
-  n=$((n + 1))
-  globs="$(printf '%s' "$block" | LC_ALL=C sort -u)"
-  assert_canonical "$site block $n" "$globs"
-  [[ "$found" -eq "$expected" ]] \
-    || report "$site: expected $expected paths-ignore block(s), found $found"
+  if [[ -n "$raw" ]]; then
+    n=$((n + 1))
+    globs="$(printf '%s' "$block" | LC_ALL=C sort -u)"
+    assert_canonical "$site block $n" "$globs"
+  fi
+  [[ "$n" -eq "$expected" ]] \
+    || report "$site: expected $expected paths-ignore block(s), found $n"
 }
 
 assert_canonical ci/classify-changes.sh "$(globs_from_changes_regex | LC_ALL=C sort -u)"
@@ -330,7 +358,8 @@ assert_paths_ignore_blocks codeql.yml "$CODEQL_YML" 2
 assert_canonical check-changelog.sh "$(globs_from_changelog_check | LC_ALL=C sort -u)"
 
 # The changelog rule's extra exemption is easy to drop by accident; keep it.
-grep -qF '_test\.go$' "$CHANGELOG_CHECK" \
+changelog_content="$(<"$CHANGELOG_CHECK")"
+[[ "$changelog_content" == *'_test\.go$'* ]] \
   || report "check-changelog.sh: the *_test.go exemption is missing from the presence rule"
 
 # --- Workflow-condition invariants (the ones actionlint does not cover). -------
@@ -345,8 +374,12 @@ declared_events="$(
 )"
 
 used_events="$(
-  grep -oE "github\.event_name[[:space:]]*[!=]=[[:space:]]*'[a-z_]+'" "$CI_YML" \
-    | sed -E "s/.*'([a-z_]+)'/\1/" | LC_ALL=C sort -u
+  while IFS= read -r line; do
+    while [[ "$line" =~ github\.event_name[[:space:]]*[!=]=[[:space:]]*\'([a-z_]+)\' ]]; do
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      line="${line#*"${BASH_REMATCH[0]}"}"
+    done
+  done <"$CI_YML" | LC_ALL=C sort -u
 )"
 
 while IFS= read -r event; do
@@ -415,43 +448,97 @@ fi
 # top-level job key). Scoping to the block keeps a job-local assertion honest:
 # the `changelog` job legitimately keeps a `git diff ... || true`, and a
 # whole-file grep would false-positive on it.
+workflow_section_pattern='^jobs:[[:space:]]*$'
+job_key_pattern='^  [A-Za-z0-9_-]+:[[:space:]]*$'
+non_space_pattern='^[^[:space:]]'
+
+# cache_ci_jobs writes each ci.yml job block into work_dir once, so the many
+# job_block calls below read a file instead of spawning an awk per lookup.
+cache_ci_jobs() {
+  [[ -f "$work_dir/jobs.ready" ]] && return 0
+  local line job="" content="" in_jobs=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $workflow_section_pattern ]]; then
+      in_jobs=1
+      continue
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
+      in_jobs=0
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
+      if [[ -n "$job" ]]; then
+        printf '%s' "$content" >"$work_dir/job_$job"
+      fi
+      job="${line#  }"
+      job="${job%%:*}"
+      content=""
+      continue
+    fi
+    if (( in_jobs )) && [[ -n "$job" ]]; then
+      content+="$line"$'\n'
+    fi
+  done <"$CI_YML"
+  if [[ -n "$job" ]]; then
+    printf '%s' "$content" >"$work_dir/job_$job"
+  fi
+  : >"$work_dir/jobs.ready"
+}
+
 workflow_job_block() {
-  awk -v want="$2" '
-    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
-    in_jobs && /^[^[:space:]]/ { in_jobs = 0 }
-    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
-      name = $0
-      sub(/^  /, "", name)
-      sub(/:.*$/, "", name)
-      if (name == want) { in_job = 1; next }
-      if (in_job) exit
-      next
-    }
-    in_job { print }
-  ' "$1"
+  local file="$1" want="$2" line name="" in_jobs=0 in_job=0 content=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $workflow_section_pattern ]]; then
+      in_jobs=1
+      continue
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
+      in_jobs=0
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
+      name="${line#  }"
+      name="${name%%:*}"
+      if [[ "$name" == "$want" ]]; then
+        in_job=1
+        continue
+      fi
+      if (( in_job )); then
+        break
+      fi
+      continue
+    fi
+    if (( in_job )); then
+      content+="$line"$'\n'
+    fi
+  done <"$file"
+  printf '%s' "$content"
 }
 
 job_block() {
-  workflow_job_block "$CI_YML" "$1"
+  cache_ci_jobs
+  local path="$work_dir/job_$1" content=""
+  if [[ -f "$path" ]]; then
+    IFS= read -r -d '' content <"$path" || true
+  fi
+  printf '%s' "$content"
 }
 
 # job_names: every job key under `jobs:`, in order (the `on:` events share the
 # two-space indent, so the section boundary has to be tracked).
-workflow_job_names() {
-  awk '
-    /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
-    in_jobs && /^[^[:space:]]/ { in_jobs = 0 }
-    in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
-      name = $0
-      sub(/^  /, "", name)
-      sub(/:.*$/, "", name)
-      print name
-    }
-  ' "$1"
-}
-
 job_names() {
-  workflow_job_names "$CI_YML"
+  local line in_jobs=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $workflow_section_pattern ]]; then
+      in_jobs=1
+      continue
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
+      in_jobs=0
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
+      line="${line#  }"
+      printf '%s\n' "${line%%:*}"
+    fi
+  done <"$CI_YML"
 }
 
 changes_block="$(job_block changes)"
@@ -477,7 +564,7 @@ has_token "$changelog_block" '--changed /tmp/changed.txt' \
   "ci.yml: 'changelog' does not pass the pull request's changed list"
 has_token "$changelog_block" "--author \"\$PR_AUTHOR\"" \
   "ci.yml: 'changelog' does not pass the pull request's author for the dependency-bot exemption"
-changelog_if="$(printf '%s\n' "$changelog_block" | grep -E '^    if:' || true)"
+changelog_if="$(matching_lines "$changelog_block" '^    if:' || true)"
 if ! block_matches "$changelog_if" "github.event_name == 'pull_request'"; then
   report "ci.yml: 'changelog' does not run for a pull_request"
 fi
@@ -551,7 +638,8 @@ fi
 # The exec rule and its derivation from code live in the classifier: a docs/
 # change runs the Go jobs (a default-suite test reads docs/), an execution-inert
 # change skips them.
-classify_content="$(cat "$CLASSIFY_SH" 2>/dev/null || true)"
+classify_content=""
+{ IFS= read -r -d '' classify_content <"$CLASSIFY_SH"; } 2>/dev/null || true
 has_token "$classify_content" "grep -qE '^docs/'" \
   "ci/classify-changes.sh: missing the exec rule grep -qE '^docs/'"
 # shellcheck disable=SC2016 # literal '[ "$code" = true ]' token, not an expansion
@@ -605,7 +693,7 @@ has_token "$changes_block" 's/^harness=//p' \
 
 # The four Go jobs depend on the changes gate.
 for job in lint test race deadcode; do
-  needs_line="$(printf '%s\n' "$(job_block "$job")" | grep -E '^    needs:' || true)"
+  needs_line="$(matching_lines "$(job_block "$job")" '^    needs:' || true)"
   if [[ "$needs_line" != *changes* ]]; then
     report "ci.yml: '$job' needs: does not include 'changes'"
   fi
@@ -617,7 +705,7 @@ done
 # on a merge group. A bare `success()` (the default) or a missing `if` would
 # skip it and still report Success, so the queue could pass without running.
 for job in lint test race deadcode; do
-  job_if="$(printf '%s\n' "$(job_block "$job")" | grep -E '^    if:' || true)"
+  job_if="$(matching_lines "$(job_block "$job")" '^    if:' || true)"
   if [[ "$job_if" != *'!cancelled()'* ]]; then
     report "ci.yml: '$job' job-level if: is missing !cancelled() (a skipped required check reports Success)"
   fi
@@ -628,20 +716,20 @@ done
 # job with several gated steps (test has three) would otherwise hide a single
 # step that lost the merge_group fast path behind a sibling that kept it.
 for job in lint test race deadcode; do
-  gate_lines="$(
-    printf '%s\n' "$(job_block "$job")" \
-      | grep -E '^        if:' | grep -F "needs.changes.outputs.exec != 'false'" || true
-  )"
-  if [[ -z "$gate_lines" ]]; then
+  gate_count=0
+  group_count=0
+  while IFS= read -r gate_line; do
+    [[ "$gate_line" == '        if:'* ]] || continue
+    [[ "$gate_line" == *"needs.changes.outputs.exec != 'false'"* ]] || continue
+    gate_count=$((gate_count + 1))
+    if [[ "$gate_line" == *merge_group* ]]; then
+      group_count=$((group_count + 1))
+    fi
+  done <<<"$(job_block "$job")"
+  if [[ "$gate_count" -eq 0 ]]; then
     report "ci.yml: '$job' body-step if: is missing needs.changes.outputs.exec != 'false'"
     continue
   fi
-  # `awk` counts, not `grep -c`: a GNU grep that stops early on its own may read
-  # a whole here-string or not; `awk` reads every record, so neither count can
-  # come back 141 on a build where grep stops at its last match.
-  gate_count="$(printf '%s\n' "$gate_lines" | awk 'NF { n++ } END { print n + 0 }')"
-  # shellcheck disable=SC2016 # awk field and program, not shell expansions.
-  group_count="$(printf '%s\n' "$gate_lines" | awk 'index($0, "merge_group") { n++ } END { print n + 0 }')"
   [[ "$group_count" -eq "$gate_count" ]] \
     || report "ci.yml: '$job' body-step if: is missing merge_group on $((gate_count - group_count)) of $gate_count gated step(s) (the gate must keep the merge queue running)"
 done
@@ -657,20 +745,46 @@ done
 # ci.yml, is what keeps a job added to a sibling workflow from slipping through.
 # A job that calls a reusable workflow is exempt: GitHub does not support
 # `timeout-minutes` on it, and the called workflow's own jobs carry theirs.
-while IFS=$'\t' read -r file job; do
-  [[ -n "$file" ]] || continue
-  block="$(workflow_job_block "$file" "$job")"
-  block_matches "$block" '^    uses:' && continue
-  block_matches "$block" '^    timeout-minutes:[[:space:]]*[0-9]+' \
-    || report "$(basename "$file"): '$job' is missing a job-level timeout-minutes"
-done < <(
-  for file in "$ROOT"/.github/workflows/*.yml; do
-    [[ -f "$file" ]] || continue
-    while IFS= read -r job; do
-      [[ -n "$job" ]] && printf '%s\t%s\n' "$file" "$job"
-    done <<<"$(workflow_job_names "$file")"
-  done
-)
+assert_workflow_job_timeouts() {
+  local file="$1" line job="" in_jobs=0 has_uses=0 has_timeout=0
+  local uses_pattern='^    uses:'
+  local timeout_pattern='^    timeout-minutes:[[:space:]]*[0-9]+'
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ $workflow_section_pattern ]]; then
+      in_jobs=1
+      continue
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $non_space_pattern ]]; then
+      in_jobs=0
+    fi
+    if (( in_jobs )) && [[ "$line" =~ $job_key_pattern ]]; then
+      if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
+        report "${file##*/}: '$job' is missing a job-level timeout-minutes"
+      fi
+      job="${line#  }"
+      job="${job%%:*}"
+      has_uses=0
+      has_timeout=0
+      continue
+    fi
+    if (( in_jobs )) && [[ -n "$job" ]]; then
+      if [[ "$line" =~ $uses_pattern ]]; then
+        has_uses=1
+      fi
+      if [[ "$line" =~ $timeout_pattern ]]; then
+        has_timeout=1
+      fi
+    fi
+  done <"$file"
+  if [[ -n "$job" ]] && (( !has_uses && !has_timeout )); then
+    report "${file##*/}: '$job' is missing a job-level timeout-minutes"
+  fi
+}
+
+for file in "$ROOT"/.github/workflows/*.yml; do
+  [[ -f "$file" ]] || continue
+  assert_workflow_job_timeouts "$file"
+done
 
 # --- Release-invariant guards. -------------------------------------------------
 #
@@ -716,7 +830,7 @@ fi
 # the token to the `if:` line: a whole-block grep would pass on a job that
 # un-gated itself while leaving the phrase in a comment or `name:`.
 if contains_line "$(job_names)" 'tag-guard'; then
-  tag_guard_if="$(printf '%s\n' "$(job_block tag-guard)" | grep -E '^    if:' || true)"
+  tag_guard_if="$(matching_lines "$(job_block tag-guard)" '^    if:' || true)"
   if [[ "$tag_guard_if" != *"startsWith(github.ref, 'refs/tags/')"* ]]; then
     report "ci.yml: 'tag-guard' if: is missing startsWith(github.ref, 'refs/tags/') (the guard must run on a release tag)"
   fi
@@ -728,14 +842,14 @@ fi
 # check set. Dropping the guard starts the release before the tag's ancestry is
 # proven; dropping a check (e.g. `integration`) publishes without the
 # from-scratch build. Each missing token is reported on its own.
-release_needs="$(printf '%s\n' "$(job_block release)" | grep -E '^    needs:' || true)"
+release_needs="$(matching_lines "$(job_block release)" '^    needs:' || true)"
 if [[ -z "$release_needs" ]]; then
   report "ci.yml: 'release' has no needs: list (the release must wait on the tag guard and the check set)"
 else
   for required in tag-guard lint test race deadcode integration integration-podman hermetic; do
     # Match the token as a whole list element, so `integration` cannot be
     # satisfied by the `integration-podman` substring.
-    if ! block_matches "$release_needs" "(^|[^A-Za-z0-9_-])${required}([^A-Za-z0-9_-]|\$)"; then
+    if ! [[ "$release_needs" =~ (^|[^A-Za-z0-9_-])${required}([^A-Za-z0-9_-]|$) ]]; then
       report "ci.yml: 'release' needs: does not include '$required' (the release must wait on $required)"
     fi
   done
@@ -744,8 +858,22 @@ fi
 # The signer must cover exactly the targets the release builds: a target added
 # to `release` alone would be published without an attestation, because the
 # `attest` download simply never asks for it.
-release_targets="$(printf '%s\n' "$(job_block release)" | sed -n 's/^[[:space:]]*- target: //p' | sort)"
-attest_targets="$(printf '%s\n' "$(job_block attest)" | sed -n 's/^[[:space:]]*target: \[\(.*\)\]$/\1/p' | tr ',' '\n' | tr -d ' ' | sort)"
+release_targets="$(
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]target:[[:space:]](.*)$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+    fi
+  done <<<"$(job_block release)" | sort
+)"
+attest_targets="$(
+  while IFS= read -r line; do
+    [[ "$line" =~ ^[[:space:]]*target:[[:space:]]*\[(.*)\]$ ]] || continue
+    targets="${BASH_REMATCH[1]//,/ }"
+    for target in $targets; do
+      printf '%s\n' "$target"
+    done
+  done <<<"$(job_block attest)" | sort
+)"
 if [[ "$release_targets" != "$attest_targets" ]]; then
   report "ci.yml: 'attest' matrix targets do not match 'release' matrix targets (a release target added alone would ship unattested)"
 fi
@@ -813,7 +941,7 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if ! block_matches_fixed "$msb_pr_yml" "ci/event-base.sh"; then
     report "msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)"
   fi
-  msb_pr_job_if="$(printf '%s\n' "$(workflow_job_block "$MSB_PR_YML" msb)" | grep -E '^    if:' || true)"
+  msb_pr_job_if="$(matching_lines "$(workflow_job_block "$MSB_PR_YML" msb)" '^    if:' || true)"
   if [[ "$msb_pr_job_if" != *"needs.harness.outputs.required == 'true'"* ]]; then
     report "msb-pr.yml: the msb job is not gated on needs.harness.outputs.required == 'true'"
   fi
@@ -849,14 +977,19 @@ has_token "$(job_block integration-cache-writer)" "github.ref == 'refs/heads/mai
 # release clause itself: the `if:` block as written, read with its expressions
 # intact, so `refs/heads/release/` in the `on.push.branches` list or a comment
 # cannot stand in for the clause.
-release_clause="$(printf '%s\n' "$(job_block integration)" | grep -F 'refs/heads/release/' || true)"
+release_clause="$(lines_containing "$(job_block integration)" 'refs/heads/release/' || true)"
 if [[ -z "$release_clause" ]]; then
   report "ci.yml: 'integration' if: is missing refs/heads/release/ (a release-branch push must run the build)"
 elif [[ "$release_clause" != *"needs.changes.outputs.code != 'false'"* ]]; then
   report "ci.yml: 'integration' release-push clause is missing needs.changes.outputs.code != 'false'"
 fi
 
-violations="$(grep -c '^v$' "$violations_file" || true)"
+violations=0
+while IFS= read -r violation; do
+  if [[ "$violation" == v ]]; then
+    violations=$((violations + 1))
+  fi
+done <"$violations_file"
 if [[ "$violations" -gt 0 ]]; then
   printf 'ci-guards: %d violation(s) found\n' "$violations"
   exit 1

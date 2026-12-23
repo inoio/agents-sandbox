@@ -65,17 +65,24 @@ type shellCommandSession interface {
 }
 
 func typeUntilExit(ses shellCommandSession, input []byte, budget time.Duration) error {
-	return pollUntil(budget, keyRetypeInterval, func() (bool, error) {
+	deadline := time.Now().Add(budget)
+	for {
 		if ses.HasExited() {
-			return true, nil
+			return nil
 		}
 		if err := ses.Write(input); err != nil {
-			return false, fmt.Errorf("type the shell input: %w", err)
+			return fmt.Errorf("type the shell input: %w", err)
 		}
-		return false, nil
-	}, func() error {
-		return fmt.Errorf("the shell did not exit within %s; output: %s", budget, ses.OutputTail())
-	})
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("the shell did not exit within %s; output: %s", budget, ses.OutputTail())
+		}
+		// WaitExit returns as soon as the shell exits, so a lost input costs
+		// the retype interval, not a successful one.
+		if _, err := ses.WaitExit(min(keyRetypeInterval, remaining)); err == nil {
+			return nil
+		}
+	}
 }
 
 // runInShell types command into a new `agents-sandbox shell` client, ending
