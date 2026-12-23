@@ -80,7 +80,9 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   - `internal/agent/<name>.go` and `<name>_release.go`, with their tests;
   - the profile entry in `builtinRegistry`;
   - the `TestReadBackPaths` map;
-  - any login store in `readback.loginCredentialStores`.
+  - any login store in `readback.loginCredentialStores`;
+  - for a harness with a strict transfer policy, its `ConfigUnit()` (unit files, the ones never copied, the managed
+    file): the policy derives `FileSupported`, `UnitMember`, `UnitFiles` and `ManagedFile` from it.
 
   The CLI, runoptions, image, and readback contract tests derive their agent lists from the registry.
 - **Harness:** the `driver.Specs` entry and the Ctrl-C/Ctrl-D comment; the quit-key table, the buffer split, the

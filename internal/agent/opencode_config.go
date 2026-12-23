@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 )
 
 // opencodeConfigDirName is the guest config directory opencode2 reads and its
@@ -24,8 +25,28 @@ func (opencodeConfig) ConfigDirName() string { return opencodeConfigDirName }
 
 func (opencodeConfig) SnippetPattern() string { return "opencode*.json*" }
 
+// ConfigUnit returns the files opencode2 reads together.
+func (opencodeConfig) ConfigUnit() ConfigUnit { return opencodeConfigUnit }
+
 func (opencodeConfig) VMConfigPath(home string) string {
-	return filepath.Join(home, ".config", "opencode", "opencode.jsonc")
+	return filepath.Join(home, filepath.FromSlash(opencodeConfigUnit.ManagedPath()))
+}
+
+// opencodeUncopiedConfig is the lowest-precedence config file, which the
+// transfer reads but never copies.
+const (
+	opencodeUncopiedConfig = "config.json"
+	opencodeManagedConfig  = "opencode.jsonc"
+)
+
+// opencodeConfigUnit is the config opencode2 reads from its global config
+// directory, lowest precedence first. The transfer never copies config.json,
+// and the launcher merges its config into opencode.jsonc.
+var opencodeConfigUnit = ConfigUnit{
+	Dir:      ".config/opencode",
+	Files:    []string{opencodeUncopiedConfig, "opencode.json", opencodeManagedConfig},
+	Uncopied: []string{opencodeUncopiedConfig},
+	Managed:  opencodeManagedConfig,
 }
 
 // ConfigFileNames are the config files opencode2 reads from its global
@@ -33,7 +54,7 @@ func (opencodeConfig) VMConfigPath(home string) string {
 // opencode.* variants it may gain support for. The merged config is written to
 // the last-loaded filename so it wins over the others.
 func (opencodeConfig) ConfigFileNames() []string {
-	return []string{"config.json", "opencode.json", "opencode.jsonc", "opencode.json5", "opencode.yaml", "opencode.yml"}
+	return append(slices.Clone(opencodeConfigUnit.Files), "opencode.json5", "opencode.yaml", "opencode.yml")
 }
 
 func (opencodeConfig) ProvisionRules() []ProvisionRule {
