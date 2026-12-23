@@ -91,6 +91,48 @@ func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {
 	}
 }
 
+func TestOhMyPiMCPLoginPinsAFreeCallbackPort(t *testing.T) {
+	mcp := Harnesses[ohMyPiAgentName].MCP
+	if mcp == nil || !mcp.PinsCallbackPort {
+		t.Fatal("oh-my-pi's MCP facts do not declare a pinned callback port")
+	}
+	if mcp.HomeFiles == nil {
+		t.Fatal("oh-my-pi's MCP facts declare no home files")
+	}
+	files := mcp.HomeFiles(stubMCPServerName, "http://host.example/mcp", 45123)
+	if len(files) != 1 {
+		t.Fatalf("oh-my-pi MCP home files = %v, want one file", files)
+	}
+	content, ok := files[ohMyPiMCPConfigPath]
+	if !ok {
+		t.Fatalf("oh-my-pi MCP home files lack %s: %v", ohMyPiMCPConfigPath, files)
+	}
+	var config struct {
+		MCPServers map[string]struct {
+			Type  string `json:"type"`
+			URL   string `json:"url"`
+			OAuth struct {
+				CallbackPort int `json:"callbackPort"`
+			} `json:"oauth"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		t.Fatalf("oh-my-pi MCP config is not JSON: %v\n%s", err, content)
+	}
+	server, ok := config.MCPServers[stubMCPServerName]
+	if !ok {
+		t.Fatalf("oh-my-pi MCP config lacks %q:\n%s", stubMCPServerName, content)
+	}
+	if server.OAuth.CallbackPort != 45123 {
+		t.Errorf("oauth.callbackPort = %d, want 45123; config:\n%s", server.OAuth.CallbackPort, content)
+	}
+
+	withoutPort := mcp.HomeFiles(stubMCPServerName, "http://host.example/mcp", 0)[ohMyPiMCPConfigPath]
+	if strings.Contains(withoutPort, "callbackPort") {
+		t.Errorf("oh-my-pi MCP config without a pinned port carries callbackPort:\n%s", withoutPort)
+	}
+}
+
 func TestOhMyPiSettingsSnippetMatchesItsPatternAndTurnsOffSideTurns(t *testing.T) {
 	profile, ok := agent.Lookup(ohMyPiAgentName)
 	if !ok {

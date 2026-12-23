@@ -164,11 +164,17 @@ type LoginFacts struct {
 // server is declared, and how the harness signs in to it.
 type MCPFacts struct {
 	// HomeFiles renders home-relative MCP declarations (path to content), for
-	// a harness that reads its servers from a user-level file.
-	HomeFiles func(name, url string) map[string]string
+	// a harness that reads its servers from a user-level file. callbackPort is
+	// the free host loopback port a journey pinned for a harness whose sign-in
+	// defaults to a fixed one, or zero otherwise.
+	HomeFiles func(name, url string, callbackPort int) map[string]string
 	// Snippets renders the launcher snippets (file name to content) that
 	// declare the remote MCP server name at url in the harness's config.
 	Snippets func(name, url string) map[string]string
+	// PinsCallbackPort marks a harness whose MCP OAuth callback listener
+	// defaults to a fixed host-visible port, so a journey chooses a free host
+	// loopback port instead of colliding with a service on the host.
+	PinsCallbackPort bool
 	// ProjectFiles renders project files (relative path to content) that
 	// declare the server, for a harness that reads its servers from the project.
 	ProjectFiles func(name, url string) map[string]string

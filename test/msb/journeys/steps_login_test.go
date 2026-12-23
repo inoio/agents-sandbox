@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,57 @@ func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
 	}
 	if c.Callback.Status != http.StatusOK || c.Callback.Body != "callback accepted" {
 		t.Fatalf("callback = %+v, want the provider's accepted response", c.Callback)
+	}
+}
+
+func TestStepAssertLoginLinkOpenedRequiresTheConfiguredCallbackPort(t *testing.T) {
+	linkWithPort := func(port string) string {
+		return "https://auth.example.test/oauth/authorize?" + url.Values{
+			"redirect_uri": {"http://localhost:" + port + "/callback"},
+			"state":        {"the-state"},
+		}.Encode()
+	}
+	for _, tc := range []struct {
+		name           string
+		linkPort       string
+		configuredPort int
+		wantError      bool
+	}{
+		{name: "configured port matches", linkPort: "45123", configuredPort: 45123},
+		{name: "default port instead of configured", linkPort: "3000", configuredPort: 45123, wantError: true},
+		{name: "no configured port", linkPort: "3000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			browser, err := newHostBrowser(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(browser.log, []byte(linkWithPort(tc.linkPort)+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c := &Context{
+				TB:                t,
+				Agent:             ohMyPiAgentName,
+				Harness:           Harnesses[ohMyPiAgentName],
+				Browser:           browser,
+				Session:           sessionPrinting(t, "ready"),
+				OAuthCallbackPort: tc.configuredPort,
+			}
+			err = StepAssertLoginLinkOpened().Run(c)
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "configured callback port") ||
+					!strings.Contains(err.Error(), "45123") {
+					t.Fatalf("error = %v, want the configured-port mismatch that names 45123", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if c.Login == nil || c.Login.Callback.Port() != tc.linkPort {
+				t.Errorf("login = %+v, want the link on port %s", c.Login, tc.linkPort)
+			}
+		})
 	}
 }
 
