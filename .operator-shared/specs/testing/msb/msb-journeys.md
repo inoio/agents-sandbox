@@ -288,8 +288,8 @@ pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe;
 covers codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
 provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
-codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`
-rewrite (the exemption reasons in `table.go` name each blocker: #821, #849/#873, #820/#849). The rollout harnesses are #794.
+codex key-path policy for the strict config transfer, and need codex `Learn` facts for its `env_key`
+rewrite (the exemption reasons in `table.go` name each blocker: #821, #873, #1356). The rollout harnesses are #794.
 
 - **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
   cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether
