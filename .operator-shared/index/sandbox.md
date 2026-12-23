@@ -160,7 +160,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `transfer/` — Config-transfer authorization
 
-- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity and placeholder replacement, `SanitizeConfig`), `transfer_refusal.go` (value-free refusal reasons), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy table), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
+- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity and placeholder replacement, `SanitizeConfig`), `transfer_refusal.go` (value-free refusal reasons), `policy_rows.go` (`policyRow`/`rowTable`: each row carries its authorization, write-back comparison and consent, shared by the row-based policies), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy and its rows), `claude_policy.go` (the claude-code policy and its rows), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
 
 ### `reconfig/` — Reconfiguration planning
 
