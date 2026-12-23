@@ -146,7 +146,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	if len(refusals) > 0 {
 		return refusedWriteBack(refusals)
 	}
-	original, refusal := mergeUnit(req.Policy, walked.originals())
+	original, refusal := MergeUnit(req.Policy, walked.originals())
 	if refusal != nil {
 		return refusedWriteBack([]UnitRefusal{*refusal})
 	}
@@ -154,7 +154,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		return refusedWriteBack([]UnitRefusal{*refusal})
 	}
 	// The installed members have the originals' shape, so their merge holds.
-	installed, _ := mergeUnit(req.Policy, walked.installed())
+	installed, _ := MergeUnit(req.Policy, walked.installed())
 	comparison := writeBackComparison{
 		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
 		file: walked.lastFile(), userPatterns: req.UserPatterns, held: req.Held, unnamed: 0, consents: nil,
@@ -241,32 +241,24 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		unit.references = append(unit.references, result.References...)
 		unit.approved = append(unit.approved, result.Approved...)
 	}
-	originals := unit.originals()
-	documents = make([]*configdecode.TransferDocument, 0, len(originals))
-	for _, original := range originals {
-		documents = append(documents, original.document)
-	}
-	if index, split := SplitProviderMember(documents); split {
-		refusals = append(
-			refusals,
-			UnitRefusal{File: originals[index].file, Refusal: FileRefusal(ReasonAmbiguousDocument)},
-		)
+	if refusal := SplitRefusal(req.Policy, unit.originals()); refusal != nil {
+		refusals = append(refusals, *refusal)
 	}
 	return unit, refusals
 }
 
-func (unit walkedUnit) originals() []unitDocument {
-	documents := make([]unitDocument, 0, len(unit.members))
+func (unit walkedUnit) originals() []UnitDocument {
+	documents := make([]UnitDocument, 0, len(unit.members))
 	for _, member := range unit.members {
-		documents = append(documents, unitDocument{file: member.file, document: member.result.Original})
+		documents = append(documents, UnitDocument{File: member.file, Document: member.result.Original})
 	}
 	return documents
 }
 
-func (unit walkedUnit) installed() []unitDocument {
-	documents := make([]unitDocument, 0, len(unit.members))
+func (unit walkedUnit) installed() []UnitDocument {
+	documents := make([]UnitDocument, 0, len(unit.members))
 	for _, member := range unit.members {
-		documents = append(documents, unitDocument{file: member.file, document: member.result.Installed})
+		documents = append(documents, UnitDocument{File: member.file, Document: member.result.Installed})
 	}
 	return documents
 }

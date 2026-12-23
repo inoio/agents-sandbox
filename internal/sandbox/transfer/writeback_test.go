@@ -804,3 +804,14 @@ func TestWriteBackRefusesAddingTheSecondReviewedServerToAnExistingGroup(t *testi
 	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
 	require.Empty(t, result.Consents)
 }
+
+func TestWriteBackRefusesAnMCPServerTwoMembersGiveAnEndpoint(t *testing.T) {
+	t.Parallel()
+	server := `{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitJSON, Content: []byte(server)},
+		{Path: unitJSONC, Content: []byte(server)},
+	})
+
+	require.Contains(t, refusalReasons(result), ReasonSplitMCPServer)
+}

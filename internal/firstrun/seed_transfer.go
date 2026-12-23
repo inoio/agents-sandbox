@@ -890,7 +890,7 @@ func (run seedRun) uncopiedMember(
 ) (*configdecode.TransferDocument, string) {
 	format, _ := configdecode.FormatFor(member.path)
 	document, err := configdecode.ParseTransfer(format, request.Content, readback.MaxHashedBytes)
-	if err != nil || holdsFixedGroup(policy, document.Root, nil) {
+	if err != nil || transfer.HoldsComparedPath(policy, document.Root, nil) {
 		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
 			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonUnsupportedFile)})
 	}
@@ -899,39 +899,6 @@ func (run seedRun) uncopiedMember(
 			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonOmittedEntryReferenced)})
 	}
 	return document, ""
-}
-
-// holdsFixedGroup reports whether any path in the tree is one the policy's
-// write-back compares.
-func holdsFixedGroup(policy transfer.TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
-	for _, member := range node.Members {
-		childPath := append(slices.Clone(keyPath), member.Key)
-		if policy.Compare(childPath) != transfer.CompareNone || holdsFixedGroup(policy, member.Value, childPath) {
-			return true
-		}
-	}
-	return false
-}
-
-// splitSpellingRefusal refuses the unit as ambiguous when the two spellings
-// of one pair are split across its members.
-func splitSpellingRefusal(policy transfer.TransferPolicy, walked []transferredFile) string {
-	for _, pair := range policy.SpellingPairs() {
-		var first, second []string
-		for _, file := range walked {
-			if lookupPath(file.result.Original, strings.Split(pair[0], ".")) {
-				first = append(first, file.hostPath)
-			}
-			if lookupPath(file.result.Original, strings.Split(pair[1], ".")) {
-				second = append(second, file.hostPath)
-			}
-		}
-		if len(first) > 0 && len(second) > 0 {
-			return transfer.Render(second[0], "", transfer.TransferSeed,
-				[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
-		}
-	}
-	return ""
 }
 
 // crossMemberResidue refuses the unit when a literal one member's transfer
@@ -953,35 +920,33 @@ func crossMemberResidue(walked []transferredFile) string {
 	return ""
 }
 
-// splitProviderRefusal refuses the unit as ambiguous when two members declare
-// the same provider: the harness merges them, so one member's baseURL would
-// redirect the other's key away from the host its secret is scoped to.
-func splitProviderRefusal(walked []transferredFile) string {
-	originals := make([]*configdecode.TransferDocument, 0, len(walked))
+// unitShapeRefusals refuses the unit the way the write-back does, through the
+// same transfer entry points: a setting split across members (a member the
+// transfer never copies takes part), then any overlap among the copied ones.
+func unitShapeRefusals(policy transfer.TransferPolicy, walked []transferredFile) []string {
+	var all, copied []transfer.UnitDocument
 	for _, file := range walked {
-		originals = append(originals, file.result.Original)
+		member := transfer.UnitDocument{File: file.hostPath, Document: file.result.Original}
+		all = append(all, member)
+		if file.copied {
+			copied = append(copied, member)
+		}
 	}
-	index, split := transfer.SplitProviderMember(originals)
-	if !split {
-		return ""
+	var refusals []string
+	if refusal := transfer.SplitRefusal(policy, all); refusal != nil {
+		refusals = append(refusals, renderUnitRefusal(refusal))
 	}
-	return transfer.Render(walked[index].hostPath, "", transfer.TransferSeed,
-		[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
+	if _, refusal := transfer.MergeUnit(policy, copied); refusal != nil {
+		// The merge repeats a spelling split the first check already named.
+		if text := renderUnitRefusal(refusal); !slices.Contains(refusals, text) {
+			refusals = append(refusals, text)
+		}
+	}
+	return refusals
 }
 
-// splitMCPServerRefusal refuses the unit when two members give one MCP server
-// an endpoint.
-func splitMCPServerRefusal(walked []transferredFile) string {
-	originals := make([]*configdecode.TransferDocument, 0, len(walked))
-	for _, file := range walked {
-		originals = append(originals, file.result.Original)
-	}
-	index, split := transfer.SplitMCPServerMember(originals)
-	if !split {
-		return ""
-	}
-	return "Did not copy `" + walked[index].hostPath + "`: more than one config file gives an MCP server a " +
-		"`type` or `url`; declare each server in one file. Your host file is unchanged."
+func renderUnitRefusal(refusal *transfer.UnitRefusal) string {
+	return transfer.Render(refusal.File, "", transfer.TransferSeed, []transfer.TransferRefusal{refusal.Refusal})
 }
 
 // crossMemberRefusals are the refusals that only the walked members together
@@ -990,9 +955,8 @@ func splitMCPServerRefusal(walked []transferredFile) string {
 func crossMemberRefusals(
 	policy transfer.TransferPolicy, walked []transferredFile, decl declarations,
 ) []string {
-	var refusals []string
+	refusals := unitShapeRefusals(policy, walked)
 	for _, refusal := range []string{
-		splitSpellingRefusal(policy, walked), splitProviderRefusal(walked), splitMCPServerRefusal(walked),
 		unofferedHeaderSecretRefusal(walked, decl), crossMemberResidue(walked),
 	} {
 		if refusal != "" {
@@ -1020,22 +984,6 @@ func unofferedHeaderSecretRefusal(walked []transferredFile, decl declarations) s
 		}
 	}
 	return ""
-}
-
-// lookupPath reports whether the member names lead from the document root to
-// a value.
-func lookupPath(document *configdecode.TransferDocument, names []string) bool {
-	node := document.Root
-	for _, name := range names {
-		index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == name
-		})
-		if index < 0 {
-			return false
-		}
-		node = node.Members[index].Value
-	}
-	return true
 }
 
 // admitTransferred decides every installing member's bindings before the seed
