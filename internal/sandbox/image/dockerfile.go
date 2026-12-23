@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -643,6 +644,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 	parts = append(parts,
 		agentToolTreeCopy(a.Profile),
 		guestHelperCopyBlock(),
+		guestHelperAncestorBlock(),
 		agentAdoptionBlock(a),
 		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
@@ -674,6 +676,38 @@ func agentToolTreeCopy(a agent.Agent) string {
 // so the dev user cannot replace a binary the launcher runs as root.
 func guestHelperCopyBlock() string {
 	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s\n", guestStageAlias, guest.HelperPath)
+}
+
+// guestHelperAncestorDirectories returns the helper's ancestors from /usr
+// downwards, so the block enforces the whole chain a custom base or Dockerfile
+// body could have left writable by dev.
+func guestHelperAncestorDirectories() []string {
+	var reversed []string
+	for dir := path.Dir(guest.HelperPath); dir != "/" && dir != "."; dir = path.Dir(dir) {
+		reversed = append(reversed, dir)
+	}
+	ancestors := make([]string, 0, len(reversed))
+	for _, dir := range slices.Backward(reversed) {
+		ancestors = append(ancestors, dir)
+	}
+	return ancestors
+}
+
+// guestHelperAncestorBlock enforces the root-only ancestor chain the helper
+// runs under after the user body has had its chance to alter it. It uses the
+// helper's own chown/chmod verbs so a custom base without coreutils can still
+// be normalized, and rejects a symlinked or non-directory ancestor rather than
+// following it.
+func guestHelperAncestorBlock() string {
+	directories := strings.Join(guestHelperAncestorDirectories(), " ")
+	return fmt.Sprintf(`USER root
+RUN set -e; for d in %s; do \
+      [ -d "$d" ] && [ ! -L "$d" ] || \
+        { echo "error: guest helper ancestor $d must be a real directory" >&2; exit 1; }; \
+    done; \
+    %s chown 0:0 %s; \
+    %s chmod 0755 %s
+`, directories, guest.HelperPath, directories, guest.HelperPath, directories)
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the

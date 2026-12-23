@@ -2,6 +2,7 @@ package guesthelper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -51,12 +52,12 @@ func runFS(ctx context.Context, sb msb.SandboxExecutor, args []string) error {
 	result, err := sb.Exec(ctx, guest.HelperPath, args, msb.ExecRequest{User: guest.RootUser})
 	if err != nil {
 		if guestHelperMissing(ctx, sb) {
-			return runLegacyFS(ctx, sb, args)
+			return errors.Join(err, helperMissingError())
 		}
 		return err
 	}
 	if result.ExitCode() == helperNotFoundExitCode && guestHelperMissing(ctx, sb) {
-		return runLegacyFS(ctx, sb, args)
+		return helperMissingError()
 	}
 	if exitCode := result.ExitCode(); exitCode != guest.ExitOK {
 		return helperExitError(exitCode, result.Stderr())
@@ -64,60 +65,13 @@ func runFS(ctx context.Context, sb msb.SandboxExecutor, args []string) error {
 	return nil
 }
 
-// runLegacyFS keeps pre-change retained images working after the launcher moved
-// filesystem setup onto the helper. Those images already required chmod, chown,
-// mkdir, and ln from the custom base.
-//
-// Deprecated: eligible for removal in 0.10.0, once pre-helper retained images
-// are no longer supported.
-func runLegacyFS(ctx context.Context, sb msb.SandboxExecutor, args []string) error {
-	command, commandArgs, valid := legacyFSCommand(args)
-	if !valid {
-		return helperExitError(guest.ExitUsage, "invalid request")
-	}
-	result, err := sb.Exec(ctx, command, commandArgs, msb.ExecRequest{User: guest.RootUser})
-	if err != nil {
-		return err
-	}
-	if exitCode := result.ExitCode(); exitCode != guest.ExitOK {
-		return helperExitError(exitCode, result.Stderr())
-	}
-	return nil
-}
-
-func legacyFSCommand(args []string) (string, []string, bool) {
-	if len(args) == 0 {
-		return "", nil, false
-	}
-	switch args[0] {
-	case fsVerbChmod:
-		if len(args) < 3 {
-			return "", nil, false
-		}
-		return fsVerbChmod, args[1:], true
-	case fsVerbChown:
-		if len(args) < 3 {
-			return "", nil, false
-		}
-		commandArgs := args[1:]
-		if commandArgs[0] == "--recursive" {
-			if len(args) < 4 {
-				return "", nil, false
-			}
-			commandArgs = append([]string{"-R"}, commandArgs[1:]...)
-		}
-		return fsVerbChown, commandArgs, true
-	case fsVerbMkdir:
-		if len(args) < 2 {
-			return "", nil, false
-		}
-		return fsVerbMkdir, append([]string{"-p"}, args[1:]...), true
-	case fsVerbLn:
-		if len(args) != 3 {
-			return "", nil, false
-		}
-		return fsVerbLn, append([]string{"-sfn"}, args[1:]...), true
-	default:
-		return "", nil, false
-	}
+// helperMissingError tells the user why filesystem setup cannot proceed on an
+// image that predates the guest helper, without falling back to guest commands
+// the old custom-base contract did not require.
+func helperMissingError() error {
+	return fmt.Errorf(
+		"%w: guest helper missing at %s; rebuild the runner image",
+		ErrFailed,
+		guest.HelperPath,
+	)
 }

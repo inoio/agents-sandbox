@@ -89,7 +89,7 @@ follow the same removal floor:
 
 | Deprecated mechanism | Replacement | Eligible removal |
 |---|---|---|
-| Pre-helper retained-image fallback (legacy `curl` for HTTP/SSE and legacy guest `chmod`/`chown`/`mkdir`/`ln` for filesystem setup) | a rebuilt runner image with the bundled `agents-sandbox-guest` helper and its `disk` verb | 0.10.0 |
+| Pre-helper retained-image HTTP/SSE fallback (legacy `curl`) | a rebuilt runner image with the bundled `agents-sandbox-guest` helper and its `disk` verb | 0.10.0 |
 
 ## Enforcement
 

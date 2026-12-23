@@ -881,6 +881,48 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileSecuresGuestHelperAncestors pins that the runner enforces
+// the helper's root-only ancestor chain after the user body and before any
+// build step invokes the helper as root.
+func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	bodyLine := "RUN chmod 0777 /usr/libexec/agents-sandbox"
+	project := []byte("FROM debian:trixie-slim\n" + bodyLine + "\n")
+	final := finalStage(t, mustRender(t, a, project, dockerOff))
+
+	directories := "/usr /usr/libexec /usr/libexec/agents-sandbox"
+	ancestorCheck := "RUN set -e; for d in " + directories + "; do"
+	bodyIndex := strings.Index(final, bodyLine)
+	copyIndex := strings.Index(
+		final,
+		"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest "+guest.HelperPath,
+	)
+	checkIndex := strings.Index(final, ancestorCheck)
+	adoptionIndex := strings.Index(final, guest.HelperPath+" mkdir /etc/agents-sandbox")
+	if bodyIndex < 0 || copyIndex < 0 || checkIndex < 0 || adoptionIndex < 0 {
+		t.Fatalf(
+			"final stage missing helper chain step (body=%d copy=%d check=%d adoption=%d); got:\n%s",
+			bodyIndex, copyIndex, checkIndex, adoptionIndex, final,
+		)
+	}
+	if bodyIndex > copyIndex || copyIndex > checkIndex || checkIndex > adoptionIndex {
+		t.Errorf(
+			"helper protection must run after the body and helper copy, before adoption; got:\n%s",
+			final,
+		)
+	}
+	for _, want := range []string{
+		`[ -d "$d" ] && [ ! -L "$d" ]`,
+		`guest helper ancestor $d must be a real directory`,
+		guest.HelperPath + " chown 0:0 " + directories,
+		guest.HelperPath + " chmod 0755 " + directories,
+	} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final stage lacks %q; got:\n%s", want, final)
+		}
+	}
+}
+
 // TestRenderDockerfileGuestHelperStageIsReserved pins that a project Dockerfile
 // cannot declare the guest helper stage or reach it with FROM or COPY --from.
 func TestRenderDockerfileGuestHelperStageIsReserved(t *testing.T) {

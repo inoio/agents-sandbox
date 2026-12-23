@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -207,19 +208,26 @@ func TestChownRecursiveFirstErrorCollectionAndErrors(t *testing.T) {
 
 func TestChownRecursiveHandlesTreesBeyondPathMax(t *testing.T) {
 	root := t.TempDir()
-	const depth = 2100
+	// Long components exceed PATH_MAX in a few dozen levels, so the walk's one
+	// descriptor per level stays well below a typical RLIMIT_NOFILE of 1024.
+	const (
+		component       = "d"
+		componentLength = 200
+		depth           = 22
+	)
+	name := component + strings.Repeat("x", componentLength-len(component))
 	dirFD, err := syscall.Open(root, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range depth {
-		if err := syscall.Mkdirat(dirFD, "d", 0o755); err != nil {
+		if err := syscall.Mkdirat(dirFD, name, 0o755); err != nil {
 			_ = syscall.Close(dirFD)
 			t.Fatal(err)
 		}
 		nextFD, openErr := syscall.Openat(
 			dirFD,
-			"d",
+			name,
 			syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC,
 			0,
 		)
@@ -256,7 +264,7 @@ func TestChownRecursiveHandlesTreesBeyondPathMax(t *testing.T) {
 	if entryChowns != 1 {
 		t.Errorf("entry chowns = %d, want the deepest file", entryChowns)
 	}
-	pathLength := len(root) + depth*2 + len("/file")
+	pathLength := len(root) + depth*(len(name)+1) + len("/file")
 	if pathLength <= 4096 {
 		t.Fatalf("test tree path length = %d, want beyond PATH_MAX", pathLength)
 	}

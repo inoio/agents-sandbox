@@ -51,6 +51,11 @@ func TestChmodRejectsMalformedRequests(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	initial, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialMode := initial.Mode().Perm()
 	for name, args := range map[string][]string{
 		"no arguments":   nil,
 		"mode only":      {"0755"},
@@ -76,8 +81,8 @@ func TestChmodRejectsMalformedRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o644 {
-		t.Errorf("mode after rejected requests = %04o, want 0644", got)
+	if got := info.Mode().Perm(); got != initialMode {
+		t.Errorf("mode after rejected requests = %04o, want unchanged %04o", got, initialMode)
 	}
 }
 

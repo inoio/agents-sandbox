@@ -136,52 +136,40 @@ func TestFSVerbsPropagateTransportErrors(t *testing.T) {
 	}
 }
 
-func TestFSVerbsFallBackToLegacyCommandsForRetainedImages(t *testing.T) {
+func TestFSVerbsReportMissingHelperAndRunNoLegacyCommand(t *testing.T) {
 	cases := []struct {
-		name     string
-		run      func(context.Context, *recordingSandbox) error
-		wantCmd  string
-		wantArgs []string
+		name string
+		run  func(context.Context, *recordingSandbox) error
 	}{
 		{
 			name: "chmod",
 			run: func(ctx context.Context, sb *recordingSandbox) error {
 				return guesthelper.Chmod(ctx, sb, 0o755, "/one", "/two")
 			},
-			wantCmd:  "chmod",
-			wantArgs: []string{"0755", "/one", "/two"},
 		},
 		{
 			name: "chown",
 			run: func(ctx context.Context, sb *recordingSandbox) error {
 				return guesthelper.Chown(ctx, sb, "dev:dev", "/one", "/two")
 			},
-			wantCmd:  "chown",
-			wantArgs: []string{"dev:dev", "/one", "/two"},
 		},
 		{
 			name: "chown recursive",
 			run: func(ctx context.Context, sb *recordingSandbox) error {
 				return guesthelper.ChownRecursive(ctx, sb, "dev:dev", "/home")
 			},
-			wantCmd:  "chown",
-			wantArgs: []string{"-R", "dev:dev", "/home"},
 		},
 		{
 			name: "mkdir",
 			run: func(ctx context.Context, sb *recordingSandbox) error {
 				return guesthelper.MkdirAll(ctx, sb, "/run/a", "/var/lib/b")
 			},
-			wantCmd:  "mkdir",
-			wantArgs: []string{"-p", "/run/a", "/var/lib/b"},
 		},
 		{
 			name: "ln",
 			run: func(ctx context.Context, sb *recordingSandbox) error {
 				return guesthelper.SymlinkReplace(ctx, sb, "/run/socket", "/var/run/socket")
 			},
-			wantCmd:  "ln",
-			wantArgs: []string{"-sfn", "/run/socket", "/var/run/socket"},
 		},
 	}
 	for _, tc := range cases {
@@ -191,26 +179,32 @@ func TestFSVerbsFallBackToLegacyCommandsForRetainedImages(t *testing.T) {
 				sandbox.FSValue_ = msbtest.NewTestFS(nil)
 				helperErr := errors.New("helper absent")
 				sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
-					if command == guest.HelperPath {
-						if helperOutcome == "exec error" {
-							return nil, helperErr
-						}
-						return msbtest.NewTestResult(false, 127, "", "not found", nil), nil
+					if command != guest.HelperPath {
+						t.Fatalf("unexpected guest command %q", command)
 					}
-					return msbtest.NewTestResult(true, guest.ExitOK, "", "", nil), nil
+					if helperOutcome == "exec error" {
+						return nil, helperErr
+					}
+					return msbtest.NewTestResult(false, 127, "", "not found", nil), nil
 				}
-				if err := tc.run(context.Background(), sandbox); err != nil {
-					t.Fatalf("%s error = %v", tc.name, err)
+				err := tc.run(context.Background(), sandbox)
+				if !errors.Is(err, guesthelper.ErrFailed) {
+					t.Fatalf("%s error = %v, want ErrFailed", tc.name, err)
 				}
-				if len(sandbox.execCalls) != 2 {
-					t.Fatalf("Exec calls = %d, want helper attempt plus legacy command", len(sandbox.execCalls))
+				if !strings.Contains(err.Error(), "guest helper missing") ||
+					!strings.Contains(err.Error(), "rebuild the runner image") {
+					t.Errorf("%s error = %v, want helper-missing rebuild guidance", tc.name, err)
 				}
-				legacy := sandbox.execCalls[1]
-				if legacy.command != tc.wantCmd || !slices.Equal(legacy.args, tc.wantArgs) {
-					t.Errorf("legacy call = %q %#v, want %q %#v", legacy.command, legacy.args, tc.wantCmd, tc.wantArgs)
+				if len(sandbox.execCalls) != 1 {
+					t.Fatalf("Exec calls = %d, want only the helper attempt", len(sandbox.execCalls))
 				}
-				if legacy.req.User != guest.RootUser {
-					t.Errorf("legacy user = %q, want %q", legacy.req.User, guest.RootUser)
+				if command := sandbox.execCalls[0].command; command != guest.HelperPath {
+					t.Errorf("Exec command = %q, want %q", command, guest.HelperPath)
+				}
+				for _, legacy := range []string{"chmod", "chown", "mkdir", "ln"} {
+					if sandbox.execCalls[0].command == legacy {
+						t.Errorf("missing helper must not execute legacy %q command", legacy)
+					}
 				}
 			})
 		}

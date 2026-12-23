@@ -341,9 +341,11 @@ func TestProvisionWritesNoModeForAMainConfigWithoutOne(t *testing.T) {
 	execCalls := provisionInto(t, msbtest.NewTestFS(nil), codexConfigFiles("model = \"gpt-5\"\n"))
 
 	if slices.ContainsFunc(execCalls, func(call string) bool {
-		return strings.HasPrefix(call, guest.HelperPath+" chmod ") && strings.HasSuffix(call, codexMainConfig)
+		chmodCall := strings.HasPrefix(call, "chmod ") ||
+			strings.HasPrefix(call, guest.HelperPath+" chmod ")
+		return chmodCall && strings.Contains(call, codexMainConfig)
 	}) {
-		t.Errorf("exec calls = %v, want no chmod of the main config", execCalls)
+		t.Errorf("exec calls = %v, want no chmod of the main config through any route", execCalls)
 	}
 }
 

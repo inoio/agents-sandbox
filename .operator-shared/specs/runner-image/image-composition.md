@@ -57,9 +57,9 @@ The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `deb
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs no `curl` or `tar` to build those tool
 layers and the tool layers cache across bases. The final image still requires `tar` for home-volume creation and
 migration (`launcherToolsBlock`), while no custom base needs `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for
-launcher HTTP, disk-probe, and filesystem calls: the `agents-sandbox-guest` stage supplies the helper. The tool base is
-never part of the runner's lineage; the runner still builds on `agents-sandbox-base` (the managed block or the custom
-base).
+launcher HTTP, disk-probe, and filesystem calls: the `agents-sandbox-guest` stage supplies the helper. `mkdir` remains
+a runtime dependency of the host-opener shim and Chrome NSS initialization. The tool base is never part of the runner's
+lineage; the runner still builds on `agents-sandbox-base` (the managed block or the custom base).
 
 **Guest helper.** The always-emitted `agents-sandbox-guest` stage builds the `guestcmd` sources on the tool base with
 `ARG GUEST_HELPER_GO_VERSION` (pinned to the repo's Go version) and
@@ -67,8 +67,11 @@ base).
 generates a `go.mod` in place because the helper is a standalone stdlib-only module. The toolchain install is a separate
 `RUN` layer from the source `COPY`/compile, so a source edit re-runs only the compile step. The runner copies only that
 binary to `/usr/libexec/agents-sandbox/agents-sandbox-guest`, which the host launches by absolute path (never through a
-shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln`. The
-helper's production `.go` sources are embedded as
+shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for the
+launcher's operations. After the user body and helper copy, the runner enforces the helper's root-only ancestor chain:
+`/usr`, `/usr/libexec`, and `/usr/libexec/agents-sandbox` must be real directories, and the block normalizes them to
+`root:root` mode `0755` through the helper's own `chown`/`chmod` verbs so a base without coreutils still works and a
+symlinked or non-directory ancestor fails the build. The helper's production `.go` sources are embedded as
 build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
@@ -208,9 +211,10 @@ The host seam `guesthelper` runs them with `ExecRequest{User: guest.RootUser}`: 
 provisioning, `ChownRecursive` owns provisioned paths and copied home volumes, `Chown` owns rootless-Docker directories,
 `MkdirAll` and `SymlinkReplace` prepare them, and the rendered Dockerfile uses the same verbs (a temporary copy early in
 the Docker merge block, the installed helper for agent adoption and host-opener links) so a custom base needs no
-`chmod`, `chown`, `mkdir`, or `ln` at build or run time. The installed helper lives outside the agent tool tree; for
-`OwnsToolTree` agents that tree is `dev`-owned, so the helper and every ancestor stay root-only and cannot be replaced by
-the runtime user.
+`chmod`, `chown`, `mkdir`, or `ln` for the runner's setup. The host-opener `xdg-open` shim still runs `mkdir -p` for its
+spool directory, and `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store. The installed helper lives
+outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner normalizes every
+helper ancestor to `root:root` `0755` after the user body, and the helper cannot be replaced by the runtime user.
 
 **Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
 keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
@@ -229,16 +233,18 @@ errors, so URLs and credentials stay out. The filesystem check runs only after a
 127, or an `OpenStream` start error, `ExecEventFailed`, or any nonzero stream exit — never on the success path, and a
 check error does not trigger fallback; fallback runs only when the check confirms the helper file is absent, so current
 images never invoke `curl`. `OpenStream` swaps to `curl` when the helper stream reports a failed start
-(`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent. The filesystem seam uses
-the same absence check after a helper exec error or exit `127`: a pre-helper image keeps working through its legacy
-direct-argv `chmod`, `chown` (with `--recursive` mapped to `-R`), `mkdir -p`, and `ln -sfn` commands, which every image
-built under the old base contract already provided. Newly built images use the helper and never invoke those commands.
-The disk probe has no legacy fallback: `pressure.DiskProbeCommand` invokes the `disk` verb by absolute path, so a
-pre-helper retained image's best-effort probe fails and disk-pressure offers stay off until the image is rebuilt.
+(`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent. The filesystem seam has
+no legacy command fallback: when the helper is missing after an exec error or exit `127`, it returns a clear
+helper-missing error telling the user to rebuild the runner image, so a retained pre-helper image fails filesystem setup
+(home provisioning, rootless Docker preparation, home-volume copies) instead of executing guest `chmod`/`chown`/
+`mkdir`/`ln`. The disk probe has no legacy fallback either: `pressure.DiskProbeCommand` invokes the `disk` verb by
+absolute path, so a pre-helper retained image's best-effort probe fails and disk-pressure offers stay off until the
+image is rebuilt.
 
-**Deprecated: pre-helper retained-image compatibility.** The `curl` and legacy-command fallbacks for pre-helper retained
-images are deprecated and eligible for removal in 0.10.0. They exist only so images built before the helper and
-filesystem verbs keep working without a rebuild; current-image code paths must not depend on them.
+**Deprecated: pre-helper retained-image compatibility.** The `curl` HTTP/SSE fallback for pre-helper retained images is
+deprecated and eligible for removal in 0.10.0. It exists only so images built before the helper keep HTTP and SSE calls
+working without a rebuild; current-image code paths must not depend on it, and retained pre-helper images need a rebuild
+for filesystem setup and the disk probe.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`, and
@@ -302,13 +308,16 @@ or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stder
 **Curl-less and coreutils-less custom bases.** Because every launcher guest HTTP/SSE, disk-probe, and filesystem path
 uses this helper on newly built images, a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for
 opencode2, notifications, host-opener callback replay, disk-pressure probes, home provisioning, rootless Docker
-preparation, or home-volume copies; `tar` (and the POSIX shell/shadow-utils base contract) is still required. Integration
-coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
-(`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
-`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no shell missing-curl diagnostic (`curl: command
-not found` or `curl: not found`) appears in the output. The `no-coreutils-custom-base` journey builds a docker-enabled
-`debian:trixie-slim` fixture with `chmod`, `chown`, `mkdir`, and `ln` removed and checks helper-prepared home
-mode/ownership, rootless-Docker directories/socket, and a migrated home volume.
+preparation, or home-volume copies; `tar` (and the POSIX shell/shadow-utils base contract) is still required, and
+`mkdir` is still needed for link opening and Chrome NSS initialization. Integration coverage builds opencode2 on
+`FROM debian:trixie-slim` and runs the helper in the final image (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and
+verifies a dev-writable helper ancestor is normalized (`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the
+`msb`
+journeys rerun the opencode2 `worktree-session` and `notify` flows on a curl-less `debian:trixie-slim` fixture and
+assert no shell missing-curl diagnostic (`curl: command not found` or `curl: not found`) appears in the output. The
+`no-coreutils-custom-base` journey builds a docker-enabled `debian:trixie-slim` fixture with `chmod`, `chown`, `mkdir`,
+and `ln` removed and a dev-writable `/usr/libexec/agents-sandbox`, and checks the helper and its ancestor are root-owned
+`0755`, the helper prepared home mode/ownership, rootless-Docker directories/socket, and a migrated home volume.
 
 ## Node dependency
 

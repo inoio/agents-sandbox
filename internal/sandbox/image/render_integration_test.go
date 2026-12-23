@@ -189,8 +189,8 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 
 // TestRenderDockerfileBuildsOpencode2WithoutCurl proves a curl-less custom
 // base needs no in-VM curl for opencode2: the build succeeds, the bundled
-// static guest helper lands executable in /opt/agents-sandbox/bin, and running
-// it with no arguments exits 2 with usage on stderr.
+// static guest helper lands executable at guest.HelperPath, and running it
+// with no arguments exits 2 with usage on stderr.
 func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	origGet := docker.Get
 	docker.Get = docker.RealClient
@@ -244,6 +244,51 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
 		t.Errorf("helper stderr = %q, want usage", stderr.String())
+	}
+}
+
+// TestRenderDockerfileNormalizesDevWritableHelperAncestor proves a custom base
+// whose Dockerfile body leaves the helper directory writable by dev is
+// normalized to the root-only ancestor chain before the image ships.
+func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	a, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	version := integrationAgentVersion(t, a)
+
+	ctx := context.Background()
+	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+		t.Skipf("docker daemon not available: %v", err)
+	}
+
+	tag := "agents-sandbox/it-helper-ancestors"
+	t.Cleanup(func() { removeTestImage(tag) })
+	project := []byte(
+		"FROM debian:trixie-slim\n" +
+			"RUN mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox\n",
+	)
+	buildDockerfileTag(
+		t, a,
+		renderBytesVersion(t, a, version, project, dockerOff),
+		version, false, tag,
+	)
+
+	for _, path := range []string{
+		"/usr/libexec/agents-sandbox",
+		guest.HelperPath,
+	} {
+		out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%a %U:%G", path).Output()
+		if err != nil {
+			t.Fatalf("stat %s in built image: %v", path, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != "755 root:root" {
+			t.Errorf("%s = %q, want 755 root:root", path, got)
+		}
 	}
 }
 

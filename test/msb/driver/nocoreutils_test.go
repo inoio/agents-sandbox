@@ -19,6 +19,7 @@ func TestNoCoreutilsProjectDockerfileRemovesTheFourCommands(t *testing.T) {
 		"slirp4netns",
 		"iproute2",
 		"tar",
+		"mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox",
 		"rm -f /usr/bin/chmod /usr/bin/chown /usr/bin/mkdir /usr/bin/ln",
 		`for tool in chmod chown mkdir ln; do if command -v "$tool"`,
 		"# agents-sandbox:docker",
