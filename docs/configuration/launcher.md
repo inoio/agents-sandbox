@@ -118,9 +118,10 @@ Your user config (`~/.config/agents-sandbox/`), environment variables, and flags
 A `.agents-sandbox/Dockerfile` whose `FROM` is a specific image is treated as a **custom base**: only the final runner
 stage builds on it, while the node, agent, docker, buildx, compose, and guest stages build on the internal tool base,
 independent of your image. See [Runner Image]({% link runner-image.md %}) for the contract: the base
-must provide a POSIX login shell for the `dev` user (the launcher runs that shell for attach and volume-edit sessions),
-`tar` for home-volume creation and migration, the docker prerequisites when docker runs, and idempotency for an existing
-docker/node/agent. The build checks its runtime prerequisites, so a missing one fails early with its name.
+must provide `/bin/sh` unconditionally, a `sh` on `PATH` for the volume scripts, a POSIX login shell for the `dev` user
+(the launcher runs that shell for attach and volume-edit sessions), `tar` for home-volume creation and migration, the
+docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. The build checks its runtime
+prerequisites, so a missing one fails early with its name.
 
 ## Precedence
 

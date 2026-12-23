@@ -49,9 +49,9 @@ FROM agents-sandbox-base AS runner
 ```
 
 The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
-block; the agent's runtime shared libraries (`ImageSpec.RuntimeLibs`) and the launcher's own in-VM tool
-(`launcherGuestTools`, currently only `tar`) run after it, so they resolve on the finalized `PATH`.
-`docker-engine.md` owns what each one verifies.
+block; the agent's runtime shared libraries (`ImageSpec.RuntimeLibs`) and the launcher's own in-VM tools
+(`launcherGuestTools`: `tar` and `sh` on `PATH`, plus the `/bin/sh` path floor) run after it, so they resolve on the
+finalized `PATH`. `docker-engine.md` owns what each one verifies.
 
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs no `curl` or `tar` to build those tool

@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the in-VM Docker engine and its bundled CLI plugins - the `# agents-sandbox:docker` and `# agents-sandbox:docker-compose` markers, docker and docker-compose enablement, precedence, implication and divergence diagnostics, the `docker` naming, the buildx and Compose tool stages and plugin-symlink adoption, image identity, fuse-overlayfs storage-driver selection with a vfs fallback, and rootless prerequisites - and for which launcher tools and runtime libraries a runner image''s final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`) plus the per-agent `ImageSpec.RunnerCommand` setup.'
-read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which launcher tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, `tar`, or a library.'
+read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which launcher tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, `/bin/sh`, `sh`, `tar`, or a library.'
 ---
 
 # In-VM Docker engine
@@ -182,9 +182,11 @@ owns daemon process start/stop, so no `nohup`/`pkill` is required either.
 The launcher declares its own in-VM tools (`launcherGuestTools`), each with the feature that needs it, rendered as
 checks in the same final stage: `tar` for creating and migrating home volumes, which copies the image's home directory
 into a fresh volume and the old volume onto the new one in a throwaway sandbox (`cp -a` cannot copy from a volume: it
-exposes the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627). The check runs for every agent, so a
-custom base missing `tar` fails the image build naming it instead of failing when the feature runs. The host opener's
-callback replay runs through the same bundled helper (#273).
+exposes the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627), and `sh` on `PATH` for the volume
+scripts. The same stage also checks the `/bin/sh` path unconditionally, since launcher commands, shebang scripts, the
+login-shell fallback, and shebang-less hooks rely on it; bash is not required. The checks run for every agent, so a
+custom base missing `/bin/sh`, `sh`, or `tar` fails the image build naming it instead of failing when the feature runs.
+The host opener's callback replay runs through the same bundled helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
 stage after the user body. They exist because the agent's runtime is installed in the agent stage on the tool base while
