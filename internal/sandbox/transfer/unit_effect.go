@@ -3,7 +3,6 @@ package transfer
 import (
 	"errors"
 	"io/fs"
-	"path"
 	"slices"
 	"strings"
 
@@ -34,16 +33,9 @@ type UnitRefusal struct {
 func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
 	var members []UnitDocument
 	for _, file := range files {
-		format, known := configdecode.FormatFor(path.Base(file.Path))
-		if !known {
-			return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
-		}
-		document, err := configdecode.ParseTransfer(format, file.Content, readback.MaxHashedBytes)
-		if err != nil {
-			return nil, &UnitRefusal{File: file.Path, Refusal: parseRefusal(err)}
-		}
-		if document.Root.Kind != configdecode.TransferObject {
-			return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonValueOutsideDomain)}
+		document, refusal := parseUnitDocument(file)
+		if refusal != nil {
+			return nil, refusal
 		}
 		if !policy.FileSupported(file.Path) {
 			if HoldsComparedPath(policy, document.Root, nil) {

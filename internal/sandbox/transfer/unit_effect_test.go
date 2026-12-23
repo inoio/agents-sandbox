@@ -206,6 +206,7 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
 	for name, test := range map[string]struct {
 		members []string
+		files   []string
 		file    string
 		reason  TransferReason
 	}{
@@ -215,6 +216,7 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 		},
 		"a spelling split past an uncopied member": {
 			members: []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
+			files:   []string{unitConfig, unitJSONC},
 			file:    unitJSONC, reason: ReasonAmbiguousDocument,
 		},
 		"one provider in two members": {
@@ -232,7 +234,10 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			files := []string{unitJSON, unitJSONC}
+			files := test.files
+			if files == nil {
+				files = []string{unitJSON, unitJSONC}
+			}
 			var members []UnitDocument
 			for index, content := range test.members {
 				members = append(members, parsedUnitMember(t, files[index], content))

@@ -1996,3 +1996,45 @@ func TestSeedReportsASpellingSplitOnce(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(err.Error(), "it is ambiguous"))
 }
+
+func TestSeedNamesWhyAnUncopiedMemberRefuses(t *testing.T) {
+	_, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"config.json", `{`}, {"opencode.json", `{"share":"manual"}`},
+	}, SeedOptions{})
+
+	require.ErrorContains(t, err, "does not parse")
+	require.ErrorContains(t, err, "config.json")
+}
+
+func TestSeedReportsASplitSpellingBesideAnUncopiedMemberOnce(t *testing.T) {
+	_, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"compaction":{"reserved":1}}`},
+		{"config.json", `{"compaction":{"buffer":1}}`},
+		{"opencode.jsonc", `{"compaction":{"buffer":1}}`},
+	}, SeedOptions{})
+
+	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "it is ambiguous"), err.Error())
+}
+
+func TestSeedStillWalksTheMembersAfterAnOverCapOne(t *testing.T) {
+	oversized := `{"share":"disabled","x":"` + strings.Repeat("a", readback.MaxHashedBytes) + `"}`
+
+	_, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", oversized}, {"opencode.jsonc", `{"model":"[bad"}`},
+	}, SeedOptions{})
+
+	require.ErrorContains(t, err, "unreadable or over the 262144-byte cap")
+	require.ErrorContains(t, err, "opencode.jsonc", "the member after it is walked and reported too")
+}
+
+func TestSeedReportsASplitMCPServerAndTheOverlapItCausesTogether(t *testing.T) {
+	const server = `{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`
+	_, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", server}, {"opencode.jsonc", server},
+	}, SeedOptions{})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "it is ambiguous")
+	require.Contains(t, err.Error(), "MCP server")
+}

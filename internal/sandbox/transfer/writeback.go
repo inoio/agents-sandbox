@@ -193,6 +193,7 @@ func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
 
 // walkedUnit is a unit whose copied members passed the strict boundary.
 type walkedUnit struct {
+	walk        UnitWalk
 	members     []walkedMember
 	credentials []readback.Credential
 	references  []CredentialReference
@@ -204,64 +205,37 @@ type walkedMember struct {
 	result TransferResult
 }
 
-// walkUnit walks every copied member with the other members' documents in
-// view, and checks the uncopied members hold no compared path.
+// walkUnit walks the session's unit through the shared unit walk and gathers
+// what the comparison needs from the copied members.
 func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
-	// Each walk sees every copied member that parses, its own included; one
-	// that does not parse refuses on its own walk.
-	var documents []*configdecode.TransferDocument
-	for _, file := range req.Files {
-		if !req.Policy.FileSupported(file.Path) {
-			continue
-		}
-		format, _ := configdecode.FormatFor(file.Path)
-		if document, err := configdecode.ParseTransfer(format, file.Content, readback.MaxHashedBytes); err == nil {
-			documents = append(documents, document)
-		}
-	}
-	var unit walkedUnit
+	walk := WalkUnit(UnitWalkRequest{
+		Policy: req.Policy, Direction: TransferWriteBack, Files: req.Files, Adjust: nil,
+		Shared: TransferRequest{
+			Path: "", Content: nil, Policy: nil, Direction: TransferWriteBack, UserPatterns: req.UserPatterns,
+			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
+			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitNames: nil,
+		},
+	})
+	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil}
 	var refusals []UnitRefusal
-	for _, file := range req.Files {
-		if !req.Policy.FileSupported(file.Path) {
-			if _, refusal := UnitEffect(req.Policy, []UnitFile{file}); refusal != nil {
-				refusals = append(refusals, *refusal)
-			}
-			continue
-		}
-		result := Transfer(TransferRequest{
-			Path: file.Path, Content: file.Content, Policy: req.Policy, Direction: TransferWriteBack,
-			UserPatterns: req.UserPatterns, DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
-			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: documents,
-		})
-		for _, refusal := range result.Refusals {
-			refusals = append(refusals, UnitRefusal{File: file.Path, Refusal: refusal})
-		}
-		unit.members = append(unit.members, walkedMember{file: file.Path, result: result})
-		unit.credentials = append(unit.credentials, result.Credentials...)
-		unit.references = append(unit.references, result.References...)
-		unit.approved = append(unit.approved, result.Approved...)
+	for _, member := range walk.Members {
+		refusals = append(refusals, member.Refusals()...)
 	}
-	if refusal := SplitRefusal(req.Policy, unit.originals()); refusal != nil {
+	for _, member := range walk.Copied() {
+		unit.members = append(unit.members, walkedMember{file: member.File.Path, result: member.Result})
+		unit.credentials = append(unit.credentials, member.Result.Credentials...)
+		unit.references = append(unit.references, member.Result.References...)
+		unit.approved = append(unit.approved, member.Result.Approved...)
+	}
+	if refusal := SplitRefusal(req.Policy, walk.Documents()); refusal != nil {
 		refusals = append(refusals, *refusal)
 	}
 	return unit, refusals
 }
 
-func (unit walkedUnit) originals() []UnitDocument {
-	documents := make([]UnitDocument, 0, len(unit.members))
-	for _, member := range unit.members {
-		documents = append(documents, UnitDocument{File: member.file, Document: member.result.Original})
-	}
-	return documents
-}
+func (unit walkedUnit) originals() []UnitDocument { return unit.walk.Originals() }
 
-func (unit walkedUnit) installed() []UnitDocument {
-	documents := make([]UnitDocument, 0, len(unit.members))
-	for _, member := range unit.members {
-		documents = append(documents, UnitDocument{File: member.file, Document: member.result.Installed})
-	}
-	return documents
-}
+func (unit walkedUnit) installed() []UnitDocument { return unit.walk.Installed() }
 
 // lastFile names the unit's last copied member, which a unit-level refusal
 // is reported against.
@@ -273,17 +247,8 @@ func (unit walkedUnit) lastFile() string {
 }
 
 // residue refuses the unit when a literal one member's walk replaced still
-// appears in another member: each walk checks only its own document.
-func (unit walkedUnit) residue() *UnitRefusal {
-	for _, credential := range unit.credentials {
-		for _, member := range unit.members {
-			if DocumentContains(member.result.Installed, credential.Value) {
-				return &UnitRefusal{File: member.file, Refusal: FileRefusal(ReasonExcludedPath)}
-			}
-		}
-	}
-	return nil
-}
+// appears in another member.
+func (unit walkedUnit) residue() *UnitRefusal { return unit.walk.Residue() }
 
 // writeBackComparison compares a candidate effect with the baseline.
 type writeBackComparison struct {
