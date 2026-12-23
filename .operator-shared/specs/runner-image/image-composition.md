@@ -213,8 +213,8 @@ errors, so URLs and credentials stay out. The filesystem check runs only after a
 check error does not trigger fallback; fallback runs only when the check confirms the helper file is absent, so current
 images never invoke `curl`. `OpenStream` swaps to `curl` when the helper stream reports a failed start
 (`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent. The disk probe has no
-legacy fallback: `pressure.DiskProbeCommand` invokes the `disk` verb by absolute path, so a pre-helper image's
-best-effort probe fails and disk-pressure offers stay off until the image is rebuilt.
+legacy fallback: `pressure.DiskProbeCommand` invokes the `disk` verb by absolute path, so a pre-helper retained
+image's best-effort probe fails and disk-pressure offers stay off until the image is rebuilt.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`); a

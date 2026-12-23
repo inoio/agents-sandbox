@@ -299,9 +299,9 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
   replay) and the post-session disk probe (`disk`, using `statfs`). The runner copies the binary to
   `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by absolute path, so a custom base needs
-  neither `curl` for those features nor `df` for the disk probe. A VM retained from a pre-helper image (including under
-  `--no-rebuild`) falls back to its legacy `curl` path for HTTP calls, which those images already required; its disk
-  probe is absent, so disk-pressure detection degrades until the image is rebuilt.
+  no `curl` for those features. A pre-helper retained image (including under `--no-rebuild`) falls back to its legacy
+  `curl` path for HTTP calls, which those images already required; its disk probe is absent, so disk-pressure detection
+  degrades until the image is rebuilt.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already

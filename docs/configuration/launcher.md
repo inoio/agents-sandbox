@@ -385,8 +385,8 @@ an out-of-memory kill, but does not make the witnessed-headroom repair offer an 
 logged kill or a pending hit it offers no repair for memory pressure.
 
 The launcher also checks the VM's disks after every session through the bundled guest helper, so the base image needs
-no `df` (a retained image predating the helper skips this check until rebuilt): the root disk (`disk-size`), the
-`/workspace` write quota (`workspace-quota`) and `/tmp` (`tmp-size`). When one is short of space (less than 15 % of its size, at most 2 GiB, left
+no `df`. It checks the root disk (`disk-size`), the `/workspace` write quota (`workspace-quota`) and `/tmp`
+(`tmp-size`). A pre-helper retained image skips this check until rebuilt. When one is short of space (less than 15 % of its size, at most 2 GiB, left
 free; for `/workspace`, of the quota, since the repository's own files do not count against it), it offers to raise that setting by about half, rounded up to a whole GiB. A non-interactive session records the
 hit and the next interactive launch offers it. The root disk grows live; a larger `/workspace` quota or `/tmp` rebuilds
 the VM, keeping the home volume. `/tmp` lives in the VM's memory, so its size must be less than the `memory` limit (and defaults to `min(2 GiB, memory/2)`); a value larger than the boot memory is clamped to it, and a `/tmp` raise is offered only up to the largest whole GiB that is less than the `memory` limit (or `memory` minus 1 MiB when no whole GiB fits, i.e. memory under 1 GiB), so an accepted raise stays valid. A raise

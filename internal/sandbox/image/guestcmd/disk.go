@@ -31,17 +31,18 @@ func runDisk(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	const bytesPerKiB = 1024
 	for _, path := range paths {
-		var stats syscall.Statfs_t
-		if err := statfs(path, &stats); err != nil {
+		var filesystemStats syscall.Statfs_t
+		if err := statfs(path, &filesystemStats); err != nil {
 			_, _ = fmt.Fprintf(stderr, "statfs %s: %v\n", path, err)
 			return exitFailure
 		}
-		blockSize := uint64(stats.Bsize) //nolint:gosec // G115: a filesystem block size is positive and fits uint64
-		size := stats.Blocks * blockSize / 1024
-		used := (stats.Blocks - stats.Bfree) * blockSize / 1024
-		avail := stats.Bavail * blockSize / 1024
-		if _, err := fmt.Fprintf(stdout, "%d %d %d %s\n", size, used, avail, path); err != nil {
+		blockSize := uint64(filesystemStats.Bsize) //nolint:gosec // G115: block size is positive
+		size := filesystemStats.Blocks * blockSize / bytesPerKiB
+		used := (filesystemStats.Blocks - filesystemStats.Bfree) * blockSize / bytesPerKiB
+		available := filesystemStats.Bavail * blockSize / bytesPerKiB
+		if _, err := fmt.Fprintf(stdout, "%d %d %d %s\n", size, used, available, path); err != nil {
 			_, _ = fmt.Fprintln(stderr, "write failed")
 			return exitFailure
 		}
