@@ -39,6 +39,7 @@ type localGitFixture struct {
 	untrackedErr    error
 	recordRepo      *string
 	recordDiff      *bool
+	recordDiffArgs  *[]string
 }
 
 func stubLocalGit(t *testing.T, fixture localGitFixture) {
@@ -56,6 +57,9 @@ func stubLocalGit(t *testing.T, fixture localGitFixture) {
 		case "diff --no-renames --name-only HEAD", "diff --no-renames --name-status HEAD":
 			if fixture.recordDiff != nil {
 				*fixture.recordDiff = true
+			}
+			if fixture.recordDiffArgs != nil {
+				*fixture.recordDiffArgs = slices.Clone(args)
 			}
 			return fixture.diffOutput, fixture.diffErr
 		case "ls-files --others --exclude-standard":
@@ -121,10 +125,12 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("status prefixes modified deleted and untracked", func(t *testing.T) {
+		var diffArgs []string
 		stubLocalGit(t, localGitFixture{
 			headExists:      true,
 			diffOutput:      "M\tinternal/foo/foo.go\nD\tdocs/guide.md\n",
 			untrackedOutput: "internal/new.go\n",
+			recordDiffArgs:  &diffArgs,
 		})
 		got, err := Files(Options{Repo: "/repo", Mode: Local, WithStatus: true})
 		if err != nil {
@@ -135,6 +141,10 @@ func TestFiles(t *testing.T) {
 			"D\tdocs/guide.md",
 			"??\tinternal/new.go",
 		)
+		want := []string{"diff", "--no-renames", "--name-status", "HEAD"}
+		if !slices.Equal(diffArgs, want) {
+			t.Fatalf("diff args = %v, want %v", diffArgs, want)
+		}
 	})
 
 	t.Run("branch uses merge base", func(t *testing.T) {
@@ -317,6 +327,18 @@ func TestMapTargets(t *testing.T) {
 			want:  []string{"deadcode-test"},
 		},
 		{
+			name:  "coveragepatch implementation selects coverage-patch-test",
+			files: []string{"internal/coveragepatch/run.go"},
+			want: []string{
+				"compile-all",
+				"coverage-patch-test",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
 			name:  "image data shell script selects the full check set",
 			files: []string{"internal/sandbox/image/data/xdg-open.sh"},
 			want:  fullImageTargets,
@@ -442,6 +464,7 @@ func TestAddNamedTargets(t *testing.T) {
 		{path: "internal/devtool/changed/changed.go", want: true},
 		{path: ".github/workflows/ci.yml", want: true},
 		{path: "ci/deadcodecheck/report.txt", want: true},
+		{path: "internal/coveragepatch/run.go", want: true},
 		{path: "unknown.txt", want: false},
 	}
 	for _, tt := range tests {
@@ -664,6 +687,19 @@ func TestPackages(t *testing.T) {
 		}
 		if !slices.Equal(got, []string{"./internal/foo"}) {
 			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		}
+	})
+
+	t.Run("non-Go file beside Go file selects nothing", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/foo/foo.go", "package foo\n")
+		stubPackagesGit(t, "internal/foo/README.md")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
 		}
 	})
 }

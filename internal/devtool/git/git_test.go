@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -170,6 +171,30 @@ func TestExitStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExitStatusExecExitError(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExitStatusHelperProcess$")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	cmd.Env = append(os.Environ(), "GIT_EXIT_STATUS_HELPER=1")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected helper process to fail")
+	}
+	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+		t.Fatalf("err = %v (%T), want *exec.ExitError", err, err)
+	}
+	if got := ExitStatus(err); got != 7 {
+		t.Fatalf("ExitStatus = %d, want 7", got)
+	}
+}
+
+func TestExitStatusHelperProcess(t *testing.T) {
+	//testenv:allow reads the helper-process guard the child sets
+	if os.Getenv("GIT_EXIT_STATUS_HELPER") != "1" {
+		t.Skip("helper process only")
+	}
+	os.Exit(7)
 }
 
 func TestCommandError(t *testing.T) {

@@ -157,7 +157,7 @@ jobs:
           fi
           ci/check-changelog.sh . "${args[@]}"
       - name: Test the fragment checker
-        run: make changelog-check-test
+        run: make changelog-checker-test
 
   lint:
     name: lint

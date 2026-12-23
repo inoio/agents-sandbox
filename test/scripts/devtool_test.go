@@ -68,6 +68,7 @@ func TestDevtoolLauncherPropagatesExternalExecutable(t *testing.T) {
 // and removes that directory afterwards.
 func TestDevtoolLauncherBuildsHostBinaryAndCleansTemp(t *testing.T) {
 	t.Parallel()
+	trackDevtoolInputs(t, repositoryRoot(t))
 	root := t.TempDir()
 	repoDir := filepath.Join(root, "repo with space")
 	if err := os.MkdirAll(repoDir, 0o750); err != nil {

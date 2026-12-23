@@ -70,7 +70,9 @@ file from a checkout with no build step. The changed-* tools are the deliberate 
 `cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
 `scripts/devtool.sh` launches it from a fresh temporary build directory outside the workspace (Go's build cache makes a
 warm build cheap) and lets an explicit `DEVTOOL` name an executable it runs instead; `test/scripts` builds its own copy
-lazily in the helper used by devtool-consuming tests and passes it through `DEVTOOL`. The Makefile root for
+lazily in the helper used by devtool-consuming tests and passes it through `DEVTOOL`. Both execute a binary from the
+temporary parent (`TMPDIR`/`os.TempDir()`), so that parent must be host-controlled and outside guest-writable mounts;
+the launcher trusts it to preserve the binary's pathname between build and execution. The Makefile root for
 `changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` (exported by the launcher), never the inspected
 `--repo` or the caller's working directory; no persistent devtool binary lives in the checkout.
 

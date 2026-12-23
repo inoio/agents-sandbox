@@ -418,6 +418,7 @@ func parseChangedOption(
 		fmt.Fprintf(stderr, "%s: unknown argument: %s\n", program, argument)
 		return changedOptionFailure
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="changedOptionOK is the iota zero value, identical to *new(changedOptionOutcome)"
 	return changedOptionOK
 }
 
@@ -446,6 +447,7 @@ func parseChangedOptions(
 		)
 		switch outcome {
 		case changedOptionHelp:
+			// gomutants:disable-next-line RETURN_ZERO reason="helpChangedOptions returns the zero changedOptions value, identical to *new(changedOptions)"
 			return helpChangedOptions()
 		case changedOptionFailure:
 			return failedChangedOptions()

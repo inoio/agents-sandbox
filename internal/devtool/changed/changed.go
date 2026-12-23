@@ -43,14 +43,17 @@ func Files(opts Options) ([]string, error) {
 	var diffOutput string
 	switch opts.Mode {
 	case Branch:
-		mergeBase, err := git.MergeBase(opts.Repo, opts.Base)
-		if err != nil || mergeBase == "" {
+		// Run returns an empty string on any git error, so an empty merge base
+		// covers both a failing git invocation and an empty result.
+		mergeBase, _ := git.MergeBase(opts.Repo, opts.Base)
+		if mergeBase == "" {
 			return nil, ErrUnresolvableBase
 		}
-		diffOutput, err = git.Run(opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
+		output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, mergeBase)
 		if err != nil {
 			return nil, err
 		}
+		diffOutput = output
 	case Local:
 		if git.HeadExists(opts.Repo) {
 			output, err := git.Run(opts.Repo, "diff", "--no-renames", diffFlag, "HEAD")

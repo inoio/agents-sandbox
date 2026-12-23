@@ -291,6 +291,10 @@ func TestCompareNumericPrefix(t *testing.T) {
 		{a: "+2", b: "1", want: -1},
 		{a: "1", b: "+2", want: 1},
 		{a: "1.2.3", b: "1.2", want: 0},
+		{a: "1x2", b: "1.2", want: -1},
+		{a: "1.101", b: "1.10", want: 1},
+		{a: "2.1rc", b: "2.10", want: 0},
+		{a: "1.9", b: "1.8", want: 1},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%q_vs_%q", tc.a, tc.b), func(t *testing.T) {
