@@ -35,6 +35,9 @@ type Context struct {
 	prompts map[*driver.Session]promptMark
 	// dockerBuildRunID ties the host-visible Docker result to this journey run.
 	dockerBuildRunID string
+	// HostEnv holds the variables StepSetHostEnv added to the environment every
+	// launcher invocation of the journey runs under.
+	HostEnv map[string]string
 	// Stub is set by the step that seeds the stub: the host-side destination the journey's
 	// agent sends to, kept so a later step or a host accept can inspect it.
 	Stub StubProvider

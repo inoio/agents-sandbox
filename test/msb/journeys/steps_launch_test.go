@@ -581,3 +581,33 @@ func TestConfirmSubmitResendsOnlyWithoutEvidence(t *testing.T) {
 		t.Errorf("never seen: %d enters, %d retypes; want %d, 1, then give up", enters, retypes, submitEnters)
 	}
 }
+
+func TestHostEnvReachesEveryLauncherEnvironment(t *testing.T) {
+	context := &Context{Root: t.TempDir(), Home: t.TempDir(), Agent: opencode2AgentName, Harness: opencode2Harness}
+	if err := StepSetHostEnv("B_NAME", "b").Run(context); err != nil {
+		t.Fatalf("StepSetHostEnv: %v", err)
+	}
+	if err := StepSetHostEnv("A_NAME", "a").Run(context); err != nil {
+		t.Fatalf("StepSetHostEnv: %v", err)
+	}
+
+	for name, environment := range map[string][]string{
+		"launcher": withHostEnv(context, nil),
+		"command":  commandEnv(context, nil),
+	} {
+		first, second := slices.Index(environment, "A_NAME=a"), slices.Index(environment, "B_NAME=b")
+		if first < 0 || second < first {
+			t.Errorf("%s environment = %v, want A_NAME=a before B_NAME=b", name, environment)
+		}
+	}
+	if _, environment, _ := launcherInvocation(
+		context,
+		[]string{runCommand},
+		nil,
+	); !slices.Contains(
+		environment,
+		"A_NAME=a",
+	) {
+		t.Errorf("launcher invocation omits the host variable")
+	}
+}

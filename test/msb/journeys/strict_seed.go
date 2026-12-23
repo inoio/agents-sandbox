@@ -1,0 +1,242 @@
+package journeys
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
+
+// The strict seed journey's fixtures. The host config declares the two reviewed
+// remote MCP servers; the GitHub one keeps its token out of the file as an
+// {env:NAME} reference, which the seed offers to create from the host variable
+// of that name.
+const (
+	strictSeedTokenEnvVar = "JOURNEYS_GITHUB_PAT"
+	// strictSeedTokenValue is synthetic and recognisable, so a leak check can
+	// search for it.
+	strictSeedTokenValue = "ghp_journeysSyntheticTokenNeverReal0123"
+	strictSeedGitHubHost = "api.githubcopilot.com"
+	strictSeedManaged    = "opencode2/opencode.jsonc"
+	// secretOfferQuestion starts the seed's confirmation prompt for the
+	// secrets a host config references but nothing declares.
+	secretOfferQuestion = "references secrets that nothing declares"
+	// secretOfferClosing ends the prompt, so once it shows
+	// the whole prompt has arrived.
+	secretOfferClosing = "[y/N]"
+	// secretOfferTimeout bounds the wait for that prompt, which follows the
+	// first-run choice and the seed's reading of the host config.
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a ceiling on the seed's wait, not a contract; no unit test can wait it out"
+	secretOfferTimeout = 2 * time.Minute
+)
+
+// strictSeedHostConfig is the host opencode config: Context7 and the GitHub
+// server with its token as an {env:NAME} reference.
+func strictSeedHostConfig(*Context) (map[string]string, error) {
+	return map[string]string{opencodeHostConfigRelPath: `{
+  "mcp": {
+    "servers": {
+      "context7": {"type": "remote", "url": "https://mcp.context7.com/mcp", "oauth": false},
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "oauth": false,
+        "headers": {"Authorization": "Bearer {env:` + strictSeedTokenEnvVar + `}"}
+      }
+    }
+  }
+}
+`}, nil
+}
+
+// strictSeedJourney drives the strict config transfer's seed (#1224, #1335,
+// #1351) in a real VM: with experimental.strict-config-transfer on, the
+// first-run choice "Learn from my host setup" imports a host config that holds
+// the reviewed Context7 and GitHub servers. The GitHub token is an {env:NAME}
+// reference no scope declares, so the seed offers to create the secret from the
+// host variable; after the user accepts, the managed config keeps the
+// reference, the secret is scoped to the GitHub host and the Authorization
+// header, and neither the managed config nor the VM sees the token value.
+var strictSeedJourney = Journey{
+	Name:      "strict-config-seed",
+	Harnesses: []string{opencode2AgentName},
+	LearnMode: true,
+	Steps: []Step{
+		Given(StepOwnProject("strictseed")),
+		And(StepFreshHome()),
+		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
+		And(StepEnableStrictConfigTransfer()),
+		And(StepSeedHostConfig(strictSeedHostConfig)),
+		And(StepSetHostEnv(strictSeedTokenEnvVar, strictSeedTokenValue)),
+		When(StepLaunch("run")),
+		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
+		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		Then(StepAssertSecretOfferNamesNoValue()),
+		When(StepAcceptSecretOffer()),
+		And(StepExitHarnessSetup()),
+		Then(StepWaitReady()),
+		And(StepAssertStrictSeedScope()),
+		And(StepAssertVMHoldsOnlyAPlaceholder()),
+		When(StepQuit()),
+		And(StepChooseExit(exitSaveAllKey)),
+	},
+}
+
+// StepSetHostEnv sets a variable in the environment every later launcher
+// invocation runs under: the host environment the seed reads a secret's value
+// from.
+func StepSetHostEnv(name, value string) Step {
+	return Step{Name: "the host environment sets " + name, Run: func(c *Context) error {
+		if c.HostEnv == nil {
+			c.HostEnv = map[string]string{}
+		}
+		c.HostEnv[name] = value
+		return nil
+	}}
+}
+
+// StepAssertSecretOfferNamesNoValue waits for the seed's secret prompt and
+// checks it names the variable, the host, and the one header, and never the
+// value.
+func StepAssertSecretOfferNamesNoValue() Step {
+	return AsCheck(
+		Step{
+			Name: "the seed offers the secret by variable, host and header, never by value",
+			Run: func(c *Context) error {
+				ses, err := session(c)
+				if err != nil {
+					return err
+				}
+				if err := ses.WaitForMarker(secretOfferClosing, scaled(secretOfferTimeout)); err != nil {
+					return fmt.Errorf("the secret offer was not asked: %w", err)
+				}
+				prompt := driver.StripANSI(ses.Output())
+				want := strictSeedTokenEnvVar + " -> " + strictSeedGitHubHost + " (authorization header only)"
+				if !strings.Contains(prompt, secretOfferQuestion) || !strings.Contains(prompt, want) {
+					return fmt.Errorf("the secret offer does not read %q:\n%s", want, ses.OutputTail())
+				}
+				if strings.Contains(prompt, strictSeedTokenValue) {
+					return errors.New("the secret offer shows the token value")
+				}
+				return nil
+			},
+		},
+	)
+}
+
+// StepAcceptSecretOffer answers the secret prompt with yes.
+func StepAcceptSecretOffer() Step {
+	return Step{Name: "the user lets the seed create the secret", Run: func(c *Context) error {
+		if _, err := session(c); err != nil {
+			return err
+		}
+		return writeLine(c, "y")
+	}}
+}
+
+// StepAssertStrictSeedScope asserts the per-slug scope: the managed config
+// holds both reviewed servers and the GitHub token only as the {env:NAME}
+// reference, and env.secret.yaml scopes that name to the GitHub host and the
+// Authorization header.
+func StepAssertStrictSeedScope() Step {
+	return AsCheck(
+		Step{
+			Name: "the per-slug scope holds the servers, the reference and the scoped secret",
+			Run: func(c *Context) error {
+				dir, err := journeyScopeDir(c)
+				if err != nil {
+					return err
+				}
+				path := filepath.Join(dir, strictSeedManaged)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return fmt.Errorf("read the managed config: %w", err)
+				}
+				text := string(data)
+				for _, want := range []string{
+					"https://mcp.context7.com/mcp",
+					"https://api.githubcopilot.com/mcp/",
+					"{env:" + strictSeedTokenEnvVar + "}",
+				} {
+					if !strings.Contains(text, want) {
+						return fmt.Errorf("%s does not hold %q:\n%s", path, want, text)
+					}
+				}
+				if strings.Contains(text, strictSeedTokenValue) {
+					return fmt.Errorf("%s holds the token value:\n%s", path, text)
+				}
+				if err := assertScopeHoldsNoTokenValue(dir); err != nil {
+					return err
+				}
+				return assertSecretScope(dir, scopeExpectation{
+					envVar:       strictSeedTokenEnvVar,
+					hosts:        []string{strictSeedGitHubHost},
+					headerFields: []string{"authorization"},
+					configKeys:   nil,
+					placeholder:  false,
+				})
+			},
+		},
+	)
+}
+
+// StepAssertVMHoldsOnlyAPlaceholder asserts that inside the VM the variable
+// the reference names holds a value other than the token, from a shell beside
+// the running agent.
+func StepAssertVMHoldsOnlyAPlaceholder() Step {
+	return AsCheck(Step{Name: "the VM's variable holds a value other than the token", Run: func(c *Context) error {
+		command := "test -n \"$" + strictSeedTokenEnvVar + "\" && test \"$" + strictSeedTokenEnvVar +
+			"\" != '" + strictSeedTokenValue + "'"
+		code, ses, err := runInShellAside(c, command)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("%s in the VM is empty or holds the token (exit %d): %s",
+				strictSeedTokenEnvVar, code, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// assertScopeHoldsNoTokenValue walks the per-slug scope: no file but the secret
+// declaration, env.secret.yaml, may hold the token value. That file holds it
+// by design, as the launcher's secret store, so it must hold the value read
+// from the host variable and be private to the owner.
+func assertScopeHoldsNoTokenValue(dir string) error {
+	const secretFile = "env.secret.yaml"
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+		holdsToken := strings.Contains(string(data), strictSeedTokenValue)
+		if entry.Name() != secretFile {
+			if holdsToken {
+				return fmt.Errorf("%s holds the token value", path)
+			}
+			return nil
+		}
+		if !holdsToken {
+			return fmt.Errorf("%s does not hold the value read from %s", path, strictSeedTokenEnvVar)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("stat %s: %w", path, err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("%s is readable beyond its owner (%v)", path, info.Mode().Perm())
+		}
+		return nil
+	})
+}
