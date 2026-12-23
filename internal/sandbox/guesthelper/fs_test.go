@@ -231,6 +231,40 @@ func TestFSVerbsMapNotFoundExitToHelperFailureWhenHelperIsPresent(t *testing.T) 
 	}
 }
 
+func TestRequireReportsInstalledAndMissingHelper(t *testing.T) {
+	t.Run("present", func(t *testing.T) {
+		sandbox := newRecordingSandbox()
+		sandbox.FSValue_ = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+		if err := guesthelper.Require(context.Background(), sandbox); err != nil {
+			t.Fatalf("Require error = %v, want nil", err)
+		}
+		if len(sandbox.execCalls) != 0 {
+			t.Errorf("Exec calls = %d, want none for the filesystem existence probe", len(sandbox.execCalls))
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		sandbox := newRecordingSandbox()
+		sandbox.FSValue_ = msbtest.NewTestFS(nil)
+		err := guesthelper.Require(context.Background(), sandbox)
+		if !errors.Is(err, guesthelper.ErrHelperMissing) || !errors.Is(err, guesthelper.ErrFailed) {
+			t.Fatalf("Require error = %v, want helper-missing and failed sentinels", err)
+		}
+		if !strings.Contains(err.Error(), "rebuild the runner image") {
+			t.Errorf("Require error = %v, want rebuild guidance", err)
+		}
+	})
+
+	t.Run("check error", func(t *testing.T) {
+		sandbox := newRecordingSandbox()
+		sandbox.FSValue_ = existsErrorFS{TestFS: msbtest.NewTestFS(nil), err: errors.New("exists boom")}
+		err := guesthelper.Require(context.Background(), sandbox)
+		if !errors.Is(err, guesthelper.ErrHelperMissing) {
+			t.Fatalf("Require error = %v, want helper-missing sentinel on probe failure", err)
+		}
+	})
+}
+
 func TestFSVerbsDoNotFallBackWhenHelperIsPresent(t *testing.T) {
 	sentinel := errors.New("helper failed")
 	sandbox := newRecordingSandbox()

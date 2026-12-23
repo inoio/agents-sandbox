@@ -585,6 +585,9 @@ func planImageStage(
 	if err != nil {
 		return fail(err)
 	}
+	if err := rejectGuestHelperlessNoRebuild(plan, opts); err != nil {
+		return fail(err)
+	}
 	decision := imageDecision{
 		Plan:           plan,
 		RunInfo:        plan.Current,

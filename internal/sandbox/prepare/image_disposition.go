@@ -96,6 +96,18 @@ func requiresGuestHelperRebuild(plan image.ImagePlan) bool {
 	return plan.HasCurrent && plan.NeedsBuild && !plan.Current.GuestHelperSupported
 }
 
+// rejectGuestHelperlessNoRebuild refuses an explicit --no-rebuild that selects
+// a pre-helper image. Reusing it would fail helper-backed setup after starting
+// work, while silently overriding --no-rebuild would violate its contract.
+func rejectGuestHelperlessNoRebuild(plan image.ImagePlan, opts options.RunOptions) error {
+	if !opts.NoRebuild || !plan.HasCurrent || plan.Current.GuestHelperSupported {
+		return nil
+	}
+	return errors.New(
+		"the current runner image lacks the guest helper; remove --no-rebuild to rebuild it",
+	)
+}
+
 // resolveImageDisposition decides what this run does with the runner image from
 // the stale causes and an optional agent-upgrade cause. Stale-only causes obey
 // image.rebuild; an upgrade cause always prompts interactively, regardless of

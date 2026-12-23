@@ -71,7 +71,7 @@ func invalidFSRequest(stderr io.Writer) int {
 }
 
 func runChmod(args []string, stderr io.Writer) int {
-	flags := newFSFlagSet("chmod", "<octal-mode> <path>...", stderr)
+	flags := newFSFlagSet("chmod", "<octal-mode|go-w> <path>...", stderr)
 	arguments, code, ok := parseFSFlags(flags, args, stderr)
 	if !ok {
 		return code
@@ -79,22 +79,39 @@ func runChmod(args []string, stderr io.Writer) int {
 	if len(arguments) < 2 {
 		return invalidFSRequest(stderr)
 	}
-	mode, valid := parseFSMode(arguments[0])
-	if !valid {
-		return invalidFSRequest(stderr)
-	}
 	paths := arguments[1:]
 	if slices.Contains(paths, "") {
 		return invalidFSRequest(stderr)
 	}
 	var firstErr error
-	for _, path := range paths {
-		firstErr = keepFirstError(firstErr, os.Chmod(path, mode))
+	if arguments[0] == "go-w" {
+		for _, path := range paths {
+			firstErr = keepFirstError(firstErr, clearGroupOtherWrite(path))
+		}
+	} else {
+		mode, valid := parseFSMode(arguments[0])
+		if !valid {
+			return invalidFSRequest(stderr)
+		}
+		for _, path := range paths {
+			firstErr = keepFirstError(firstErr, os.Chmod(path, mode))
+		}
 	}
 	if firstErr != nil {
 		return reportFSFailure(stderr, "chmod", firstErr)
 	}
 	return exitOK
+}
+
+// clearGroupOtherWrite removes the group and other write bits while keeping
+// the path's remaining mode bits, so shared directories can be made
+// non-writable by the runtime user without widening their access.
+func clearGroupOtherWrite(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.Chmod(path, info.Mode().Perm()&^0o022)
 }
 
 func parseFSMode(raw string) (os.FileMode, bool) {

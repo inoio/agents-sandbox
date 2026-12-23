@@ -18,7 +18,7 @@ const authPath = "/home/dev/.codex/auth.json"
 // content and reports whether it was written.
 func provisionAuth(t *testing.T, current map[string][]byte) bool {
 	t.Helper()
-	fs := msbtest.NewTestFS(current)
+	fs := newProvisionTestFS(current)
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 	cf := &ConfigFiles{
 		HomeFiles: map[string][]byte{authPath: []byte(apiKeyAuth)},
@@ -62,7 +62,7 @@ func TestProvisionWritesAKeepLoginTargetWithoutARenewingLogin(t *testing.T) {
 }
 
 func TestProvisionOverwritesAPlainHomeFileRegardlessOfItsContent(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{authPath: []byte(`{"refresh_token":"r"}`)})
+	fs := newProvisionTestFS(map[string][]byte{authPath: []byte(`{"refresh_token":"r"}`)})
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 	cf := &ConfigFiles{HomeFiles: map[string][]byte{authPath: []byte(apiKeyAuth)}}
 

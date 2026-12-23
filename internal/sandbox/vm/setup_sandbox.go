@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/detached"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
@@ -394,7 +396,10 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned := provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
+	provisioned, err := provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
+	if err != nil {
+		return "", err
+	}
 
 	if setup.Boot == VMBootCreated && setup.ConfigFiles.SuggestedSnippetDir != "" {
 		ui.Infof(
@@ -438,17 +443,28 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
-// reports whether provisioning succeeded.
+// reports whether provisioning succeeded. A missing guest helper is fatal with
+// recreation guidance instead of the usual non-disruptive warning: the VM
+// cannot adopt the run image until it is recreated, and continuing would leave
+// its configuration incomplete.
 func provisionSandbox(
 	ctx context.Context,
 	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
 	ui termio.Logger,
 	guardProvisioning ProvisionGuard,
-) bool {
+) (bool, error) {
 	provisioned := true
+	var fatalErr error
 	provisionHome := func() {
 		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+			if errors.Is(provErr, guesthelper.ErrHelperMissing) {
+				fatalErr = fmt.Errorf(
+					"project VM lacks the guest helper; recreate the VM to adopt the current runner image: %w",
+					provErr,
+				)
+				return
+			}
 			ui.Warnf("provision failed: %v (continuing)", provErr)
 			provisioned = false
 		}
@@ -458,7 +474,7 @@ func provisionSandbox(
 	} else {
 		guardProvisioning(provisionHome)
 	}
-	return provisioned
+	return provisioned, fatalErr
 }
 
 // pendingLiveModifyOwned reports whether a present pending record is still

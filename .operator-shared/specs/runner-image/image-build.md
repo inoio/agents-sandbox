@@ -158,7 +158,8 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
   `--agent-version` pin for a tool-managed agent, and not `--dry-run-vm`. The current image must carry the protected
   guest helper filesystem capability (`org.agents-sandbox.guest-helper=filesystem`): a stale pre-helper image cannot
   keep running because fresh-home prefill or rootless Docker setup needs the helper before the background task starts,
-  so background is ineligible and skip is not offered; the disposition rebuilds now. When the chosen disposition is `background`,
+  so background is ineligible and skip is not offered; the disposition rebuilds now. Explicit `--no-rebuild` with a
+  pre-helper current image is rejected before prefill or VM work with rebuild guidance. When the chosen disposition is `background`,
   the launcher acquires that job lock before continuing and hands its release to the outliving task; if another
   invocation took the lock between the dialog and registration, the disposition falls back to `now` and does not
   remember `background`. The project VM's liveness and whether
@@ -179,7 +180,7 @@ user-provided flag, replacing the plan and run image; this keeps a concurrent ba
 downgraded by a stale target after its marker suppresses the upgrade. An explicit pin stays authoritative and is never
 replanned this way.
   Explicit `--dry-run-vm` never prompts, registers background work, or writes markers/offered versions; `--no-rebuild`
-  keeps its existing reuse-with-warning path.
+  keeps its reuse-with-warning path except that a pre-helper current image is rejected with rebuild guidance.
 - **Stale-only policy:** `now` rebuilds without a dialog; `background` defers without a dialog when eligible and
   otherwise builds now; `ask` (explicit) shows the interactive dialog when eligible and falls back to `now`
   non-interactively or whenever ineligible. An explicit `background` still defers non-interactively while eligible.
@@ -195,7 +196,7 @@ replanned this way.
   choices `Rebuild now` (builds Y when an upgrade cause exists), `Rebuild in background` when background is eligible,
   `Skip this rebuild`, and — only with an upgrade cause — `Skip and don't offer <Y> again`. A rebuild-now or
   background action targets Y when an upgrade cause exists; skip keeps the current image and version for this run.
-  `--rebuild` or a pre-helper current image forces a rebuild now (no background or skip); with an upgrade cause the
+  `--rebuild` or a pre-helper current image without `--no-rebuild` forces a rebuild now (no background or skip); with an upgrade cause the
   dialog offers `Rebuild now with <agent> Y` or `Rebuild now with <agent> X and don't offer Y again`, recording the
   offered mark for Y. Without an
   upgrade cause a forced rebuild builds the current-version plan now with no dialog. The upgrade target plan is

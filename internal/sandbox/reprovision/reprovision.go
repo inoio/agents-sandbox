@@ -47,6 +47,13 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 		}
 		cf.homeProvisioned = retErr == nil && reconciled
 	}()
+	// A pre-helper VM cannot apply modes or ownership, so stop before removing
+	// or writing files rather than leaving partially provisioned config behind.
+	if requiresProvisioningHelper(cf) {
+		if err := guesthelper.Require(ctx, sb); err != nil {
+			return err
+		}
+	}
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
@@ -75,6 +82,19 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	written, err := applyStateDefaultsInSandbox(ctx, sb, fs, cf.StateDefaults)
 	paths = append(paths, written...)
 	return err
+}
+
+// requiresProvisioningHelper reports whether cf has any home-provisioning work
+// that reaches the filesystem, so an empty provisioning pass never pays the
+// helper capability probe.
+func requiresProvisioningHelper(cf *ConfigFiles) bool {
+	return len(cf.Remove) > 0 ||
+		len(cf.Retired) > 0 ||
+		cf.MergedPath != "" ||
+		len(cf.HomeFiles) > 0 ||
+		len(cf.Provisioned) > 0 ||
+		len(cf.Mirror) > 0 ||
+		len(cf.StateDefaults) > 0
 }
 
 // writeFileGroup writes each file's data, creating parent directories and

@@ -915,8 +915,11 @@ func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
 	for _, want := range []string{
 		`[ -d "$d" ] && [ ! -L "$d" ]`,
 		`guest helper ancestor $d must be a real directory`,
-		guest.HelperPath + " chown 0:0 " + directories,
-		guest.HelperPath + " chmod 0755 " + directories,
+		`[ -f ` + guest.HelperPath + ` ] && [ ! -L ` + guest.HelperPath + ` ]`,
+		`guest helper ` + guest.HelperPath + ` must be a regular file`,
+		guest.HelperPath + " chown 0:0 " + directories + " " + guest.HelperPath,
+		guest.HelperPath + " chmod go-w " + directories,
+		guest.HelperPath + " chmod 0755 " + guest.HelperPath,
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage lacks %q; got:\n%s", want, final)

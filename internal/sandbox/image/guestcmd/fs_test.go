@@ -46,6 +46,72 @@ func TestChmodAppliesModeToEveryPath(t *testing.T) {
 	}
 }
 
+func TestChmodGoWClearsGroupOtherWriteAndPreservesRestrictiveModes(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name string
+		path string
+		set  os.FileMode
+		want os.FileMode
+	}{
+		{name: "restrictive", path: filepath.Join(dir, "restrictive"), set: 0o700, want: 0o700},
+		{name: "group traversal", path: filepath.Join(dir, "group-traversal"), set: 0o750, want: 0o750},
+		{name: "group write", path: filepath.Join(dir, "group-write"), set: 0o770, want: 0o750},
+		{name: "world writable", path: filepath.Join(dir, "world-writable"), set: 0o777, want: 0o755},
+		{name: "file write bits", path: filepath.Join(dir, "file"), set: 0o666, want: 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(tc.path, []byte("x"), tc.set); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(tc.path, tc.set); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := runFSForTest(t, "chmod", "go-w", tc.path)
+			if code != exitOK || stdout != "" || stderr != "" {
+				t.Fatalf("chmod go-w = (%d, %q, %q), want success with no output", code, stdout, stderr)
+			}
+			info, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != tc.want {
+				t.Errorf("mode = %04o, want %04o", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChmodGoWContinuesAfterFailureAndSanitizesDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	if err := os.WriteFile(existing, []byte("x"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "secret-missing-name")
+
+	code, _, stderr := runFSForTest(t, "chmod", "go-w", missing, existing)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr != "chmod failed: not found\n" {
+		t.Errorf("stderr = %q, want sanitized not-found diagnostic", stderr)
+	}
+	if strings.Contains(stderr, missing) {
+		t.Errorf("stderr %q leaked the path", stderr)
+	}
+	info, err := os.Stat(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("existing mode = %04o, want 0644 despite the earlier failure", got)
+	}
+}
+
 func TestChmodRejectsMalformedRequests(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {

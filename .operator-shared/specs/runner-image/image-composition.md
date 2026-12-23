@@ -69,9 +69,11 @@ generates a `go.mod` in place because the helper is a standalone stdlib-only mod
 binary to `/usr/libexec/agents-sandbox/agents-sandbox-guest`, which the host launches by absolute path (never through a
 shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for the
 launcher's operations. After the user body and helper copy, the runner enforces the helper's root-only ancestor chain:
-`/usr`, `/usr/libexec`, and `/usr/libexec/agents-sandbox` must be real directories, and the block normalizes them to
-`root:root` mode `0755` through the helper's own `chown`/`chmod` verbs so a base without coreutils still works and a
-symlinked or non-directory ancestor fails the build. The helper's production `.go` sources are embedded as
+`/usr`, `/usr/libexec`, and `/usr/libexec/agents-sandbox` must be real directories, and the block chowns them to
+`root:root` and clears their group/other write bits while preserving the rest of each mode (so restrictive custom-base
+directories stay restrictive) through the helper's own `chown`/`chmod` verbs, so a base without coreutils still works;
+a symlinked or non-directory ancestor fails the build. The helper leaf must be a regular file (not a symlink) and is set
+`root:root` `0755`. The helper's production `.go` sources are embedded as
 build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
@@ -200,7 +202,8 @@ unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's
 `invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
 diagnostic or flag usage (no verbose logging or request/response dumps).
 
-The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode> <path>...`, `chown
+The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w> <path>...` (`go-w` clears the
+group/other write bits while preserving the remaining mode bits), `chown
 [--recursive] <user:group> <path>...`, `mkdir <path>...` (parents included, existing directories tolerated), and `ln
 <target> <link>` (replacing an existing non-directory link or file; refusing a directory). Owner resolution accepts
 numeric ids up to `4294967294` or names whose looked-up ids are in that range (the all-ones `4294967295` is rejected).
@@ -214,13 +217,18 @@ the protected path, copied and ancestor-hardened before the Docker merge block's
 body for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`, `mkdir`, or `ln` for the
 runner's setup. The host-opener `xdg-open` shim still runs `mkdir -p` for its
 spool directory, and `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store. The installed helper lives
-outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner normalizes every
-helper ancestor to `root:root` `0755` after the user body, and the helper cannot be replaced by the runtime user.
+outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner chowns every
+helper ancestor to `root:root` and clears its group/other write bits while preserving its read/execute restrictions
+after the user body, verifies the helper leaf is a regular file, and sets it `root:root` `0755`; the helper cannot be
+replaced by the runtime user.
 
 **Pre-helper retained images.** Only released images are supported as retained images; the helper has never shipped at
 an earlier path in a release, so an image built from an unreleased snapshot with the helper at
-`/opt/agents-sandbox/bin/agents-sandbox-guest` is not covered and must be rebuilt (including under `--no-rebuild`).
-A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image) keeps an image without the helper.
+`/opt/agents-sandbox/bin/agents-sandbox-guest` is not covered and must be rebuilt. An explicit `--no-rebuild` that
+selects a pre-helper current image is rejected before home prefill or VM work with rebuild guidance instead of silently
+overriding the flag. A VM retained across an upgrade keeps an image without the helper; provisioning probes the VM's
+helper path before removing or writing any config, so a retained pre-helper VM stops with recreation guidance rather
+than leaving partially provisioned files behind.
 Every image built before the helper verified `curl` in its final stage, so the host
 seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
@@ -253,7 +261,8 @@ background task starts, the image disposition does not offer background or skip 
 
 **Guest-helper capability label.** A rendered runner image carries `org.agents-sandbox.guest-helper=filesystem`; the
 image disposition reads the label to decide whether a stale current image may be kept. Released images without the label
-are pre-helper and force the synchronous rebuild described above.
+are pre-helper: normally they force the synchronous rebuild described above, and under `--no-rebuild` their reuse is
+rejected with rebuild guidance.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`, and

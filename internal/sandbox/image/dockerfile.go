@@ -712,9 +712,16 @@ RUN set -e; for d in %s; do \
       [ -d "$d" ] && [ ! -L "$d" ] || \
         { echo "error: guest helper ancestor $d must be a real directory" >&2; exit 1; }; \
     done; \
-    %s chown 0:0 %s; \
+    [ -f %s ] && [ ! -L %s ] || \
+      { echo "error: guest helper %s must be a regular file" >&2; exit 1; }; \
+    %s chown 0:0 %s %s; \
+    %s chmod go-w %s; \
     %s chmod 0755 %s
-`, directories, guest.HelperPath, directories, guest.HelperPath, directories)
+`, directories,
+		guest.HelperPath, guest.HelperPath, guest.HelperPath,
+		guest.HelperPath, directories, guest.HelperPath,
+		guest.HelperPath, directories,
+		guest.HelperPath, guest.HelperPath)
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the

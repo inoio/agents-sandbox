@@ -13,6 +13,7 @@ import (
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
@@ -747,7 +748,9 @@ func (m *MockSandbox) FS() msb.SandboxFS {
 	if f, ok := m.FSValue_.(msb.SandboxFS); ok {
 		return f
 	}
-	return &TestFS{}
+	// The default mock models a current runner image, which carries the guest
+	// helper; tests exercising a pre-helper VM set FSValue_ explicitly.
+	return NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 }
 
 func (m *MockSandbox) Shell(_ context.Context, command string, _ msb.ExecRequest) (msb.ShellResult, error) {

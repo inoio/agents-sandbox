@@ -20,10 +20,11 @@ import (
 // follows: 3 to ErrConnect, 4 to ErrTimeout, 5 to ErrHTTPStatus, and 1, 2, or
 // any unknown code to ErrFailed.
 var (
-	ErrConnect    = errors.New("guest helper connect failed")
-	ErrTimeout    = errors.New("guest helper timed out")
-	ErrHTTPStatus = errors.New("guest helper rejected HTTP status")
-	ErrFailed     = errors.New("guest helper failed")
+	ErrConnect       = errors.New("guest helper connect failed")
+	ErrTimeout       = errors.New("guest helper timed out")
+	ErrHTTPStatus    = errors.New("guest helper rejected HTTP status")
+	ErrFailed        = errors.New("guest helper failed")
+	ErrHelperMissing = errors.New("guest helper missing")
 )
 
 const (

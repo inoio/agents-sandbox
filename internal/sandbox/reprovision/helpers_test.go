@@ -1,11 +1,25 @@
 package reprovision
 
 import (
+	"maps"
 	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
+
+// newProvisionTestFS builds a sandbox filesystem with the guest helper
+// installed, so provisioning tests exercise the post-preflight path.
+func newProvisionTestFS(files map[string][]byte) *msbtest.TestFS {
+	contents := make(map[string][]byte, len(files)+1)
+	maps.Copy(contents, files)
+	if _, ok := contents[guest.HelperPath]; !ok {
+		contents[guest.HelperPath] = []byte("helper")
+	}
+	return msbtest.NewTestFS(contents)
+}
 
 // configBases serves fixed user and project config bases, so a test can place
 // the agent's config-dir candidates where os.Stat fails.

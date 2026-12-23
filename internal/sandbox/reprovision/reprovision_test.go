@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -33,7 +34,7 @@ func TestProvisionWritesOpenCodeAndHomeFiles(t *testing.T) {
 			"/home/dev/.config/tool/cfg.toml": []byte("k=v\n"),
 		},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -46,9 +47,32 @@ func TestProvisionWritesOpenCodeAndHomeFiles(t *testing.T) {
 	}
 }
 
+func TestProvisionRequiresGuestHelperBeforeMutatingState(t *testing.T) {
+	stale := "/home/dev/.config/opencode/stale.json"
+	cf := &ConfigFiles{
+		Remove:     []string{stale},
+		HomeFiles:  map[string][]byte{"/home/dev/.config/opencode/new.json": []byte("{}")},
+		MergedPath: opencodeMergedPath,
+	}
+	fs := msbtest.NewTestFS(map[string][]byte{stale: []byte("{}")})
+	sb := &msbtest.MockSandbox{FSValue_: fs}
+
+	err := Provision(context.Background(), sb, cf, testLogger(t))
+	if !errors.Is(err, guesthelper.ErrHelperMissing) {
+		t.Fatalf("Provision error = %v, want helper-missing failure", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("Provision mutated state without the helper: writes %v, mkdirs %v, removed %v",
+			fs.Writes, fs.Mkdirs, fs.Removed)
+	}
+	if cf.homeProvisioned {
+		t.Error("homeProvisioned = true after the helper preflight failed")
+	}
+}
+
 func TestProvisionNoSnippetsSkipsOpenCode(t *testing.T) {
 	cf := &ConfigFiles{Merged: nil, HomeFiles: map[string][]byte{}}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -72,7 +96,7 @@ func TestProvisionChownsHomeFiles(t *testing.T) {
 		},
 		Modes: map[string]os.FileMode{"/home/dev/.gitconfig": 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	var calls []string
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &calls, ExecCalls: &execCalls}
@@ -138,7 +162,7 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 	provisioned[unmodedPath] = []byte("x")
 	cf := &ConfigFiles{Provisioned: provisioned, Modes: modes}
 	var execCalls []string
-	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ExecCalls: &execCalls}
+	sb := &msbtest.MockSandbox{FSValue_: newProvisionTestFS(nil), ExecCalls: &execCalls}
 
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -205,7 +229,7 @@ func TestWriteFileGroupAppliesModesBeforeAWriteFailure(t *testing.T) {
 	second := "/home/dev/.config/opencode/two.json"
 	writeErr := errors.New("disk full")
 	fs := &failAfterWritesFS{
-		TestFS:    msbtest.NewTestFS(nil),
+		TestFS:    newProvisionTestFS(nil),
 		remaining: 1,
 		err:       writeErr,
 	}
@@ -248,7 +272,7 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 		HomeFiles: map[string][]byte{path: []byte("user.name=X\n")},
 		Modes:     map[string]os.FileMode{path: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
@@ -267,7 +291,7 @@ func TestProvisionReturnsHomeChmodError(t *testing.T) {
 func TestProvisionNoFilesSkipsChown(t *testing.T) {
 	var shellCalls, execCalls []string
 	sb := &msbtest.MockSandbox{
-		FSValue_:   msbtest.NewTestFS(nil),
+		FSValue_:   newProvisionTestFS(nil),
 		ShellCalls: &shellCalls,
 		ExecCalls:  &execCalls,
 	}
@@ -285,7 +309,7 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	writeErr := errors.New("write boom")
 	chownErr := errors.New("chown boom")
 	cf := &ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.gitconfig": []byte("x\n")}}
-	fs := msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+	fs := newProvisionTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 	fs.WriteErr = writeErr
 	sb := &failingExecSandbox{
 		MockSandbox: &msbtest.MockSandbox{FSValue_: fs},
@@ -323,7 +347,7 @@ func (s *failingExecSandbox) Exec(
 
 func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
 	serviceFile := "/home/dev/.config/opencode/service.json"
-	fs := msbtest.NewTestFS(map[string][]byte{serviceFile: []byte(`{"password":"host"}`)})
+	fs := newProvisionTestFS(map[string][]byte{serviceFile: []byte(`{"password":"host"}`)})
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	cf := &ConfigFiles{Retired: []string{serviceFile}}
 
@@ -347,7 +371,7 @@ func TestProvisionRemovesStalePaths(t *testing.T) {
 			resolveConfigSubject(agent.Resolve(opencodeTestAgent()), VMHomeDir).familyNames,
 		),
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -375,7 +399,7 @@ func TestProvisionWritesProvisioned(t *testing.T) {
 			"/home/dev/.local/share/opencode/auth.json": []byte(`{"t":"x"}`),
 		},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -393,7 +417,7 @@ func TestProvisionAppliesProvisionedFileMode(t *testing.T) {
 		Provisioned: map[string][]byte{path: []byte("#!/bin/sh\n")},
 		Modes:       map[string]os.FileMode{path: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	var execCalls []string
 	sb := &msbtest.MockSandbox{
 		FSValue_:  fs,
@@ -414,7 +438,7 @@ func TestProvisionReturnsChmodError(t *testing.T) {
 		Provisioned: map[string][]byte{path: []byte("#!/bin/sh\n")},
 		Modes:       map[string]os.FileMode{path: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
@@ -435,7 +459,7 @@ func TestProvisionReturnsChmodExecError(t *testing.T) {
 		Provisioned: map[string][]byte{path: []byte("#!/bin/sh\n")},
 		Modes:       map[string]os.FileMode{path: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{FSValue_: fs, ExecErr: wantErr}
 
 	err := Provision(context.Background(), sb, cf, testLogger(t))
@@ -450,7 +474,7 @@ func TestProvisionReturnsMirrorChmodError(t *testing.T) {
 		Mirror: map[string][]byte{path: []byte("#!/bin/sh\n")},
 		Modes:  map[string]os.FileMode{path: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ExecOut: map[string]msb.ShellResult{
@@ -476,7 +500,7 @@ func TestProvisionWritesMirror(t *testing.T) {
 		},
 		Modes: map[string]os.FileMode{launcherPath: 0o755},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	var execCalls []string
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}, ExecCalls: &execCalls}
 
@@ -502,7 +526,7 @@ func TestProvisionPropagatesMkdirError(t *testing.T) {
 		Merged:      []byte(`{"model":"x"}`),
 		MergedPath:  filepath.Join(VMHomeDir, ".config", "opencode", "opencode.jsonc"),
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	fs.MkdirErr = mkdirErr
 	sb := &msbtest.MockSandbox{FSValue_: fs}
 
@@ -517,7 +541,7 @@ func TestProvisionPropagatesMkdirError(t *testing.T) {
 func TestProvisionWriteOpenCodeError(t *testing.T) {
 	writeErr := errors.New("write boom")
 	cf := &ConfigFiles{HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedPath}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	fs.WriteErr = writeErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellErr: nil}
 	err := Provision(context.Background(), sb, cf, testLogger(t))
@@ -533,7 +557,7 @@ func TestProvisionReturnsMkdirError(t *testing.T) {
 	cf := &ConfigFiles{
 		HomeFiles: map[string][]byte{"/home/dev/.config/tool/cfg.toml": []byte("k=v\n")},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	fs.MkdirErr = mkdirErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
@@ -548,7 +572,7 @@ func TestProvisionReturnsErrorWhenProvisionedWriteFails(t *testing.T) {
 	cf := &ConfigFiles{
 		Provisioned: map[string][]byte{"/home/dev/.config/tool/cfg.toml": []byte("k=v\n")},
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	fs.WriteErr = writeErr
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
@@ -563,7 +587,7 @@ func TestProvisionReturnsErrorWhenProvisionedWriteFails(t *testing.T) {
 func TestChownPathsReportsUnsuccessfulHelper(t *testing.T) {
 	cmd := guest.HelperPath + " chown --recursive dev:dev /a /b"
 	sb := &msbtest.MockSandbox{
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newProvisionTestFS(nil),
 		ExecOut: map[string]msb.ShellResult{
 			cmd: msbtest.NewTestResult(false, 1, "", "permission denied", nil),
 		},
@@ -576,7 +600,7 @@ func TestChownPathsReportsUnsuccessfulHelper(t *testing.T) {
 
 // TestMkdirAllFSExisting verifies that an existing directory short-circuits.
 func TestMkdirAllFSExisting(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{"/home/dev/.config/opencode": nil})
+	fs := newProvisionTestFS(map[string][]byte{"/home/dev/.config/opencode": nil})
 	made, err := mkdirAllFS(context.Background(), fs, "/home/dev/.config/opencode")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -588,7 +612,7 @@ func TestMkdirAllFSExisting(t *testing.T) {
 
 // TestMkdirAllFSRootPath verifies the root/empty/`.` short-circuit branches.
 func TestMkdirAllFSRootPath(t *testing.T) {
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	for _, p := range []string{"", "/", "."} {
 		made, err := mkdirAllFS(context.Background(), fs, p)
 		if err != nil {
@@ -678,7 +702,7 @@ func TestProvisionChownsWhatItCreatedBeforeAFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
 			sb := &msbtest.MockSandbox{
-				FSValue_:  pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: tc.failPath},
+				FSValue_:  pathFailingFS{TestFS: newProvisionTestFS(nil), failPath: tc.failPath},
 				ExecCalls: &calls,
 				ExecOut:   tc.execOut,
 			}
@@ -722,9 +746,9 @@ func TestProvisionReportsEachStaleRemoval(t *testing.T) {
 		fs   msb.SandboxFS
 		want string
 	}{
-		"removed": {msbtest.NewTestFS(nil), "removed stale config " + stale},
+		"removed": {newProvisionTestFS(nil), "removed stale config " + stale},
 		"failed": {
-			removeFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: ""},
+			removeFailingFS{TestFS: newProvisionTestFS(nil), failPath: ""},
 			"remove stale config " + stale + " failed: remove boom",
 		},
 	} {
@@ -744,7 +768,7 @@ func TestProvisionReportsEachStaleRemoval(t *testing.T) {
 func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	first := "/home/dev/.config/opencode/config.json"
 	second := "/home/dev/.config/opencode/opencode.json"
-	fs := removeFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: first}
+	fs := removeFailingFS{TestFS: newProvisionTestFS(nil), failPath: first}
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
 	if err := Provision(

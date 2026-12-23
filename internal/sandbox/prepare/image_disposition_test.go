@@ -251,6 +251,56 @@ func TestResolveImageDispositionForcesRebuildForPreHelperImage(t *testing.T) {
 	})
 }
 
+func TestRejectGuestHelperlessNoRebuild(t *testing.T) {
+	preHelper := currentDispositionPlan()
+	preHelper.Current.GuestHelperSupported = false
+	helperImage := currentDispositionPlan()
+	absent := image.ImagePlan{}
+
+	for _, tc := range []struct {
+		name    string
+		plan    image.ImagePlan
+		opts    options.RunOptions
+		wantErr bool
+	}{
+		{
+			name:    "no-rebuild rejects pre-helper current image",
+			plan:    preHelper,
+			opts:    options.RunOptions{NoRebuild: true},
+			wantErr: true,
+		},
+		{
+			name: "supported image passes",
+			plan: helperImage,
+			opts: options.RunOptions{NoRebuild: true},
+		},
+		{
+			name: "without no-rebuild the rebuild disposition handles it",
+			plan: preHelper,
+			opts: options.RunOptions{},
+		},
+		{
+			name: "absent image will be built",
+			plan: absent,
+			opts: options.RunOptions{NoRebuild: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := rejectGuestHelperlessNoRebuild(tc.plan, tc.opts)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "--no-rebuild") ||
+					!strings.Contains(err.Error(), "guest helper") {
+					t.Fatalf("rejectGuestHelperlessNoRebuild = %v, want rebuild guidance", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("rejectGuestHelperlessNoRebuild = %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 	t.Run("now never prompts", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)

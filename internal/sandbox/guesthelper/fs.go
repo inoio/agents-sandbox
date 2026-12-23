@@ -48,6 +48,20 @@ func SymlinkReplace(ctx context.Context, sb msb.SandboxExecutor, target, link st
 	return runFS(ctx, sb, []string{fsVerbLn, target, link})
 }
 
+// Require reports whether the sandbox carries the installed guest helper. A
+// caller uses it as a preflight before mutating guest state, so a pre-helper
+// VM fails cleanly instead of leaving partially provisioned files behind.
+func Require(ctx context.Context, sb msb.SandboxExecutor) error {
+	exists, err := sb.FS().Exists(ctx, guest.HelperPath)
+	if err != nil {
+		return fmt.Errorf("%w: could not check %s: %w", ErrHelperMissing, guest.HelperPath, err)
+	}
+	if !exists {
+		return helperMissingError()
+	}
+	return nil
+}
+
 func runFS(ctx context.Context, sb msb.SandboxExecutor, args []string) error {
 	result, err := sb.Exec(ctx, guest.HelperPath, args, msb.ExecRequest{User: guest.RootUser})
 	if err != nil {
@@ -70,8 +84,9 @@ func runFS(ctx context.Context, sb msb.SandboxExecutor, args []string) error {
 // the old custom-base contract did not require.
 func helperMissingError() error {
 	return fmt.Errorf(
-		"%w: guest helper missing at %s; rebuild the runner image",
+		"%w: %w at %s; rebuild the runner image",
 		ErrFailed,
+		ErrHelperMissing,
 		guest.HelperPath,
 	)
 }
