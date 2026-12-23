@@ -1,0 +1,99 @@
+package backport
+
+import "testing"
+
+func TestBodyReferences(t *testing.T) {
+	tests := []struct {
+		name   string
+		body   string
+		number int
+		url    string
+		want   bool
+	}{
+		{name: "number in text", body: "Backport of #7.", number: 7, url: "https://github.com/o/r/pull/7", want: true},
+		{name: "longer number does not match", body: "Backport of #70.", number: 7, url: "", want: false},
+		{name: "number in parentheses", body: "fix (#7)", number: 7, url: "", want: true},
+		{name: "number on its own line", body: "line\n#7\nline", number: 7, url: "", want: true},
+		{
+			name:   "url followed by punctuation",
+			body:   "see https://github.com/o/r/pull/7.",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   true,
+		},
+		{
+			name:   "url followed by newline",
+			body:   "https://github.com/o/r/pull/7\nnext",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   true,
+		},
+		{
+			name:   "url inside longer word",
+			body:   "xhttps://github.com/o/r/pull/7",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   false,
+		},
+		{
+			name:   "url followed by word char",
+			body:   "https://github.com/o/r/pull/7more",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   false,
+		},
+		{
+			name:   "url prefix in longer number",
+			body:   "https://github.com/o/r/pull/70",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   false,
+		},
+		{name: "empty url ignored", body: "no reference here", number: 7, url: "", want: false},
+		{name: "empty body", body: "", number: 7, url: "https://github.com/o/r/pull/7", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := BodyReferences(test.body, test.number, test.url); got != test.want {
+				t.Fatalf("BodyReferences(%q, %d, %q) = %v, want %v", test.body, test.number, test.url, got, test.want)
+			}
+		})
+	}
+}
+
+func TestDebtLine(t *testing.T) {
+	debt := Debt{Number: 7, Title: "Fix", URL: "u", Missing: 2, OpenURL: "o"}
+	if got, want := debt.Line(), "#7\tFix\tu\tmissing:2\topen:o"; got != want {
+		t.Fatalf("Line() = %q, want %q", got, want)
+	}
+	noOpen := Debt{Number: 7, Title: "Fix", URL: "u", Missing: 1}
+	if got, want := noOpen.Line(), "#7\tFix\tu\tmissing:1\topen:"; got != want {
+		t.Fatalf("Line() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatting(t *testing.T) {
+	if got, want := BranchName("backport/", 7, "0.1"), "backport/7-0.1"; got != want {
+		t.Fatalf("BranchName = %q, want %q", got, want)
+	}
+	if got, want := PullRequestTitle(7, "0.1"), "Backport #7 to 0.1"; got != want {
+		t.Fatalf("PullRequestTitle = %q, want %q", got, want)
+	}
+	body := PullRequestBody([]string{"fix", "second"}, 7, "")
+	if want := "fix\nsecond\nBackport of #7."; body != want {
+		t.Fatalf("PullRequestBody = %q, want %q", body, want)
+	}
+	tracked := PullRequestBody([]string{"fix"}, 7, "42")
+	if want := "fix\nBackport of #7.\nPart of #42."; tracked != want {
+		t.Fatalf("PullRequestBody tracker = %q, want %q", tracked, want)
+	}
+	if got, want := BackportNote(7, "0.1"), "Backport of #7 to the 0.1 line."; got != want {
+		t.Fatalf("BackportNote = %q, want %q", got, want)
+	}
+	if got, want := BackportNumber("https://x/pull/99"), "99"; got != want {
+		t.Fatalf("BackportNumber = %q, want %q", got, want)
+	}
+	if got := BackportNumber("https://x/pull/no-number"); got != "" {
+		t.Fatalf("BackportNumber = %q, want empty", got)
+	}
+}
