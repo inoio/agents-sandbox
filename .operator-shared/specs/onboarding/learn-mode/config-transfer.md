@@ -319,8 +319,10 @@ not carried. Its rows were taken from claude-code's documented settings, not che
 - **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   unit (`excluded-path`); the policy lists them as omittable entries, so an interactive seed may offer to leave them
   out and import the rest. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
-  included, are unreviewed: refused unless the user declares them, and the unit installs whole or not at all, so one
-  such path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
+  included, are unreviewed: refused unless the user declares them. `hooks`, `statusLine` and each `mcpServers` entry are
+  also omittable, offered before the declare offer, so the user chooses between leaving the entry out and authorizing
+  it (`specs/onboarding/learn-mode/entry-omission.md`). The unit installs whole or not at all, so any other unreviewed
+  path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it

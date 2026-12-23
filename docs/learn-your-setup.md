@@ -73,7 +73,8 @@ secret scoped to the endpoint's host and to the one header claude-code sends it 
 `https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` refuses the
 file unless you agree in the dialog to leave that entry out and import the rest. `hooks`, `statusLine`, `mcpServers` and any other entry are refused unless you declare them in the import
-dialog, and since the file is copied whole or not at all, one such entry keeps your plain settings out too. The reviewed rows come from claude-code's documented settings and were not checked against a release.
+dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
+rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
 
 The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
 `oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
