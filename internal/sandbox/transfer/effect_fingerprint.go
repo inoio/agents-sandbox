@@ -26,6 +26,9 @@ type EffectFingerprint map[string]FingerprintEntry
 type FingerprintEntry struct {
 	Value string `json:"value"`
 	Fixed bool   `json:"fixed,omitempty"`
+	// Elements are the sorted digests of the elements of a list the policy
+	// compares by element, so an added element is told from an unchanged one.
+	Elements []string `json:"elements,omitempty"`
 }
 
 // NodeComparison is how a candidate node compares with the baseline's.
@@ -57,7 +60,9 @@ func (f EffectFingerprint) add(policy TransferPolicy, keyPath []string, node *co
 	if err != nil {
 		return err
 	}
-	f[pathDigest(keyPath)] = FingerprintEntry{Value: value, Fixed: comparedPath(policy, keyPath)}
+	f[pathDigest(keyPath)] = FingerprintEntry{
+		Value: value, Fixed: comparedPath(policy, keyPath), Elements: comparedElements(policy, keyPath, node),
+	}
 	// Only an object has members. The node's digest encoded every member below it, so none fails here.
 	for _, member := range node.Members {
 		_ = f.add(policy, append(slices.Clip(keyPath), member.Key), member.Value)
@@ -68,7 +73,40 @@ func (f EffectFingerprint) add(policy TransferPolicy, keyPath []string, node *co
 // comparedPath reports whether policy's write-back compares the path; the root
 // is never compared as a whole.
 func comparedPath(policy TransferPolicy, keyPath []string) bool {
-	return len(keyPath) > 0 && policy.Compare(keyPath) != CompareNone
+	// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="no policy has a row that spells the root path, so Compare answers none for it"
+	return len(keyPath) > 0 && policy.Compare(keyPath) != CompareNone && policy.Compare(keyPath) != CompareElements
+}
+
+// comparedElements are the element digests of a list the policy compares by
+// element; nil for any other node.
+func comparedElements(policy TransferPolicy, keyPath []string, node *configdecode.TransferValue) []string {
+	if !comparesElements(policy.Compare(keyPath)) {
+		return nil
+	}
+	return elementDigests(node)
+}
+
+// comparesElements reports whether mode compares a list by its elements.
+func comparesElements(mode CompareMode) bool { return mode == CompareAppend || mode == CompareElements }
+
+// elementDigests returns the sorted, distinct digests of an array's elements.
+func elementDigests(node *configdecode.TransferValue) []string {
+	var digests []string
+	for _, element := range node.Elements {
+		// An element was encoded with its array, so it encodes alone.
+		value, _ := valueDigest(element)
+		digests = append(digests, value)
+	}
+	slices.Sort(digests)
+	return slices.Compact(digests)
+}
+
+// Equal reports whether both fingerprints record the same nodes.
+func (f EffectFingerprint) Equal(other EffectFingerprint) bool {
+	return maps.EqualFunc(f, other, func(entry, otherEntry FingerprintEntry) bool {
+		return entry.Value == otherEntry.Value && entry.Fixed == otherEntry.Fixed &&
+			slices.Equal(entry.Elements, otherEntry.Elements)
+	})
 }
 
 // HeldPaths returns the path digest of each node of document the user patterns
