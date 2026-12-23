@@ -47,6 +47,13 @@ var opencodeConfigUnit = ConfigUnit{
 	Files:    []string{opencodeUncopiedConfig, "opencode.json", opencodeManagedConfig},
 	Uncopied: []string{opencodeUncopiedConfig},
 	Managed:  opencodeManagedConfig,
+
+	ProviderKey:      "provider",
+	CredentialStores: []string{".local/share/opencode/auth.json"},
+	// service.json is the password of an `opencode serve --service` on the host,
+	// which the broad config-dir rule once copied. The launcher runs the in-VM
+	// daemon without --service, so the VM never writes it.
+	Retired: []string{"service.json"},
 }
 
 // ConfigFileNames are the config files opencode2 reads from its global
@@ -58,27 +65,14 @@ func (opencodeConfig) ConfigFileNames() []string {
 }
 
 func (opencodeConfig) ProvisionRules() []ProvisionRule {
-	return []ProvisionRule{
-		{
-			Dir:      ".config/opencode",
-			Patterns: []string{"**", "!node_modules/", "!package*.json", "!.gitignore", "!/service.json"},
-		},
-		{Dir: ".local/share/opencode", Patterns: []string{"auth.json"}},
-	}
+	return opencodeConfigUnit.ProvisionRules("!node_modules/", "!package*.json", "!.gitignore")
 }
 
-// RetiredProvisionPaths names service.json, the password of an `opencode serve
-// --service` on the host, which the broad config-dir rule once copied. The
-// launcher runs the in-VM daemon without --service, so the VM never writes it.
-func (opencodeConfig) RetiredProvisionPaths() []string {
-	return []string{".config/opencode/service.json"}
-}
+// RetiredProvisionPaths names the unit's retired files.
+func (opencodeConfig) RetiredProvisionPaths() []string { return opencodeConfigUnit.RetiredPaths() }
 
-// opencodeReadBackPaths are the home-relative config and credential paths
-// opencode2 reads back: the global config dir and the auth file.
-var opencodeReadBackPaths = []string{".config/opencode/*", ".local/share/opencode/auth.json"}
-
-func (opencodeConfig) ReadBackPaths() []string { return opencodeReadBackPaths }
+// ReadBackPaths are the config directory and the credential store.
+func (opencodeConfig) ReadBackPaths() []string { return opencodeConfigUnit.ReadBackPaths() }
 
 // CredentialProbes is empty: opencodeConfig is the file-based guest config;
 // opencode2 overrides it with its SQLite probe.
