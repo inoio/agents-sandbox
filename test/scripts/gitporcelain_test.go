@@ -7,8 +7,8 @@ import (
 )
 
 // TestPorcelainGitHelpers exercises the exec-git fixture helpers used by the
-// rebase-status and cleanup-merged-branches harnesses: a worktree repo, a bare
-// clone with worktrees, branch/ref manipulation, and cherry-pick/merge.
+// harnesses that need real git: a worktree repo, a bare clone with worktrees,
+// branch/ref manipulation, and cherry-pick/merge.
 func TestPorcelainGitHelpers(t *testing.T) {
 	t.Parallel()
 	seed := t.TempDir()
@@ -64,7 +64,7 @@ func TestPorcelainGitHelpers(t *testing.T) {
 	gitWorktreeAddDetached(t, proj, filepath.Join(proj, "detached"), base)
 
 	gitUpdateRef(t, proj, "refs/remotes/origin/main", base)
-	gitSymbolicRef(t, proj, "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitSymbolicOriginHead(t, proj)
 	if got := gitRun(t, proj, "rev-parse", "refs/remotes/origin/main"); got == "" {
 		t.Fatal("update-ref did not create the origin ref")
 	}

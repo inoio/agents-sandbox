@@ -124,16 +124,18 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Thirty-two harnesses live in the Go `test/scripts` package —
+The migration is complete. Thirty-five harnesses live in the Go `test/scripts` package —
 `open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
 `upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
 `pr-review-resolve`, `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-greptile`,
 `wait-for-checks`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
 `changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
-`rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, and `with-run-lock` — each
+`rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, `coverage-patch`,
+`check-base-merge`, `fetch-base`, and `with-run-lock` — each
 driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and
-re-exec fakes; the two porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through
-the shared exec-git helper, as does `ci-guards`. The helpers are `GitIsolationEnvironment` in
+re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
+`check-base-merge`, `fetch-base`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
+exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
 `scripts/changed-targets.sh` selects it from both the tool path and the

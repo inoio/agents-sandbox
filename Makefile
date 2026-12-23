@@ -1,4 +1,11 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+
+# BASE can be any valid Git branch name, including Make expression syntax.
+# GNU Make auto-exports command-line variables and expands recursive values
+# before a later unexport directive is parsed, so unexport it before any
+# parse-time expansion can evaluate it. Recipes that consume BASE read and
+# shell-quote its unexpanded value explicitly.
+unexport BASE
 
 VERSION ?= dev
 
@@ -447,6 +454,45 @@ coverage:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
+# Run the default coverage profile and fail on any uncovered added Go line in
+# the branch diff against BASE (default: origin/main). This mirrors CI's
+# per-package patch coverage and .codecov.yml ignores; bring the branch up to
+# date with BASE first so the local diff matches Codecov's merged tree, and
+# commit changes to Go files, .codecov.yml, and go.mod so the profile, config,
+# and BASE...HEAD diff describe the same tree.
+#
+# Read BASE's unexpanded value with $(value ...) and quote it as a shell word,
+# so `$` stays literal and the value remains data.
+SINGLE_QUOTE := '
+shell_quote = '$(subst $(SINGLE_QUOTE),$(SINGLE_QUOTE)\$(SINGLE_QUOTE)$(SINGLE_QUOTE),$(1))'
+base_arg = $(if $(value BASE),$(value BASE),origin/main)
+base_option = $(if $(value BASE),--base $(call shell_quote,$(value BASE)))
+base_assignment = $(if $(value BASE),BASE=$(call shell_quote,$(value BASE)))
+
+coverage-patch:
+	@./scripts/coverage-patch.sh --check-clean
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -1
+	./scripts/coverage-patch.sh --profile coverage.out --base $(call shell_quote,$(base_arg))
+
+# Test the patch-coverage helper and its script wrapper (fixtures only).
+coverage-patch-test:
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/coveragepatch/...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CoveragePatch
+
+# Verify HEAD merges with BASE (default: origin/main) and the merged tree
+# compiles; catch semantic breaks that merge cleanly.
+check-base-merge:
+	./scripts/check-base-merge.sh $(call shell_quote,$(base_arg))
+
+# Test the base-merge preflight itself (fixtures only: never touches this repo).
+check-base-merge-test:
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckBaseMerge
+
+# Test the hooks-disabled base-branch fetch helper (fixtures only: never touches this repo).
+fetch-base-test:
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run FetchBase
+
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
@@ -462,7 +508,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed:
-	@packages="$$(./scripts/changed-packages.sh $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/changed-packages.sh $(base_option) $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -693,21 +739,21 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@targets="$$(./scripts/changed-targets.sh branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
+	@targets="$$(./scripts/changed-targets.sh branch $(base_option))" || { echo "check-branch-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE}; \
+		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment); \
 		echo "check-branch-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
 	echo "check-branch-changes: $$selected"; \
-	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $${BASE:+BASE=$$BASE}
+	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $(base_assignment)
 
 # Internal: run a diff-gated selection through the check runner. The heavy set is
 # filtered to the selection, since the runner rejects a heavy target it was not
 # handed. MODE/BASE feed changelog-presence; CHECK_RUNNER is a test seam.
 CHECK_RUNNER ?= ./scripts/check.sh
 check-selected:
-	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
+	@MODE="$(MODE)" $(base_assignment) CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed list comes from
@@ -725,7 +771,7 @@ changelog-presence:
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
-		./scripts/changed-files.sh --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
+		./scripts/changed-files.sh --status $(base_option) branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
 		./scripts/changed-files.sh local >"$$changed_file" || status=$$?; \
 	fi; \
@@ -752,7 +798,7 @@ changed-packages-test:
 changed-targets-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedTargets
 
-all: fmt lint shellcheck shell-portability test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test wait-for-checks-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
+all: fmt lint shellcheck shell-portability test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test wait-for-checks-test backport-audit-test open-backport-pr-test new-changelog-fragment-test coverage-patch-test check-base-merge-test fetch-base-test
 
 clean:
 	rm -f agents-sandbox

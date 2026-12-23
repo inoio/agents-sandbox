@@ -351,7 +351,7 @@ func newCleanupFixture(tb testing.TB, configDir, configBranch, symlink string, d
 	old := gitRevParse(tb, filepath.Join(proj, "main"), "HEAD")
 	gitCommitAllowEmpty(tb, filepath.Join(proj, "main"), "advance")
 	gitUpdateRef(tb, proj, "refs/remotes/origin/main", gitRevParse(tb, filepath.Join(proj, "main"), "HEAD"))
-	gitSymbolicRef(tb, proj, "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitSymbolicOriginHead(tb, proj)
 	gitBranch(tb, proj, "stale-branch", old)
 	gitUpdateRef(tb, proj, "refs/remotes/origin/"+configBranch, old)
 	gitUpdateRef(tb, proj, "refs/remotes/origin/stale-branch", old)
