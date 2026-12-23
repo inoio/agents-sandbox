@@ -209,9 +209,10 @@ pinned descriptors without following symlinks, so it preserves directory identit
 exit `1` with a sanitized diagnostic (`<verb> failed` plus a short permission/not-found/directory cause, never the path).
 The host seam `guesthelper` runs them with `ExecRequest{User: guest.RootUser}`: `Chmod` groups paths by mode in
 provisioning, `ChownRecursive` owns provisioned paths and copied home volumes, `Chown` owns rootless-Docker directories,
-`MkdirAll` and `SymlinkReplace` prepare them, and the rendered Dockerfile uses the same verbs (a temporary copy early in
-the Docker merge block, the installed helper for agent adoption and host-opener links) so a custom base needs no
-`chmod`, `chown`, `mkdir`, or `ln` for the runner's setup. The host-opener `xdg-open` shim still runs `mkdir -p` for its
+`MkdirAll` and `SymlinkReplace` prepare them, and the rendered Dockerfile uses the same verbs (the installed helper at
+the protected path, copied and ancestor-hardened before the Docker merge block's dev probes and again after the user
+body for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`, `mkdir`, or `ln` for the
+runner's setup. The host-opener `xdg-open` shim still runs `mkdir -p` for its
 spool directory, and `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store. The installed helper lives
 outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner normalizes every
 helper ancestor to `root:root` `0755` after the user body, and the helper cannot be replaced by the runtime user.

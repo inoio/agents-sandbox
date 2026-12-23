@@ -891,7 +891,7 @@ func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
 	project := []byte("FROM debian:trixie-slim\n" + bodyLine + "\n")
 	final := finalStage(t, mustRender(t, a, project, dockerOff))
 
-	directories := "/usr /usr/libexec /usr/libexec/agents-sandbox"
+	directories := "/ /usr /usr/libexec /usr/libexec/agents-sandbox"
 	ancestorCheck := "RUN set -e; for d in " + directories + "; do"
 	bodyIndex := strings.Index(final, bodyLine)
 	copyIndex := strings.Index(
@@ -1789,8 +1789,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
 	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
 	for _, want := range []string{
-		"COPY --from=" + guestStageAlias + " /out/agents-sandbox-guest " + dockerMergeGuestHelperPath,
-		"RUN rm -f " + dockerMergeGuestHelperPath,
+		"COPY --from=" + guestStageAlias + " /out/agents-sandbox-guest " + guest.HelperPath,
 		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
@@ -1801,8 +1800,8 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + ";",
 		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
 		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
-		dockerMergeGuestHelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
-		dockerMergeGuestHelperPath + " ln " + composeBinary + " " + pluginDir + "/docker-compose",
+		guest.HelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		guest.HelperPath + " ln " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
 		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
@@ -1831,6 +1830,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		initialProbeIdx < 0 || linkIdx < 0 || postProbeIdx < 0 || adoptIdx < 0 {
 		t.Fatalf("final stage missing expected merge/probe/link/adopt markers; got:\n%s", final)
 	}
+	assertDockerMergeHelperProtection(t, final, initialProbeIdx)
 	if dockerCopy >= buildxCopy || buildxCopy >= composeCopy ||
 		composeCopy >= initialProbeIdx || initialProbeIdx >= linkIdx ||
 		linkIdx >= postProbeIdx || postProbeIdx >= adoptIdx {
@@ -1863,6 +1863,27 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	}
 }
 
+func assertDockerMergeHelperProtection(t *testing.T, final string, initialProbeIdx int) {
+	t.Helper()
+	helperCopyIdx := strings.Index(
+		final,
+		"COPY --from="+guestStageAlias+" /out/agents-sandbox-guest "+guest.HelperPath,
+	)
+	ancestorIdx := strings.Index(
+		final,
+		"RUN set -e; for d in / /usr /usr/libexec /usr/libexec/agents-sandbox; do",
+	)
+	if helperCopyIdx < 0 || ancestorIdx < 0 {
+		t.Fatalf("final stage missing helper copy or ancestor protection; got:\n%s", final)
+	}
+	if helperCopyIdx >= ancestorIdx || ancestorIdx >= initialProbeIdx {
+		t.Errorf("helper protection must precede the dev plugin probes; got:\n%s", final)
+	}
+	if strings.Contains(final, "/tmp/agents-sandbox-guest") {
+		t.Errorf("docker merge must run the protected helper path, not a /tmp copy; got:\n%s", final)
+	}
+}
+
 // TestRenderDockerfilePluginMergeBlockWithoutCompose pins that a Docker-only
 // image links buildx only and carries no Compose copy, probe, or symlink.
 func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
@@ -1872,7 +1893,7 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
-		dockerMergeGuestHelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		guest.HelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage missing %q; got:\n%s", want, final)
@@ -1905,7 +1926,7 @@ func TestRenderDockerfilePluginLinkPreservesBaseTargets(t *testing.T) {
 		preserveIdx := strings.Index(final, "if [ -e "+plugin.marker+" ]; then")
 		linkIdx := strings.Index(
 			final,
-			dockerMergeGuestHelperPath+" ln "+plugin.binary+" "+pluginDir+"/"+plugin.name+";",
+			guest.HelperPath+" ln "+plugin.binary+" "+pluginDir+"/"+plugin.name+";",
 		)
 		if preserveIdx < 0 || linkIdx < 0 {
 			t.Fatalf("final stage missing preserve/link step for %s; got:\n%s", plugin.name, final)
@@ -1976,7 +1997,7 @@ RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }; \
     docker compose version >/dev/null 2>&1 || \
       { echo "error: docker compose plugin is unavailable after linking %[1]s/docker-compose" >&2; exit 1; }
-`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary, dockerMergeGuestHelperPath)
+`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary, guest.HelperPath)
 	if got := dockerPluginLinkBlock(true); got != wantCompose {
 		t.Errorf("dockerPluginLinkBlock(true) =\n%q\nwant:\n%q", got, wantCompose)
 	}
@@ -2002,7 +2023,7 @@ RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
     export DOCKER_CONFIG="$config"; \
     docker buildx version >/dev/null 2>&1 || \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }
-`, pluginDir, buildxMarker, buildxBinary, dockerMergeGuestHelperPath)
+`, pluginDir, buildxMarker, buildxBinary, guest.HelperPath)
 	if got := dockerPluginLinkBlock(false); got != wantDockerOnly {
 		t.Errorf("dockerPluginLinkBlock(false) =\n%q\nwant:\n%q", got, wantDockerOnly)
 	}

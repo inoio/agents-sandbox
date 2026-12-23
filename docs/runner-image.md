@@ -589,7 +589,9 @@ FROM ubuntu:24.04
 # A base using Docker's default shell must already provide /bin/sh before this
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
-# base, and the bundled guest helper replaces any in-VM curl, df, and filesystem-command use.
+# base. Home provisioning, rootless Docker preparation, volume copies, and
+# runner-image setup use the bundled guest helper; the host-opener shim and
+# msb-trust chrome still need mkdir (see the custom-base requirements above).
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 

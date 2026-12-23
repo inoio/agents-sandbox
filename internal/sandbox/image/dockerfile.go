@@ -23,12 +23,6 @@ import (
 // managedBaseRef and managedBaseDockerRef are the base image references
 // recognized in a project Dockerfile's final stage. They are replaced with the
 // embedded base tools block; the docker variant also implies docker support.
-// dockerMergeGuestHelperPath is the temporary guest-helper location available
-// to the docker merge blocks, which can run inside the user body before the
-// final helper copy. The block removes it after linking and recording
-// provenance.
-const dockerMergeGuestHelperPath = "/tmp/agents-sandbox-guest"
-
 const (
 	managedBaseRef       = "agents-sandbox/runner-base"
 	managedBaseDockerRef = "agents-sandbox/runner-base-docker"
@@ -687,13 +681,17 @@ func guestHelperCopyBlock() string {
 	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s\n", guestStageAlias, guest.HelperPath)
 }
 
-// guestHelperAncestorDirectories returns the helper's ancestors from /usr
-// downwards, so the block enforces the whole chain a custom base or Dockerfile
-// body could have left writable by dev.
+// guestHelperAncestorDirectories returns the helper's ancestors from / downwards,
+// so the block enforces the whole chain a custom base or Dockerfile body could
+// have left writable by dev. The root path ends the traversal explicitly because
+// path.Dir("/") returns "/".
 func guestHelperAncestorDirectories() []string {
 	var reversed []string
-	for dir := path.Dir(guest.HelperPath); dir != "/"; dir = path.Dir(dir) {
+	for dir := path.Dir(guest.HelperPath); ; dir = path.Dir(dir) {
 		reversed = append(reversed, dir)
+		if dir == "/" {
+			break
+		}
 	}
 	ancestors := make([]string, 0, len(reversed))
 	for _, dir := range slices.Backward(reversed) {
@@ -733,19 +731,17 @@ func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (
 	return string(bytes.Join(bodyLines[:markerAt], nil)) + block + string(bytes.Join(bodyLines[markerAt+1:], nil)), true
 }
 
-// dockerMergeBlock copies the docker tool tree and each enabled plugin binary
-// into its stable location, links the plugins into the standard plugin
-// directory, and records the docker provenance, so steps after the marker see
-// docker, buildx, and (when enabled) compose. The plugin binaries never enter
-// toolBin, so a custom base's own toolBin targets are untouched.
+// dockerMergeBlock installs the protected guest helper, copies the docker tool
+// tree and each enabled plugin binary into its stable location, links the
+// plugins into the standard plugin directory, and records the docker provenance,
+// so steps after the marker see docker, buildx, and (when enabled) compose. The
+// helper and its ancestors are hardened before the dev probes run, and the
+// plugin binaries never enter toolBin, so a custom base's own toolBin targets
+// are untouched.
 func dockerMergeBlock(compose bool) string {
 	var block strings.Builder
-	fmt.Fprintf(
-		&block,
-		"COPY --from=%s /out/agents-sandbox-guest %s\n",
-		guestStageAlias,
-		dockerMergeGuestHelperPath,
-	)
+	block.WriteString(guestHelperCopyBlock())
+	block.WriteString(guestHelperAncestorBlock())
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
 	if compose {
@@ -753,7 +749,6 @@ func dockerMergeBlock(compose bool) string {
 	}
 	block.WriteString(dockerPluginLinkBlock(compose))
 	block.WriteString(dockerAdoptionBlock())
-	fmt.Fprintf(&block, "RUN rm -f %s\n", dockerMergeGuestHelperPath)
 	return block.String()
 }
 
@@ -824,7 +819,7 @@ func dockerPluginLinkBlock(compose bool) string {
       %s ln %s %s; \
     fi`,
 			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
-			dockerMergeGuestHelperPath, plugin.binary, dest)
+			guest.HelperPath, plugin.binary, dest)
 	}
 	block.WriteString("\nUSER dev\n")
 	for i, plugin := range plugins {
@@ -870,7 +865,7 @@ RUN set -e; %s mkdir /etc/agents-sandbox; \
         { echo "error: rootless docker prerequisite missing: $p" >&2; exit 1; }; \
     done; \
     for f in /etc/subuid /etc/subgid; do grep -q '^dev:' "$f" || echo 'dev:100000:65536' >> "$f"; done
-`, dockerMergeGuestHelperPath, toolDir)
+`, guest.HelperPath, toolDir)
 }
 
 // agentAdoptionBlock records whether the agent was provided by the base (user)
