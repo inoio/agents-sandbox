@@ -629,6 +629,51 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink parent override resolves checkout once", func(t *testing.T) {
+		base := t.TempDir()
+		realRepo := filepath.Join(base, "other", "repo")
+		dir := filepath.Join(realRepo, "changelog.d")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir changelog.d: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "7.fixed.md"), []byte("The fix.\n"), 0o600); err != nil {
+			t.Fatalf("write fragment: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(base, "other", "inner"), 0o750); err != nil {
+			t.Fatalf("mkdir symlink target: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(base, "other", "inner"), filepath.Join(base, "link")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		override := base + "/link/../repo"
+		stub := cleanOpenGitStub(t)
+		stub.handlers["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = func() (string, error) {
+			if err := os.Rename(filepath.Join(dir, "7.fixed.md"), filepath.Join(dir, "99.fixed.md")); err != nil {
+				return "", err
+			}
+			return "", nil
+		}
+		stub.outputs["add changelog.d"] = ""
+		stub.outputs["commit -q -m chore(changelog): name the backported fragment for this PR"] = ""
+		stub.outputs["push origin backport/7-0.1"] = ""
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = override
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+		}
+		if !stub.called("mv changelog.d/7.fixed.md changelog.d/99.fixed.md") {
+			t.Fatalf("calls = %v, want fragment rename", stub.calls)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "99.fixed.md")); err != nil {
+			t.Fatalf("renamed fragment missing: %v", err)
+		}
+	})
+
 	t.Run("fragment scan failure returns 4", func(t *testing.T) {
 		repo := t.TempDir()
 		if err := os.WriteFile(filepath.Join(repo, "changelog.d"), []byte("not a directory\n"), 0o600); err != nil {
@@ -668,6 +713,9 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		status := RunOpen(options, 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "fatal: mv failed") {
+			t.Fatalf("stderr = %q", stderr.String())
 		}
 	})
 

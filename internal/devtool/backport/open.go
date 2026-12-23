@@ -24,10 +24,12 @@ type OpenOptions struct {
 // RunOpen ports one merged pull request onto the newest release line, opens
 // the backport pull request, and returns the script-compatible exit status.
 func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int {
-	if !git.IsRepository(options.Repo) {
+	resolvedRepo, err := filepath.EvalSymlinks(options.Repo)
+	if err != nil || !git.IsRepository(resolvedRepo) {
 		fmt.Fprintf(stderr, "open-backport-pr: not a git repository: %s\n", options.Repo)
 		return 1
 	}
+	options.Repo = resolvedRepo
 	releaseName, status := resolveOpenRelease(options, stderr)
 	if status != 0 {
 		return status

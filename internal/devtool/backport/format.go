@@ -75,7 +75,11 @@ func isWordBoundary(value string, start, end int) bool {
 }
 
 func isWordRune(value rune) bool {
-	return value == '_' || unicode.IsLetter(value) || unicode.IsDigit(value)
+	return value == '_' ||
+		unicode.IsLetter(value) ||
+		unicode.IsDigit(value) ||
+		unicode.Is(unicode.Nl, value) ||
+		unicode.Is(unicode.Other_Alphabetic, value)
 }
 
 // BranchName returns the backport branch name for a source pull request.
