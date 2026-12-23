@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -60,6 +61,10 @@ var (
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
 	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+	// claudeUnreviewedTopLevel are the top-level entries that run commands or
+	// start servers; the user tier may authorize them, and the seed may leave them out.
+	claudeUnreviewedTopLevel = []string{"hooks", "statusLine"}
+	claudeMCPServers         = "mcpServers"
 )
 
 // claudeCodeConfigUnit is the profile's statement of the file claude-code
@@ -94,13 +99,7 @@ func (claudeCodePolicy) Compare([]string) CompareMode { return CompareNone }
 
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
-	last := len(keyPath) - 1
-	for _, candidate := range claudeCodeRows {
-		if len(candidate.path) > last && candidate.spells(keyPath) {
-			return true
-		}
-	}
-	return false
+	return claudeCodeTable.staticSegment(keyPath)
 }
 
 func (p claudeCodePolicy) DecidesContainer(
@@ -112,15 +111,7 @@ func (p claudeCodePolicy) DecidesContainer(
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	for _, candidate := range claudeCodeRows {
-		if candidate.matches(keyPath) {
-			if candidate.decide == nil {
-				return unreviewed()
-			}
-			return candidate.decide(rowReceiver(), keyPath, node, ctx)
-		}
-	}
-	return unreviewed()
+	return claudeCodeTable.decide(keyPath, node, ctx)
 }
 
 // claudeCodeRows is the reviewed claude-code policy: plain settings, the
@@ -144,7 +135,7 @@ var claudeCodeRows = []policyRow{
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
-	rowAndBelow(nil, named("hooks", "statusLine", "mcpServers")),
+	rowAndBelow(nil, named(slices.Concat(claudeUnreviewedTopLevel, []string{claudeMCPServers})...)),
 }
 
 // claudeEnvTableDecision admits the env table as a container whose entries the
@@ -263,15 +254,20 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 	return claudeEndpointHostOf(baseURL)
 }
 
-// OmittableEntries names the entries the policy refuses outright, which the
-// seed may leave out so the rest of the file imports: the credential helpers
-// and the custom auth headers. The reviewed rows never admit them, so no
-// declaration could.
+// OmittableEntries names the entries a seed may leave out so the rest of the
+// file imports: the ones the policy refuses outright (credential helpers, custom
+// auth headers) and the ones it leaves to the user tier (hooks, the status
+// line, each MCP server).
 func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
 	var entries [][]string
-	for _, name := range claudeOmittableTopLevel {
+	for _, name := range slices.Concat(claudeOmittableTopLevel, claudeUnreviewedTopLevel) {
 		if lookupMember(document, name) != nil {
 			entries = append(entries, []string{name})
+		}
+	}
+	if servers := lookupMember(document, claudeMCPServers); servers != nil {
+		for _, server := range servers.Members {
+			entries = appendEntry(entries, server, claudeMCPServers)
 		}
 	}
 	if lookupMember(document, keyEnv, keyAnthropicCustomHeads) != nil {
@@ -280,10 +276,6 @@ func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument
 	return entries
 }
 
-// rowReceiver is the policy value a row decision is called with: the rows the
-// claude-code policy shares with opencode2 decide from the value or the path and
-// never read it.
-func rowReceiver() opencode2Policy {
-	// gomutants:disable-next-line RETURN_ZERO reason="the literal is the zero opencode2Policy"
-	return opencode2Policy{catalogue: nil, providers: nil}
-}
+// claudeCodeTable is the claude-code rows; they read nothing from the opencode2
+// policy value a decision is called with.
+var claudeCodeTable = rowTable{rows: claudeCodeRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}

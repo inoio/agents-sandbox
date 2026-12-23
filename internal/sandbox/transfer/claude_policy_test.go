@@ -119,6 +119,18 @@ func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
 	require.Empty(t, OmittableEntries(claudeCodeTransferPolicy(), claudeSeed(t, `{"model":"x"}`).Original))
 }
 
+func TestClaudeCodePolicyOffersTheUnreviewedEntriesForOmission(t *testing.T) {
+	t.Parallel()
+	document := claudeSeed(t, `{"model":"claude-sonnet-4-5","hooks":{"Stop":[]},"statusLine":{"type":"command"},
+"mcpServers":{"jira":{"command":"x"},"docs":{"command":"y"},"note":"text"}}`).Original
+
+	entries := OmittableEntries(claudeCodeTransferPolicy(), document)
+
+	require.Equal(t, [][]string{
+		{"hooks"}, {"statusLine"}, {"mcpServers", "jira"}, {"mcpServers", "docs"},
+	}, entries)
+}
+
 func TestClaudeCodePolicyDoesNotReadAnotherSpellingOfTheBaseURL(t *testing.T) {
 	t.Parallel()
 	result := claudeSeed(t, `{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",

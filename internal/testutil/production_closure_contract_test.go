@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,6 +91,20 @@ func TestDriverClosureLinksNoTesting(t *testing.T) {
 // to record it.
 func readProductionSources(t *testing.T, root string) {
 	t.Helper()
+	productionSourcesRead.Do(func() {
+		errProductionSources = openProductionSources(root)
+	})
+	if errProductionSources != nil {
+		t.Fatalf("read production sources: %v", errProductionSources)
+	}
+}
+
+var (
+	productionSourcesRead sync.Once
+	errProductionSources  error
+)
+
+func openProductionSources(root string) error {
 	read := 0
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
@@ -113,11 +128,12 @@ func readProductionSources(t *testing.T, root string) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("read production sources: %v", err)
+		return err
 	}
 	if read == 0 {
-		t.Fatal("no production Go sources found; is the module root correct?")
+		return fmt.Errorf("no production Go sources found; is the module root correct?")
 	}
+	return nil
 }
 
 // productionClosure returns the package paths `go list -deps pkg` links,

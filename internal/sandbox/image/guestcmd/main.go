@@ -30,6 +30,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runHTTP(args[1:], stdin, stdout, stderr)
 	case "sse":
 		return runSSE(args[1:], stdin, stdout, stderr)
+	case "disk":
+		return runDisk(args[1:], stdin, stdout, stderr)
 	default:
 		printUsage(stderr)
 		return exitUsage

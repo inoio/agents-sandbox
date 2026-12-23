@@ -308,6 +308,21 @@ Inside `make check` that leaves two necessary variants: the unit set (A) and the
   in `TestMain` computes it once per directory (~23% of the package). Key the memo on the resolved path when the
   caller passes `"."`, or every chdir fixture collapses into one entry. The same shape works for the config mock's
   directory creation (`mockConfigPaths.ensureDir`), which makes each mock dir once instead of per accessor call.
+- **Wait on exit, not on the retype interval** (done: `test/msb/journeys` `typeUntilExit`). A poll loop that sleeps
+  the 2 s lost-input retype interval before rechecking exit charges every shell command 2 s; `WaitExit` returns as
+  soon as the process reaps, keeping the retype cadence only for a lost input. `journeys` fell ~60 s → ~13 s solo.
+- **Keep shell-script guard checks in-process** (done: `ci/check-ci-guards.sh`). A per-clause `grep`/`awk` helper
+  spawned ~200 processes per fixture case (99 grep, 75 awk); bash builtins, one cached per-job block extraction, and a
+  single-pass job timeout scan cut it to ~31 `execve` (~0.79 s → ~0.23 s per fixture case; `test/scripts` ~64 s →
+  ~51 s under similar load). Pure-bash helpers that print lines must `return 0` or guard with `|| true` under
+  `set -e`, and a loop ending in `[[ ... ]] && action` inherits status 1 from its last non-matching line.
+- **Prefilter secret scans before regexes** (done: `secretshape`). `TextLeaksSecret`/`LooksLikeSecretValue` now skip
+  `textAssignment` without `:`/`=`, `commandTextLeaks` without `-`/`@`, and the shape regexes for lines with none of
+  `:@=-_`, a digit, or an uppercase byte. The first-run 2 MiB instruction-cap test fell ~1.9 s → ~0.09 s, which also
+  cuts production host-seed latency at the cap.
+- **Do per-file scan work lazily** (done: `internal/testutil`). Marker node extraction and sanction AST work run only
+  when a file has a marker/candidate call, ambient scan skips files that cannot import an ambient surface, and
+  `readProductionSources` reads the module once per test binary.
 
 ### Diagnosing a slow run
 

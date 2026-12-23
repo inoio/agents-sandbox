@@ -38,6 +38,12 @@ func linesLeakSecret(text string) bool {
 		if LooksLikeSecretValue(line) {
 			return true
 		}
+		// textAssignment needs a ':' or '=' on the line; plain prose lines
+		// with neither skip the regex scan.
+		// gomutants:disable-next-line BRANCH_IF reason="only skips work the assignment scan would do for nothing"
+		if !strings.ContainsAny(line, ":=") {
+			continue
+		}
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="any negative limit means all matches"
 		for _, match := range textAssignment.FindAllStringSubmatch(line, -1) {
 			if assignsLiteralSecret(match[1], strings.TrimRight(match[2], ".,;:)")) {

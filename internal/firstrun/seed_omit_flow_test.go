@@ -397,8 +397,9 @@ func TestSeedShowsEachEntryItsOwnReason(t *testing.T) {
 	}, offers[0].Entries)
 }
 
-// A server that only needs declaring is the declare offer's, not an omission.
-func TestSeedOffersNoOmissionForAServerThatOnlyNeedsDeclaring(t *testing.T) {
+// A server that only needs declaring is offered for omission too: the user may
+// leave it out instead of authorizing it.
+func TestSeedOffersToLeaveOutAServerThatOnlyNeedsDeclaring(t *testing.T) {
 	var offers []OmitOffer
 	document := `{"mcp":{"servers":{` +
 		`"jira":{"type":"remote","url":"https://jira.example.com/m","headers":{"Cookie":"x"}},` +
@@ -409,8 +410,16 @@ func TestSeedOffersNoOmissionForAServerThatOnlyNeedsDeclaring(t *testing.T) {
 	})
 
 	require.Len(t, offers, 1)
-	require.Len(t, offers[0].Entries, 1)
-	require.Equal(t, []string{"mcp", "servers", "jira"}, offers[0].Entries[0].Location)
+	require.Equal(t, []OmittedEntry{
+		{
+			Location: []string{"mcp", "servers", "jira"},
+			Reason:   transfer.ReasonMeaning(transfer.ReasonMCPHeaderUnsupported),
+		},
+		{
+			Location: []string{"mcp", "servers", "other"},
+			Reason:   transfer.ReasonMeaning(transfer.ReasonUnsupportedPath),
+		},
+	}, offers[0].Entries)
 }
 
 // A setting in a member the transfer never copies still keeps the import refused.

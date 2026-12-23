@@ -135,6 +135,25 @@ func TestMockPromptDefaults(t *testing.T) {
 	}
 }
 
+func TestMockConfirmFnAnswersByPromptInsteadOfConfirmResult(t *testing.T) {
+	m := &Mock{
+		IsInteractiveResult: true, ConfirmResult: true,
+		ConfirmFn: func(prompt string) bool { return prompt == "yes" },
+	}
+
+	yes, _ := m.Confirm("yes", false)
+	no, _ := m.Confirm("no", false)
+
+	if !yes || no {
+		t.Errorf("ConfirmFn answers = %v, %v, want true, false", yes, no)
+	}
+
+	m.ConfirmErr = errors.New("terminal closed")
+	if _, err := m.Confirm("yes", false); !errors.Is(err, m.ConfirmErr) {
+		t.Errorf("ConfirmFn path error = %v, want the configured ConfirmErr", err)
+	}
+}
+
 func TestMockConfirmRecordsPromptAndReturnsConfigured(t *testing.T) {
 	m := &Mock{IsInteractiveResult: true, ConfirmResult: true}
 	got, err := m.Confirm("Remove it?", false)

@@ -3,52 +3,27 @@ package pressure
 import (
 	"reflect"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
-// TestParseDiskUsageReadsTheLimitedMounts pins the parse of the probe's
-// `df -Pk` output in both the busybox and the coreutils format: the root, the
-// /workspace budget and /tmp, keyed by kind, and nothing else.
+// TestParseDiskUsageReadsTheLimitedMounts pins the parse of the helper's
+// "size used available path" lines: the root, the /workspace budget and /tmp,
+// keyed by kind, and nothing else (an unlisted mount is dropped).
 func TestParseDiskUsageReadsTheLimitedMounts(t *testing.T) {
-	tests := []struct {
-		name   string
-		output string
-	}{
-		{
-			name: "busybox",
-			output: "Filesystem           1024-blocks    Used Available Capacity Mounted on\n" +
-				"overlay                 961432        60    944988   0% /\n" +
-				"workspace_c52ddf65      131072    102400     28672  78% /workspace\n" +
-				"tmpfs                    65536     65536         0 100% /tmp\n",
-		},
-		{
-			name: "coreutils",
-			output: "Filesystem         1024-blocks   Used Available Capacity Mounted on\n" +
-				"overlay                 961432     60    944988       1% /\n" +
-				"workspace_c52ddf65      131072 102400     28672      79% /workspace\n" +
-				"tmpfs                    65536  65536         0     100% /tmp\n" +
-				"devtmpfs                 10240      0     10240       0% /dev\n",
-		},
+	output := "961432 60 944988 /\n" +
+		"131072 102400 28672 /workspace\n" +
+		"65536 65536 0 /tmp\n" +
+		"10240 0 10240 /dev\n"
+	//nolint:exhaustive // ParseDiskUsage returns only the three disk kinds.
+	want := map[Kind]DiskUsage{
+		KindRootDisk:       {SizeKiB: 961432, UsedKiB: 60, AvailKiB: 944988},
+		KindWorkspaceQuota: {SizeKiB: 131072, UsedKiB: 102400, AvailKiB: 28672},
+		KindTmp:            {SizeKiB: 65536, UsedKiB: 65536, AvailKiB: 0},
 	}
-	want := []struct {
-		kind  Kind
-		usage DiskUsage
-	}{
-		{kind: KindRootDisk, usage: DiskUsage{SizeKiB: 961432, UsedKiB: 60, AvailKiB: 944988}},
-		{kind: KindWorkspaceQuota, usage: DiskUsage{SizeKiB: 131072, UsedKiB: 102400, AvailKiB: 28672}},
-		{kind: KindTmp, usage: DiskUsage{SizeKiB: 65536, UsedKiB: 65536, AvailKiB: 0}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ParseDiskUsage(tc.output)
-			if len(got) != len(want) {
-				t.Errorf("ParseDiskUsage = %+v, want exactly the %d limited mounts", got, len(want))
-			}
-			for _, w := range want {
-				if got[w.kind] != w.usage {
-					t.Errorf("%s = %+v, want %+v", w.kind, got[w.kind], w.usage)
-				}
-			}
-		})
+	got := ParseDiskUsage(output)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ParseDiskUsage = %+v, want %+v", got, want)
 	}
 }
 
@@ -57,13 +32,12 @@ func TestParseDiskUsageReadsTheLimitedMounts(t *testing.T) {
 // mount, wherever it stands, and that missing mounts are simply absent.
 func TestParseDiskUsageDropsOnlyMalformedLines(t *testing.T) {
 	output := "\n" +
-		"tmpfs 65536 0 65536 0%\n" +
-		"Filesystem 1024-blocks Used Available Capacity Mounted on\n" +
-		"overlay 961432 60 944988 0% /\n" +
-		"workspace_x 131072 lots 28672 78% /workspace\n" +
-		"workspace_x big 1 28672 78% /workspace\n" +
-		"workspace_x 131072 1 free 78% /workspace\n" +
-		"tmpfs 65536 65536\n"
+		"65536 0 65536\n" +
+		"961432 60 944988 /\n" +
+		"131072 lots 28672 /workspace\n" +
+		"big 1 28672 /workspace\n" +
+		"131072 1 free /workspace\n" +
+		"65536 65536 0 /tmp extra\n"
 	got := ParseDiskUsage(output)
 	if len(got) != 1 || got[KindRootDisk] != (DiskUsage{SizeKiB: 961432, UsedKiB: 60, AvailKiB: 944988}) {
 		t.Errorf("ParseDiskUsage = %+v, want only the root disk", got)
@@ -73,12 +47,13 @@ func TestParseDiskUsageDropsOnlyMalformedLines(t *testing.T) {
 	}
 }
 
-// TestDiskProbeCommand pins the probe: POSIX one-line-per-mount output in KiB
-// for exactly the three limited mounts.
+// TestDiskProbeCommand pins the probe: the bundled guest helper's disk verb, by
+// absolute path, for exactly the three limited mounts.
 func TestDiskProbeCommand(t *testing.T) {
 	command, args := DiskProbeCommand()
-	if command != "df" || !reflect.DeepEqual(args, []string{"-Pk", "/", "/workspace", "/tmp"}) {
-		t.Errorf("DiskProbeCommand = %q %q, want df -Pk / /workspace /tmp", command, args)
+	wantArgs := []string{"disk", "/", "/workspace", "/tmp"}
+	if command != guest.HelperPath || !reflect.DeepEqual(args, wantArgs) {
+		t.Errorf("DiskProbeCommand = %q %q, want %s %q", command, args, guest.HelperPath, wantArgs)
 	}
 }
 
