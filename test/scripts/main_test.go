@@ -2,14 +2,24 @@ package scripts
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
+)
+
+var (
+	testDevtoolOnce   sync.Once
+	testDevtoolBinary string
+	testDevtoolDir    string
+	errDevtoolBuild   error
 )
 
 func TestMain(m *testing.M) {
@@ -30,6 +40,39 @@ func TestMain(m *testing.M) {
 		syscall.Exit(status)
 	}
 	mocks.InitFailFastMocks(m)
+	if testDevtoolDir != "" {
+		_ = os.RemoveAll(testDevtoolDir)
+	}
+}
+
+// devtoolBinary builds cmd/devtool once for the tests that consume it. Keeping
+// the build out of TestMain means an unrelated test selection, such as the
+// changelog checker tests, never depends on successfully producing the helper.
+func devtoolBinary(tb testing.TB) string {
+	tb.Helper()
+	root := repositoryRoot(tb)
+	testDevtoolOnce.Do(func() {
+		//nolint:usetesting // shared package-wide by lazy devtool tests; per-test cleanup would remove it while parallel tests still run
+		dir, err := os.MkdirTemp("", "devtool-test-")
+		if err != nil {
+			errDevtoolBuild = fmt.Errorf("create devtool test dir: %w", err)
+			return
+		}
+		testDevtoolDir = dir
+		binary := filepath.Join(dir, "devtool")
+		build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
+		build.Dir = root
+		output, err := build.CombinedOutput()
+		if err != nil {
+			errDevtoolBuild = fmt.Errorf("build cmd/devtool: %w\n%s", err, output)
+			return
+		}
+		testDevtoolBinary = binary
+	})
+	if errDevtoolBuild != nil {
+		tb.Fatalf("%v", errDevtoolBuild)
+	}
+	return testDevtoolBinary
 }
 
 // TestTrackScriptInputs makes every tracked shell script, every jq program a
@@ -43,7 +86,11 @@ func TestMain(m *testing.M) {
 func TestTrackScriptInputs(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	inputs := []string{filepath.Join(root, "Makefile")}
+	inputs := []string{
+		filepath.Join(root, "Makefile"),
+		filepath.Join(root, "go.mod"),
+		filepath.Join(root, "go.sum"),
+	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -54,7 +101,13 @@ func TestTrackScriptInputs(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") {
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") ||
+			(strings.HasSuffix(entry.Name(), ".go") &&
+				(strings.HasPrefix(relative, "cmd/devtool/") || strings.HasPrefix(relative, "internal/devtool/"))) {
 			inputs = append(inputs, path)
 		}
 		return nil

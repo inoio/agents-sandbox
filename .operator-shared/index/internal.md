@@ -7,7 +7,7 @@ read_if: 'Working in an internal/ package that is not under internal/sandbox.'
 
 ## Coverage
 
-- `internal/` — every package except `internal/sandbox/` (see the [sandbox subindex](sandbox.md))
+- `internal/` — every package except `internal/sandbox/` (see the [sandbox subindex](sandbox.md)); `internal/devtool/` is devtool-only (see the [tooling subindex](tooling.md))
 
 ## Architecture
 
@@ -24,6 +24,7 @@ read_if: 'Working in an internal/ package that is not under internal/sandbox.'
 - `firstrun/` — First-run onboarding: the decision predicate (`Offer`/`BuildFacts`), the three-choice menu (`Prompt`) on `termio.Prompter.Select`, the host-config probe (`HostFiles`), and the UC4 host-config seed (`SeedFromHost`), wired into the `run` attach path before `session.Run` (not `shell`, `--serve-only`, or `--dry-run-vm`); the decision is recorded in `state.RootState` keyed by `<repo slug>/<agent>`.
 - `coveragepatch/` — Patch-coverage preflight helper for `scripts/coverage-patch.sh`: parses `.codecov.yml` ignore globs, unified-diff added lines, and Go coverage profile blocks into covered/uncovered added-line results, plus the CLI entrypoint.
 - `docslink/` — Composes links to the published docs site (`BaseURL`, section anchors) for the doctor and build-error `Docs:` hints.
+- `devtool/` — Devtool-only helper packages (`changed/`, `git/`, `release/`) backing `cmd/devtool`; default tests run through command seams and never spawn real `git`/`make`, with real cases in `//go:build integration` files; nothing under it is imported by `cmd/agents-sandbox`; see the [tooling subindex](tooling.md).
 - `git/` — Git helpers (go-git wrapper) and project identity: the repo slug (origin-derived; per-slug config dir, grouping label) vs the checkout slug (git common dir; state/VM/volume/locks/image tag).
 - `hostlock/` — Advisory `flock` file locks, shared by the state transactions and the per-project VM lock.
 - `notify/` — Desktop notifications (backend, dedup, events, watch); `notifytest/` — its test double.

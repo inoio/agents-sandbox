@@ -95,7 +95,8 @@ Common development commands (run from the Go module root):
   Go-heavy targets. CI still runs the full `make check`.
 - `make check-local-changes` / `make check-branch-changes` — a fast inner loop between edits:
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
-  `*-test` harnesses (the map lives in `scripts/changed-targets.sh`). Lint is scoped there to the
+  `*-test` harnesses (the map lives in `internal/devtool/changed/changed.go` as `changed.MapTargets`,
+  invoked through `cmd/devtool changed-targets`). Lint is scoped there to the
   packages the diff touches (`lint-changed`); `make check` and CI keep the full-module `lint`. It pays
   only when the edit loop runs after it: skip it when `make check` follows closely (typically the
   finalize step), because it repeats most of the gate. Its one addition over `make check` is the

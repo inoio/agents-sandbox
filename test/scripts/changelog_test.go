@@ -465,7 +465,7 @@ func changelogChangedPath(tb testing.TB, paths ...string) []string {
 }
 
 // changelogChangedStatus writes the listed `<status>\t<path>` entries, as
-// `scripts/changed-files.sh --status` emits them, to a temp file and returns
+// `devtool changed-files --status` emits them, to a temp file and returns
 // the `--changed-status <file>` argument pair.
 func changelogChangedStatus(tb testing.TB, entries ...string) []string {
 	tb.Helper()

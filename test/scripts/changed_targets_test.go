@@ -98,28 +98,46 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"brain-check", "brain-check-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified changed-files script",
-			"scripts/changed-files.sh",
-			"# x",
-			[]string{"changed-files-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified changed-files test",
 			"test/scripts/changed_files_test.go",
 			"# x",
 			[]string{"changed-files-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified changed-packages script",
-			"scripts/changed-packages.sh",
-			"# x",
-			[]string{"changed-packages-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified changed-packages Go harness",
 			"test/scripts/changed_packages_test.go",
 			"# x",
 			[]string{"changed-packages-test", "compile-all", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified devtool CLI",
+			"cmd/devtool/main.go",
+			"package main // x",
+			[]string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified devtool changed package",
+			"internal/devtool/changed/changed.go",
+			"package changed // x",
+			[]string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
 		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
 		{
@@ -461,12 +479,6 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"surface-sweep-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified changed-targets script",
-			"scripts/changed-targets.sh",
-			"# x",
-			[]string{"changed-targets-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified changed-targets Go harness",
 			"test/scripts/changed_targets_test.go",
 			"# x",
@@ -481,6 +493,12 @@ func TestChangedTargets(t *testing.T) {
 		{
 			"modified image-data shim",
 			"internal/sandbox/image/data/xdg-open.sh",
+			"# x",
+			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
+		},
+		{
+			"modified image-data shim with literal asterisk in name",
+			"internal/sandbox/image/data/*shim.sh",
 			"# x",
 			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
 		},
@@ -548,6 +566,9 @@ func TestChangedTargets(t *testing.T) {
 		if result.Status == 0 {
 			t.Errorf("a failing git ls-files exited 0, want non-zero")
 		}
+		if !strings.Contains(result.Stderr, "simulated ls-files failure") {
+			t.Errorf("stderr = %q, want the git failure forwarded", result.Stderr)
+		}
 	})
 
 	t.Run("rename selects both classes", func(t *testing.T) {
@@ -589,11 +610,11 @@ func TestChangedTargets(t *testing.T) {
 			t.Errorf("unknown mode exit status = %d, want 2", result.Status)
 		}
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-targets.sh"),
+			"changed-targets",
 			"--repo",
 			missing,
 			"local",
@@ -601,16 +622,225 @@ func TestChangedTargets(t *testing.T) {
 		if result.Status != 2 {
 			t.Errorf("non-repository exit status = %d, want 2", result.Status)
 		}
-		if result := RunScript(
+		if result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-targets.sh"),
+			"changed-targets",
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
 		}
 	})
+}
+
+// TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd pins that the
+// Makefile root is never derived from the inspected --repo or the working
+// directory: a direct invocation without DEVTOOL_REPO_ROOT fails with an
+// actionable usage error instead of evaluating an untrusted Makefile.
+func TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd(t *testing.T) {
+	t.Parallel()
+	repo := New(t)
+	repo.Write("Makefile", "print-check-targets:\n\t@echo \"docs-linkcheck test\"\n")
+	repo.Write("docs/guide.md", "# d\n")
+	repo.Commit("base")
+	repo.Write("docs/guide.md", "# d2\n")
+
+	result := RunDevtool(
+		t,
+		t.TempDir(),
+		map[string]string{"DEVTOOL_REPO_ROOT": ""},
+		"changed-targets",
+		"--repo",
+		repo.Dir(),
+		"local",
+	)
+	if result.Status != 2 {
+		t.Fatalf("status = %d, want 2; stderr: %s", result.Status, result.Stderr)
+	}
+	if !strings.Contains(result.Stderr, "--make-root") || !strings.Contains(result.Stderr, "DEVTOOL_REPO_ROOT") {
+		t.Fatalf("stderr = %q, want actionable make-root hint", result.Stderr)
+	}
+}
+
+// TestChangedTargetsMakeRootAuthority pins that only an explicit --make-root
+// or DEVTOOL_REPO_ROOT supplies the target list, while the inspected --repo's
+// Makefile and the caller's working directory are never evaluated.
+func TestChangedTargetsMakeRootAuthority(t *testing.T) {
+	t.Parallel()
+	trusted := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(trusted, "Makefile"),
+		[]byte("print-check-targets:\n\t@echo \"trusted-only\"\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write trusted Makefile: %v", err)
+	}
+	inspected := New(t)
+	inspected.Write("Makefile", "print-check-targets:\n\t@echo \"untrusted-only\"\n")
+	inspected.Write("unknown.txt", "x\n")
+	inspected.Commit("base")
+	inspected.Write("unknown.txt", "y\n")
+
+	t.Run("explicit make root wins over env", func(t *testing.T) {
+		t.Parallel()
+		result := RunDevtool(
+			t,
+			t.TempDir(),
+			map[string]string{"DEVTOOL_REPO_ROOT": inspected.Dir()},
+			"changed-targets",
+			"--repo",
+			inspected.Dir(),
+			"--make-root",
+			trusted,
+			"local",
+		)
+		assertStatus(t, result, 0)
+		if result.Stdout != "trusted-only\n" {
+			t.Fatalf("stdout = %q, want trusted-only", result.Stdout)
+		}
+	})
+
+	t.Run("working directory is not a make root", func(t *testing.T) {
+		t.Parallel()
+		caller := New(t)
+		caller.Write("Makefile", "print-check-targets:\n\t@echo \"trusted-only\"\n")
+		caller.Commit("base")
+		result := RunDevtool(
+			t,
+			caller.Dir(),
+			map[string]string{"DEVTOOL_REPO_ROOT": ""},
+			"changed-targets",
+			"--repo",
+			inspected.Dir(),
+			"local",
+		)
+		assertStatus(t, result, 2)
+		if result.Stdout != "" {
+			t.Fatalf("stdout = %q, want empty", result.Stdout)
+		}
+	})
+}
+
+// TestMakefileDevtoolHandoff pins that Make runs the checked-in devtool
+// launcher from a checkout path containing spaces and that the launcher
+// resolves an explicit DEVTOOL path as one shell word, both for a path
+// containing spaces and for a bare filename that would otherwise resolve
+// through PATH.
+func TestMakefileDevtoolHandoff(t *testing.T) {
+	t.Parallel()
+	targets := []string{"lint-changed", "check-local-changes", "check-branch-changes"}
+	for _, mode := range []struct {
+		name  string
+		space bool
+	}{
+		{"path with spaces", true},
+		{"bare filename", false},
+	} {
+		for _, target := range targets {
+			t.Run(mode.name+" "+target, func(t *testing.T) {
+				t.Parallel()
+				base := t.TempDir()
+				dir := filepath.Join(base, "checkout with space")
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatalf("create fixture dir: %v", err)
+				}
+				makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+				if err != nil {
+					t.Fatalf("read Makefile: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o600); err != nil {
+					t.Fatalf("copy Makefile: %v", err)
+				}
+				launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+				if err != nil {
+					t.Fatalf("read devtool launcher: %v", err)
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
+					t.Fatalf("create scripts dir: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "scripts", "devtool.sh"), launcher, 0o755); err != nil {
+					t.Fatalf("copy devtool launcher: %v", err)
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "ci"), 0o750); err != nil {
+					t.Fatalf("create ci dir: %v", err)
+				}
+				if err := os.WriteFile(
+					filepath.Join(dir, "ci", "check-changelog.sh"),
+					[]byte("#!/bin/sh\nexit 0\n"),
+					0o755,
+				); err != nil {
+					t.Fatalf("write changelog stub: %v", err)
+				}
+				devtoolPath := filepath.Join(dir, "devtool")
+				if mode.space {
+					spaceDir := filepath.Join(dir, "with space")
+					if err := os.MkdirAll(spaceDir, 0o750); err != nil {
+						t.Fatalf("create space dir: %v", err)
+					}
+					devtoolPath = filepath.Join(spaceDir, "devtool")
+				}
+				if err := os.WriteFile(devtoolPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+					t.Fatalf("write fake devtool: %v", err)
+				}
+				devtool := devtoolPath
+				if !mode.space {
+					devtool = "devtool"
+				}
+				result := runRepositoryMake(t, dir, map[string]string{"DEVTOOL": devtool}, target)
+				assertStatus(t, result, 0)
+			})
+		}
+	}
+}
+
+// TestChangedLoopsPropagateChangelogPresenceFailure pins that an empty target
+// selection fails when the changelog-presence child fails, instead of printing
+// "no changed files" and exiting zero.
+func TestChangedLoopsPropagateChangelogPresenceFailure(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		target string
+		args   []string
+	}{
+		{"local", "check-local-changes", nil},
+		{"branch", "check-branch-changes", []string{"BASE=HEAD"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			repo := New(t)
+			makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+			if err != nil {
+				t.Fatalf("read Makefile: %v", err)
+			}
+			repo.Write("Makefile", string(makefile))
+			launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+			if err != nil {
+				t.Fatalf("read devtool launcher: %v", err)
+			}
+			repo.Write("scripts/devtool.sh", string(launcher))
+			repo.Write("ci/check-changelog.sh", "#!/bin/sh\nexit 1\n")
+			for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
+				if err := os.Chmod(filepath.Join(repo.Dir(), relative), 0o755); err != nil {
+					t.Fatalf("chmod %s: %v", relative, err)
+				}
+			}
+			repo.Commit("base")
+
+			args := append([]string{}, test.args...)
+			args = append(args, test.target)
+			result := runRepositoryMake(t, repo.Dir(), nil, args...)
+			if result.Status == 0 {
+				t.Fatalf("%s exited 0 despite changelog-presence failing:\n%s%s",
+					test.target, result.Stdout, result.Stderr)
+			}
+			if strings.Contains(result.Stdout, "no changed files") {
+				t.Fatalf("%s reported no changed files after the child failed:\n%s",
+					test.target, result.Stdout)
+			}
+		})
+	}
 }
 
 // fullCheckTargets reads the full `make check` target set the map falls back to,
@@ -633,7 +863,7 @@ func fullCheckTargets(t *testing.T) []string {
 }
 
 // makePrintCheckTargets runs the Makefile's print-check-targets with MAKEFLAGS
-// cleared, the way scripts/changed-targets.sh does, so a parent make cannot leak
+// cleared, the way devtool changed-targets does, so a parent make cannot leak
 // a jobserver or nested-make flag into the read.
 func makePrintCheckTargets(root string) (string, error) {
 	//testenv:allow the helper forwards the parent environment to make, minus MAKEFLAGS
@@ -714,17 +944,17 @@ func writeFailingLSFilesGitShim(tb testing.TB) string {
 	return shimDir
 }
 
-// runMap runs scripts/changed-targets.sh against repoDir.
+// runMap runs `devtool changed-targets` against repoDir.
 func runMap(t *testing.T, repoDir, mode, base string, extra map[string]string) ScriptResult {
 	t.Helper()
-	args := []string{"--repo", repoDir}
+	args := []string{"changed-targets", "--repo", repoDir}
 	if base != "" {
 		args = append(args, "--base", base)
 	}
 	args = append(args, mode)
-	env := map[string]string{}
+	env := map[string]string{"DEVTOOL_REPO_ROOT": repositoryRoot(t)}
 	maps.Copy(env, extra)
-	return RunScript(t, repoDir, env, repositoryScript(t, "changed-targets.sh"), args...)
+	return RunDevtool(t, repoDir, env, args...)
 }
 
 // assertSorted compares the newline-separated selected targets, sorted, to want.

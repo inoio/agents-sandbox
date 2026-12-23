@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
@@ -6,6 +6,8 @@
 # parse-time expansion can evaluate it. Recipes that consume BASE read and
 # shell-quote its unexpanded value explicitly.
 unexport BASE
+
+.DEFAULT_GOAL := build
 
 VERSION ?= dev
 
@@ -101,7 +103,6 @@ NO_EMBEDDED_FFI_TAG = microsandbox_ffi_path
 GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
-
 RELEASE_TARGETS = \
 	linux/amd64/x86_64-linux-gnu.2.28 \
 	linux/arm64/aarch64-linux-gnu.2.28 \
@@ -508,7 +509,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed:
-	@packages="$$(./scripts/changed-packages.sh $(base_option) $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/devtool.sh changed-packages $(base_option) $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -683,7 +684,7 @@ check-test:
 # The `go test ./test/scripts -run X` harness targets (`*-test`) are NOT in
 # CHECK_TARGETS: `test` already runs that whole package, so listing them would
 # execute it twice. They stay defined as selectable targets for the fast loop
-# (scripts/changed-targets.sh); CI names a subset in its `lint` job and covers
+# (cmd/devtool changed-targets); CI names a subset in its `lint` job and covers
 # the rest through the `test` job's package run.
 #
 # Each heavy target parallelizes internally (~GOMAXPROCS workers), so overlapping
@@ -700,7 +701,7 @@ VERIFY_HEAVY_TARGETS = $(CHECK_HEAVY_TARGETS) test-race vulncheck deadcode
 VERIFY_TARGETS = $(CHECK_TARGETS) test-race vulncheck deadcode
 
 # The accumulated `make check` target set, expanded by make for
-# scripts/changed-targets.sh's fail-safe. Not itself a check target.
+# devtool changed-targets' fail-safe. Not itself a check target.
 print-check-targets:
 	@printf '%s\n' "$(CHECK_TARGETS)"
 
@@ -720,8 +721,9 @@ check-docs:
 verify:
 	@CHECK_HEAVY_TARGETS="$(VERIFY_HEAVY_TARGETS)" JOBS=$(JOBS) ./scripts/check.sh $(VERIFY_TARGETS)
 
-# Fast per-change inner loop. The map lives in scripts/changed-targets.sh, the
-# diff itself in scripts/changed-files.sh. Like check/verify these are read-only,
+# Fast per-change inner loop. The map lives in internal/devtool/changed
+# (behind cmd/devtool changed-targets), the diff itself in cmd/devtool
+# (changed-files). Like check/verify these are read-only,
 # and unlike check they are NOT the gate: run `make check` before finalizing.
 # check-local-changes covers the uncommitted working tree; check-branch-changes
 # covers everything since the merge base with origin/main (override with BASE=<ref>).
@@ -729,9 +731,9 @@ verify:
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
 check-local-changes:
-	@targets="$$(./scripts/changed-targets.sh local)" || { echo "check-local-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
+	@targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=local; \
+		$(MAKE) --no-print-directory changelog-presence MODE=local || exit 1; \
 		echo "check-local-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
@@ -739,9 +741,9 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@targets="$$(./scripts/changed-targets.sh branch $(base_option))" || { echo "check-branch-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
+	@targets="$$(./scripts/devtool.sh changed-targets branch $(base_option))" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment); \
+		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment) || exit 1; \
 		echo "check-branch-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
@@ -757,7 +759,7 @@ check-selected:
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed list comes from
-# scripts/changed-files.sh (the same diff the target map uses). Branch mode
+# cmd/devtool changed-files (the same diff the target map uses). Branch mode
 # keeps its statuses so a fragment already on the base cannot be silently
 # edited; the slug is checked against PR when set, or the current branch's PR
 # when gh resolves one. An unresolvable base (branch mode) is skipped, not
@@ -771,15 +773,15 @@ changelog-presence:
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
-		./scripts/changed-files.sh --status $(base_option) branch >"$$changed_file" 2>/dev/null || status=$$?; \
+		./scripts/devtool.sh changed-files --status $(base_option) branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
-		./scripts/changed-files.sh local >"$$changed_file" || status=$$?; \
+		./scripts/devtool.sh changed-files local >"$$changed_file" || status=$$?; \
 	fi; \
 	if [ "$$status" -eq 3 ]; then \
 		echo "changelog-presence: base ref unresolvable; skipping presence check"; exit 0; \
 	fi; \
 	if [ "$$status" -ne 0 ]; then \
-		echo "changelog-presence: scripts/changed-files.sh failed" >&2; exit 1; \
+		echo "changelog-presence: devtool changed-files failed" >&2; exit 1; \
 	fi; \
 	set -- --changed "$$changed_file"; \
 	if [ "$$mode" = branch ]; then set -- --changed-status "$$changed_file"; fi; \
@@ -842,9 +844,15 @@ docs-linkcheck-test:
 changelog-check:
 	ci/check-changelog.sh
 
-# Test the changelog fragment checker itself.
+# Test the changelog fragment checker itself, including the devtool-consuming
+# presence harness.
 changelog-check-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run Changelog
+
+# Test only the pure changelog checker (no devtool build). The CI changelog job
+# runs this without setup-go; the test job covers the presence harness.
+changelog-checker-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run '^TestChangelog$$'
 
 # Test the CI base-SHA resolver itself (fixtures only: never touches this repo).
 event-base-test:

@@ -1,13 +1,14 @@
 package scripts
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 // TestChangelogPresenceTarget drives `make changelog-presence` against fixture
-// git repositories with copies of the two scripts the target runs. It pins the
+// git repositories with a copy of the checker the target runs. It pins the
 // branch-mode status handoff, the modified-existing-fragment rejection, and the
 // PR slug lookup (explicit or auto-detected through gh).
 func TestChangelogPresenceTarget(t *testing.T) {
@@ -22,7 +23,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Checkout("feature")
 		repo.Write("changelog.d/1187.fixed.md", "Edited entry. (#1187)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=branch", "BASE=main", "PR=1288", "changelog-presence")
 
 		if result.Status == 0 {
@@ -41,7 +42,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/431.added.md", "Entry. (#431)\n")
 		ghDir := fakePRNumberGh(t, "432")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "changelog-presence")
 
@@ -62,7 +63,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/432.added.md", "Entry. (#432)\n")
 		ghDir := fakePRNumberGh(t, "432")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "changelog-presence")
 
@@ -78,7 +79,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/431.added.md", "Entry. (#431)\n")
 		ghDir := fakePRNumberGh(t, "999")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "PR=431", "changelog-presence")
 
@@ -95,7 +96,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Commit("add fragment")
 		repo.Write("changelog.d/432.added.md", "Refined entry. (#432)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=branch", "BASE=main", "PR=432", "changelog-presence")
 
 		assertStatus(t, result, 0)
@@ -110,7 +111,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/1288.changed.md", "Entry. (#1288)\n")
 		ghDir := fakePRNumberGh(t, "999")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=local", "changelog-presence")
 
@@ -126,20 +127,22 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Checkout("feature")
 		repo.Write("changelog.d/1288.changed.md", "Refined entry. (#1288)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=local", "PR=1288", "changelog-presence")
 
 		assertStatus(t, result, 0)
 	})
 }
 
-// newChangelogPresenceRepo builds an empty fixture repository carrying copies
-// of the scripts the changelog-presence target invokes. The scripts are
-// committed as base members so the fixture repo's own diff never includes them.
+// newChangelogPresenceRepo builds an empty fixture repository carrying a copy
+// of the checker and devtool launcher the changelog-presence target invokes.
+// They are committed as base members so the fixture repo's own diff never
+// includes them; devtool is supplied through the DEVTOOL environment by
+// runRepositoryMake.
 func newChangelogPresenceRepo(t *testing.T) *Repo {
 	t.Helper()
 	repo := New(t)
-	for _, relative := range []string{"scripts/changed-files.sh", "ci/check-changelog.sh"} {
+	for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
 		data, err := os.ReadFile(filepath.Join(repositoryRoot(t), relative))
 		if err != nil {
 			t.Fatalf("read %s: %v", relative, err)
@@ -168,9 +171,16 @@ func fakePRNumberGh(t *testing.T, number string) string {
 	return dir
 }
 
-// runChangelogPresenceMake runs the repository Makefile's changelog-presence
-// target inside dir.
-func runChangelogPresenceMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
+// runRepositoryMake runs a target from the repository Makefile inside dir,
+// supplying the lazily built devtool binary through DEVTOOL.
+func runRepositoryMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
-	return runMakeTarget(t, dir, extraEnv, args...)
+	root := repositoryRoot(t)
+	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	trackDevtoolInputs(t, root)
+	overlay := map[string]string{"DEVTOOL": devtoolBinary(t)}
+	maps.Copy(overlay, extraEnv)
+	return runMakeTarget(t, dir, overlay, args...)
 }

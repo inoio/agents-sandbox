@@ -3,8 +3,10 @@ package scripts
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,6 +48,31 @@ func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script str
 	return result
 }
 
+// RunDevtool runs the built devtool entry point in dir with the same isolation
+// and captured result as RunScript.
+func RunDevtool(tb testing.TB, dir string, extraEnv map[string]string, args ...string) ScriptResult {
+	tb.Helper()
+	trackDevtoolInputs(tb, repositoryRoot(tb))
+	cmd := exec.CommandContext(context.Background(), devtoolBinary(tb), args...)
+	cmd.Dir = dir
+	cmd.Env = withRaceExitSleepDisabled(
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
+	) //testenv:allow devtool runs against the same isolated environment as RunScript
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String(), Status: 0}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		result.Status = exitErr.ExitCode()
+		return result
+	}
+	if err != nil {
+		tb.Fatalf("run devtool %v: %v", args, err)
+	}
+	return result
+}
+
 // scriptCommand builds the `bash <script> <args...>` command RunScript runs, so a
 // harness that must hold the process - starting it, signaling it - runs it under
 // the same isolation.
@@ -79,6 +106,40 @@ func scriptCommandContext(
 		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
 	) //testenv:allow the runner strips the ambient git settings from the caller's environment
 	return cmd
+}
+
+// trackDevtoolInputs reads the devtool Go sources and the build inputs Make
+// uses so a changed implementation invalidates the cached result of the
+// targeted test that ran the tool.
+func trackDevtoolInputs(tb testing.TB, root string) {
+	tb.Helper()
+	for _, path := range []string{
+		filepath.Join(root, "Makefile"),
+		filepath.Join(root, "go.mod"),
+		filepath.Join(root, "go.sum"),
+	} {
+		if _, err := os.ReadFile(path); err != nil {
+			tb.Fatalf("track devtool input %s: %v", path, err)
+		}
+	}
+	for _, directory := range []string{
+		filepath.Join(root, "cmd", "devtool"),
+		filepath.Join(root, "internal", "devtool"),
+	} {
+		err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				return nil
+			}
+			_, err := os.ReadFile(path)
+			return err
+		})
+		if err != nil {
+			tb.Fatalf("track devtool inputs: %v", err)
+		}
+	}
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's

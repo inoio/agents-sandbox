@@ -1,0 +1,1067 @@
+package changed
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
+)
+
+func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
+	t.Helper()
+	previous := devtoolgit.SetCommand(handler)
+	t.Cleanup(func() { devtoolgit.SetCommand(previous) })
+}
+
+func stubMake(t *testing.T, handler func(name string, args, env []string) (string, error)) {
+	t.Helper()
+	previous := runMakeCommand
+	runMakeCommand = handler
+	t.Cleanup(func() { runMakeCommand = previous })
+}
+
+func gitKey(args []string) string {
+	return strings.Join(args, " ")
+}
+
+type localGitFixture struct {
+	headExists      bool
+	diffOutput      string
+	diffErr         error
+	untrackedOutput string
+	untrackedErr    error
+	recordRepo      *string
+	recordDiff      *bool
+	recordDiffArgs  *[]string
+}
+
+func stubLocalGit(t *testing.T, fixture localGitFixture) {
+	t.Helper()
+	stubGit(t, func(repo string, args ...string) (string, error) {
+		if fixture.recordRepo != nil {
+			*fixture.recordRepo = repo
+		}
+		switch gitKey(args) {
+		case "rev-parse --verify --quiet HEAD":
+			if fixture.headExists {
+				return "abc\n", nil
+			}
+			return "", errors.New("unborn")
+		case "diff --no-renames --name-only HEAD", "diff --no-renames --name-status HEAD":
+			if fixture.recordDiff != nil {
+				*fixture.recordDiff = true
+			}
+			if fixture.recordDiffArgs != nil {
+				*fixture.recordDiffArgs = slices.Clone(args)
+			}
+			return fixture.diffOutput, fixture.diffErr
+		case "ls-files --others --exclude-standard":
+			return fixture.untrackedOutput, fixture.untrackedErr
+		default:
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
+		}
+	})
+}
+
+type branchGitFixture struct {
+	base            string
+	mergeBaseOutput string
+	mergeBaseErr    error
+	diffOutput      string
+	diffErr         error
+	untrackedOutput string
+}
+
+func stubBranchGit(t *testing.T, fixture branchGitFixture) {
+	t.Helper()
+	if fixture.base == "" {
+		fixture.base = "main"
+	}
+	stubGit(t, func(_ string, args ...string) (string, error) {
+		switch gitKey(args) {
+		case "merge-base " + fixture.base + " HEAD":
+			return fixture.mergeBaseOutput, fixture.mergeBaseErr
+		case "diff --no-renames --name-only basehash":
+			return fixture.diffOutput, fixture.diffErr
+		case "diff --no-renames --name-status basehash", "ls-files --others --exclude-standard":
+			return fixture.untrackedOutput, nil
+		default:
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
+		}
+	})
+}
+
+func TestFiles(t *testing.T) {
+	t.Run("local modified and untracked", func(t *testing.T) {
+		var repoSeen string
+		var diffSeen bool
+		stubLocalGit(t, localGitFixture{
+			headExists:      true,
+			diffOutput:      "internal/foo/foo.go\n",
+			untrackedOutput: "internal/new.go\n",
+			recordRepo:      &repoSeen,
+			recordDiff:      &diffSeen,
+		})
+		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		assertLines(t, got, "internal/foo/foo.go", "internal/new.go")
+		if repoSeen != "/repo" {
+			t.Fatalf("repo = %q, want /repo", repoSeen)
+		}
+		if !diffSeen {
+			t.Fatal("diff command was not run")
+		}
+	})
+
+	t.Run("status prefixes modified deleted and untracked", func(t *testing.T) {
+		var diffArgs []string
+		stubLocalGit(t, localGitFixture{
+			headExists:      true,
+			diffOutput:      "M\tinternal/foo/foo.go\nD\tdocs/guide.md\n",
+			untrackedOutput: "internal/new.go\n",
+			recordDiffArgs:  &diffArgs,
+		})
+		got, err := Files(Options{Repo: "/repo", Mode: Local, WithStatus: true})
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		assertLines(t, got,
+			"M\tinternal/foo/foo.go",
+			"D\tdocs/guide.md",
+			"??\tinternal/new.go",
+		)
+		want := []string{"diff", "--no-renames", "--name-status", "HEAD"}
+		if !slices.Equal(diffArgs, want) {
+			t.Fatalf("diff args = %v, want %v", diffArgs, want)
+		}
+	})
+
+	t.Run("branch uses merge base", func(t *testing.T) {
+		stubBranchGit(t, branchGitFixture{
+			mergeBaseOutput: "basehash\n",
+			diffOutput:      "internal/extra.go\ninternal/foo/foo.go\n",
+		})
+		got, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		assertLines(t, got, "internal/extra.go", "internal/foo/foo.go")
+	})
+
+	t.Run("branch merge base error is ErrUnresolvableBase", func(t *testing.T) {
+		stubBranchGit(t, branchGitFixture{
+			base:            "no-such-ref",
+			mergeBaseOutput: "nonempty despite error",
+			mergeBaseErr:    errors.New("boomerang"),
+		})
+		_, err := Files(Options{Repo: "/repo", Base: "no-such-ref", Mode: Branch})
+		if !errors.Is(err, ErrUnresolvableBase) {
+			t.Fatalf("err = %v, want ErrUnresolvableBase", err)
+		}
+	})
+
+	t.Run("branch empty merge base is ErrUnresolvableBase", func(t *testing.T) {
+		stubBranchGit(t, branchGitFixture{})
+		_, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		if !errors.Is(err, ErrUnresolvableBase) {
+			t.Fatalf("err = %v, want ErrUnresolvableBase", err)
+		}
+	})
+
+	t.Run("branch diff failure is returned", func(t *testing.T) {
+		diffErr := errors.New("diff failed")
+		stubBranchGit(t, branchGitFixture{
+			mergeBaseOutput: "basehash\n",
+			diffErr:         diffErr,
+		})
+		_, err := Files(Options{Repo: "/repo", Base: "main", Mode: Branch})
+		if !errors.Is(err, diffErr) {
+			t.Fatalf("err = %v, want diff failure", err)
+		}
+		if errors.Is(err, ErrUnresolvableBase) {
+			t.Fatalf("err = %v, want the git failure rather than ErrUnresolvableBase", err)
+		}
+	})
+
+	t.Run("local diff failure is returned", func(t *testing.T) {
+		diffErr := errors.New("diff failed")
+		stubLocalGit(t, localGitFixture{headExists: true, diffErr: diffErr})
+		if _, err := Files(Options{Repo: "/repo", Mode: Local}); !errors.Is(err, diffErr) {
+			t.Fatalf("err = %v, want diff failure", err)
+		}
+	})
+
+	t.Run("unborn local head lists untracked", func(t *testing.T) {
+		stubLocalGit(t, localGitFixture{
+			headExists:      false,
+			untrackedOutput: "new.go\n",
+		})
+		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		assertLines(t, got, "new.go")
+	})
+
+	t.Run("untracked listing failure is returned", func(t *testing.T) {
+		lsErr := errors.New("ls-files failed")
+		stubLocalGit(t, localGitFixture{headExists: false, untrackedErr: lsErr})
+		if _, err := Files(Options{Repo: "/repo", Mode: Local}); !errors.Is(err, lsErr) {
+			t.Fatalf("err = %v, want ls-files failure", err)
+		}
+	})
+
+	t.Run("empty output is nil", func(t *testing.T) {
+		stubLocalGit(t, localGitFixture{headExists: true})
+		got, err := Files(Options{Repo: "/repo", Mode: Local})
+		if err != nil {
+			t.Fatalf("Files: %v", err)
+		}
+		if got != nil {
+			t.Fatalf("Files = %#v, want nil", got)
+		}
+	})
+
+	t.Run("unknown mode is rejected", func(t *testing.T) {
+		stubGit(t, func(_ string, args ...string) (string, error) {
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
+		})
+		_, err := Files(Options{Repo: "/repo", Mode: Mode("bogus")})
+		if err == nil || !strings.Contains(err.Error(), "unknown mode: bogus") {
+			t.Fatalf("err = %v, want unknown mode", err)
+		}
+	})
+}
+
+func TestMapTargets(t *testing.T) {
+	all := []string{"validate-fmt", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
+	goTargets := []string{"compile-all", "lint-changed", "test", "validate-fmt"}
+	moduleTargets := []string{"compile-all", "lint", "test", "validate-fmt"}
+	fullImageTargets := []string{
+		"compile-all",
+		"lint",
+		"shell-portability",
+		"shellcheck",
+		"test",
+		"validate-fmt",
+	}
+	cases := []struct {
+		name  string
+		files []string
+		want  []string
+	}{
+		{name: "no files returns nil", files: nil, want: nil},
+		{
+			name:  "go file under internal",
+			files: []string{"internal/foo/foo.go"},
+			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			name:  "go file outside cmd and internal",
+			files: []string{"pkg/foo.go"},
+			want:  goTargets,
+		},
+		{
+			name:  "cmd go file unions docs",
+			files: []string{"cmd/app/main.go"},
+			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			name:  "module input drops scoped lint",
+			files: []string{"go.mod", "internal/foo/foo.go"},
+			want:  []string{"compile-all", "docs-linkcheck", "lint", "test", "validate-fmt"},
+		},
+		{name: "go.sum selects module targets", files: []string{"go.sum"}, want: moduleTargets},
+		{name: "golangci config selects module targets", files: []string{".golangci.yml"}, want: moduleTargets},
+		{name: "root markdown selects docs", files: []string{"README.md"}, want: []string{"docs-linkcheck"}},
+		{name: "nested markdown selects nothing", files: []string{".github/PULL_REQUEST_TEMPLATE.md"}, want: nil},
+		{name: "docs file selects docs", files: []string{"docs/guide.md"}, want: []string{"docs-linkcheck"}},
+		{name: "docs non-markdown selects docs", files: []string{"docs/guide.txt"}, want: []string{"docs-linkcheck"}},
+		{
+			name:  "changelog fragment selects changelog",
+			files: []string{"changelog.d/999.changed.md"},
+			want:  []string{"changelog-check"},
+		},
+		{
+			name:  "changelog non-markdown selects changelog",
+			files: []string{"changelog.d/999.changed.txt"},
+			want:  []string{"changelog-check"},
+		},
+		{
+			name:  "operator brain markdown selects brain check",
+			files: []string{".operator-shared/specs/x.md"},
+			want:  []string{"brain-check"},
+		},
+		{
+			name:  "operator brain non-markdown selects brain check",
+			files: []string{".operator-shared/guide.txt"},
+			want:  []string{"brain-check"},
+		},
+		{
+			name:  "unknown path selects all targets",
+			files: []string{"Makefile"},
+			want:  []string{"compile-all", "fallback-only", "lint", "test", "validate-fmt"},
+		},
+		{name: "empty path is skipped", files: []string{"", "README.md"}, want: []string{"docs-linkcheck"}},
+		{name: "only empty path selects nothing", files: []string{""}, want: nil},
+		{
+			name:  "workflow selects actionlint and ci guards",
+			files: []string{".github/workflows/ci.yml"},
+			want:  []string{"actionlint", "ci-guards-check"},
+		},
+		{
+			name:  "deadcode check selects its test",
+			files: []string{"ci/deadcodecheck/report.txt"},
+			want:  []string{"deadcode-test"},
+		},
+		{
+			name:  "coveragepatch implementation selects coverage-patch-test",
+			files: []string{"internal/coveragepatch/run.go"},
+			want: []string{
+				"compile-all",
+				"coverage-patch-test",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "image data shell script selects the full check set",
+			files: []string{"internal/sandbox/image/data/xdg-open.sh"},
+			want:  fullImageTargets,
+		},
+		{
+			name:  "image data shell script with literal star in path matches",
+			files: []string{"internal/sandbox/image/data/*shim.sh"},
+			want:  fullImageTargets,
+		},
+		{
+			name:  "shell script selects shell targets",
+			files: []string{"scripts/foo.sh"},
+			want:  []string{"shell-portability", "shellcheck"},
+		},
+		{
+			name:  "devtool CLI selects changed harness tests",
+			files: []string{"cmd/devtool/main.go"},
+			want: []string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "devtool changed package selects changed harness tests",
+			files: []string{"internal/devtool/changed/changed.go"},
+			want: []string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "test go file selects go targets",
+			files: []string{"test/foo_test.go"},
+			want:  goTargets,
+		},
+		{name: "ignored agents sandbox config", files: []string{".agents-sandbox/Dockerfile"}, want: nil},
+		{name: "ignored agents config", files: []string{".agents/tool.txt"}, want: nil},
+		{name: "ignored opencode config", files: []string{"opencode.jsonc"}, want: nil},
+		{
+			name:  "codecov config selects coverage-patch-test",
+			files: []string{".codecov.yml"},
+			want:  []string{"coverage-patch-test"},
+		},
+		{name: "ignored coderabbit config", files: []string{".coderabbit.yaml"}, want: nil},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := MapTargets(tt.files, all)
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("MapTargets = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("empty files returns nil slice", func(t *testing.T) {
+		if got := MapTargets(nil, all); got != nil {
+			t.Fatalf("MapTargets(nil) = %#v, want nil", got)
+		}
+	})
+
+	t.Run("multiple files union targets", func(t *testing.T) {
+		got := MapTargets([]string{"README.md", "scripts/foo.sh"}, all)
+		want := []string{"docs-linkcheck", "shell-portability", "shellcheck"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("MapTargets = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unknown path after known path selects all", func(t *testing.T) {
+		got := MapTargets([]string{"README.md", "Makefile"}, all)
+		want := []string{"compile-all", "fallback-only", "lint", "test", "validate-fmt"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("MapTargets = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestExactTargetGroups(t *testing.T) {
+	paths := slices.Sorted(maps.Keys(exactTargetGroups))
+	if len(paths) == 0 {
+		t.Fatal("no exact target groups")
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			want := slices.Clone(exactTargetGroups[path])
+			if strings.HasSuffix(path, ".go") {
+				want = append(want, "compile-all", "lint-changed", "test", "validate-fmt")
+			}
+			if strings.HasSuffix(path, ".sh") {
+				want = append(want, "shell-portability", "shellcheck")
+			}
+			slices.Sort(want)
+			want = slices.Compact(want)
+			got := MapTargets([]string{path}, []string{"fallback-only"})
+			if !slices.Equal(got, want) {
+				t.Fatalf("MapTargets(%q) = %v, want %v", path, got, want)
+			}
+		})
+	}
+}
+
+func TestAddNamedTargets(t *testing.T) {
+	var added []string
+	add := func(targets ...string) { added = append(added, targets...) }
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{path: "ci/check-docs.sh", want: true},
+		{path: "cmd/devtool/main.go", want: true},
+		{path: "internal/devtool/changed/changed.go", want: true},
+		{path: ".github/workflows/ci.yml", want: true},
+		{path: "ci/deadcodecheck/report.txt", want: true},
+		{path: "internal/coveragepatch/run.go", want: true},
+		{path: "unknown.txt", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			added = nil
+			got := addNamedTargets(tt.path, add)
+			if got != tt.want {
+				t.Fatalf("addNamedTargets(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+			if tt.want && len(added) == 0 {
+				t.Fatalf("addNamedTargets(%q) added no targets", tt.path)
+			}
+			if !tt.want && len(added) != 0 {
+				t.Fatalf("addNamedTargets(%q) added %v, want none", tt.path, added)
+			}
+		})
+	}
+}
+
+func TestAddScriptTargets(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{path: "internal/sandbox/image/data/xdg-open.sh", want: true},
+		{path: "scripts/foo.sh", want: true},
+		{path: "scripts/foo.jq", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			var added []string
+			got := addScriptTargets(tt.path, func(targets ...string) { added = append(added, targets...) })
+			if got != tt.want {
+				t.Fatalf("addScriptTargets(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+			if !tt.want && len(added) != 0 {
+				t.Fatalf("addScriptTargets(%q) added %v, want none", tt.path, added)
+			}
+		})
+	}
+}
+
+func TestIsIgnoredConfig(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{path: ".agents-sandbox/Dockerfile", want: true},
+		{path: ".agents/tool.txt", want: true},
+		{path: "opencode.jsonc", want: true},
+		{path: ".codecov.yml", want: false},
+		{path: ".coderabbit.yaml", want: true},
+		{path: "README.md", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			if got := isIgnoredConfig(tt.path); got != tt.want {
+				t.Fatalf("isIgnoredConfig(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func stubPackagesGit(t *testing.T, paths ...string) {
+	t.Helper()
+	output := ""
+	if len(paths) > 0 {
+		output = strings.Join(paths, "\n") + "\n"
+	}
+	stubGit(t, func(repo string, args ...string) (string, error) {
+		switch gitKey(args) {
+		case "rev-parse --verify --quiet HEAD":
+			return "abc\n", nil
+		case "diff --no-renames --name-only HEAD":
+			return output, nil
+		case "ls-files --others --exclude-standard":
+			return "", nil
+		default:
+			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+			return "", nil
+		}
+	})
+}
+
+func TestPackages(t *testing.T) {
+	t.Run("modified Go selects its directory", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/foo/foo.go", "package foo\n")
+		write(t, repo, "internal/foo/extra.go", "package foo\n")
+		stubPackagesGit(t, "internal/foo/foo.go", "internal/foo/extra.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if !slices.Equal(got, []string{"./internal/foo"}) {
+			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		}
+	})
+
+	t.Run("multiple packages are sorted", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/z/z.go", "package z\n")
+		write(t, repo, "internal/a/a.go", "package a\n")
+		write(t, repo, "cmd/app/main.go", "package main\n")
+		stubPackagesGit(t, "internal/z/z.go", "cmd/app/main.go", "internal/a/a.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		want := []string{"./cmd/app", "./internal/a", "./internal/z"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("Packages = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("non-Go change selects nothing", func(t *testing.T) {
+		repo := t.TempDir()
+		stubPackagesGit(t, "README.md", "docs/guide.md")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if got != nil {
+			t.Fatalf("Packages = %#v, want nil", got)
+		}
+	})
+
+	t.Run("deleted package directory is skipped", func(t *testing.T) {
+		repo := t.TempDir()
+		stubPackagesGit(t, "internal/gone/x.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+
+	t.Run("non-directory parent is skipped", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "blocked", "not a directory\n")
+		stubPackagesGit(t, "blocked/x.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+
+	t.Run("directory with no Go files is skipped", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/empty/README.md", "# t\n")
+		stubPackagesGit(t, "internal/empty/foo.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+
+	t.Run("directory with only dotfile Go is skipped", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/dot/.hidden.go", "package dot\n")
+		stubPackagesGit(t, "internal/dot/foo.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+
+	t.Run("dangling Go symlink is skipped", func(t *testing.T) {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, "internal", "link"), 0o750); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Symlink("missing", filepath.Join(repo, "internal", "link", "broken.go")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		stubPackagesGit(t, "internal/link/broken.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+
+	t.Run("nested module and root package", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "nested/module/go.mod", "module example.com/nested\n")
+		write(t, repo, "nested/module/main.go", "package main\n")
+		write(t, repo, "nested/module/sub/x.go", "package sub\n")
+		write(t, repo, "nested/top.go", "package nested\n")
+		stubPackagesGit(t, "nested/module/main.go", "nested/module/sub/x.go", "nested/top.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if !slices.Equal(got, []string{"./nested"}) {
+			t.Fatalf("Packages = %v, want ./nested", got)
+		}
+	})
+
+	t.Run("non-Go before Go continues to Go", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/foo/foo.go", "package foo\n")
+		stubPackagesGit(t, "README.md", "internal/foo/foo.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if !slices.Equal(got, []string{"./internal/foo"}) {
+			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		}
+	})
+
+	t.Run("non-Go file beside Go file selects nothing", func(t *testing.T) {
+		repo := t.TempDir()
+		write(t, repo, "internal/foo/foo.go", "package foo\n")
+		stubPackagesGit(t, "internal/foo/README.md")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("Packages = %v, want none", got)
+		}
+	})
+}
+
+func TestPackagesModuleInputs(t *testing.T) {
+	for _, input := range []string{"go.mod", "go.sum", ".golangci.yml"} {
+		t.Run("module input "+input+" selects the whole module", func(t *testing.T) {
+			stubPackagesGit(t, input)
+			got, err := Packages(t.TempDir(), "", Local)
+			if err != nil {
+				t.Fatalf("Packages: %v", err)
+			}
+			if !slices.Equal(got, []string{"./..."}) {
+				t.Fatalf("Packages = %v, want ./...", got)
+			}
+		})
+	}
+}
+
+func TestPackagesErrors(t *testing.T) {
+	t.Run("unresolvable base selects the whole module", func(t *testing.T) {
+		stubGit(t, func(_ string, args ...string) (string, error) {
+			if gitKey(args) == "merge-base no-such-ref HEAD" {
+				return "", errors.New("unknown ref")
+			}
+			t.Fatalf("unexpected git command: %v", args)
+			return "", nil
+		})
+		got, err := Packages(t.TempDir(), "no-such-ref", Branch)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		if !slices.Equal(got, []string{"./..."}) {
+			t.Fatalf("Packages = %v, want ./...", got)
+		}
+	})
+
+	t.Run("git failure propagates", func(t *testing.T) {
+		lsErr := errors.New("ls-files failed")
+		stubGit(t, func(_ string, args ...string) (string, error) {
+			switch gitKey(args) {
+			case "rev-parse --verify --quiet HEAD":
+				return "", errors.New("unborn")
+			case "ls-files --others --exclude-standard":
+				return "", lsErr
+			default:
+				t.Fatalf("unexpected git command: %v", args)
+				return "", nil
+			}
+		})
+		if _, err := Packages(t.TempDir(), "", Local); !errors.Is(err, lsErr) {
+			t.Fatalf("err = %v, want ls-files failure", err)
+		}
+	})
+}
+
+func TestInNestedModule(t *testing.T) {
+	repo := t.TempDir()
+	write(t, repo, "nested/module/go.mod", "module example.com/nested\n")
+	cases := []struct {
+		relative string
+		want     bool
+	}{
+		{relative: ".", want: false},
+		{relative: "nested", want: false},
+		{relative: "nested/module", want: true},
+		{relative: "nested/module/sub", want: true},
+	}
+	for _, tt := range cases {
+		if got := inNestedModule(repo, tt.relative); got != tt.want {
+			t.Errorf("inNestedModule(%q) = %v, want %v", tt.relative, got, tt.want)
+		}
+	}
+}
+
+func TestHasGoFile(t *testing.T) {
+	t.Run("missing directory", func(t *testing.T) {
+		if hasGoFile(filepath.Join(t.TempDir(), "missing")) {
+			t.Fatal("hasGoFile reported a Go file in a missing directory")
+		}
+	})
+
+	t.Run("no Go files", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "README.md", "# t\n")
+		if hasGoFile(dir) {
+			t.Fatal("hasGoFile reported a Go file in a non-Go directory")
+		}
+	})
+
+	t.Run("dotfile is skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, ".hidden.go", "package hidden\n")
+		if hasGoFile(dir) {
+			t.Fatal("hasGoFile counted a dotfile Go source")
+		}
+	})
+
+	t.Run("dangling symlink is skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink("missing", filepath.Join(dir, "broken.go")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if hasGoFile(dir) {
+			t.Fatal("hasGoFile counted a dangling symlink")
+		}
+	})
+
+	t.Run("Go file beside non-Go files", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "README.md", "# t\n")
+		write(t, dir, "foo.go", "package foo\n")
+		if !hasGoFile(dir) {
+			t.Fatal("hasGoFile missed the Go file")
+		}
+	})
+}
+
+func TestFullTargets(t *testing.T) {
+	t.Run("reads targets with MAKEFLAGS cleared", func(t *testing.T) {
+		t.Setenv("MAKEFLAGS", "-j2")
+		t.Setenv("DEVTOOL_TEST_KEEP", "keep")
+		var gotName string
+		var gotArgs, gotEnv []string
+		stubMake(t, func(name string, args, env []string) (string, error) {
+			gotName = name
+			gotArgs = slices.Clone(args)
+			gotEnv = slices.Clone(env)
+			return "lint test lint-changed\n", nil
+		})
+		got, err := FullTargets("/repo", "")
+		if err != nil {
+			t.Fatalf("FullTargets: %v", err)
+		}
+		want := []string{"lint", "test", "lint-changed"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("FullTargets = %v, want %v", got, want)
+		}
+		if gotName != "make" {
+			t.Fatalf("make command = %q, want make", gotName)
+		}
+		wantArgs := []string{"-s", "--no-print-directory", "-C", "/repo", "print-check-targets"}
+		if !slices.Equal(gotArgs, wantArgs) {
+			t.Fatalf("make args = %v, want %v", gotArgs, wantArgs)
+		}
+		if len(gotEnv) == 0 || gotEnv[len(gotEnv)-1] != "MAKEFLAGS=" {
+			t.Fatalf("make env tail = %v, want MAKEFLAGS= last", gotEnv)
+		}
+		makeflagsEntries := 0
+		kept := false
+		for _, entry := range gotEnv {
+			if strings.HasPrefix(entry, "MAKEFLAGS=") {
+				makeflagsEntries++
+				if entry != "MAKEFLAGS=" {
+					t.Fatalf("unexpected MAKEFLAGS entry %q", entry)
+				}
+			}
+			if entry == "DEVTOOL_TEST_KEEP=keep" {
+				kept = true
+			}
+		}
+		if makeflagsEntries != 1 {
+			t.Fatalf("MAKEFLAGS entries = %d, want 1", makeflagsEntries)
+		}
+		if !kept {
+			t.Fatal("FullTargets dropped an unrelated environment variable")
+		}
+	})
+
+	t.Run("custom make command", func(t *testing.T) {
+		stubMake(t, func(name string, _ []string, _ []string) (string, error) {
+			if name != "gmake" {
+				t.Fatalf("make command = %q, want gmake", name)
+			}
+			return "lint\n", nil
+		})
+		if _, err := FullTargets("/repo", "gmake"); err != nil {
+			t.Fatalf("FullTargets: %v", err)
+		}
+	})
+
+	t.Run("make failure is reported", func(t *testing.T) {
+		makeErr := errors.New("no rule")
+		stubMake(t, func(string, []string, []string) (string, error) {
+			return "lint test", makeErr
+		})
+		got, err := FullTargets("/repo", "")
+		if !errors.Is(err, makeErr) {
+			t.Fatalf("err = %v, want make failure", err)
+		}
+		if got != nil {
+			t.Fatalf("FullTargets = %v, want nil", got)
+		}
+	})
+
+	t.Run("empty target list is rejected", func(t *testing.T) {
+		stubMake(t, func(string, []string, []string) (string, error) {
+			return " \n\t ", nil
+		})
+		_, err := FullTargets("/repo", "")
+		if err == nil || err.Error() != "empty target list" {
+			t.Fatalf("err = %v, want empty target list", err)
+		}
+	})
+}
+
+type fakeMakeProcess struct {
+	output []byte
+	err    error
+}
+
+func (f fakeMakeProcess) Output() ([]byte, error) {
+	return f.output, f.err
+}
+
+func TestDefaultRunMake(t *testing.T) {
+	stubNewMakeExec := func(t *testing.T, fn func(name string, args, env []string) processCommand) {
+		t.Helper()
+		previous := newMakeExecCommand
+		newMakeExecCommand = fn
+		t.Cleanup(func() { newMakeExecCommand = previous })
+	}
+
+	t.Run("captures output", func(t *testing.T) {
+		stubNewMakeExec(t, func(name string, args, env []string) processCommand {
+			if name != "make" || !slices.Equal(args, []string{"-s"}) || !slices.Equal(env, []string{"MAKEFLAGS="}) {
+				t.Fatalf("unexpected make invocation: %q %v %v", name, args, env)
+			}
+			return fakeMakeProcess{output: []byte("out\n")}
+		})
+		output, err := defaultRunMake("make", []string{"-s"}, []string{"MAKEFLAGS="})
+		if err != nil {
+			t.Fatalf("defaultRunMake: %v", err)
+		}
+		if output != "out\n" {
+			t.Fatalf("output = %q, want out\\n", output)
+		}
+	})
+
+	t.Run("returns error", func(t *testing.T) {
+		makeErr := errors.New("make failed")
+		stubNewMakeExec(t, func(string, []string, []string) processCommand {
+			return fakeMakeProcess{output: []byte("partial"), err: makeErr}
+		})
+		output, err := defaultRunMake("make", []string{"-s"}, nil)
+		if !errors.Is(err, makeErr) {
+			t.Fatalf("err = %v, want make failure", err)
+		}
+		if output != "" {
+			t.Fatalf("output = %q, want empty", output)
+		}
+	})
+
+	t.Run("constructs exec command", func(t *testing.T) {
+		command := defaultNewMakeExecCommand(
+			"agents-sandbox-test-make",
+			[]string{"-s", "print-check-targets"},
+			[]string{"MAKEFLAGS="},
+		)
+		cmd, ok := command.(*exec.Cmd)
+		if !ok {
+			t.Fatalf("command = %T, want *exec.Cmd", command)
+		}
+		if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{"agents-sandbox-test-make", "-s", "print-check-targets"}) {
+			t.Fatalf("Args = %v", cmd.Args)
+		}
+		if !slices.Equal(cmd.Env, []string{"MAKEFLAGS="}) {
+			t.Fatalf("Env = %v, want MAKEFLAGS=", cmd.Env)
+		}
+	})
+}
+
+func TestShellMatch(t *testing.T) {
+	cases := []struct {
+		pattern string
+		name    string
+		want    bool
+	}{
+		{"*.go", "internal/foo/foo.go", true},
+		{"cmd/*.go", "cmd/app/main.go", true},
+		{"cmd/*.go", "cmd/nested/app/main.go", true},
+		{"*/*.md", ".github/PULL_REQUEST_TEMPLATE.md", true},
+		{"*/*.md", "README.md", false},
+		{"internal/*.go", "docs/readme.md", false},
+		{"docs/*", "docs/", true},
+		{"a?c", "abc", true},
+		{"a?c", "ac", false},
+		{"a?c", "abcd", false},
+		{"*", "anything", true},
+		{"*", "", true},
+		{"**", "", true},
+		{"a**b", "ab", true},
+		{"*a*b", "axxb", true},
+		{"ab*bc", "abc", false},
+		{"a*c", "abc", true},
+		{"a*c", "ac", true},
+		{"a*c", "ab", false},
+		{"abc", "abc", true},
+		{"abc", "abbc", false},
+		{"abc", "xabc", false},
+		{"abc", "abd", false},
+		{"internal/sandbox/image/data/*.sh", "internal/sandbox/image/data/*shim.sh", true},
+		{"*.go", "*.go", true},
+	}
+	for _, tc := range cases {
+		if got := shellMatch(tc.pattern, tc.name); got != tc.want {
+			t.Errorf("shellMatch(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSplitLines(t *testing.T) {
+	cases := []struct {
+		name   string
+		output string
+		want   []string
+	}{
+		{name: "empty", output: "", want: nil},
+		{name: "newline only", output: "\n\n", want: nil},
+		{name: "single line", output: "a", want: []string{"a"}},
+		{name: "trailing newline trimmed", output: "a\n", want: []string{"a"}},
+		{name: "multiple lines", output: "a\nb\n", want: []string{"a", "b"}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			got := splitLines(tt.output)
+			if !slices.Equal(got, tt.want) || (tt.want == nil && got != nil) {
+				t.Fatalf("splitLines(%q) = %#v, want %#v", tt.output, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSelectAll(t *testing.T) {
+	got := SelectAll([]string{"validate-fmt", "lint", "lint-changed", "test"})
+	want := []string{"lint", "test", "validate-fmt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SelectAll = %v, want %v", got, want)
+	}
+	if got := SelectAll(nil); got != nil {
+		t.Fatalf("SelectAll(nil) = %#v, want nil", got)
+	}
+}
+
+func TestSortedUnique(t *testing.T) {
+	if got := sortedUnique(map[string]struct{}{}); got != nil {
+		t.Fatalf("sortedUnique(empty) = %#v, want nil", got)
+	}
+	got := sortedUnique(map[string]struct{}{"test": {}, "lint": {}, "lint-changed": {}, "validate-fmt": {}})
+	want := []string{"lint", "test", "validate-fmt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sortedUnique = %v, want %v", got, want)
+	}
+}
+
+func assertLines(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	sortedGot := slices.Clone(got)
+	sortedWant := slices.Clone(want)
+	slices.Sort(sortedGot)
+	slices.Sort(sortedWant)
+	if !slices.Equal(sortedGot, sortedWant) {
+		t.Fatalf("lines = %v, want %v", got, want)
+	}
+}

@@ -65,8 +65,21 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 
 ### Where harnesses live
 
-The standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
-file from a checkout with no build step.
+The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
+file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
+`cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
+`scripts/devtool.sh` launches it from a fresh temporary build directory outside the workspace (Go's build cache makes a
+warm build cheap) and lets an explicit `DEVTOOL` name an executable it runs instead; `test/scripts` builds its own copy
+lazily in the helper used by devtool-consuming tests and passes it through `DEVTOOL`. Both execute a binary from the
+temporary parent (`TMPDIR`/`os.TempDir()`), so that parent must be host-controlled and outside guest-writable mounts;
+the launcher trusts it to preserve the binary's pathname between build and execution. The Makefile root for
+`changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` (exported by the launcher), never the inspected
+`--repo` or the caller's working directory; no persistent devtool binary lives in the checkout.
+
+The devtool packages' default tests never spawn real `git` or `make`: `internal/devtool/git` exposes `SetCommand` and the
+changed/release/CLI packages use their own command seams or the git seam with fakes, while filesystem fixtures stay in temp
+trees. Real-repository and real-make cases live in `//go:build integration` files (`*_integration_test.go`) and apply
+`internal/testutil.GitIsolationEnvironment` to the test process before shelling out.
 
 A harness moves to Go — the test-only package `test/scripts`, beside `test/msb/startup`, whose `TestMain` installs
 the fail-fast mocks — when it drives a script and can build its fixtures with go-git. A harness whose fixture
@@ -125,7 +138,7 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 ## Current state
 
 The migration is complete. Thirty-five harnesses live in the Go `test/scripts` package —
-`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
+`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets` (the last three through `RunDevtool`),
 `upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
 `pr-review-resolve`, `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-greptile`,
 `wait-for-checks`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
@@ -138,7 +151,7 @@ re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`
 exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
-`scripts/changed-targets.sh` selects it from both the tool path and the
+`cmd/devtool changed-targets` selects it from both the tool path and the
 `test/scripts/<tool>_test.go` path.
 
 No bash test harness remains. `ci/check-docs.sh` itself stays bash — only its harness moved — and
