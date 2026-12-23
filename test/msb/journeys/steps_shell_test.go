@@ -65,6 +65,90 @@ func TestTypeUntilExitReturnsOnceTheShellExits(t *testing.T) {
 
 func (*fakeShellCommandSession) OutputTail() string { return "fake shell output" }
 
+type waitResultShellSession struct {
+	fakeShellCommandSession
+
+	wait func(time.Duration) (int, error)
+}
+
+func (session *waitResultShellSession) WaitExit(duration time.Duration) (int, error) {
+	return session.wait(duration)
+}
+
+func TestTypeUntilExitTimesOutWhenTheBudgetIsSpent(t *testing.T) {
+	now := time.Unix(1000, 0)
+	original := shellCommandNow
+	t.Cleanup(func() { shellCommandNow = original })
+	shellCommandNow = func() time.Time { return now }
+
+	session := &waitResultShellSession{wait: func(duration time.Duration) (int, error) {
+		if duration <= 0 {
+			return 0, nil
+		}
+		return 0, errors.New("still running")
+	}}
+	err := typeUntilExit(session, []byte("true; exit\r"), 0)
+	if err == nil || !strings.Contains(err.Error(), "did not exit within 0s") ||
+		!strings.Contains(err.Error(), "fake shell output") {
+		t.Fatalf("typeUntilExit = %v, want the timeout error with output tail", err)
+	}
+}
+
+func TestTypeUntilExitAcceptsAWaitWithinTheRemainingBudget(t *testing.T) {
+	now := time.Unix(1000, 0)
+	original := shellCommandNow
+	t.Cleanup(func() { shellCommandNow = original })
+	shellCommandNow = func() time.Time { return now }
+
+	waits := 0
+	session := &waitResultShellSession{wait: func(duration time.Duration) (int, error) {
+		waits++
+		if duration != time.Nanosecond {
+			t.Errorf("WaitExit duration = %s, want the remaining 1ns budget", duration)
+		}
+		return 0, nil
+	}}
+	if err := typeUntilExit(session, []byte("true; exit\r"), time.Nanosecond); err != nil {
+		t.Fatalf("typeUntilExit = %v, want success", err)
+	}
+	if waits != 1 {
+		t.Errorf("WaitExit calls = %d, want 1", waits)
+	}
+}
+
+type exitOnWaitShellSession struct {
+	fakeShellCommandSession
+
+	writeCalls int
+	waitCalls  int
+}
+
+func (session *exitOnWaitShellSession) Write([]byte) error {
+	session.writeCalls++
+	if session.writeCalls > 1 {
+		return errors.New("rewrote after a successful wait")
+	}
+	return nil
+}
+
+func (session *exitOnWaitShellSession) WaitExit(time.Duration) (int, error) {
+	session.waitCalls++
+	if session.waitCalls > 1 {
+		return 0, errors.New("waited after a successful wait")
+	}
+	return 0, nil
+}
+
+func TestTypeUntilExitReturnsWhenWaitExitSucceeds(t *testing.T) {
+	session := &exitOnWaitShellSession{}
+	if err := typeUntilExit(session, []byte("true; exit\r"), 10*time.Second); err != nil {
+		t.Fatalf("typeUntilExit = %v, want nil after WaitExit reports the exit", err)
+	}
+	if session.writeCalls != 1 || session.waitCalls != 1 {
+		t.Errorf("calls = %d writes, %d waits; want one each", session.writeCalls, session.waitCalls)
+	}
+}
+
 func (session *fakeShellCommandSession) WaitExit(time.Duration) (int, error) {
 	session.waitCalls++
 	return session.waitCode, session.waitErr

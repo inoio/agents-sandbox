@@ -92,6 +92,21 @@ func TestLooksLikeSecretValue(t *testing.T) {
 	}
 }
 
+func TestMightHoldSecretShapeMatchesDigitsUppercaseAndSeparators(t *testing.T) {
+	shaped := []string{":", "=", "@", "-", "_", "0", "9", "5", "A", "Z", "token=abc"}
+	for _, value := range shaped {
+		if !mightHoldSecretShape(value) {
+			t.Errorf("mightHoldSecretShape(%q) = false, want true", value)
+		}
+	}
+	unshaped := []string{"", "abc", "/", ";", "?", "[", "claudehaiku", "plainprose"}
+	for _, value := range unshaped {
+		if mightHoldSecretShape(value) {
+			t.Errorf("mightHoldSecretShape(%q) = true, want false", value)
+		}
+	}
+}
+
 func TestEnvEntryIsSafe(t *testing.T) {
 	safe := map[string]string{
 		"ANTHROPIC_BASE_URL":            "https://gateway.example",

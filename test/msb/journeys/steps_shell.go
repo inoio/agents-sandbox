@@ -64,8 +64,10 @@ type shellCommandSession interface {
 	WaitExit(time.Duration) (int, error)
 }
 
+var shellCommandNow = time.Now
+
 func typeUntilExit(ses shellCommandSession, input []byte, budget time.Duration) error {
-	deadline := time.Now().Add(budget)
+	deadline := shellCommandNow().Add(budget)
 	for {
 		if ses.HasExited() {
 			return nil
@@ -73,7 +75,7 @@ func typeUntilExit(ses shellCommandSession, input []byte, budget time.Duration) 
 		if err := ses.Write(input); err != nil {
 			return fmt.Errorf("type the shell input: %w", err)
 		}
-		remaining := time.Until(deadline)
+		remaining := deadline.Sub(shellCommandNow())
 		if remaining <= 0 {
 			return fmt.Errorf("the shell did not exit within %s; output: %s", budget, ses.OutputTail())
 		}
