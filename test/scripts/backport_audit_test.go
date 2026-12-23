@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// TestBackportAudit ports every case of the bash harness scripts/test-backport-audit.sh,
-// asserting the same exit codes, output substrings, gh argv, and debt lines.
+// TestBackportAudit covers the backport audit contract as migrated from the
+// bash harness, asserting the same exit codes, output substrings, gh argv, and debt lines.
 func TestBackportAudit(t *testing.T) {
 	t.Parallel()
 	t.Run("no release branch", func(t *testing.T) {

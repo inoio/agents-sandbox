@@ -69,9 +69,11 @@ read_if: 'Deciding where a release tag or a fix lands, cherry-picking a fix down
 The `release` skill runs these as the **tag precondition** for a micro release, before authoring the
 micro's changelog/tag commit:
 
-- **`scripts/backport-audit.sh`** — the audit. It reports, and `scripts/open-backport-pr.sh <n>`
-  creates a port (cherry-pick down, open the PR against the branch); the workflow runs both. The
-  audit:
+- **`devtool backport-audit`** — the audit. It reports, and `devtool open-backport-pr <n>` creates
+  a port (cherry-pick down, open the PR against the branch); the workflow runs both through
+  `./scripts/devtool.sh`. Both share `internal/devtool/release.LatestBranch` for the newest line and
+  the patch-id/commit helpers in `internal/devtool/git`; `gh` responses are decoded as JSON in Go.
+  Raw `gh`/git failures propagate stderr and exit status instead of reading as clean. The audit:
   - derives the **expected set** from merged `needs-backport` fixes on `main` — the union of merged
     PRs carrying the label and merged PRs that close a labeled issue, deduplicated by PR number,
     recomputed from scratch and independent of whether any creation step ran;
@@ -102,7 +104,7 @@ micro's changelog/tag commit:
   patch-id), or a fix authored straight on the branch. A mature line prints many `+` lines, not one per
   micro; any other `+` is an unexplained branch commit.
 
-The porter, `scripts/open-backport-pr.sh <n>`, skips a source commit whose patch-id is already on the
+The porter, `devtool open-backport-pr <n>`, skips a source commit whose patch-id is already on the
 line, so a partially ported PR (a commit hand-ported earlier, an adapted port) is completed instead of
 aborting on an empty cherry-pick. It also skips a commit with an empty patch-id (an empty commit) and
 a pick git reports as now empty (the change is present in another form), both with nothing to port; a

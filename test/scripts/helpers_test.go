@@ -444,7 +444,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	}
 }
 
-// openHarness drives a script with a fake gh on PATH and a per-case argv log.
+// openHarness drives devtool open-backport-pr with a fake gh on PATH and a per-case argv log.
 type openHarness struct {
 	t        *testing.T
 	binDir   string
@@ -618,7 +618,7 @@ func assertNotContains(t *testing.T, label, haystack, needle string) {
 	}
 }
 
-// auditHarness drives backport-audit.sh with a fake gh and the canned gh
+// auditHarness drives devtool backport-audit with a fake gh and the canned gh
 // documents the audit reads.
 type auditHarness struct {
 	t                   *testing.T
