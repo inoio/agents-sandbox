@@ -142,11 +142,6 @@ var (
 		{keySnapshot, keySnapshots},
 		{"compaction.reserved", "compaction.buffer"},
 	}
-	// opencode2Exact are the paths G4 holds at their managed value.
-	opencode2Exact = []string{
-		keyPlugin, keyPlugins, keyShell, keyShare, keyDefaultAgent, keyFormatter, keyLSP, keyMCP,
-		keyEnabledProviders, keyDisabledProviders,
-	}
 )
 
 // catalogueBasePaths is the set of API paths the pinned catalogue publishes,
@@ -633,70 +628,66 @@ func ambiguousSpelling(keyPath []string, document *configdecode.TransferDocument
 	return false
 }
 
-func (opencode2Policy) Compare(keyPath []string) CompareMode {
-	switch {
-	case keyPath[0] == keyPermission || keyPath[0] == keyPermissions:
-		return CompareOrderedGroup
-	case len(keyPath) >= 3 && keyPath[0] == "agent" &&
-		(keyPath[2] == keyPermission || keyPath[2] == keyPermissions):
-		return CompareOrderedGroup
-	case slices.Contains(opencode2Exact, keyPath[0]):
-		return CompareExact
-	case len(keyPath) == 3 && keyPath[0] == providerKey() && keyPath[2] == keyNPM:
-		return CompareExact
-	case len(keyPath) == 4 && keyPath[0] == providerKey() && keyPath[2] == keyOptions &&
-		(keyPath[3] == keyBaseURL || keyPath[3] == keyAPIKey):
-		return CompareExact
-	}
-	return CompareNone
+// mcpConsent is the consent an addition of the mcp group needs, once its
+// reviewed endpoints are all the group holds; its row spells the group alone.
+func mcpConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	return Consent{
+		Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: reviewedMCPEndpoints(node),
+	}, reviewedMCP(node)
 }
 
-// Consent identifies reviewed integrations and provider changes that may need
-// consent. The comparison decides whether the baseline needs it and fills in
-// the binding for a key.
-func (p opencode2Policy) Consent(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+// pluginConsent is the consent an addition of the plugin list needs.
+func pluginConsent(
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
-	if len(keyPath) == 1 {
-		switch keyPath[0] {
-		case keyMCP:
-			return Consent{
-					Kind:        ConsentMCP,
-					Provider:    "",
-					Host:        "",
-					EnvVar:      "",
-					Integration: reviewedMCPEndpoints(node),
-				},
-				reviewedMCP(
-					node,
-				)
-		case keyPlugin, keyPlugins:
-			return Consent{Kind: ConsentPlugin, Provider: "", Host: "", EnvVar: "", Integration: froBotPlugin},
-				reviewedPluginList(node)
-		}
-	}
-	var provider string
-	kind := ConsentProvider
-	switch {
-	case len(keyPath) == 2 && keyPath[0] == providerKey():
-		provider = keyPath[1]
-	case len(keyPath) == 4 && keyPath[0] == providerKey() && keyPath[2] == keyOptions && keyPath[3] == keyAPIKey:
-		provider, kind = keyPath[1], ConsentAPIKey
-	case len(keyPath) == 1 && (keyPath[0] == keyModel || keyPath[0] == keySmallModel):
-		if node.Kind != configdecode.TransferString {
-			return Consent{}, false
-		}
-		provider, _, _ = strings.Cut(node.Scalar, "/")
-	case slices.Equal(keyPath, []string{keyWebsearch, keyProvider}):
-		if node.Kind != configdecode.TransferString || node.Scalar == websearchRandom {
-			return Consent{}, false
-		}
-		provider = node.Scalar
-	default:
+	if len(keyPath) != 1 {
 		return Consent{}, false
 	}
+	return Consent{Kind: ConsentPlugin, Provider: "", Host: "", EnvVar: "", Integration: froBotPlugin},
+		reviewedPluginList(node)
+}
+
+// providerConsent is the consent a new provider entry needs.
+func providerConsent(
+	p opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	return providerConsentFor(p, ConsentProvider, keyPath[1], ctx), true
+}
+
+// apiKeyConsent is the consent a provider's API key needs.
+func apiKeyConsent(
+	p opencode2Policy, keyPath []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	return providerConsentFor(p, ConsentAPIKey, keyPath[1], ctx), true
+}
+
+// modelConsent is the consent a model target needs: the provider its id names.
+func modelConsent(
+	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
+		return Consent{}, false
+	}
+	provider, _, _ := strings.Cut(node.Scalar, "/")
+	return providerConsentFor(p, ConsentProvider, provider, ctx), true
+}
+
+// websearchConsent is the consent a web-search provider needs, unless it is
+// the random one.
+func websearchConsent(
+	p opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferString || node.Scalar == websearchRandom {
+		return Consent{}, false
+	}
+	return providerConsentFor(p, ConsentProvider, node.Scalar, ctx), true
+}
+
+func providerConsentFor(p opencode2Policy, kind ConsentKind, provider string, ctx *PolicyContext) Consent {
 	host, _ := hostsForProvider(ctx.Document, provider, p.catalogue)
-	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: "", Integration: ""}, true
+	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: "", Integration: ""}
 }
 
 // providerHasAPIKey reports whether the document gives provider an apiKey

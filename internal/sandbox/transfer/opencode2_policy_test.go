@@ -959,6 +959,26 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 		"theme.p.options.apiKey":         CompareNone,
 		"provider.p.models.apiKey":       CompareNone,
 		"provider.p.options.apiKey.x":    CompareNone,
+		"agent.build.permission.bash":    CompareOrderedGroup,
+		"agent.build.permissions":        CompareOrderedGroup,
+		"permission":                     CompareOrderedGroup,
+		"permission.bash.x":              CompareOrderedGroup,
+		"permissions.0.action":           CompareOrderedGroup,
+		"plugin":                         CompareExact,
+		"plugins.x":                      CompareExact,
+		"shell":                          CompareExact,
+		"share.x":                        CompareExact,
+		"default_agent":                  CompareExact,
+		"formatter.x":                    CompareExact,
+		"lsp.x.y":                        CompareExact,
+		"snapshot":                       CompareNone,
+		"mcp":                            CompareExact,
+		"mcp.s.headers.Authorization":    CompareExact,
+		"enabled_providers":              CompareExact,
+		"disabled_providers.0":           CompareExact,
+		"model":                          CompareNone,
+		"agent.x.model":                  CompareNone,
+		"provider.x.npm":                 CompareExact,
 	} {
 		require.Equal(t, want, policy.Compare(strings.Split(path, ".")), path)
 	}
@@ -982,6 +1002,9 @@ func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
 	require.False(t, consent(`{"model":{"x":"p/m"}}`, "model.x"))
 	require.False(t, consent(`{"share":"p/m"}`, "share"))
 	require.False(t, consent(`{"model":5}`, "model"))
+	require.False(t, consent(`{"plugin":{"x":["@fro.bot/opencode-plugin@0.1.0"]}}`, "plugin.x"))
+	require.True(t, consent(`{"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`, "plugin"))
+	require.False(t, consent(`{"mcp":{"x":{"type":"remote"}}}`, "mcp.x"))
 }
 
 func TestOpencode2DocumentLookups(t *testing.T) {
