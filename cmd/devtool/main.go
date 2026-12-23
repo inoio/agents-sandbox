@@ -344,13 +344,8 @@ func parseEnvironmentInt(
 }
 
 func parsePullRequestNumber(value string) (int, bool) {
-	if value == "" || value[0] < '1' || value[0] > '9' {
+	if value == "" || value[0] < '1' {
 		return 0, false
-	}
-	for index := 1; index < len(value); index++ {
-		if value[index] < '0' || value[index] > '9' {
-			return 0, false
-		}
 	}
 	number, err := strconv.Atoi(value)
 	if err != nil {

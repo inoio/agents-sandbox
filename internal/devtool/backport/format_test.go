@@ -40,6 +40,14 @@ func TestBodyReferences(t *testing.T) {
 		{name: "underscore after number", body: "#7_", number: 7, url: "", want: false},
 		{name: "number in parentheses", body: "fix (#7)", number: 7, url: "", want: true},
 		{name: "number on its own line", body: "line\n#7\nline", number: 7, url: "", want: true},
+		{name: "number at exact end", body: "#7", number: 7, url: "", want: true},
+		{
+			name:   "url at exact end",
+			body:   "https://github.com/o/r/pull/7",
+			number: 7,
+			url:    "https://github.com/o/r/pull/7",
+			want:   true,
+		},
 		{
 			name:   "url followed by punctuation",
 			body:   "see https://github.com/o/r/pull/7.",
@@ -91,6 +99,12 @@ func TestBodyReferences(t *testing.T) {
 				t.Fatalf("BodyReferences(%q, %d, %q) = %v, want %v", test.body, test.number, test.url, got, test.want)
 			}
 		})
+	}
+}
+
+func TestContainsWord(t *testing.T) {
+	if !containsWord("a###", "##") {
+		t.Fatal("containsWord(a###, ##) = false, want true for overlapping match after a rejected boundary")
 	}
 }
 

@@ -203,6 +203,7 @@ func cherryPickCommits(
 		if _, status := runGit(repo, stderr, "checkout", "--quiet", "-"); status != 0 {
 			return nil, status
 		}
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="runGit returns 0 or at least 1, and on 0 the early return is (nil, 0), the same empty result as the fall-through"
 		if _, status := runGit(repo, stderr, "branch", "-D", backportBranch); status != 0 {
 			return nil, status
 		}
@@ -300,11 +301,15 @@ func renameFragments(
 	return 0
 }
 
+var openFragmentFile = func(path string) (io.WriteCloser, error) {
+	return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+}
+
 func appendBackportNote(repo, destination string, pullRequest int, line string, stderr io.Writer) int {
 	path := filepath.Join(repo, "changelog.d", destination)
 	info, statErr := os.Lstat(path)
 	if statErr == nil && info.Mode().IsRegular() {
-		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		file, err := openFragmentFile(path)
 		if err == nil {
 			_, writeErr := fmt.Fprintln(file, BackportNote(pullRequest, line))
 			closeErr := file.Close()

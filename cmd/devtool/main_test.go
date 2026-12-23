@@ -1268,6 +1268,26 @@ func TestParsePullRequestNumber(t *testing.T) {
 	}
 }
 
+func TestParseEnvironmentIntegers(t *testing.T) {
+	var stderr bytes.Buffer
+	value, ok := parseEnvironmentInteger("9223372036854775807", "LIMIT", &stderr)
+	if !ok || value != 9223372036854775807 {
+		t.Fatalf("parseEnvironmentInteger(max int64) = (%d, %v), want (9223372036854775807, true)", value, ok)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	value, ok = parseEnvironmentInteger("not-a-number", "LIMIT", &stderr)
+	if ok || value != 0 {
+		t.Fatalf("parseEnvironmentInteger(invalid) = (%d, %v), want (0, false)", value, ok)
+	}
+	stderr.Reset()
+	intValue, intOK := parseEnvironmentInt(func(string) string { return "not-a-number" }, "LIMIT", 0, &stderr)
+	if intOK || intValue != 0 {
+		t.Fatalf("parseEnvironmentInt(invalid) = (%d, %v), want (0, false)", intValue, intOK)
+	}
+}
+
 func TestNowEpochDefault(t *testing.T) {
 	before := time.Now().Unix()
 	got := nowEpoch()

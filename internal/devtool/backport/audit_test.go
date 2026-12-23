@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -767,6 +768,211 @@ func TestRunAuditGraceEmptyAndPorted(t *testing.T) {
 		assertAuditStatus(t, status, 1, stdout, stderr)
 		if !strings.Contains(stdout, "missing:3") {
 			t.Fatalf("stdout = %q, want missing:3", stdout)
+		}
+	})
+}
+
+func TestExpectedPullsDeduplicates(t *testing.T) {
+	stubGH(t, func(args []string) (string, error) {
+		call := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(call, "pr list --state merged --base main"):
+			return `[{"number":7,"title":"seven","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}},{"number":8,"title":"eight","url":"u8","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m8"}}]`, nil
+		case strings.HasPrefix(call, "issue list "):
+			return `[{"number":5,"closedByPullRequestsReferences":[7,11]}]`, nil
+		case strings.HasPrefix(call, "pr view 7 "):
+			return `{"number":7,"state":"MERGED"}`, nil
+		case strings.HasPrefix(call, "pr view 11 "):
+			return `{"number":11,"state":"MERGED"}`, nil
+		}
+		t.Fatalf("unexpected gh call: %s", call)
+		return "", nil
+	})
+	var stderr bytes.Buffer
+	merged, status := expectedPulls(auditDefaults(), &stderr)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	var numbers []int
+	for _, pull := range merged {
+		numbers = append(numbers, pull.Number)
+	}
+	if want := []int{7, 8, 11}; !slices.Equal(numbers, want) {
+		t.Fatalf("pull numbers = %v, want %v", numbers, want)
+	}
+}
+
+func TestIssueLabeledPullsSortsReferences(t *testing.T) {
+	var views []string
+	stubGH(t, func(args []string) (string, error) {
+		call := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(call, "issue list "):
+			return `[{"number":5,"closedByPullRequestsReferences":[12,11,10,9,8,7,6,5,4,3,2]}]`, nil
+		case strings.HasPrefix(call, "pr view "):
+			number := args[2]
+			views = append(views, number)
+			return fmt.Sprintf(`{"number":%s,"state":"MERGED"}`, number), nil
+		}
+		t.Fatalf("unexpected gh call: %s", call)
+		return "", nil
+	})
+	var stderr bytes.Buffer
+	labeled, status := issueLabeledPulls(auditDefaults(), &stderr)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	wantViews := []string{"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}
+	if !slices.Equal(views, wantViews) {
+		t.Fatalf("view order = %v, want %v", views, wantViews)
+	}
+	var numbers []int
+	for _, pull := range labeled {
+		numbers = append(numbers, pull.Number)
+	}
+	if want := []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; !slices.Equal(numbers, want) {
+		t.Fatalf("labeled numbers = %v, want %v", numbers, want)
+	}
+}
+
+func TestPullListReturnsGHFailureStatus(t *testing.T) {
+	stubGH(t, func([]string) (string, error) {
+		return "", &CommandError{Stderr: "gh failed\n", ExitCode: 4}
+	})
+	var stderr bytes.Buffer
+	pulls, status := pullList(&stderr, "source", 10, "pr", "list")
+	if status != 4 || pulls != nil {
+		t.Fatalf("pullList = (%v, %d), want (nil, 4)", pulls, status)
+	}
+	if !strings.Contains(stderr.String(), "gh failed") {
+		t.Fatalf("stderr = %q, want gh stderr", stderr.String())
+	}
+}
+
+func TestWithinGrace(t *testing.T) {
+	options := auditDefaults()
+	options.GraceSeconds = 7200
+	options.NowEpoch = 1577836800 + 7200
+	if withinGrace(options, "2020-01-01T00:00:00Z") {
+		t.Fatal("withinGrace at exact grace boundary = true, want false")
+	}
+	options.NowEpoch--
+	if !withinGrace(options, "2020-01-01T00:00:00Z") {
+		t.Fatal("withinGrace just inside grace = false, want true")
+	}
+	options.NowEpoch = time.Time{}.Unix()
+	if withinGrace(options, "not-a-timestamp") {
+		t.Fatal("withinGrace of invalid timestamp = true, want false")
+	}
+}
+
+func TestMissingCommitCountFailureStatuses(t *testing.T) {
+	newPull := func(mergeOID string) auditPull {
+		pull := auditPull{Number: 7}
+		pull.MergeCommit.OID = mergeOID
+		return pull
+	}
+
+	t.Run("empty merge commit", func(t *testing.T) {
+		var stderr bytes.Buffer
+		missing, status := missingCommitCount("repo", newPull(""), map[string]struct{}{}, &stderr)
+		if missing != 0 || status != 0 {
+			t.Fatalf("missingCommitCount = (%d, %d), want (0, 0)", missing, status)
+		}
+	})
+
+	t.Run("missing merge commit", func(t *testing.T) {
+		stubGit(t, func(repo string, args ...string) (string, error) {
+			if strings.Join(args, " ") == "cat-file -e m7^{commit}" {
+				return "", &git.CommandError{Stderr: "fatal: missing", ExitCode: 128}
+			}
+			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+			return "", nil
+		})
+		var stderr bytes.Buffer
+		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		if missing != 0 || status != 2 {
+			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
+		}
+	})
+
+	t.Run("log hashes failure", func(t *testing.T) {
+		stubGit(t, func(repo string, args ...string) (string, error) {
+			command := strings.Join(args, " ")
+			switch command {
+			case "cat-file -e m7^{commit}":
+				return "", nil
+			case "log --no-merges --reverse --format=%H m7^1..m7":
+				return "", &git.CommandError{Stderr: "fatal: log failed", ExitCode: 128}
+			}
+			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+			return "", nil
+		})
+		var stderr bytes.Buffer
+		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		if missing != 0 || status != 2 {
+			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
+		}
+	})
+
+	t.Run("patch-id failure", func(t *testing.T) {
+		stubGit(t, func(repo string, args ...string) (string, error) {
+			command := strings.Join(args, " ")
+			switch command {
+			case "cat-file -e m7^{commit}":
+				return "", nil
+			case "log --no-merges --reverse --format=%H m7^1..m7":
+				return "c1\n", nil
+			case "show c1":
+				return "", &git.CommandError{Stderr: "fatal: show failed", ExitCode: 128}
+			}
+			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+			return "", nil
+		})
+		stubGitInput(t, func(string, string, ...string) (string, error) {
+			t.Fatal("patch-id input ran after show failed")
+			return "", nil
+		})
+		var stderr bytes.Buffer
+		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		if missing != 0 || status != 2 {
+			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
+		}
+	})
+
+	t.Run("empty patch-id is skipped before later missing commit", func(t *testing.T) {
+		stubGit(t, func(repo string, args ...string) (string, error) {
+			command := strings.Join(args, " ")
+			switch command {
+			case "cat-file -e m7^{commit}":
+				return "", nil
+			case "log --no-merges --reverse --format=%H m7^1..m7":
+				return "c1\nc2\n", nil
+			case "show c1":
+				return "patch1\n", nil
+			case "show c2":
+				return "patch2\n", nil
+			}
+			t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+			return "", nil
+		})
+		stubGitInput(t, func(_ string, input string, args ...string) (string, error) {
+			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
+				t.Fatalf("unexpected git input args: %v", args)
+			}
+			switch input {
+			case "patch1\n":
+				return "", nil
+			case "patch2\n":
+				return "missing sha\n", nil
+			}
+			t.Fatalf("unexpected git input: %q", input)
+			return "", nil
+		})
+		var stderr bytes.Buffer
+		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		if missing != 1 || status != 0 {
+			t.Fatalf("missingCommitCount = (%d, %d), want (1, 0)", missing, status)
 		}
 	})
 }

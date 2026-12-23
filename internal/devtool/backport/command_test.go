@@ -56,12 +56,32 @@ func TestCommandExitStatusExecExitError(t *testing.T) {
 	}
 }
 
-func TestCommandExitHelperProcess(t *testing.T) {
-	//testenv:allow reads the helper-process guard the child sets
-	if os.Getenv("GH_COMMAND_EXIT_HELPER") != "1" {
-		t.Skip("helper process only")
+func TestCommandExitStatusSignaled(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCommandExitHelperProcess$")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	cmd.Env = append(os.Environ(), "GH_COMMAND_EXIT_HELPER=signal")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected signaled helper process to fail")
 	}
-	os.Exit(7)
+	if got := exitStatusOf(err); got != 1 {
+		t.Fatalf("exitStatusOf = %d, want 1", got)
+	}
+}
+
+func TestCommandExitHelperProcess(t *testing.T) {
+	mode := os.Getenv("GH_COMMAND_EXIT_HELPER") //testenv:allow reads the helper-process guard the child sets
+	switch mode {
+	case "1":
+		os.Exit(7)
+	case "signal":
+		process, err := os.FindProcess(os.Getpid())
+		if err == nil {
+			_ = process.Kill()
+		}
+		os.Exit(0)
+	}
+	t.Skip("helper process only")
 }
 
 func writeFakeCommand(t *testing.T, dir, name, script string) {
@@ -118,6 +138,23 @@ func TestDefaultRunGH(t *testing.T) {
 		}
 		if !strings.Contains(commandErr.Stderr, "gh") {
 			t.Fatalf("Stderr = %q, want startup diagnostic", commandErr.Stderr)
+		}
+	})
+
+	t.Run("signaled gh reports status 1", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeCommand(t, dir, "gh", "kill -KILL $$\n")
+		t.Setenv("PATH", dir)
+		output, err := defaultRunGH("pr", "view", "7")
+		if output != "" {
+			t.Fatalf("output = %q, want empty", output)
+		}
+		commandErr, ok := errors.AsType[*CommandError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+		if commandErr.ExitCode != 1 {
+			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
 		}
 	})
 }

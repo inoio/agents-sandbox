@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -173,11 +174,7 @@ func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int
 			issueNumbers[int(reference)] = struct{}{}
 		}
 	}
-	referenced := make([]int, 0, len(issueNumbers))
-	for number := range issueNumbers {
-		referenced = append(referenced, number)
-	}
-	slices.Sort(referenced)
+	referenced := slices.Sorted(maps.Keys(issueNumbers))
 	var issueLabeled []auditPull
 	for _, number := range referenced {
 		output, viewErr := runGH(

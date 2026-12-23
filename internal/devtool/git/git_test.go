@@ -300,6 +300,23 @@ func TestDefaultRunInputCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("passes input on stdin", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "git")
+		script := "#!/bin/sh\nIFS= read -r line || true\nprintf 'got:%s\\n' \"$line\"\n"
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
+		t.Setenv("PATH", dir)
+		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
+		if err != nil {
+			t.Fatalf("defaultRunInputCommand: %v", err)
+		}
+		if output != "got:patch-stdin\n" {
+			t.Fatalf("output = %q, want input echoed", output)
+		}
+	})
+
 	t.Run("wraps exit error with stderr", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "git")
@@ -408,6 +425,19 @@ func TestPatchIDs(t *testing.T) {
 		}
 	})
 
+	t.Run("blank line before entries is skipped", func(t *testing.T) {
+		stubGitCommand(t, func(string, ...string) (string, error) { return "patch\n", nil })
+		stubGitInputCommand(t, func(string, string, ...string) (string, error) { return "\nid1 sha1\n", nil })
+
+		ids, err := PatchIDs("repo", "release/0.1")
+		if err != nil {
+			t.Fatalf("PatchIDs: %v", err)
+		}
+		if _, ok := ids["id1"]; !ok || len(ids) != 1 {
+			t.Fatalf("ids = %v, want id1", ids)
+		}
+	})
+
 	t.Run("empty output gives empty set", func(t *testing.T) {
 		stubGitCommand(t, func(string, ...string) (string, error) { return "", nil })
 		stubGitInputCommand(t, func(string, string, ...string) (string, error) { return "", nil })
@@ -437,6 +467,19 @@ func TestPatchID(t *testing.T) {
 			}
 			return "  deadbeef  abc123\n", nil
 		})
+
+		id, err := PatchID("repo", "abc123")
+		if err != nil {
+			t.Fatalf("PatchID: %v", err)
+		}
+		if id != "deadbeef" {
+			t.Fatalf("PatchID = %q, want deadbeef", id)
+		}
+	})
+
+	t.Run("single field gives id", func(t *testing.T) {
+		stubGitCommand(t, func(string, ...string) (string, error) { return "diff\n", nil })
+		stubGitInputCommand(t, func(string, string, ...string) (string, error) { return "deadbeef\n", nil })
 
 		id, err := PatchID("repo", "abc123")
 		if err != nil {

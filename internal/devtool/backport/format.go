@@ -43,7 +43,9 @@ func BodyReferences(body string, number int, url string) bool {
 }
 
 func containsWord(haystack, needle string) bool {
-	for offset := 0; offset <= len(haystack)-len(needle); {
+	// gomutants:disable-next-line ARITHMETIC_BASE,INVERT_NEGATIVES reason="a wider bound only reaches offsets where strings.Index returns -1, which returns false just like the loop end"
+	limit := len(haystack) - len(needle)
+	for offset := 0; offset <= limit; {
 		index := strings.Index(haystack[offset:], needle)
 		if index < 0 {
 			return false
@@ -59,19 +61,12 @@ func containsWord(haystack, needle string) bool {
 }
 
 func isWordBoundary(value string, start, end int) bool {
-	if start > 0 {
-		previous, _ := utf8.DecodeLastRuneInString(value[:start])
-		if isWordRune(previous) {
-			return false
-		}
+	previous, _ := utf8.DecodeLastRuneInString(value[:start])
+	if isWordRune(previous) {
+		return false
 	}
-	if end < len(value) {
-		next, _ := utf8.DecodeRuneInString(value[end:])
-		if isWordRune(next) {
-			return false
-		}
-	}
-	return true
+	next, _ := utf8.DecodeRuneInString(value[end:])
+	return !isWordRune(next)
 }
 
 func isWordRune(value rune) bool {
@@ -110,9 +105,6 @@ func BackportNote(number int, line string) string {
 // BackportNumber returns the trailing decimal digits of url, or empty when
 // url does not end in digits.
 func BackportNumber(url string) string {
-	if url == "" || url[len(url)-1] < '0' || url[len(url)-1] > '9' {
-		return ""
-	}
 	end := len(url)
 	start := end
 	for start > 0 && url[start-1] >= '0' && url[start-1] <= '9' {

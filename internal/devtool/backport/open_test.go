@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -575,6 +576,9 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		if status != 3 {
 			t.Fatalf("status = %d, want 3; stderr=%q", status, stderr.String())
 		}
+		if !strings.Contains(stdout.String(), "PR #7 is already fully ported onto release/0.1; nothing to do") {
+			t.Fatalf("stdout = %q, want fully-ported sentence", stdout.String())
+		}
 		if !stub.called("checkout --quiet -") || !stub.called("branch -D backport/7-0.1") {
 			t.Errorf("branch cleanup missing: %v", stub.calls)
 		}
@@ -582,6 +586,35 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 			t.Errorf("all-empty path mutated remote: calls=%v gh=%v", stub.calls, gh.calls)
 		}
 	})
+
+	t.Run("branch delete failure status one propagates", func(t *testing.T) {
+		stub := cleanOpenGitStub(t)
+		for _, command := range []string{"cherry-pick -x c1", "cherry-pick -x c2"} {
+			stub.errors[command] = &git.CommandError{Stderr: "The previous cherry-pick is now empty\n", ExitCode: 1}
+		}
+		stub.outputs["cherry-pick --abort"] = ""
+		stub.outputs["checkout --quiet -"] = ""
+		stub.errors["branch -D backport/7-0.1"] = &git.CommandError{Stderr: "fatal: cleanup failed\n", ExitCode: 1}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "fatal: cleanup failed") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+}
+
+func TestResolveOpenReleaseOverride(t *testing.T) {
+	var stderr bytes.Buffer
+	name, status := resolveOpenRelease(OpenOptions{ReleaseBranch: "release/2.3"}, &stderr)
+	if name != "release/2.3" || status != 0 {
+		t.Fatalf("resolveOpenRelease = (%q, %d), want (release/2.3, 0)", name, status)
+	}
 }
 
 func fragmentGitStub(t *testing.T) (*openGitStub, string) {
@@ -596,6 +629,9 @@ func fragmentGitStub(t *testing.T) (*openGitStub, string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "7.changed.md"), []byte("Changed.\n"), 0o600); err != nil {
 		t.Fatalf("write fragment: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "7.ignored.txt"), []byte("Ignored.\n"), 0o600); err != nil {
+		t.Fatalf("write ignored fragment: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("Unrelated.\n"), 0o600); err != nil {
 		t.Fatalf("write unrelated fragment: %v", err)
@@ -980,4 +1016,96 @@ func TestRunOpenFragments(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fragmentFile struct {
+	writeErr error
+	closeErr error
+	written  string
+}
+
+func (f *fragmentFile) Write(data []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	f.written += string(data)
+	return len(data), nil
+}
+
+func (f *fragmentFile) Close() error {
+	return f.closeErr
+}
+
+func stubOpenFragmentFile(t *testing.T, fn func(string) (io.WriteCloser, error)) {
+	t.Helper()
+	previous := openFragmentFile
+	openFragmentFile = fn
+	t.Cleanup(func() { openFragmentFile = previous })
+}
+
+func TestAppendBackportNote(t *testing.T) {
+	newRepo := func(t *testing.T) (string, string) {
+		t.Helper()
+		repo := t.TempDir()
+		dir := filepath.Join(repo, "changelog.d")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir changelog.d: %v", err)
+		}
+		destination := "99.fixed.md"
+		if err := os.WriteFile(filepath.Join(dir, destination), []byte("The fix.\n"), 0o600); err != nil {
+			t.Fatalf("write fragment: %v", err)
+		}
+		return repo, destination
+	}
+
+	t.Run("open error returns 4", func(t *testing.T) {
+		repo, destination := newRepo(t)
+		stubOpenFragmentFile(t, func(string) (io.WriteCloser, error) {
+			return nil, errors.New("open failed")
+		})
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, destination, 7, "0.1", &stderr); status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "could not write the renamed fragment for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("write error returns 4", func(t *testing.T) {
+		repo, destination := newRepo(t)
+		stubOpenFragmentFile(t, func(string) (io.WriteCloser, error) {
+			return &fragmentFile{writeErr: errors.New("write failed")}, nil
+		})
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, destination, 7, "0.1", &stderr); status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+	})
+
+	t.Run("close error returns 4", func(t *testing.T) {
+		repo, destination := newRepo(t)
+		stubOpenFragmentFile(t, func(string) (io.WriteCloser, error) {
+			return &fragmentFile{closeErr: errors.New("close failed")}, nil
+		})
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, destination, 7, "0.1", &stderr); status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+	})
+
+	t.Run("success appends note", func(t *testing.T) {
+		repo, destination := newRepo(t)
+		file := &fragmentFile{}
+		stubOpenFragmentFile(t, func(string) (io.WriteCloser, error) {
+			return file, nil
+		})
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, destination, 7, "0.1", &stderr); status != 0 {
+			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+		}
+		if want := "Backport of #7 to the 0.1 line.\n"; file.written != want {
+			t.Fatalf("written = %q, want %q", file.written, want)
+		}
+	})
 }
