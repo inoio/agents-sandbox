@@ -211,6 +211,26 @@ func TestFSVerbsReportMissingHelperAndRunNoLegacyCommand(t *testing.T) {
 	}
 }
 
+func TestFSVerbsMapNotFoundExitToHelperFailureWhenHelperIsPresent(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+	sandbox.execResult = msbtest.NewTestResult(false, 127, "", "not found", nil)
+
+	err := guesthelper.Chmod(context.Background(), sandbox, 0o755, "/one")
+	if !errors.Is(err, guesthelper.ErrFailed) {
+		t.Fatalf("error = %v, want ErrFailed", err)
+	}
+	if strings.Contains(err.Error(), "guest helper missing") {
+		t.Errorf("error = %v, want the helper exit failure rather than missing-helper guidance", err)
+	}
+	if !strings.Contains(err.Error(), "not found") {
+		t.Errorf("error = %v, want the helper diagnostic", err)
+	}
+	if len(sandbox.execCalls) != 1 {
+		t.Fatalf("Exec calls = %d, want only the helper attempt", len(sandbox.execCalls))
+	}
+}
+
 func TestFSVerbsDoNotFallBackWhenHelperIsPresent(t *testing.T) {
 	sentinel := errors.New("helper failed")
 	sandbox := newRecordingSandbox()

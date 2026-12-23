@@ -120,6 +120,46 @@ func TestChownRecursiveRefusesSymlinkAncestor(t *testing.T) {
 	}
 }
 
+type openAtCall struct {
+	dirFD int
+	name  string
+	flags int
+	mode  uint32
+}
+
+type fchownAtCall struct {
+	dirFD int
+	name  string
+	uid   int
+	gid   int
+	flags int
+}
+
+func stubOpenSeams(
+	t *testing.T,
+	onOpen func(dirfd int, name string, flags int, mode uint32) (int, error),
+) *[]openAtCall {
+	t.Helper()
+	originalOpen, originalClose := openAt, closeFD
+	t.Cleanup(func() { openAt, closeFD = originalOpen, originalClose })
+	calls := &[]openAtCall{}
+	openAt = func(dirfd int, name string, flags int, mode uint32) (int, error) {
+		*calls = append(*calls, openAtCall{dirFD: dirfd, name: name, flags: flags, mode: mode})
+		return onOpen(dirfd, name, flags, mode)
+	}
+	closeFD = func(int) error { return nil }
+	return calls
+}
+
+func TestLinuxAtConstants(t *testing.T) {
+	if atFDCWD != -100 {
+		t.Errorf("atFDCWD = %d, want -100", atFDCWD)
+	}
+	if atSymlinkNofollow != 0x100 {
+		t.Errorf("atSymlinkNofollow = %#x, want 0x100", atSymlinkNofollow)
+	}
+}
+
 func TestOpenParentDirHandlesRootAndAnchorError(t *testing.T) {
 	t.Run("root path uses dot", func(t *testing.T) {
 		dirFD, name, err := openParentDir("/")
@@ -132,15 +172,200 @@ func TestOpenParentDirHandlesRootAndAnchorError(t *testing.T) {
 		}
 	})
 
+	t.Run("root path returns anchor descriptor", func(t *testing.T) {
+		calls := stubOpenSeams(t, func(int, string, int, uint32) (int, error) { return 42, nil })
+		dirFD, name, err := openParentDir("/")
+		if err != nil || dirFD != 42 || name != "." {
+			t.Fatalf("openParentDir(/) = (%d, %q, %v), want (42, ., nil)", dirFD, name, err)
+		}
+		if len(*calls) != 1 {
+			t.Errorf("open calls = %+v, want one anchor open", *calls)
+		}
+	})
+
 	t.Run("anchor open error", func(t *testing.T) {
 		original := openAt
 		t.Cleanup(func() { openAt = original })
 		sentinel := errors.New("anchor open boom")
 		openAt = func(int, string, int, uint32) (int, error) { return -1, sentinel }
-		if _, _, err := openParentDir("relative"); !errors.Is(err, sentinel) {
+		dirFD, name, err := openParentDir("relative")
+		if !errors.Is(err, sentinel) {
 			t.Fatalf("openParentDir error = %v, want anchor open error", err)
 		}
+		if dirFD != -1 || name != "" {
+			t.Errorf("openParentDir error result = (%d, %q), want (-1, empty)", dirFD, name)
+		}
 	})
+
+	t.Run("intermediate open error", func(t *testing.T) {
+		sentinel := errors.New("intermediate open boom")
+		nextFD := 30
+		calls := stubOpenSeams(t, func(_ int, name string, _ int, _ uint32) (int, error) {
+			if name == "b" {
+				return -1, sentinel
+			}
+			fd := nextFD
+			nextFD++
+			return fd, nil
+		})
+		dirFD, name, err := openParentDir("/a/b/c")
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("openParentDir error = %v, want intermediate open error", err)
+		}
+		if dirFD != -1 || name != "" {
+			t.Errorf("openParentDir error result = (%d, %q), want (-1, empty)", dirFD, name)
+		}
+		if len(*calls) != 3 {
+			t.Errorf("open calls = %+v, want anchor, a, and b attempts", *calls)
+		}
+	})
+}
+
+func TestOpenParentDirPinsFlagsAndCleansComponents(t *testing.T) {
+	t.Run("nested absolute path", func(t *testing.T) {
+		nextFD := 10
+		calls := stubOpenSeams(t, func(int, string, int, uint32) (int, error) {
+			fd := nextFD
+			nextFD++
+			return fd, nil
+		})
+		dirFD, name, err := openParentDir("/a/b/c")
+		if err != nil || dirFD != 12 || name != "c" {
+			t.Fatalf("openParentDir(/a/b/c) = (%d, %q, %v), want (12, c, nil)", dirFD, name, err)
+		}
+		if len(*calls) != 3 {
+			t.Fatalf("open calls = %+v, want anchor and two parents", *calls)
+		}
+		anchorFlags := syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC
+		if got := (*calls)[0]; got.dirFD != -100 || got.name != "/" || got.flags != anchorFlags || got.mode != 0 {
+			t.Errorf("anchor open = %+v, want dirfd -100, name /, flags %#x, mode 0", got, anchorFlags)
+		}
+		loopFlags := syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+		for index, wantName := range []string{"a", "b"} {
+			got := (*calls)[index+1]
+			if got.dirFD != 10+index || got.name != wantName || got.flags != loopFlags || got.mode != 0 {
+				t.Errorf(
+					"open %d = %+v, want dirfd %d, name %s, flags %#x, mode 0",
+					index+1, got, 10+index, wantName, loopFlags,
+				)
+			}
+		}
+	})
+
+	t.Run("dot component is skipped", func(t *testing.T) {
+		nextFD := 20
+		calls := stubOpenSeams(t, func(int, string, int, uint32) (int, error) {
+			fd := nextFD
+			nextFD++
+			return fd, nil
+		})
+		dirFD, name, err := openParentDir("/a/./b")
+		if err != nil || dirFD != 21 || name != "b" {
+			t.Fatalf("openParentDir(/a/./b) = (%d, %q, %v), want (21, b, nil)", dirFD, name, err)
+		}
+		if len(*calls) != 2 {
+			t.Fatalf("open calls = %+v, want anchor and a only", *calls)
+		}
+		if (*calls)[1].name != "a" {
+			t.Errorf("parent open name = %q, want a", (*calls)[1].name)
+		}
+	})
+}
+
+func TestChownTreeRecursivePropagatesOpenParentDirError(t *testing.T) {
+	sentinel := errors.New("parent open boom")
+	var calls *[]openAtCall
+	calls = stubOpenSeams(t, func(_ int, _ string, _ int, _ uint32) (int, error) {
+		if len(*calls) == 1 {
+			return -1, sentinel
+		}
+		return -1, errors.New("unexpected entry open")
+	})
+	err := chownTreeRecursive(123, 456, "/a/b")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("chownTreeRecursive error = %v, want parent open error", err)
+	}
+	if len(*calls) != 1 {
+		t.Errorf("open calls = %d, want only the parent open attempt", len(*calls))
+	}
+}
+
+func TestChownEntryPinsOpenFlagsAndFallsBackOnlyForFilesAndSymlinks(t *testing.T) {
+	openFlags := syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+	for _, tc := range []struct {
+		name         string
+		openErr      error
+		wantFallback bool
+	}{
+		{name: "symlink", openErr: syscall.ELOOP, wantFallback: true},
+		{name: "non-directory", openErr: syscall.ENOTDIR, wantFallback: true},
+		{name: "other error", openErr: syscall.ENOENT, wantFallback: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			originalFile, originalAt := fchownFile, fchownAt
+			t.Cleanup(func() { fchownFile, fchownAt = originalFile, originalAt })
+			var openCalls []openAtCall
+			originalOpen, originalClose := openAt, closeFD
+			t.Cleanup(func() { openAt, closeFD = originalOpen, originalClose })
+			openAt = func(dirfd int, name string, flags int, mode uint32) (int, error) {
+				openCalls = append(openCalls, openAtCall{dirFD: dirfd, name: name, flags: flags, mode: mode})
+				return -1, tc.openErr
+			}
+			closeFD = func(int) error { return nil }
+			fchownFile = func(int, int, int) error {
+				t.Error("fchownFile called without an open directory")
+				return nil
+			}
+			var atCalls []fchownAtCall
+			fchownAt = func(dirfd int, name string, uid, gid, flags int) error {
+				atCalls = append(atCalls, fchownAtCall{dirFD: dirfd, name: name, uid: uid, gid: gid, flags: flags})
+				return nil
+			}
+
+			err := chownEntry(7, "entry", 123, 456)
+			if len(openCalls) != 1 {
+				t.Fatalf("open calls = %+v, want one entry open", openCalls)
+			}
+			if got := openCalls[0]; got.dirFD != 7 || got.name != "entry" || got.flags != openFlags || got.mode != 0 {
+				t.Errorf("entry open = %+v, want dirfd 7, name entry, flags %#x, mode 0", got, openFlags)
+			}
+			if !tc.wantFallback {
+				if !errors.Is(err, tc.openErr) {
+					t.Fatalf("chownEntry error = %v, want %v", err, tc.openErr)
+				}
+				if len(atCalls) != 0 {
+					t.Errorf("fchownAt calls = %+v, want none", atCalls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("chownEntry error = %v, want nil fallback", err)
+			}
+			if len(atCalls) != 1 ||
+				atCalls[0] != (fchownAtCall{dirFD: 7, name: "entry", uid: 123, gid: 456, flags: 0x100}) {
+				t.Errorf("fchownAt calls = %+v, want one no-follow chown", atCalls)
+			}
+		})
+	}
+}
+
+type namedDirEntry string
+
+func (e namedDirEntry) Name() string             { return string(e) }
+func (namedDirEntry) IsDir() bool                { return false }
+func (namedDirEntry) Type() fs.FileMode          { return 0 }
+func (namedDirEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+
+func TestEntryNameLessIsStrict(t *testing.T) {
+	if !entryNameLess(namedDirEntry("a"), namedDirEntry("b")) {
+		t.Error("entryNameLess(a, b) = false, want true")
+	}
+	if entryNameLess(namedDirEntry("b"), namedDirEntry("a")) {
+		t.Error("entryNameLess(b, a) = true, want false")
+	}
+	if entryNameLess(namedDirEntry("a"), namedDirEntry("a")) {
+		t.Error("entryNameLess(a, a) = true, want false for equal names")
+	}
 }
 
 func TestChownRecursiveReadDirError(t *testing.T) {

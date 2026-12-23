@@ -728,15 +728,21 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			t.Fatal("lookupUser called for an out-of-range numeric id")
 			return nil, errors.New("unreachable")
 		}
-		if _, err := resolveUserID("4294967295"); err == nil || !strings.Contains(err.Error(), "invalid user id") {
-			t.Fatalf("resolveUserID(4294967295) error = %v, want invalid user id", err)
+		if id, err := resolveUserID(
+			"4294967295",
+		); err == nil || !strings.Contains(err.Error(), "invalid user id") ||
+			id != 0 {
+			t.Fatalf("resolveUserID(4294967295) = (%d, %v), want (0, invalid user id)", id, err)
 		}
 		lookupGroup = func(string) (*user.Group, error) {
 			t.Fatal("lookupGroup called for an out-of-range numeric id")
 			return nil, errors.New("unreachable")
 		}
-		if _, err := resolveGroupID("4294967295"); err == nil || !strings.Contains(err.Error(), "invalid group id") {
-			t.Fatalf("resolveGroupID(4294967295) error = %v, want invalid group id", err)
+		if id, err := resolveGroupID(
+			"4294967295",
+		); err == nil || !strings.Contains(err.Error(), "invalid group id") ||
+			id != 0 {
+			t.Fatalf("resolveGroupID(4294967295) = (%d, %v), want (0, invalid group id)", id, err)
 		}
 	})
 

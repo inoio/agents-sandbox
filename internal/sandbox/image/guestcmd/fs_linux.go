@@ -88,17 +88,22 @@ func chownEntry(parentFD int, name string, uid, gid int) error {
 	return fchownAt(parentFD, name, uid, gid, atSymlinkNofollow)
 }
 
+func entryNameLess(left, right os.DirEntry) bool {
+	return left.Name() < right.Name()
+}
+
 func chownDirectory(dirFD int, uid, gid int) error {
 	file := os.NewFile(uintptr(dirFD), "")
 	defer func() { _ = file.Close() }()
 	if err := fchownFile(dirFD, uid, gid); err != nil {
 		return err
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="ReadDir returns all entries for any n <= 0, so 0 and -2 behave like -1"
 	entries, err := file.ReadDir(-1)
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	sort.Slice(entries, func(i, j int) bool { return entryNameLess(entries[i], entries[j]) })
 	var firstErr error
 	for _, entry := range entries {
 		firstErr = keepFirstError(firstErr, chownEntry(dirFD, entry.Name(), uid, gid))

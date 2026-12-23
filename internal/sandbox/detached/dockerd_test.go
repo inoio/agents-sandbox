@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -732,6 +733,9 @@ func TestStartDockerdWrapsARootlessPrepareCommandFailure(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "prepare the rootless Docker engine") ||
 				!strings.Contains(err.Error(), tc.detail) {
 				t.Fatalf("error = %v, want the rootless prepare failure with %q", err, tc.detail)
+			}
+			if !errors.Is(err, guesthelper.ErrFailed) {
+				t.Fatalf("error = %v, want the helper failure cause preserved", err)
 			}
 			if !present {
 				t.Error("present = false, want true for an image with dockerd")

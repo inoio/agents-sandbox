@@ -214,8 +214,10 @@ func parseNumericID(raw string) (int, bool) {
 	if !isUnsignedDecimal(raw) {
 		return 0, false
 	}
-	id, err := strconv.Atoi(raw)
-	if err != nil || id > maxLinuxID {
+	// Digits only, so Atoi can fail only on range, where it returns the
+	// maximum int, which the bound below rejects.
+	id, _ := strconv.Atoi(raw)
+	if id > maxLinuxID {
 		return 0, false
 	}
 	return id, true

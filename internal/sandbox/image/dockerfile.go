@@ -683,7 +683,7 @@ func guestHelperCopyBlock() string {
 // body could have left writable by dev.
 func guestHelperAncestorDirectories() []string {
 	var reversed []string
-	for dir := path.Dir(guest.HelperPath); dir != "/" && dir != "."; dir = path.Dir(dir) {
+	for dir := path.Dir(guest.HelperPath); dir != "/"; dir = path.Dir(dir) {
 		reversed = append(reversed, dir)
 	}
 	ancestors := make([]string, 0, len(reversed))
