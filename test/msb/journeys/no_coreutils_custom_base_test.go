@@ -5,9 +5,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
+
+func TestNoCoreutilsCustomBaseJourneyPinsTheMigrateBindTimeout(t *testing.T) {
+	if noCoreutilsMigrateBindTimeout != 5*time.Minute {
+		t.Errorf("noCoreutilsMigrateBindTimeout = %s, want 5m", noCoreutilsMigrateBindTimeout)
+	}
+}
 
 func TestNoCoreutilsCustomBaseJourneyUsesTheNoCoreutilsFixture(t *testing.T) {
 	if noCoreutilsJourney.Name != noCoreutilsJourneyName {

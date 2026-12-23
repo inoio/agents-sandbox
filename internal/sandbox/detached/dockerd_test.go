@@ -687,32 +687,59 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 
 // TestStartDockerdWrapsARootlessPrepareCommandFailure pins that a failing
 // helper command names the rootless prepare step and preserves the helper's
-// sanitized diagnostic.
+// sanitized diagnostic for every prepare call in the sequence.
 func TestStartDockerdWrapsARootlessPrepareCommandFailure(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	detached := &[]msbtest.MockDetachedCall{}
-	sb := &msbtest.MockSandbox{
-		ExecDetachedCalls: detached,
-		ExecOut: map[string]msb.ShellResult{
-			guest.HelperPath + " mkdir " + dockerdRuntimeDir + " " + dockerdDataRoot: msbtest.NewTestResult(
-				false, 1, "", "mkdir failed: permission denied\n", nil,
-			),
+	for _, tc := range []struct {
+		name    string
+		command string
+		detail  string
+	}{
+		{
+			name:    "mkdir",
+			command: guest.HelperPath + " mkdir " + dockerdRuntimeDir + " " + dockerdDataRoot,
+			detail:  "mkdir failed: permission denied",
 		},
-		ShellOut: map[string]msb.ShellResult{
-			dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		{
+			name:    "chown",
+			command: guest.HelperPath + " chown " + guest.DefaultUser + ":" + guest.DefaultUser + " " + dockerdRuntimeDir + " " + dockerdDataRoot,
+			detail:  "chown failed: permission denied",
 		},
-	}
+		{
+			name:    "chmod",
+			command: guest.HelperPath + " chmod 0700 " + dockerdRuntimeDir,
+			detail:  "chmod failed: permission denied",
+		},
+		{
+			name:    "ln",
+			command: guest.HelperPath + " ln " + dockerdRuntimeDir + "/docker.sock " + dockerdDefaultSocket,
+			detail:  "ln failed: permission denied",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			detached := &[]msbtest.MockDetachedCall{}
+			sb := &msbtest.MockSandbox{
+				ExecDetachedCalls: detached,
+				ExecOut: map[string]msb.ShellResult{
+					tc.command: msbtest.NewTestResult(false, 1, "", tc.detail+"\n", nil),
+				},
+				ShellOut: map[string]msb.ShellResult{
+					dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+				},
+			}
 
-	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
-	if err == nil || !strings.Contains(err.Error(), "prepare the rootless Docker engine") ||
-		!strings.Contains(err.Error(), "mkdir failed: permission denied") {
-		t.Fatalf("error = %v, want the rootless prepare failure with its helper diagnostic", err)
-	}
-	if !present {
-		t.Error("present = false, want true for an image with dockerd")
-	}
-	if len(*detached) != 0 {
-		t.Errorf("the engine must not launch after a failed prepare, got %+v", *detached)
+			present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+			if err == nil || !strings.Contains(err.Error(), "prepare the rootless Docker engine") ||
+				!strings.Contains(err.Error(), tc.detail) {
+				t.Fatalf("error = %v, want the rootless prepare failure with %q", err, tc.detail)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
+			}
+			if len(*detached) != 0 {
+				t.Errorf("the engine must not launch after a failed prepare, got %+v", *detached)
+			}
+		})
 	}
 }
 

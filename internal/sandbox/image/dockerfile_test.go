@@ -1737,6 +1737,8 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
 	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
 	for _, want := range []string{
+		"COPY --from=" + guestStageAlias + " /out/agents-sandbox-guest " + dockerMergeGuestHelperPath,
+		"RUN rm -f " + dockerMergeGuestHelperPath,
 		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,

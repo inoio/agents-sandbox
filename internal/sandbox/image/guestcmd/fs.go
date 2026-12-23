@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 
 var (
 	lchown      = os.Lchown
+	lstatPath   = os.Lstat
+	removePath  = os.Remove
 	lookupUser  = user.Lookup
 	lookupGroup = user.LookupGroup
 )
@@ -84,9 +87,7 @@ func runChmod(args []string, stderr io.Writer) int {
 	}
 	var firstErr error
 	for _, path := range paths {
-		if err := os.Chmod(path, mode); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = keepFirstError(firstErr, os.Chmod(path, mode))
 	}
 	if firstErr != nil {
 		return reportFSFailure(stderr, "chmod", firstErr)
@@ -95,15 +96,7 @@ func runChmod(args []string, stderr io.Writer) int {
 }
 
 func parseFSMode(raw string) (os.FileMode, bool) {
-	if raw == "" {
-		return 0, false
-	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '7' {
-			return 0, false
-		}
-	}
-	value, err := strconv.ParseUint(raw, 8, 32)
+	value, err := strconv.ParseUint(raw, 8, 0)
 	if err != nil || value > 0o777 {
 		return 0, false
 	}
@@ -134,9 +127,7 @@ func runChown(args []string, stderr io.Writer) int {
 	}
 	var firstErr error
 	for _, path := range paths {
-		if err := chownTree(resolvedUID, resolvedGID, *recursive, path); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = keepFirstError(firstErr, chownTree(resolvedUID, resolvedGID, *recursive, path))
 	}
 	if firstErr != nil {
 		return reportFSFailure(stderr, "chown", firstErr)
@@ -150,8 +141,8 @@ type ownerSpec struct {
 }
 
 func parseOwner(raw string) (ownerSpec, bool) {
-	userPart, groupPart, found := strings.Cut(raw, ":")
-	if !found || userPart == "" || groupPart == "" || strings.Contains(groupPart, ":") {
+	userPart, groupPart, _ := strings.Cut(raw, ":")
+	if userPart == "" || groupPart == "" || strings.Contains(groupPart, ":") {
 		return ownerSpec{}, false
 	}
 	return ownerSpec{user: userPart, group: groupPart}, true
@@ -200,26 +191,18 @@ func resolveGroupID(groupPart string) (int, error) {
 }
 
 func parseNumericID(raw string) (int, bool) {
-	if raw == "" {
+	id, err := strconv.ParseUint(raw, 10, 0)
+	if err != nil || id > math.MaxInt {
 		return 0, false
 	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0, false
-		}
-	}
-	id, err := strconv.Atoi(raw)
-	if err != nil || id < 0 {
-		return 0, false
-	}
-	return id, true
+	return int(id), true
 }
 
 func chownTree(uid, gid int, recursive bool, path string) error {
 	if !recursive {
 		return lchown(path, uid, gid)
 	}
-	info, err := os.Lstat(path)
+	info, err := lstatPath(path)
 	if err != nil {
 		return err
 	}
@@ -235,11 +218,18 @@ func chownTree(uid, gid int, recursive bool, path string) error {
 	}
 	var firstErr error
 	for _, entry := range entries {
-		if err := chownTree(uid, gid, true, filepath.Join(path, entry.Name())); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = keepFirstError(firstErr, chownTree(uid, gid, true, filepath.Join(path, entry.Name())))
 	}
 	return firstErr
+}
+
+// keepFirstError returns first when it already holds an error, otherwise
+// candidate, so a loop reports the first failure it met.
+func keepFirstError(first, candidate error) error {
+	if first != nil {
+		return first
+	}
+	return candidate
 }
 
 func runMkdir(args []string, stderr io.Writer) int {
@@ -254,9 +244,7 @@ func runMkdir(args []string, stderr io.Writer) int {
 	var firstErr error
 	for _, path := range arguments {
 		//nolint:gosec // mkdir -p semantics: created parents stay traversable by the runtime user.
-		if err := os.MkdirAll(path, 0o755); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		firstErr = keepFirstError(firstErr, os.MkdirAll(path, 0o755))
 	}
 	if firstErr != nil {
 		return reportFSFailure(stderr, "mkdir", firstErr)
@@ -280,12 +268,12 @@ func runLn(args []string, stderr io.Writer) int {
 }
 
 func replaceSymlink(target, link string) error {
-	info, err := os.Lstat(link)
+	info, err := lstatPath(link)
 	if err == nil {
 		if info.IsDir() {
 			return &os.PathError{Op: "symlink", Path: link, Err: syscall.EISDIR}
 		}
-		if removeErr := os.Remove(link); removeErr != nil {
+		if removeErr := removePath(link); removeErr != nil {
 			return removeErr
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {

@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -154,8 +157,11 @@ func TestFSVerbsPrintUsageOnHelpAndUnknownFlags(t *testing.T) {
 			if code != exitUsage {
 				t.Fatalf("exit = %d, want %d", code, exitUsage)
 			}
-			if !strings.Contains(stderr, "invalid request") {
-				t.Errorf("stderr = %q, want invalid request", stderr)
+			if !strings.Contains(stderr, "flag provided but not defined") {
+				t.Errorf("stderr = %q, want the flag parse error on stderr", stderr)
+			}
+			if got := strings.Count(stderr, "invalid request"); got != 1 {
+				t.Errorf("stderr = %q, want exactly one invalid request, got %d", stderr, got)
 			}
 		})
 	}
@@ -502,4 +508,432 @@ func TestChownResolvesNumericAndNamedOwners(t *testing.T) {
 	if stderr != "chown failed\n" {
 		t.Errorf("unknown owner stderr = %q, want sanitized failure", stderr)
 	}
+}
+
+func TestRunFSRequiresAKnownVerb(t *testing.T) {
+	const usage = "usage: agents-sandbox-guest <verb> [flags] [arguments...]\n"
+	for name, args := range map[string][]string{
+		"no verb":      nil,
+		"unknown verb": {"bogus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			code := runFS(args, &stderr)
+			if code != exitUsage {
+				t.Fatalf("exit = %d, want %d", code, exitUsage)
+			}
+			if stderr.String() != usage {
+				t.Errorf("stderr = %q, want %q", stderr.String(), usage)
+			}
+		})
+	}
+}
+
+func TestParseFSFlagsReturnsTheArgumentsAndZeroCodeOnSuccess(t *testing.T) {
+	var stderr bytes.Buffer
+	flags := newFSFlagSet("chmod", "<octal-mode> <path>...", &stderr)
+	args, code, ok := parseFSFlags(flags, []string{"0755", "/path"}, &stderr)
+	if !ok {
+		t.Fatal("parseFSFlags ok = false, want true")
+	}
+	if code != 0 {
+		t.Errorf("parseFSFlags code = %d, want 0 on success", code)
+	}
+	if !slices.Equal(args, []string{"0755", "/path"}) {
+		t.Errorf("parseFSFlags args = %v, want [0755 /path]", args)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty on success", stderr.String())
+	}
+}
+
+func TestParseFSModeAcceptsOnlyThreeOctalDigits(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		wantMode  os.FileMode
+		wantValid bool
+	}{
+		{raw: "0750", wantMode: 0o750, wantValid: true},
+		{raw: "0777", wantMode: 0o777, wantValid: true},
+		{raw: "0", wantMode: 0, wantValid: true},
+		{raw: "0000755", wantMode: 0o755, wantValid: true},
+		{raw: "", wantValid: false},
+		{raw: "0899", wantValid: false},
+		{raw: "0788", wantValid: false},
+		{raw: "1000", wantValid: false},
+		{raw: "-1", wantValid: false},
+		{raw: "777777777777777777777777", wantValid: false},
+	} {
+		mode, valid := parseFSMode(tc.raw)
+		if valid != tc.wantValid || mode != tc.wantMode {
+			t.Errorf("parseFSMode(%q) = (%04o, %v), want (%04o, %v)", tc.raw, mode, valid, tc.wantMode, tc.wantValid)
+		}
+	}
+}
+
+func TestParseOwnerRequiresUserAndGroup(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		want      ownerSpec
+		wantValid bool
+	}{
+		{raw: "123:456", want: ownerSpec{user: "123", group: "456"}, wantValid: true},
+		{raw: "alice:staff", want: ownerSpec{user: "alice", group: "staff"}, wantValid: true},
+		{raw: "", wantValid: false},
+		{raw: "1", wantValid: false},
+		{raw: ":1", wantValid: false},
+		{raw: "1:", wantValid: false},
+		{raw: "1:1:1", wantValid: false},
+	} {
+		got, valid := parseOwner(tc.raw)
+		if valid != tc.wantValid || got != tc.want {
+			t.Errorf("parseOwner(%q) = (%+v, %v), want (%+v, %v)", tc.raw, got, valid, tc.want, tc.wantValid)
+		}
+	}
+}
+
+func TestParseNumericIDAcceptsOnlyUnsignedDecimal(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		want   int
+		wantOK bool
+	}{
+		{raw: "", want: 0, wantOK: false},
+		{raw: "0", want: 0, wantOK: true},
+		{raw: "123", want: 123, wantOK: true},
+		{raw: "-1", want: 0, wantOK: false},
+		{raw: "+1", want: 0, wantOK: false},
+		{raw: "12a", want: 0, wantOK: false},
+		{raw: strconv.Itoa(math.MaxInt), want: math.MaxInt, wantOK: true},
+		{raw: strconv.FormatUint(uint64(math.MaxInt)+1, 10), want: 0, wantOK: false},
+		{raw: "999999999999999999999999", want: 0, wantOK: false},
+	} {
+		id, ok := parseNumericID(tc.raw)
+		if ok != tc.wantOK || id != tc.want {
+			t.Errorf("parseNumericID(%q) = (%d, %v), want (%d, %v)", tc.raw, id, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
+	originalUser, originalGroup := lookupUser, lookupGroup
+	t.Cleanup(func() { lookupUser, lookupGroup = originalUser, originalGroup })
+
+	for _, tc := range []struct {
+		name    string
+		lookup  func(string) (*user.User, error)
+		wantID  int
+		wantErr string
+	}{
+		{
+			name:    "lookup error",
+			lookup:  func(string) (*user.User, error) { return nil, errors.New("lookup boom") },
+			wantID:  0,
+			wantErr: "lookup boom",
+		},
+		{
+			name:    "non-numeric id",
+			lookup:  func(string) (*user.User, error) { return &user.User{Uid: "not-a-number"}, nil },
+			wantID:  0,
+			wantErr: "invalid user id",
+		},
+		{
+			name:    "negative id",
+			lookup:  func(string) (*user.User, error) { return &user.User{Uid: "-1"}, nil },
+			wantID:  0,
+			wantErr: "invalid user id",
+		},
+		{
+			name:   "zero id",
+			lookup: func(string) (*user.User, error) { return &user.User{Uid: "0"}, nil },
+			wantID: 0,
+		},
+		{
+			name:   "valid id",
+			lookup: func(string) (*user.User, error) { return &user.User{Uid: "1001"}, nil },
+			wantID: 1001,
+		},
+	} {
+		t.Run("user "+tc.name, func(t *testing.T) {
+			lookupUser = tc.lookup
+			id, err := resolveUserID("whoever")
+			if id != tc.wantID {
+				t.Errorf("resolveUserID = %d, want %d", id, tc.wantID)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("resolveUserID error = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("resolveUserID error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		lookup  func(string) (*user.Group, error)
+		wantID  int
+		wantErr string
+	}{
+		{
+			name:    "lookup error",
+			lookup:  func(string) (*user.Group, error) { return nil, errors.New("group lookup boom") },
+			wantID:  0,
+			wantErr: "group lookup boom",
+		},
+		{
+			name:    "non-numeric id",
+			lookup:  func(string) (*user.Group, error) { return &user.Group{Gid: "not-a-number"}, nil },
+			wantID:  0,
+			wantErr: "invalid group id",
+		},
+		{
+			name:    "negative id",
+			lookup:  func(string) (*user.Group, error) { return &user.Group{Gid: "-1"}, nil },
+			wantID:  0,
+			wantErr: "invalid group id",
+		},
+		{
+			name:   "zero id",
+			lookup: func(string) (*user.Group, error) { return &user.Group{Gid: "0"}, nil },
+			wantID: 0,
+		},
+		{
+			name:   "valid id",
+			lookup: func(string) (*user.Group, error) { return &user.Group{Gid: "2002"}, nil },
+			wantID: 2002,
+		},
+	} {
+		t.Run("group "+tc.name, func(t *testing.T) {
+			lookupGroup = tc.lookup
+			id, err := resolveGroupID("whoever")
+			if id != tc.wantID {
+				t.Errorf("resolveGroupID = %d, want %d", id, tc.wantID)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("resolveGroupID error = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("resolveGroupID error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("resolveOwner propagates user error", func(t *testing.T) {
+		lookupUser = func(string) (*user.User, error) { return nil, errors.New("user boom") }
+		lookupGroup = func(string) (*user.Group, error) { return &user.Group{Gid: "2"}, nil }
+		uid, gid, err := resolveOwner(ownerSpec{user: "alice", group: "staff"})
+		if uid != 0 || gid != 0 || err == nil || !strings.Contains(err.Error(), "user boom") {
+			t.Fatalf("resolveOwner = (%d, %d, %v), want user error", uid, gid, err)
+		}
+	})
+
+	t.Run("resolveOwner propagates group error", func(t *testing.T) {
+		lookupUser = func(string) (*user.User, error) { return &user.User{Uid: "1"}, nil }
+		lookupGroup = func(string) (*user.Group, error) { return nil, errors.New("group boom") }
+		uid, gid, err := resolveOwner(ownerSpec{user: "alice", group: "staff"})
+		if uid != 0 || gid != 0 || err == nil || !strings.Contains(err.Error(), "group boom") {
+			t.Fatalf("resolveOwner = (%d, %d, %v), want group error", uid, gid, err)
+		}
+	})
+
+	t.Run("resolveOwner resolves both", func(t *testing.T) {
+		lookupUser = func(string) (*user.User, error) { return &user.User{Uid: "1001"}, nil }
+		lookupGroup = func(string) (*user.Group, error) { return &user.Group{Gid: "2002"}, nil }
+		uid, gid, err := resolveOwner(ownerSpec{user: "alice", group: "staff"})
+		if uid != 1001 || gid != 2002 || err != nil {
+			t.Fatalf("resolveOwner = (%d, %d, %v), want (1001, 2002, nil)", uid, gid, err)
+		}
+	})
+}
+
+func TestKeepFirstErrorKeepsTheFirstNonNilError(t *testing.T) {
+	first := errors.New("first")
+	second := errors.New("second")
+	for name, tc := range map[string]struct {
+		first, candidate, want error
+	}{
+		"both nil":         {want: nil},
+		"candidate only":   {candidate: first, want: first},
+		"first only":       {first: first, want: first},
+		"first and second": {first: first, candidate: second, want: first},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := keepFirstError(tc.first, tc.candidate)
+			if !errors.Is(got, tc.want) {
+				t.Errorf("keepFirstError = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChownTreeErrorPaths(t *testing.T) {
+	originalLchown, originalLstat := lchown, lstatPath
+	t.Cleanup(func() { lchown, lstatPath = originalLchown, originalLstat })
+
+	t.Run("lstat error", func(t *testing.T) {
+		sentinel := errors.New("lstat boom")
+		lstatPath = func(string) (os.FileInfo, error) { return nil, sentinel }
+		if err := chownTree(1, 2, true, "/any"); !errors.Is(err, sentinel) {
+			t.Fatalf("chownTree = %v, want lstat error", err)
+		}
+	})
+
+	t.Run("root lchown error", func(t *testing.T) {
+		lstatPath = originalLstat
+		sentinel := errors.New("chown boom")
+		dir := t.TempDir()
+		lchown = func(string, int, int) error { return sentinel }
+		if err := chownTree(1, 2, true, dir); !errors.Is(err, sentinel) {
+			t.Fatalf("chownTree = %v, want root lchown error", err)
+		}
+	})
+
+	t.Run("non-recursive lchown error", func(t *testing.T) {
+		sentinel := errors.New("chown boom")
+		lchown = func(string, int, int) error { return sentinel }
+		if err := chownTree(1, 2, false, "/any"); !errors.Is(err, sentinel) {
+			t.Fatalf("chownTree = %v, want non-recursive lchown error", err)
+		}
+	})
+
+	t.Run("read dir error", func(t *testing.T) {
+		lstatPath = originalLstat
+		dir := t.TempDir()
+		lchown = func(path string, _, _ int) error { return os.Remove(path) }
+		if err := chownTree(1, 2, true, dir); err == nil {
+			t.Fatal("chownTree = nil, want the read-dir error after the directory disappears")
+		}
+	})
+
+	t.Run("child errors keep the first and continue", func(t *testing.T) {
+		lstatPath = originalLstat
+		root := t.TempDir()
+		for _, name := range []string{"a", "b"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		first := errors.New("first child boom")
+		second := errors.New("second child boom")
+		var chowned []string
+		lchown = func(path string, _, _ int) error {
+			chowned = append(chowned, filepath.Base(path))
+			switch filepath.Base(path) {
+			case "a":
+				return first
+			case "b":
+				return second
+			default:
+				return nil
+			}
+		}
+		err := chownTree(1, 2, true, root)
+		if !errors.Is(err, first) || errors.Is(err, second) {
+			t.Fatalf("chownTree = %v, want the first child error only", err)
+		}
+		if len(chowned) != 3 {
+			t.Errorf("chowned = %v, want the root and both children attempted", chowned)
+		}
+	})
+}
+
+func TestChmodPreservesTheFirstFailureDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	obstruction := filepath.Join(dir, "regular")
+	if err := os.WriteFile(obstruction, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runFSForTest(t, "chmod", "0755", missing, filepath.Join(obstruction, "child"))
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr != "chmod failed: not found\n" {
+		t.Errorf("stderr = %q, want the first path's not-found diagnostic", stderr)
+	}
+}
+
+func TestChownPreservesTheFirstFailureDiagnostic(t *testing.T) {
+	original := lchown
+	lchown = func(path string, _, _ int) error {
+		if filepath.Base(path) == "first" {
+			return os.ErrPermission
+		}
+		return os.ErrNotExist
+	}
+	t.Cleanup(func() { lchown = original })
+
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	second := filepath.Join(dir, "second")
+	code, _, stderr := runFSForTest(t, "chown", "1:1", first, second)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr != "chown failed: permission denied\n" {
+		t.Errorf("stderr = %q, want the first path's permission diagnostic", stderr)
+	}
+}
+
+func TestMkdirPreservesTheFirstFailureDiagnostic(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permission checks")
+	}
+	readOnly := filepath.Join(t.TempDir(), "readonly")
+	if err := os.Mkdir(readOnly, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnly, 0o700) })
+	obstruction := filepath.Join(t.TempDir(), "regular")
+	if err := os.WriteFile(obstruction, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runFSForTest(t, "mkdir", filepath.Join(readOnly, "child"), filepath.Join(obstruction, "child"))
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr != "mkdir failed: permission denied\n" {
+		t.Errorf("stderr = %q, want the first path's permission diagnostic", stderr)
+	}
+}
+
+func TestReplaceSymlinkErrorBranches(t *testing.T) {
+	originalLstat, originalRemove := lstatPath, removePath
+	t.Cleanup(func() { lstatPath, removePath = originalLstat, originalRemove })
+
+	t.Run("lstat non-not-exist error", func(t *testing.T) {
+		sentinel := errors.New("lstat boom")
+		lstatPath = func(string) (os.FileInfo, error) { return nil, sentinel }
+		if err := replaceSymlink("/target", "/link"); !errors.Is(err, sentinel) {
+			t.Fatalf("replaceSymlink = %v, want lstat error", err)
+		}
+	})
+
+	t.Run("lstat parent not a directory", func(t *testing.T) {
+		lstatPath, removePath = originalLstat, originalRemove
+		parent := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(parent, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := replaceSymlink("/target", filepath.Join(parent, "link")); err == nil {
+			t.Fatal("replaceSymlink = nil, want the lstat error for a non-directory parent")
+		}
+	})
+
+	t.Run("remove existing target error", func(t *testing.T) {
+		lstatPath, removePath = originalLstat, originalRemove
+		sentinel := errors.New("remove boom")
+		dir := t.TempDir()
+		link := filepath.Join(dir, "link")
+		if err := os.WriteFile(link, []byte("file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		removePath = func(string) error { return sentinel }
+		if err := replaceSymlink("/target", link); !errors.Is(err, sentinel) {
+			t.Fatalf("replaceSymlink = %v, want remove error", err)
+		}
+	})
 }
