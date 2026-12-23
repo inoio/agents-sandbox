@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 #
-# request-coderabbit-review.sh - use a free CodeRabbit allowance for one head.
+# request-coderabbit-review.sh - use a free CodeRabbit allowance slot for one head.
 #
 # Usage:
 #   request-coderabbit-review.sh [--once] [--dry-run] [--list]
 #
 # Runs one pass over the open pull requests. It asks scripts/coderabbit-allowance.sh
-# whether this account's hourly CodeRabbit allowance is free; when it is spent,
-# the default mode idles until the reported reset time (re-checking the allowance
-# after sleeping) and then runs its pass. --once returns immediately with a
-# nothing line when the allowance is spent, which is the mode for cron or a
-# systemd timer. It then selects at most one open pull request that lacks a
-# CodeRabbit review at its exact head commit and triggers it:
+# whether this account has a free slot in its hourly CodeRabbit allowance; when
+# both slots are spent, the default mode idles until the reported reset time
+# (re-checking the allowance after sleeping) and then runs its pass. --once
+# returns immediately with a nothing line when both slots are spent, which is the
+# mode for cron or a systemd timer. It then selects at most one open pull request
+# that lacks a CodeRabbit review at its exact head commit and triggers it:
 #
 #   - an unlabelled pull request gets the `review-ready` label, so the label
 #     path in .coderabbit.yaml keeps its base-branch and author filters;
@@ -35,8 +35,9 @@
 # would-label or would-comment line each, without checking the allowance or
 # writing. The head is re-read before writing; a push in between prints a
 # nothing line and exits 0. --dry-run prints the chosen action without writing
-# and does not wait out a spent allowance. REQUEST_CODERABBIT_REVIEW_ALLOWANCE
-# overrides the allowance script.
+# and does not wait out a spent allowance. Each pass triggers at most one pull
+# request, so when both slots are free a later pass uses the second.
+# REQUEST_CODERABBIT_REVIEW_ALLOWANCE overrides the allowance script.
 #
 # Exit status: 0 when a trigger was written, dry-run printed, or nothing was
 # needed; 1 on a read/write/allowance failure; 2 on a usage error.

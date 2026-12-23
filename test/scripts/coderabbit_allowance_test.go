@@ -43,10 +43,27 @@ func TestCoderabbitAllowance(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "coderabbit-allowance: free - request CodeRabbit")
 	})
 
-	t.Run("is spent by a review request comment", func(t *testing.T) {
+	t.Run("is free with one trigger in the last hour", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
 		h.writeComments(
+			coderabbitComment("me", "@coderabbitai review", stamp(stale), "https://example.test/pull/89#stale"),
+			coderabbitComment("me", "@coderabbitai review", stamp(recent), "https://example.test/pull/90#c"),
+		)
+		h.writeEvents()
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "coderabbit-allowance: free - request CodeRabbit")
+	})
+
+	t.Run("is spent by two review request comments and names the older one", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitAllowanceHarness(t)
+		older := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "@coderabbitai review", stamp(older), "https://example.test/pull/6#old"),
 			coderabbitComment("me", "@coderabbitai full review", stamp(recent), "https://example.test/pull/6#c"),
 		)
 		h.writeEvents()
@@ -55,11 +72,11 @@ func TestCoderabbitAllowance(t *testing.T) {
 
 		assertStatus(t, result, 3)
 		assertContains(t, "stdout", result.Stdout,
-			"spent until "+recent.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/6#c)")
+			"spent until "+older.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/6#old)")
 		assertContains(t, "stdout", result.Stdout, "request Greptile with @greptileai or run a delegated round")
 	})
 
-	t.Run("is spent by a review-ready label and names the latest trigger", func(t *testing.T) {
+	t.Run("is spent by a review-ready label counted beside a comment", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
 		earlier := recent.Add(-20 * time.Minute)
@@ -71,10 +88,30 @@ func TestCoderabbitAllowance(t *testing.T) {
 		result := h.run()
 
 		assertStatus(t, result, 3)
-		assertContains(t, "stdout", result.Stdout, "(https://example.test/pull/8)")
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+earlier.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/7#c)")
 	})
 
-	t.Run("is spent by a trigger past a full first page", func(t *testing.T) {
+	t.Run("stays spent until the second-newest trigger leaves the hour", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitAllowanceHarness(t)
+		oldest := recent.Add(-30 * time.Minute)
+		middle := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "@coderabbitai review", stamp(oldest), "https://example.test/pull/91#oldest"),
+			coderabbitComment("me", "@coderabbitai review", stamp(middle), "https://example.test/pull/92#middle"),
+			coderabbitComment("me", "@coderabbitai review", stamp(recent), "https://example.test/pull/93#newest"),
+		)
+		h.writeEvents()
+
+		result := h.run()
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+middle.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/92#middle)")
+	})
+
+	t.Run("is spent by triggers past a full first page", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
 		h.writeComments()
@@ -88,13 +125,16 @@ func TestCoderabbitAllowance(t *testing.T) {
 			)
 		}
 		h.writeEvents(others...)
+		older := recent.Add(-20 * time.Minute)
 		h.writePage("events", 2,
-			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/10"))
+			coderabbitLabelEvent("me", "review-ready", stamp(older), "https://example.test/pull/10"),
+			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/10b"))
 
 		result := h.run()
 
 		assertStatus(t, result, 3)
-		assertContains(t, "stdout", result.Stdout, "(https://example.test/pull/10)")
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+older.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/10)")
 	})
 
 	t.Run("stops paging at a page that reaches past the hour", func(t *testing.T) {
@@ -112,11 +152,13 @@ func TestCoderabbitAllowance(t *testing.T) {
 		}
 		h.writeEvents(older...)
 		h.writePage("events", 2,
-			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/12"))
+			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/12"),
+			coderabbitLabelEvent("me", "review-ready", stamp(recent), "https://example.test/pull/13"))
 
 		result := h.run()
 
 		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "coderabbit-allowance: free - request CodeRabbit")
 	})
 
 	t.Run("ignores a request inside code", func(t *testing.T) {
@@ -161,27 +203,39 @@ func TestCoderabbitAllowance(t *testing.T) {
 	t.Run("counts a request after a closed fence", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
-		h.writeComments(coderabbitComment("me", "```\nmake check\n```\n@coderabbitai review",
-			stamp(recent), "https://example.test/pull/19#c"))
+		earlier := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "```\nmake check\n```\n@coderabbitai review",
+				stamp(earlier), "https://example.test/pull/19#c"),
+			coderabbitComment("me", "@coderabbitai review",
+				stamp(recent), "https://example.test/pull/20#c"),
+		)
 		h.writeEvents()
 
 		result := h.run()
 
 		assertStatus(t, result, 3)
-		assertContains(t, "stdout", result.Stdout, "(https://example.test/pull/19#c)")
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+earlier.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/19#c)")
 	})
 
 	t.Run("counts a request beside a code example", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
-		h.writeComments(coderabbitComment("me", "Run `make check` first.\n\n@coderabbitai review",
-			stamp(recent), "https://example.test/pull/14#c"))
+		earlier := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "Run `make check` first.\n\n@coderabbitai review",
+				stamp(earlier), "https://example.test/pull/14#c"),
+			coderabbitComment("me", "@coderabbitai review",
+				stamp(recent), "https://example.test/pull/15#c"),
+		)
 		h.writeEvents()
 
 		result := h.run()
 
 		assertStatus(t, result, 3)
-		assertContains(t, "stdout", result.Stdout, "(https://example.test/pull/14#c)")
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+earlier.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/14#c)")
 	})
 
 	t.Run("fails when a read fails", func(t *testing.T) {
