@@ -51,6 +51,12 @@ const quotedCommandDepth = 4
 // quotes (sh -c "tool …"), a $(…) substitution, or a comment. Commands inside
 // are read as the shell reads them to depth levels.
 func commandTextLeaks(text string, depth int) bool {
+	// Every command rule needs a flag ('-') or a user:password@host pair ('@'),
+	// so text carrying neither skips the whole command scan.
+	// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="only skips work the command scan would do for nothing"
+	if !strings.ContainsAny(text, "-@") {
+		return false
+	}
 	words, embedded := splitCommandLine(text)
 	if commandLeaks(words) || backgroundedCommandsLeak(text) {
 		return true

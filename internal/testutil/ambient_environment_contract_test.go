@@ -1,6 +1,7 @@
 package testutil
 
 import (
+	"bytes"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -120,6 +121,40 @@ func TestUntaggedTestsReachNoUnsanctionedEnvironment(t *testing.T) {
 	}
 }
 
+// ambientImportLiterals are the standard-library import paths a file must
+// import to reach an ambient surface the scanner checks. A file naming none of
+// them or of ambientImportSuffixes cannot contain an ambient use, so it skips
+// the parse entirely.
+var ambientImportLiterals = []string{
+	"net", "os", "syscall", "time", "os/exec",
+}
+
+// ambientImportSuffixes are the module-local package path suffixes a file must
+// import to reach a host-figure probe. They are matched as suffixes because a
+// real import carries the module prefix.
+var ambientImportSuffixes = []string{
+	"/internal/sysinfo", "/internal/hostfigures", "/internal/sandbox/vm",
+}
+
+// mightReachAmbient reports whether source imports any package with an ambient
+// surface, matching the stdlib paths exactly and the module-local paths by
+// suffix, in either Go string literal form.
+func mightReachAmbient(source []byte) bool {
+	for _, path := range ambientImportLiterals {
+		if bytes.Contains(source, []byte(`"`+path+`"`)) ||
+			bytes.Contains(source, []byte("`"+path+"`")) {
+			return true
+		}
+	}
+	for _, suffix := range ambientImportSuffixes {
+		if bytes.Contains(source, []byte(suffix+`"`)) ||
+			bytes.Contains(source, []byte(suffix+"`")) {
+			return true
+		}
+	}
+	return false
+}
+
 // ambientUses returns every unsanctioned ambient-environment use in the
 // *_test.go files the default build compiles. Files excluded from the default
 // build (an integration- or msb-tagged file) are skipped.
@@ -127,10 +162,17 @@ func ambientUses(t *testing.T, root string, packages []modulePackage) []ambientU
 	t.Helper()
 	var uses []ambientUse
 	for _, source := range defaultBuildTestSources(t, root, packages) {
+		if !mightReachAmbient(source.src) {
+			continue
+		}
 		parsed := cachedParseGoFile(t, source.path, source.src)
+		var lines []string
+		if bytes.Contains(source.src, []byte(testEnvAllowMarker)) {
+			lines = strings.Split(string(source.src), "\n")
+		}
 		uses = append(
 			uses,
-			ambientEnvironmentUsesIn(parsed.fset, parsed.file, strings.Split(string(source.src), "\n"))...)
+			ambientEnvironmentUsesIn(parsed.fset, parsed.file, lines)...)
 	}
 	sort.Slice(uses, func(i, j int) bool { return uses[i].pos.String() < uses[j].pos.String() })
 	return uses
@@ -142,8 +184,9 @@ func ambientUses(t *testing.T, root string, packages []modulePackage) []ambientU
 // formatter that wraps a call does not detach the marker from it.
 func ambientEnvironmentUsesIn(fset *token.FileSet, file *ast.File, lines []string) []ambientUse {
 	imports := importedPackagesByLocalName(file)
-	statements := fileStatements(file)
-	markers := newReasonMarkers(fset, file, lines, testEnvAllowMarker)
+	var markers reasonMarkers
+	var statements []ast.Stmt
+	sanctionsReady := false
 	var uses []ambientUse
 	ast.Inspect(file, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
@@ -161,6 +204,11 @@ func ambientEnvironmentUsesIn(fset *token.FileSet, file *ast.File, lines []strin
 		what := ambientCallKind(imports[base.Name], selector.Sel.Name, call)
 		if what == "" {
 			return true
+		}
+		if !sanctionsReady {
+			markers = newReasonMarkers(fset, file, lines, testEnvAllowMarker)
+			statements = fileStatements(file)
+			sanctionsReady = true
 		}
 		if callIsSanctioned(fset, markers, statements, call) {
 			return true
@@ -776,6 +824,69 @@ func Helper() string { return os.Getenv("HOME") }
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			writeFixtureFile(t, root, tt.rel, tt.file)
+
+			var got []string
+			for _, use := range ambientUses(t, root, modulePackages(t, root)) {
+				got = append(got, use.what)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("ambientUses() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestAmbientUsesPrefilterCoversQualifiedHostProbeImports pins the source
+// prefilter: a real module-local import carries the module prefix, so the
+// suffix match must keep those files in the scan instead of skipping them.
+func TestAmbientUsesPrefilterCoversQualifiedHostProbeImports(t *testing.T) {
+	tests := []struct {
+		name string
+		file string
+		want []string
+	}{
+		{
+			name: "a module-qualified sysinfo import is scanned",
+			file: `package example
+import (
+	"testing"
+
+	"example.com/mod/internal/sysinfo"
+)
+func TestX(t *testing.T) { _ = sysinfo.NumCPUs() }
+`,
+			want: []string{"sysinfo.NumCPUs"},
+		},
+		{
+			name: "a module-qualified hostfigures import is scanned",
+			file: `package example
+import (
+	"testing"
+
+	"example.com/mod/internal/hostfigures"
+)
+func TestX(t *testing.T) { _ = hostfigures.TotalMemoryGiB() }
+`,
+			want: []string{"hostfigures.TotalMemoryGiB"},
+		},
+		{
+			name: "a module-qualified sandbox/vm import is scanned",
+			file: `package example
+import (
+	"testing"
+
+	"example.com/mod/internal/sandbox/vm"
+)
+func TestX(t *testing.T) { _ = vm.BootMaxMemoryMiB() }
+`,
+			want: []string{"vm.BootMaxMemoryMiB"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixtureFile(t, root, "example_test.go", tt.file)
 
 			var got []string
 			for _, use := range ambientUses(t, root, modulePackages(t, root)) {

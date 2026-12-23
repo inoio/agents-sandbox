@@ -31,7 +31,7 @@ func newReasonMarkers(fset *token.FileSet, file *ast.File, lines []string, marke
 		columns: map[int]int{},
 		owned:   make(map[token.Pos]bool),
 	}
-	nodes := markerAnnotatedNodes(file)
+	var positions []token.Position
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
 			if !isReasonBearingMarker(comment.Text, marker) {
@@ -40,9 +40,16 @@ func newReasonMarkers(fset *token.FileSet, file *ast.File, lines []string, marke
 			position := fset.Position(comment.Pos())
 			markers.onLine[position.Line] = true
 			markers.columns[position.Line] = position.Column
-			if owner := markerOwner(fset, nodes, lines, position); owner != nil {
-				markers.owned[owner.Pos()] = true
-			}
+			positions = append(positions, position)
+		}
+	}
+	if len(positions) == 0 {
+		return markers
+	}
+	nodes := markerAnnotatedNodes(file)
+	for _, position := range positions {
+		if owner := markerOwner(fset, nodes, lines, position); owner != nil {
+			markers.owned[owner.Pos()] = true
 		}
 	}
 	return markers
