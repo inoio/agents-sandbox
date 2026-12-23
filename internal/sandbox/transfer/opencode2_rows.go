@@ -151,7 +151,7 @@ var (
 // first row that matches a path decides it, and a path no row matches is
 // unreviewed.
 var opencode2Rows = func() []policyRow {
-	provider := named(keyProvider)
+	provider := named(providerKey())
 	options := []segment{provider, anyKey, named(keyOptions)}
 	model := []segment{provider, anyKey, named(keyModels), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }

@@ -28,6 +28,10 @@ func TestOpencode2ConfigUnitNamesTheFilesItReadsTogether(t *testing.T) {
 	require.Equal(t, []string{"config.json", "opencode.json", "opencode.jsonc"}, unit.Files)
 	require.Equal(t, []string{"config.json"}, unit.Uncopied)
 	require.Equal(t, "opencode.jsonc", unit.Managed)
+	require.Equal(t, "provider", unit.ProviderKey)
+	require.Equal(t, []string{".local/share/opencode/auth.json"}, unit.CredentialStores)
+	require.Equal(t, []string{".config/opencode/service.json"}, unit.RetiredPaths())
+	require.Equal(t, []string{".config/opencode/*", ".local/share/opencode/auth.json"}, unit.ReadBackPaths())
 	require.Equal(t, []string{
 		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
 	}, unit.HomePaths())
@@ -55,6 +59,17 @@ func TestConfigUnitAgreesWithTheProfile(t *testing.T) {
 	for _, home := range unit.HomePaths() {
 		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
 		require.True(t, provisionCovers(profile, home), "provisioning covers %s", home)
+	}
+}
+
+func TestConfigUnitCredentialStoresAreReadBackAndProvisioned(t *testing.T) {
+	t.Parallel()
+	profile, unit := opencode2ConfigUnit(t)
+
+	require.NotEmpty(t, unit.CredentialStores)
+	for _, store := range unit.CredentialStores {
+		require.True(t, readBackCovers(profile, store), "read back covers %s", store)
+		require.True(t, provisionCovers(profile, store), "provisioning covers %s", store)
 	}
 }
 

@@ -216,7 +216,7 @@ func (opencode2Policy) ManagedFile() string {
 
 // ProviderEntry is provider.<id>.
 func (opencode2Policy) ProviderEntry(provider string) []string {
-	return []string{keyProvider, provider}
+	return []string{providerKey(), provider}
 }
 
 // SpellingPairs names each v1/v2 spelling pair, v1 first.
@@ -322,14 +322,14 @@ func (p opencode2Policy) baseURLAllowed(
 // policy refuses, so the unit cannot install and no secret should be offered.
 // A missing baseURL takes the catalogue default and is not refused.
 func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
-	baseURL := lookupMember(ctx.Document, keyProvider, keyPath[1], keyOptions, keyBaseURL)
+	baseURL := lookupMember(ctx.Document, providerKey(), keyPath[1], keyOptions, keyBaseURL)
 	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
 }
 
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
 // the host gateway.
 func httpsHostGateway(document *configdecode.TransferDocument, provider string) bool {
-	baseURL := lookupMember(document, keyProvider, provider, keyOptions, keyBaseURL)
+	baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL)
 	if baseURL == nil {
 		return false
 	}
@@ -444,7 +444,7 @@ func hostScopeCovers(scope, host string) bool {
 func hostsForProvider(
 	document *configdecode.TransferDocument, provider string, catalogue *modelsdev.Catalogue,
 ) (string, bool) {
-	if baseURL := lookupMember(document, keyProvider, provider, keyOptions, keyBaseURL); baseURL != nil &&
+	if baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL); baseURL != nil &&
 		baseURL.Kind == configdecode.TransferString {
 		// A host that is a pattern would scope the secret to every host it matches.
 		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && secretHostName.MatchString(endpoint.Hostname()) {
@@ -476,7 +476,7 @@ func (p opencode2Policy) modelReferenceOK(
 	if !opencode2ProviderID.MatchString(provider) || !opencode2ModelID.MatchString(model) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if unitDeclares(ctx, keyProvider, provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
+	if unitDeclares(ctx, providerKey(), provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
 		return allow()
 	}
 	return refuse(ReasonValueOutsideDomain)
@@ -642,9 +642,9 @@ func (opencode2Policy) Compare(keyPath []string) CompareMode {
 		return CompareOrderedGroup
 	case slices.Contains(opencode2Exact, keyPath[0]):
 		return CompareExact
-	case len(keyPath) == 3 && keyPath[0] == keyProvider && keyPath[2] == keyNPM:
+	case len(keyPath) == 3 && keyPath[0] == providerKey() && keyPath[2] == keyNPM:
 		return CompareExact
-	case len(keyPath) == 4 && keyPath[0] == keyProvider && keyPath[2] == keyOptions &&
+	case len(keyPath) == 4 && keyPath[0] == providerKey() && keyPath[2] == keyOptions &&
 		(keyPath[3] == keyBaseURL || keyPath[3] == keyAPIKey):
 		return CompareExact
 	}
@@ -678,9 +678,9 @@ func (p opencode2Policy) Consent(
 	var provider string
 	kind := ConsentProvider
 	switch {
-	case len(keyPath) == 2 && keyPath[0] == keyProvider:
+	case len(keyPath) == 2 && keyPath[0] == providerKey():
 		provider = keyPath[1]
-	case len(keyPath) == 4 && keyPath[0] == keyProvider && keyPath[2] == keyOptions && keyPath[3] == keyAPIKey:
+	case len(keyPath) == 4 && keyPath[0] == providerKey() && keyPath[2] == keyOptions && keyPath[3] == keyAPIKey:
 		provider, kind = keyPath[1], ConsentAPIKey
 	case len(keyPath) == 1 && (keyPath[0] == keyModel || keyPath[0] == keySmallModel):
 		if node.Kind != configdecode.TransferString {
@@ -702,7 +702,7 @@ func (p opencode2Policy) Consent(
 // providerHasAPIKey reports whether the document gives provider an apiKey
 // other than the empty one, which holds no credential.
 func providerHasAPIKey(document *configdecode.TransferDocument, provider string) bool {
-	apiKey := lookupMember(document, keyProvider, provider, keyOptions, keyAPIKey)
+	apiKey := lookupMember(document, providerKey(), provider, keyOptions, keyAPIKey)
 	return apiKey != nil && (apiKey.Kind != configdecode.TransferString || apiKey.Scalar != "")
 }
 
@@ -767,7 +767,7 @@ func documentMCPEndpoints(document *configdecode.TransferDocument) []string {
 
 // documentProviderIDs lists the provider ids the document declares.
 func documentProviderIDs(document *configdecode.TransferDocument) []string {
-	providers := lookupMember(document, keyProvider)
+	providers := lookupMember(document, providerKey())
 	if providers == nil || providers.Kind != configdecode.TransferObject {
 		return nil
 	}
@@ -1341,3 +1341,7 @@ func mcpSecretHost(document *configdecode.TransferDocument, server []string) (st
 	}
 	return strings.ToLower(endpoint.Hostname()), true
 }
+
+// providerKey is the config key whose entries declare opencode2's model
+// providers, as the profile's config unit names it.
+func providerKey() string { return opencode2ConfigUnit().ProviderKey }

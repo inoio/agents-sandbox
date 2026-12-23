@@ -410,3 +410,12 @@ func TestHomeKeyStampFollowsASymlinkedStoreInsideTheHome(t *testing.T) {
 	require.NoError(t, os.Symlink(outside, filepath.Join(escaping, ".pi/agent/auth.json")))
 	require.Empty(t, HomeKeyStamp(escaping, "pi"))
 }
+
+func TestOpencodeAuthStoreIsAClassifiedLoginStore(t *testing.T) {
+	t.Parallel()
+
+	store, ok := loginStoreFor(".local/share/opencode/auth.json")
+
+	require.True(t, ok)
+	require.Equal(t, "opencode", store.provider)
+}

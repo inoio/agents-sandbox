@@ -458,13 +458,21 @@ var loginCredentialStores = []loginCredentialStore{
 	{pattern: ".claude/.credentials.json", provider: claudeCodeAgent},
 	{pattern: ".config/anthropic/credentials/*.json", provider: claudeCodeAgent},
 	{pattern: codexAuthPath, provider: "codex"},
-	{pattern: ".local/share/opencode/auth.json", provider: "opencode", agents: []string{}},
+	{pattern: opencodeAuthPath(), provider: "opencode", agents: []string{}},
 	{pattern: ".pi/agent/auth.json", provider: "pi", perProviderEntries: true},
 	{pattern: ".kimi-code/credentials/*.json", provider: "kimi-code"},
 	{pattern: ".qwen/oauth_creds.json", provider: "qwen-code"},
 	{pattern: ".qwen/mcp-oauth-tokens.json", provider: "qwen-code-mcp"},
 	{pattern: ".qwen/subscription_credentials.json", provider: "qwen-code-subscription"},
 	{pattern: ".grok/auth.json", provider: "grok-build"},
+}
+
+// opencodeAuthPath is opencode's shared auth store, as opencode2's config unit
+// names it.
+func opencodeAuthPath() string {
+	profile, _ := agent.Lookup("opencode2")
+	unit, _ := agent.ConfigUnitOf(profile)
+	return unit.CredentialStores[0]
 }
 
 // loginStoreFor returns the login-store rule matching a manifest entry key, if
