@@ -1242,6 +1242,47 @@ func TestRenderDockerfileChecksLauncherTools(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileChecksPosixShellFloor guards the unconditional /bin/sh
+// floor: launcher commands use /bin/sh as their default shell, shebang scripts
+// and the login-shell fallback rely on it, and the volume scripts run `sh -c`,
+// so every runner image must verify both /bin/sh and sh on PATH without
+// requiring bash.
+func TestRenderDockerfileChecksPosixShellFloor(t *testing.T) {
+	a, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("agent opencode2 not registered")
+	}
+	for _, tc := range []struct {
+		name    string
+		project []byte
+	}{
+		{name: "managed base"},
+		{name: "custom base", project: []byte("FROM ubuntu:24.04\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			final := finalStage(t, mustRender(t, a, tc.project, dockerOff))
+			if !strings.Contains(final, "[ -x /bin/sh ]") {
+				t.Errorf("the final stage must verify /bin/sh; got:\n%s", final)
+			}
+			if !strings.Contains(final, "launcher runtime tool missing: /bin/sh") {
+				t.Errorf("the missing-/bin/sh error must name the tool; got:\n%s", final)
+			}
+			if !strings.Contains(final, "for p in sh;") {
+				t.Errorf("the final stage must verify sh on PATH; got:\n%s", final)
+			}
+			if !strings.Contains(
+				final,
+				"launcher runtime tool missing: $p (required on PATH by the volume scripts)",
+			) {
+				t.Errorf("the missing-sh error must name the volume scripts; got:\n%s", final)
+			}
+			if strings.Contains(final, "for p in bash;") {
+				t.Errorf("the final stage must not require bash; got:\n%s", final)
+			}
+		})
+	}
+}
+
 // TestRenderDockerfilePostBodyBlocksResetUserRoot guards I2: a user body ending
 // in a non-root USER must not leak into the tool-owned adoption RUN blocks.
 func TestRenderDockerfilePostBodyBlocksResetUserRoot(t *testing.T) {

@@ -833,10 +833,12 @@ type launcherGuestTool struct {
 // launcherGuestTools are verified in every runner image, so a custom base that
 // lacks one fails the image build naming the tool instead of failing when the
 // feature runs: tar both creates a fresh home volume from the image and copies
-// the old volume onto the new one on migrate (volume.copyVolumeScript). The
-// managed base provides it.
+// the old volume onto the new one on migrate (volume.copyVolumeScript), and sh
+// on PATH runs the volume scripts (volume.throwaway). The managed base provides
+// both.
 var launcherGuestTools = []launcherGuestTool{
 	{name: "tar", reason: "required to create and migrate a home volume"},
+	{name: "sh", reason: "required on PATH by the volume scripts"},
 }
 
 // launcherToolsBlock verifies the in-VM tools the launcher's own features need.
@@ -846,6 +848,9 @@ var launcherGuestTools = []launcherGuestTool{
 // naming the missing tool instead of failing at runtime.
 func launcherToolsBlock() string {
 	var blocks strings.Builder
+	blocks.WriteString(`RUN set -e; [ -x /bin/sh ] || \
+      { echo "error: launcher runtime tool missing: /bin/sh (required as the default shell, shebang interpreter, and login-shell fallback)" >&2; exit 1; }
+`)
 	for _, tool := range launcherGuestTools {
 		blocks.WriteString(guestToolCheck([]string{tool.name}, "launcher runtime tool missing", tool.reason))
 	}

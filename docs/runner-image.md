@@ -344,14 +344,19 @@ independent of your image. For a custom base, the earlier build stages in your p
 base stage. The custom base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
-- **A POSIX shell** — the `dev` user's login shell is set to the first of `bash`, `zsh`, `sh` found, falling back to
-  `/bin/sh`. The launcher runs that shell for `run`, `shell`, and the volume-edit session, so a base that provides only
-  a POSIX shell works; the shell must be POSIX, and its path is read from `/etc/passwd`. A base that already provides a
-  `dev` account keeps its shell, and a non-session shell such as `nologin` falls back to `/bin/sh`, so `/bin/sh` must
-  exist whenever that fallback can apply. The shell executable, every parent directory on its path, and any symlink it
-  resolves through must be root-owned and not writable by `dev` or any other non-root account: `--root` runs the same
-  shell as guest root, so a writable component or symlink target would let that account execute code as root. The same
-  requirement applies to `/bin/sh` when it is used as the fallback.
+- **`/bin/sh` unconditionally, and `sh` on `PATH`** — `/bin/sh` is the launcher's default shell for its commands and the
+  interpreter for its `#!/bin/sh` scripts, and it is the fallback for shebang-less hooks and for a non-session login
+  shell such as `nologin`. The volume scripts run `sh -c`, so `sh` must also resolve on `PATH`. Both are checked after
+  your Dockerfile body runs, and a missing one fails the build naming it. `/bin/sh` is also needed earlier: the runner
+  creates the `dev` user with a shell-form `RUN` before your body, using Docker's default shell, so a base that does
+  not set another `SHELL` must already provide `/bin/sh`; the body cannot supply it. `sh` on `PATH` and `tar` can still
+  be installed in the body. The `dev` user's login shell is set to the
+  first of `bash`, `zsh`, `sh` found, falling back to `/bin/sh`. The launcher runs that shell for `run`, `shell`, and
+  the volume-edit session, so a base that provides only a POSIX shell works; the shell must be POSIX, and its path is
+  read from `/etc/passwd`. A base that already provides a `dev` account keeps its shell. The shell executable, every
+  parent directory on its path, and any symlink it resolves through must be root-owned and not writable by `dev` or any
+  other non-root account: `--root` runs the same shell as guest root, so a writable component or symlink target would
+  let that account execute code as root. The same ownership requirement applies to `/bin/sh`.
 - **A login profile that sources `/etc/profile.d/*.sh`** — the runner installs `/etc/profile.d/agents-sandbox-path.sh`
   to restore the composed `PATH` in login shells, so a base whose profile does not source `/etc/profile.d` will not get
   the merged `PATH`.
@@ -560,10 +565,11 @@ stage where the block should be injected:
 FROM ubuntu:24.04
 
 # The Docker runtime prerequisites are checked after this body runs, and the
-# launcher requires tar from the base in the final runner image. Install them
-# here. The engine and plugin downloads run on the tool stages, so those
-# downloads need neither curl nor tar from the base, and the bundled guest
-# helper replaces any in-VM curl use.
+# launcher requires /bin/sh, sh on PATH, and tar in the final runner image.
+# A base using Docker's default shell must already provide /bin/sh before this
+# body runs; install sh on PATH and tar here. The engine and plugin downloads
+# run on the tool stages, so those downloads need neither curl nor tar from the
+# base, and the bundled guest helper replaces any in-VM curl use.
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 
