@@ -97,3 +97,37 @@ func TestDiskRejectsUnknownFlag(t *testing.T) {
 		t.Fatalf("stderr = %q, want invalid request", stderr)
 	}
 }
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }
+
+func TestDiskHelpPrintsUsageWithoutReportingAnInvalidRequest(t *testing.T) {
+	code, stdout, stderr := runDiskForTest(t, "--help")
+	if code != exitUsage {
+		t.Fatalf("exit = %d, want %d", code, exitUsage)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "Usage of disk") {
+		t.Fatalf("stderr = %q, want flag usage on the given stderr writer", stderr)
+	}
+	if strings.Contains(stderr, "invalid request") {
+		t.Fatalf("stderr = %q, help must not report an invalid request", stderr)
+	}
+}
+
+func TestDiskReportsAStdoutWriteFailure(t *testing.T) {
+	stubStatfs(t, func(string) (syscall.Statfs_t, error) {
+		return syscall.Statfs_t{Bsize: 4096, Blocks: 1000, Bfree: 400, Bavail: 300}, nil
+	})
+	var stderr bytes.Buffer
+	code := run([]string{"disk", "/"}, strings.NewReader(""), failWriter{}, &stderr)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr.String() != "write failed\n" {
+		t.Fatalf("stderr = %q, want the write-failed diagnostic", stderr.String())
+	}
+}
