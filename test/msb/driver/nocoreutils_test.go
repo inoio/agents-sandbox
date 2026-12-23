@@ -21,6 +21,7 @@ func TestNoCoreutilsProjectDockerfileRemovesTheFourCommands(t *testing.T) {
 		"tar",
 		"mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox",
 		"rm -f /usr/bin/chmod /usr/bin/chown /usr/bin/mkdir /usr/bin/ln",
+		"hash -r",
 		`for tool in chmod chown mkdir ln; do if command -v "$tool"`,
 		"# agents-sandbox:docker",
 		"LABEL " + TestImageLabelKey + "=" + TestImageLabelValue,

@@ -20,6 +20,7 @@ var NoCoreutilsProjectDockerfile = []byte(
 		"    mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox && \\\n" +
 		"    rm -f /usr/bin/chmod /usr/bin/chown /usr/bin/mkdir /usr/bin/ln " +
 		"/bin/chmod /bin/chown /bin/mkdir /bin/ln && \\\n" +
+		"    hash -r && \\\n" +
 		"    for tool in chmod chown mkdir ln; do " +
 		"if command -v \"$tool\" >/dev/null 2>&1; then " +
 		"echo \"error: fixture still has $tool\" >&2; exit 1; fi; done && true\n" +
