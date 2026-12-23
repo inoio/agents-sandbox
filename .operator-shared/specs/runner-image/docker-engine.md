@@ -184,8 +184,10 @@ checks in the same final stage: `tar` for creating and migrating home volumes, w
 into a fresh volume and the old volume onto the new one in a throwaway sandbox (`cp -a` cannot copy from a volume: it
 exposes the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627), and `sh` on `PATH` for the volume
 scripts. The same stage also checks the `/bin/sh` path unconditionally, since launcher commands, shebang scripts, the
-login-shell fallback, and shebang-less hooks rely on it; bash is not required. The checks run for every agent, so a
-custom base missing `/bin/sh`, `sh`, or `tar` fails the image build naming it instead of failing when the feature runs.
+login-shell fallback, and shebang-less hooks rely on it; bash is not required. A base using Docker's default shell
+already needs `/bin/sh` earlier, because `devUserBlock` creates `dev` with a shell-form `RUN` before the user body, so
+the named check cannot be reached there unless the base sets another `SHELL`. The checks run for every agent, so a
+custom base missing `/bin/sh`, `sh`, or `tar` fails the image build instead of failing when the feature runs.
 The host opener's callback replay runs through the same bundled helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
