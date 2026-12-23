@@ -208,6 +208,9 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-23-devtool-backport-port.md`
+  - Description: Design for #1381: replace the backport audit and porter shell scripts with flat devtool subcommands while preserving workflow semantics and parity harness coverage.
+  - Read If: Before implementing #1381, or changing `backport-audit.yml`, release patch-id containment, or the `backport-audit-test` / `open-backport-pr-test` harnesses.
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
