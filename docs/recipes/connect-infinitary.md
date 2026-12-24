@@ -14,7 +14,9 @@ Run [Infinitary](https://getinfinitary.com/)'s first mate and crew inside an age
 
 ## Before you start
 
-Use a Linux x86-64 host with agents-sandbox installed, [Infinitary Desktop 0.8.20](https://github.com/infinitary-labs/infinitary-apps/releases/tag/v0.8.20), and a Claude plan that includes Claude Code. The example pins the Linux amd64 Infinitary package to 0.8.20 and Claude Code to 2.1.357. Start in a disposable Git checkout so you can test writes safely.
+Use a Linux x86-64 host with agents-sandbox installed, [Infinitary Desktop](https://getinfinitary.com/downloads/), and a Claude plan that includes Claude Code. Start in a disposable Git checkout so you can test writes safely.
+
+The recipe was tested with [Infinitary 0.8.20](https://github.com/infinitary-labs/infinitary-apps/releases/tag/v0.8.20) and Claude Code 2.1.357. The Dockerfile pins those versions so you can reproduce the example. For a newer Infinitary release, use the same release on the desktop and in the sandbox, and update the Linux amd64 package URL and SHA-256 checksum together. You can also update the version passed to the Claude Code installer.
 
 ## Configure the checkout
 
