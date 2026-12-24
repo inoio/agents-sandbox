@@ -14,6 +14,27 @@ import (
 
 const defaultGrace = time.Second
 
+// clock supplies the timing behavior used for grace waits and process-group
+// cleanup. Tests replace the package default to drive waits deterministically.
+type clock interface {
+	Now() time.Time
+	NewTimer(time.Duration) (<-chan time.Time, func())
+	Sleep(time.Duration)
+}
+
+type realClock struct{}
+
+func (realClock) Now() time.Time { return time.Now() }
+
+func (realClock) NewTimer(delay time.Duration) (<-chan time.Time, func()) {
+	timer := time.NewTimer(delay)
+	return timer.C, func() { _ = timer.Stop() }
+}
+
+func (realClock) Sleep(delay time.Duration) { time.Sleep(delay) }
+
+var procClock clock = realClock{}
+
 // Options controls one child execution.
 type Options struct {
 	Dir   string
@@ -122,11 +143,11 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	case <-ctx.Done():
 		canceled = true
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
-		timer := time.NewTimer(grace)
+		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
 		case waitErr = <-done:
-			timer.Stop()
-		case <-timer.C:
+			stopTimer()
+		case <-timeout:
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			waitErr = <-done
 		}
@@ -164,15 +185,15 @@ func groupAlive(pid int) bool {
 }
 
 func waitForGroupGone(pid int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
+	deadline := procClock.Now().Add(timeout)
 	for {
 		if !groupAlive(pid) {
 			return true
 		}
-		remaining := time.Until(deadline)
+		remaining := deadline.Sub(procClock.Now())
 		if remaining <= 0 {
 			return false
 		}
-		time.Sleep(min(10*time.Millisecond, remaining))
+		procClock.Sleep(min(10*time.Millisecond, remaining))
 	}
 }
