@@ -21,10 +21,6 @@ func main() {
 	os.Exit(runProgram(program, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return runProgram("agents-sandbox-guest", args, stdin, stdout, stderr)
-}
-
 func runProgram(program string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if isHostOpenerShimName(program) {
 		return runOpen(program, args, stdout, stderr)

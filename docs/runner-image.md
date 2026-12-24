@@ -300,10 +300,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   replay), the post-session disk probe (`disk`, using `statfs`), and the in-VM link opener (`open`). The runner copies
   the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest` and links `/usr/local/bin/xdg-open`, `x-www-browser`, and
   `sensible-browser` to it. The launcher invokes the binary by absolute path, and the shim names dispatch to the `open`
-  verb without a shell or guest coreutils, so a custom base needs no `curl`, `df`, `mkdir`, `mv`, `rm`, `od`, `tr`,
-  `wc`, or `sleep` for these features. A pre-helper retained image (including under `--no-rebuild`) falls back to its
-  legacy `curl` path for HTTP calls, which those images already required; its disk probe is absent, so disk-pressure
-  detection degrades until the image is rebuilt.
+  verb without a shell or guest coreutils, so these runtime features need no `curl`, `df`, `mkdir`, `mv`, `rm`, `od`,
+  `tr`, `wc`, or `sleep` from a custom base. The image build itself still requires `mkdir` and `ln` from the base: the
+  runner creates `/etc/agents-sandbox` and links the shim names. A pre-helper retained image (including under
+  `--no-rebuild`) falls back to its legacy `curl` path for HTTP calls, which those images already required; its disk
+  probe is absent, so disk-pressure detection degrades until the image is rebuilt.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -349,6 +350,8 @@ independent of your image. For a custom base, the earlier build stages in your p
 base stage. The custom base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
+- **`mkdir` and `ln`** — the runner stage creates `/etc/agents-sandbox` for agent (and Docker) adoption and links the
+  `xdg-open` shim names, so the base must provide both at build time.
 - **`/bin/sh` unconditionally, and `sh` on `PATH`** — `/bin/sh` is the launcher's default shell for its commands and the
   interpreter for its `#!/bin/sh` scripts, and it is the fallback for shebang-less hooks and for a non-session login
   shell such as `nologin`. The volume scripts run `sh -c`, so `sh` must also resolve on `PATH`. Both are checked after
@@ -403,7 +406,7 @@ base stage. The custom base must meet these requirements:
 
 The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
 (`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
-base needs no shell or guest coreutils for `xdg-open` either.
+base needs no shell or guest coreutils for `xdg-open` at runtime either.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**

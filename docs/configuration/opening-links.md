@@ -19,8 +19,9 @@ in your browser on your own computer. This is on by default and needs no setup.
 The sandbox has no screen and no browser. Agents open links by running the `xdg-open` command, so the runner image
 links `xdg-open`, `x-www-browser`, and `sensible-browser` to its bundled `agents-sandbox-guest` helper, and sets the
 `BROWSER` environment variable to `xdg-open`. The helper hands the link to agents-sandbox on your computer and waits up
-to eight seconds for an answer. It does not use any shell or guest utilities, so it also works on a custom base that has
-none of `mkdir`, `mv`, `rm`, `od`, `tr`, `wc`, or `sleep`. agents-sandbox checks the link and opens it with your
+to eight seconds for an answer. Opening links uses no shell or guest utilities, so it works on a custom base that has
+none of `mv`, `rm`, `od`, `tr`, `wc`, or `sleep`; building the runner image still needs `mkdir` and `ln` from the base
+to create `/etc/agents-sandbox` and link the shim names. agents-sandbox checks the link and opens it with your
 computer's default handler: `open` on macOS, `xdg-open` on Linux.
 
 The hand-over uses a folder in the sandbox's home volume, not the network, so it also works with

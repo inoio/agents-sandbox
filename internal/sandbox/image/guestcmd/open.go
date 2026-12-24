@@ -35,6 +35,7 @@ const (
 var (
 	newOpenIdentifier = randomOpenIdentifier
 	openSleep         = time.Sleep
+	openResponseFile  = os.Open
 )
 
 func isHostOpenerShimName(name string) bool {
@@ -74,10 +75,7 @@ func runOpen(name string, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "%s: cannot create %s; open this yourself: %s\n", name, spool, target)
 		return openExitNoLauncher
 	}
-	identifier, err := newOpenIdentifier()
-	if err != nil {
-		return openExitNoLauncher
-	}
+	identifier := newOpenIdentifier()
 	requestPath := filepath.Join(spool, identifier+".request")
 	responsePath := filepath.Join(spool, identifier+".response")
 	temporaryPath := filepath.Join(spool, "."+identifier+".tmp")
@@ -115,7 +113,7 @@ func openTimeoutTenths() int {
 	if raw == "" {
 		return hostOpenerTimeoutTenths
 	}
-	tenths, err := strconv.Atoi(raw)
+	tenths, err := strconv.Atoi(strings.TrimLeft(raw, " \t\n\v\f\r"))
 	if err != nil {
 		// The shell shim's numeric test failed on a non-integer, ending the
 		// poll loop immediately.
@@ -124,12 +122,10 @@ func openTimeoutTenths() int {
 	return tenths
 }
 
-func randomOpenIdentifier() (string, error) {
+func randomOpenIdentifier() string {
 	randomBytes := make([]byte, 12)
-	if _, err := rand.Read(randomBytes); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(randomBytes), nil
+	_, _ = rand.Read(randomBytes) // crypto/rand.Read does not fail
+	return hex.EncodeToString(randomBytes)
 }
 
 func writeOpenRequest(temporaryPath, requestPath, target string) error {
@@ -148,7 +144,7 @@ func readOpenResponse(path string) (string, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	file, err := os.Open(path)
+	file, err := openResponseFile(path)
 	if err != nil {
 		return "", true
 	}

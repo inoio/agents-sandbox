@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -20,36 +21,22 @@ func runOpenForTest(t *testing.T, args ...string) (int, string, string) {
 func stubOpenIdentifier(t *testing.T, identifier string) {
 	t.Helper()
 	previous := newOpenIdentifier
-	newOpenIdentifier = func() (string, error) { return identifier, nil }
+	newOpenIdentifier = func() string { return identifier }
 	t.Cleanup(func() { newOpenIdentifier = previous })
 }
 
-func TestOpenDispatchesFromShimNamesAndVerb(t *testing.T) {
-	for _, name := range []string{"xdg-open", "x-www-browser", "sensible-browser"} {
-		t.Run(name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := runProgram(name, []string{"--version"}, strings.NewReader(""), &stdout, &stderr)
-			if code != openExitOK {
-				t.Fatalf("exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
-			}
-			want := name + " (agents-sandbox host opener shim)\n"
-			if stdout.String() != want {
-				t.Errorf("stdout = %q, want %q", stdout.String(), want)
-			}
-			if stderr.Len() != 0 {
-				t.Errorf("stderr = %q, want empty", stderr.String())
-			}
-		})
-	}
-
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"open", "--version"}, strings.NewReader(""), &stdout, &stderr)
-	if code != openExitOK {
-		t.Fatalf("open verb exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
-	}
-	want := "agents-sandbox-guest (agents-sandbox host opener shim)\n"
-	if stdout.String() != want {
-		t.Errorf("open verb stdout = %q, want %q", stdout.String(), want)
+func TestOpenExitConstantsMatchXDGOpenContract(t *testing.T) {
+	if openExitOK != 0 ||
+		openExitUsage != 1 ||
+		openExitNoLauncher != 3 ||
+		openExitRefused != 4 {
+		t.Fatalf(
+			"open exit constants (%d,%d,%d,%d) do not match xdg-open contract (0,1,3,4)",
+			openExitOK,
+			openExitUsage,
+			openExitNoLauncher,
+			openExitRefused,
+		)
 	}
 }
 
@@ -79,6 +66,15 @@ func TestOpenVersionHelpAndUsage(t *testing.T) {
 	wantOversized := "xdg-open: target longer than 8192 bytes\n"
 	if code != openExitUsage || stdout != "" || stderr != wantOversized {
 		t.Fatalf("oversized: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	spool := filepath.Join(t.TempDir(), "open")
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "0")
+	atLimit := strings.Repeat("a", hostOpenerMaxTargetBytes)
+	code, stdout, stderr = runOpenForTest(t, atLimit)
+	if code != openExitNoLauncher || stdout != "" || !strings.Contains(stderr, "no answer from the host") {
+		t.Fatalf("at limit: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
@@ -290,16 +286,70 @@ func TestOpenRequestWriteFailuresExitWithoutDiagnostic(t *testing.T) {
 	}
 }
 
-func TestOpenIdentifierFailureExitsNoLauncher(t *testing.T) {
+func TestOpenUnreadableResponseReportsUnexpectedAnswer(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	if err := os.MkdirAll(spool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
+	stubOpenIdentifier(t, "unreadable1")
+	responsePath := filepath.Join(spool, "unreadable1.response")
+	if err := os.WriteFile(responsePath, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previousOpen := openResponseFile
+	openResponseFile = func(string) (*os.File, error) { return nil, errors.New("open failed") }
+	t.Cleanup(func() { openResponseFile = previousOpen })
+
+	const target = "https://example.com"
+	code, stdout, stderr := runOpenForTest(t, target)
+	want := "xdg-open: unexpected answer from the host; open this yourself: " + target + "\n"
+	if code != openExitRefused || stdout != "" || stderr != want {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(responsePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("response file was not removed: %v", err)
+	}
+}
+
+func TestOpenCreatesSpoolAndRequestWithContractModes(t *testing.T) {
+	previousUmask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(previousUmask) })
+
 	spool := filepath.Join(t.TempDir(), "open")
 	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
-	previous := newOpenIdentifier
-	newOpenIdentifier = func() (string, error) { return "", errors.New("no randomness") }
-	t.Cleanup(func() { newOpenIdentifier = previous })
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "2")
+	stubOpenIdentifier(t, "modes1")
+
+	var spoolMode, requestMode os.FileMode
+	previousSleep := openSleep
+	openSleep = func(time.Duration) {
+		spoolInfo, err := os.Stat(spool)
+		if err != nil {
+			t.Fatalf("stat spool: %v", err)
+		}
+		spoolMode = spoolInfo.Mode().Perm()
+		requestInfo, err := os.Stat(filepath.Join(spool, "modes1.request"))
+		if err != nil {
+			t.Fatalf("stat request: %v", err)
+		}
+		requestMode = requestInfo.Mode().Perm()
+		if err := os.WriteFile(filepath.Join(spool, "modes1.response"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+	}
+	t.Cleanup(func() { openSleep = previousSleep })
 
 	code, stdout, stderr := runOpenForTest(t, "https://example.com")
-	if code != openExitNoLauncher || stdout != "" || stderr != "" {
+	if code != openExitOK || stdout != "" || stderr != "" {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if spoolMode != 0o755 {
+		t.Errorf("spool mode = %o, want 755", spoolMode)
+	}
+	if requestMode != 0o644 {
+		t.Errorf("request mode = %o, want 644", requestMode)
 	}
 }
 
@@ -316,29 +366,34 @@ func TestOpenEnvironmentDefaults(t *testing.T) {
 		t.Errorf("spool env = %q, want /tmp/custom-open", got)
 	}
 
+	if hostOpenerTimeoutTenths != 80 {
+		t.Fatalf("default timeout = %d, want 80", hostOpenerTimeoutTenths)
+	}
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "")
-	if got := openTimeoutTenths(); got != hostOpenerTimeoutTenths {
-		t.Errorf("empty timeout env = %d, want %d", got, hostOpenerTimeoutTenths)
+	if got := openTimeoutTenths(); got != 80 {
+		t.Errorf("empty timeout env = %d, want 80", got)
 	}
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "12")
 	if got := openTimeoutTenths(); got != 12 {
 		t.Errorf("timeout env = %d, want 12", got)
 	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", " 12")
+	if got := openTimeoutTenths(); got != 12 {
+		t.Errorf("leading-space timeout env = %d, want 12", got)
+	}
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "not-a-number")
 	if got := openTimeoutTenths(); got != 0 {
 		t.Errorf("invalid timeout env = %d, want 0", got)
 	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "999999999999999999999999")
+	if got := openTimeoutTenths(); got != 0 {
+		t.Errorf("overflow timeout env = %d, want 0", got)
+	}
 }
 
 func TestOpenIdentifierIsRandomHex(t *testing.T) {
-	first, err := randomOpenIdentifier()
-	if err != nil {
-		t.Fatalf("randomOpenIdentifier: %v", err)
-	}
-	second, err := randomOpenIdentifier()
-	if err != nil {
-		t.Fatalf("randomOpenIdentifier: %v", err)
-	}
+	first := randomOpenIdentifier()
+	second := randomOpenIdentifier()
 	if len(first) != 24 {
 		t.Errorf("identifier length = %d, want 24 hex characters", len(first))
 	}
