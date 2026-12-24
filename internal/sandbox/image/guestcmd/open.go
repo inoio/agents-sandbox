@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -35,7 +36,7 @@ const (
 var (
 	newOpenIdentifier = randomOpenIdentifier
 	openSleep         = time.Sleep
-	openResponseFile  = os.Open
+	openResponseFile  = openResponseWithoutBlocking
 	openEvalSymlinks  = filepath.EvalSymlinks
 )
 
@@ -122,7 +123,7 @@ func openTimeoutTenths() int {
 	if raw == "" {
 		return hostOpenerTimeoutTenths
 	}
-	tenths, err := strconv.Atoi(strings.TrimSpace(raw))
+	tenths, err := strconv.Atoi(strings.Trim(raw, " \t\n\v\f\r"))
 	if err != nil {
 		// The shell shim's numeric test failed on a non-integer, ending the
 		// poll loop immediately.
@@ -159,6 +160,10 @@ func respondOpen(name, target, responsePath string, stderr io.Writer) (int, bool
 	return reportOpenVerdict(name, target, verdict, stderr), true
 }
 
+func openResponseWithoutBlocking(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
 // readOpenResponse mirrors the shell shim's `[ -f "$response" ]` and
 // `IFS= read -r verdict` pair: only a regular file is a response, and an
 // unterminated read yields an empty verdict.
@@ -172,6 +177,10 @@ func readOpenResponse(path string) (string, bool) {
 		return "", true
 	}
 	defer func() { _ = file.Close() }()
+	openInfo, err := file.Stat()
+	if err != nil || !openInfo.Mode().IsRegular() {
+		return "", false
+	}
 	line, err := bufio.NewReader(file).ReadString('\n')
 	if err != nil {
 		return "", true

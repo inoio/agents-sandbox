@@ -318,6 +318,61 @@ func TestOpenIgnoresNonRegularResponseFile(t *testing.T) {
 	}
 }
 
+func TestOpenResponseOpenerDoesNotBlockOnFIFO(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "response.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		file *os.File
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		file, err := openResponseFile(fifo)
+		done <- result{file: file, err: err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("open fifo: %v", got.err)
+		}
+		defer func() { _ = got.file.Close() }()
+		info, err := got.file.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().IsRegular() {
+			t.Fatal("fifo stat reported a regular file")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("openResponseFile blocked on a FIFO without a writer")
+	}
+}
+
+func TestOpenRejectsNonRegularResponseDescriptor(t *testing.T) {
+	dir := t.TempDir()
+	responsePath := filepath.Join(dir, "race1.response")
+	if err := os.WriteFile(responsePath, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "race.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifoFile, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousOpen := openResponseFile
+	openResponseFile = func(string) (*os.File, error) { return fifoFile, nil }
+	t.Cleanup(func() { openResponseFile = previousOpen })
+
+	if _, found := readOpenResponse(responsePath); found {
+		t.Fatal("non-regular response descriptor was accepted")
+	}
+}
+
 func TestOpenRequestWriteFailuresExitWithoutDiagnostic(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -462,6 +517,12 @@ func TestOpenEnvironmentDefaults(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "   ")
 	if got := openTimeoutTenths(); got != 0 {
 		t.Errorf("whitespace-only timeout env = %d, want 0", got)
+	}
+	for _, raw := range []string{"\u00a012", "12\u00a0"} {
+		t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", raw)
+		if got := openTimeoutTenths(); got != 0 {
+			t.Errorf("non-ASCII whitespace timeout env %q = %d, want 0", raw, got)
+		}
 	}
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "not-a-number")
 	if got := openTimeoutTenths(); got != 0 {

@@ -105,8 +105,10 @@ const (
 // hostOpenerShimDest is the in-VM xdg-open entry. It is installed in
 // /usr/local/bin, which precedes /usr/bin on PATH on standard bases, so it
 // shadows a real xdg-open there; a base or project ENV PATH that lists another
-// directory with an xdg-open first keeps that opener. The VM has no desktop,
-// and links must reach the host instead. The shim names are symlinks to the
+// directory with an xdg-open first keeps that opener for non-login commands,
+// while a login shell's reset PATH merge restores reachability, not position.
+// The VM has no desktop, and links must reach the host instead. The shim names
+// are symlinks to the
 // compiled guest helper, whose argv0 dispatch runs its open verb without any
 // guest shell or coreutils.
 // hostOpenerShimAliases are the other names agents and libraries invoke to open

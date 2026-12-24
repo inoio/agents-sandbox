@@ -335,8 +335,9 @@ The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-brows
 `/opt/agents-sandbox/bin/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
 runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no
 shell or guest coreutils. On standard bases `/usr/local/bin` precedes `/usr/bin` on `PATH`, so it also replaces an
-`xdg-open` the base image installs; a base or project `ENV PATH` that lists another directory with an `xdg-open` first
-keeps that opener. See [Opening links]({% link configuration/opening-links.md %}).
+`xdg-open` the base image installs. A base or project `ENV PATH` that lists another directory with an `xdg-open` first
+keeps that opener for non-login commands; in a login shell the reset-`PATH` merge restores reachability, not position
+(see [ENV configuration](#env-configuration)). See [Opening links]({% link configuration/opening-links.md %}).
 
 ## The base image contract
 
