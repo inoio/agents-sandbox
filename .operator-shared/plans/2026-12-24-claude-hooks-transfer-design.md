@@ -23,8 +23,8 @@ handlers, 2026-12-24). It is mostly project-level configuration, so it is a prox
    notification hooks written for Linux work unchanged. No `osascript` emulation: it takes arbitrary AppleScript; the
    docs tell macOS users to use `notify-send` in the sandbox hook.
 3. **Scripts under `~/.claude/hooks/`** as part of the claude-code `ConfigUnit`, compared exactly on write-back.
-4. **Journey** for the imported hooks, which also confirms that a `PreToolUse` check whose program is missing does not
-   block (per the hooks reference only exit code 2 does).
+4. **Extend `strict-claude-seed`** to confirm that a `PreToolUse` check whose program is missing does not block (per
+   the hooks reference only exit code 2 does).
 
 ## Unchecked
 
