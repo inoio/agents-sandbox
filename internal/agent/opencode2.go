@@ -136,6 +136,7 @@ func (opencode2Profile) DaemonHealthRequest() guest.HTTPRequest {
 		Timeout:      2 * time.Second,
 		FailOnStatus: false,
 		Include:      false,
+		UnixSocket:   "",
 	}
 }
 
@@ -170,6 +171,7 @@ func (opencode2Profile) DirectoryLoadRequest(target string) guest.HTTPRequest {
 		Timeout:      5 * time.Second,
 		FailOnStatus: false,
 		Include:      false,
+		UnixSocket:   "",
 	}
 }
 
@@ -210,6 +212,7 @@ func (opencode2Profile) WorktreeResolveRequest(target string) guest.HTTPRequest 
 		Timeout:      30 * time.Second,
 		FailOnStatus: true,
 		Include:      false,
+		UnixSocket:   "",
 	}
 }
 
@@ -248,6 +251,7 @@ func (opencode2Profile) WorktreeListRequest(project WorktreeProject) guest.HTTPR
 		Timeout:      30 * time.Second,
 		FailOnStatus: true,
 		Include:      false,
+		UnixSocket:   "",
 	}
 }
 
@@ -306,6 +310,7 @@ func (opencode2Profile) WorktreeCreateRequest(spec WorktreeSpec, project Worktre
 		Timeout:      30 * time.Second,
 		FailOnStatus: true,
 		Include:      false,
+		UnixSocket:   "",
 	}
 }
 
@@ -361,6 +366,7 @@ func (opencode2Profile) EventStream() EventStreamSpec {
 			Timeout:      0,
 			FailOnStatus: false,
 			Include:      false,
+			UnixSocket:   "",
 		},
 		BusyEvents:         []string{"session.execution.started", "session.step.started"},
 		AwaitingInput:      []string{"permission.asked", "form.created"},
@@ -381,6 +387,7 @@ func (opencode2Profile) EventStream() EventStreamSpec {
 				Timeout:      30 * time.Second,
 				FailOnStatus: true,
 				Include:      false,
+				UnixSocket:   "",
 			},
 			parseOpencodeV2SessionList,
 		),

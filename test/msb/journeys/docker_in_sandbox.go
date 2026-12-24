@@ -16,16 +16,39 @@ import (
 const (
 	dockerBuildScriptFile  = ".agents-sandbox-docker-build.sh"
 	dockerBuildResultFile  = ".agents-sandbox-docker-build-result"
+	dockerCLIProbeLogFile  = ".docker-cli-probes"
 	dockerBuildPrompt      = "journeys build and run Docker inside the sandbox"
 	dockerBuildResultLimit = 1024
 )
 
+// dockerProbeShadowProjectDockerfile is the Docker-in-sandbox journey's project
+// image: the managed Docker base with a shadowing /usr/local/bin/docker that
+// records and refuses the two probes the launcher used to run through the CLI
+// (`docker info` readiness and `docker ps -q` on the last-client detach). All
+// other invocations pass through to the real Docker CLI, so the journey's own
+// Docker build and run still exercise the engine.
+var dockerProbeShadowProjectDockerfile = []byte(
+	"FROM agents-sandbox/runner-base-docker:latest\n" +
+		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue + "\n" +
+		"USER root\n" +
+		"RUN printf '%s\\n' " +
+		"'#!/bin/sh' " +
+		"'if [ \"$*\" = \"info\" ] || [ \"$*\" = \"ps -q\" ]; then' " +
+		"'  echo \"$*\" >> /workspace/" + dockerCLIProbeLogFile + "' " +
+		"'  exit 97' " +
+		"'fi' " +
+		"'exec /opt/agents-sandbox/bin/docker \"$@\"' " +
+		"> /usr/local/bin/docker && chmod 0755 /usr/local/bin/docker\n",
+)
+
 var dockerInSandboxJourney = Journey{
-	Name:      "docker-in-sandbox",
-	Harnesses: []string{opencode2AgentName},
-	Network:   hostNetwork,
+	Name:              "docker-in-sandbox",
+	Harnesses:         []string{opencode2AgentName},
+	Network:           hostNetwork,
+	ProjectDockerfile: dockerProbeShadowProjectDockerfile,
 	Steps: []Step{
 		Given(StepOwnDockerProject("docker")),
+		And(StepClearProjectFixture(dockerCLIProbeLogFile)),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepConfigureLauncherEnv()),
@@ -38,7 +61,28 @@ var dockerInSandboxJourney = Journey{
 		And(StepAssertReplyShown()),
 		And(StepAssertDockerBuildResult()),
 		When(StepQuitToExit()),
+		Then(StepAssertDockerCLINotProbed()),
 	},
+}
+
+// StepAssertDockerCLINotProbed fails when the shadowing docker shim recorded a
+// launcher probe call (`docker info` or `docker ps -q`) in the project.
+func StepAssertDockerCLINotProbed() Step {
+	return AsCheck(Step{
+		Name: "the launcher never ran the guest docker CLI for its probes",
+		Run: func(c *Context) error {
+			logPath := filepath.Join(c.ProjectDir(), dockerCLIProbeLogFile)
+			//testenv:allow the host reads the probe log its project bind mount exposes
+			data, err := os.ReadFile(logPath)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read the docker CLI probe log: %w", err)
+			}
+			return fmt.Errorf("the launcher ran the guest docker CLI: %s", strings.TrimSpace(string(data)))
+		},
+	})
 }
 
 // dockerBuildScript builds a registry-free image containing the guest's own

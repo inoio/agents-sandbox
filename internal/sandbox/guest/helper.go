@@ -9,6 +9,10 @@ import (
 // helper binary installed by the runner image.
 const HelperPath = "/opt/agents-sandbox/libexec/agents-sandbox-guest"
 
+// DockerSocketPath is the guest's default Docker API Unix socket, linked to the
+// rootless engine's socket by the launcher's VM preparation.
+const DockerSocketPath = "/var/run/docker.sock"
+
 // Exit codes reported by the guest helper.
 const (
 	ExitOK         = 0
@@ -29,4 +33,7 @@ type HTTPRequest struct {
 	Timeout      time.Duration
 	FailOnStatus bool
 	Include      bool
+	// UnixSocket, when set, dials this guest Unix socket instead of the URL's
+	// TCP host.
+	UnixSocket string
 }

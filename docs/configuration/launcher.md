@@ -125,7 +125,9 @@ docker prerequisites when docker runs, and idempotency for an existing docker/no
 link opening: the bundled guest helper performs those operations. `mkdir` is still needed for `msb-trust chrome`.
 A retained pre-helper image keeps HTTP and SSE through the curl fallback but needs a rebuild before filesystem setup
 runs; `--no-rebuild` rejects reusing a pre-helper image, and a retained pre-helper VM stops before provisioning writes
-with recreation guidance. The build checks its runtime prerequisites, so a missing one fails early with its name.
+with recreation guidance. The build checks its runtime prerequisites, so a missing one fails early with its name. The
+launcher's Docker readiness and running-container probes also use the guest helper, querying the Docker API over its
+Unix socket, so they do not depend on the guest `docker` CLI.
 
 ## Precedence
 

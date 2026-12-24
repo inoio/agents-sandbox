@@ -587,6 +587,7 @@ Not yet:
 ```gherkin
 Scenario: docker-in-sandbox
   Given the journey runs on a Docker-enabled project of its own (docker)
+  And the project holds no .docker-cli-probes left by a previous run
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the launcher is configured with the harness's stub settings
@@ -601,6 +602,8 @@ Scenario: docker-in-sandbox
   # check
   And the guest Docker image ran and reported its version to the host
   When the user quits the harness and the launcher exits 0
+  # check
+  Then the launcher never ran the guest docker CLI for its probes
 ```
 
 ## notify

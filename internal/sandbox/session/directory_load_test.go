@@ -239,8 +239,8 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 		"run": Run, "shell": Shell,
 	}
 	for name, want := range map[string][]string{
-		"run":   {loadCall, "attach"},
-		"shell": {"attach"},
+		"run":   {loadCall, "attach", runningContainersExecKey},
+		"shell": {"attach", runningContainersExecKey},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)

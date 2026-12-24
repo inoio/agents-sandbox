@@ -15,6 +15,69 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// dockerdReadyExecKey is the exact guest-helper invocation the dockerd
+// readiness probe makes: GET /_ping over the default Docker Unix socket with a
+// bounded timeout and non-2xx treated as failure.
+const dockerdReadyExecKey = "/opt/agents-sandbox/libexec/agents-sandbox-guest " +
+	"http --method GET --unix-socket /var/run/docker.sock --timeout 2s " +
+	"--fail-on-status http://localhost/_ping"
+
+func TestProbeDockerdReadyUsesUnixSocketHTTPRequest(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     msb.ShellResult
+		wantDetail string
+	}{
+		{
+			name:   "2xx answered",
+			result: msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+		{
+			name:       "missing daemon is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			wantDetail: "could not connect",
+		},
+		{
+			name:       "timed out is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+			wantDetail: "timed out",
+		},
+		{
+			name:       "non-2xx is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+			wantDetail: "HTTP status 503",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var execCalls, shellCalls []string
+			sb := &msbtest.MockSandbox{
+				ExecCalls:  &execCalls,
+				ShellCalls: &shellCalls,
+				ExecOut:    map[string]msb.ShellResult{dockerdReadyExecKey: tt.result},
+			}
+
+			healthy, detail := probeDockerdReady(context.Background(), sb)
+			if healthy != (tt.wantDetail == "") {
+				t.Fatalf("healthy = %v (detail %q), want detail %q", healthy, detail, tt.wantDetail)
+			}
+			if tt.wantDetail == "" {
+				if detail != "" {
+					t.Errorf("detail = %q, want empty", detail)
+				}
+			} else if !strings.Contains(detail, tt.wantDetail) {
+				t.Errorf("detail = %q, want it to contain %q", detail, tt.wantDetail)
+			}
+			if !slices.Equal(execCalls, []string{dockerdReadyExecKey}) {
+				t.Errorf("Exec calls = %v, want the dockerd readiness request", execCalls)
+			}
+			if len(shellCalls) != 0 {
+				t.Errorf("Shell calls = %v, want none for the readiness probe", shellCalls)
+			}
+		})
+	}
+}
+
 // TestDockerdArgsSelectsTheStorageDriver pins the storage driver dockerd is
 // started with. Without a driver in the image's daemon.json it is
 // fuse-overlayfs when the guest supports it (its copy-on-write layers beat
@@ -278,7 +341,9 @@ func TestStartDockerdStopsWhenCancelled(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(true, 0, "", "", nil),
-			dockerdReadyCmd:       msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
 		},
 	}
 
@@ -541,7 +606,9 @@ func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil)},
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+		},
 	}}
 	origTimeout, origInterval := dockerdReadyTimeout, dockerdPollInterval
 	t.Cleanup(func() { dockerdReadyTimeout, dockerdPollInterval = origTimeout, origInterval })
@@ -578,11 +645,14 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 		{"chmod", "0700", dockerdRuntimeDir},
 		{"ln", dockerdRuntimeDir + "/docker.sock", dockerdDefaultSocket},
 	}
-	if len(sb.execCalls) != len(wantExecs) {
-		t.Fatalf("helper exec calls = %+v, want %d prepare calls", sb.execCalls, len(wantExecs))
+	prepareCalls := slices.DeleteFunc(slices.Clone(sb.execCalls), func(call recordedExec) bool {
+		return call.command == guest.HelperPath && len(call.args) > 0 && call.args[0] == "http"
+	})
+	if len(prepareCalls) != len(wantExecs) {
+		t.Fatalf("helper exec calls = %+v, want %d prepare calls", prepareCalls, len(wantExecs))
 	}
 	for index, want := range wantExecs {
-		call := sb.execCalls[index]
+		call := prepareCalls[index]
 		if call.command != guest.HelperPath {
 			t.Errorf("exec %d command = %q, want %q", index, call.command, guest.HelperPath)
 		}
@@ -603,8 +673,10 @@ func TestStartDockerdFailsWhenThePrepareStepFails(t *testing.T) {
 	detached := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		ExecDetachedCalls: detached,
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+		},
 		ShellOut: map[string]msb.ShellResult{
-			dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 			dockerdTunCheckCmd: msbtest.NewTestResult(
 				false,
 				1,
@@ -640,8 +712,14 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 			sb := &commandErrorSandbox{
 				MockSandbox: &msbtest.MockSandbox{
 					ExecDetachedCalls: detached,
-					ShellOut: map[string]msb.ShellResult{
-						dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+					ExecOut: map[string]msb.ShellResult{
+						dockerdReadyExecKey: msbtest.NewTestResult(
+							false,
+							guest.ExitConnect,
+							"",
+							"could not connect",
+							nil,
+						),
 					},
 				},
 				failing: failing,
@@ -668,9 +746,6 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 		sb := &msbtest.MockSandbox{
 			ExecDetachedCalls: detached,
 			ExecErr:           sentinel,
-			ShellOut: map[string]msb.ShellResult{
-				dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-			},
 		}
 
 		present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
@@ -722,10 +797,8 @@ func TestStartDockerdWrapsARootlessPrepareCommandFailure(t *testing.T) {
 			sb := &msbtest.MockSandbox{
 				ExecDetachedCalls: detached,
 				ExecOut: map[string]msb.ShellResult{
-					tc.command: msbtest.NewTestResult(false, 1, "", tc.detail+"\n", nil),
-				},
-				ShellOut: map[string]msb.ShellResult{
-					dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+					dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+					tc.command:          msbtest.NewTestResult(false, 1, "", tc.detail+"\n", nil),
 				},
 			}
 
@@ -755,8 +828,10 @@ func TestStartDockerdRequiresTheRootlessEntrypoint(t *testing.T) {
 	detached := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		ExecDetachedCalls: detached,
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+		},
 		ShellOut: map[string]msb.ShellResult{
-			dockerdReadyCmd:         msbtest.NewTestResult(false, 1, "", "", nil),
 			dockerdRootlessCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
 	}

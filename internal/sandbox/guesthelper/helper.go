@@ -60,6 +60,9 @@ func Do(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, err
 		}
 		return nil, err
 	}
+	if result == nil {
+		return nil, fmt.Errorf("%w (no result)", ErrFailed)
+	}
 	if result.ExitCode() == helperNotFoundExitCode && guestHelperMissing(ctx, sb) {
 		return curlDo(ctx, sb, req)
 	}
@@ -322,6 +325,9 @@ func HTTPArgs(req guest.HTTPRequest) []string {
 	if req.Method != "" {
 		args = append(args, "--method", req.Method)
 	}
+	if req.UnixSocket != "" {
+		args = append(args, "--unix-socket", req.UnixSocket)
+	}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--timeout", req.Timeout.String())
@@ -356,6 +362,9 @@ func curlHTTPArgs(req guest.HTTPRequest) []string {
 		method = http.MethodGet
 	}
 	args := []string{"--silent", "--globoff", "--noproxy", "*", "--request", method}
+	if req.UnixSocket != "" {
+		args = append(args, "--unix-socket", req.UnixSocket)
+	}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))

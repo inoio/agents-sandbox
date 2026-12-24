@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -386,6 +387,117 @@ func TestHTTPConnectFailureExits3WithoutLeakingURL(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "could not connect") {
 		t.Fatalf("stderr = %q, want could not connect", stderr)
+	}
+}
+
+func startUnixSocketHTTPServer(
+	t *testing.T,
+	handler http.Handler,
+) string {
+	t.Helper()
+	socketPath := filepath.Join(t.TempDir(), "server.sock")
+	//testenv:allow creates the local Unix socket the HTTP client dials
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return socketPath
+}
+
+func TestHTTPUnixSocketReachesUnixSocketServer(t *testing.T) {
+	const targetHost = "docker.invalid"
+	receivedHost := make(chan string, 1)
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHost <- r.Host
+		_, _ = w.Write([]byte("OK"))
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"--fail-on-status",
+		"http://"+targetHost+"/_ping",
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stdout != "OK" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want OK and empty", stdout, stderr)
+	}
+	if host := <-receivedHost; host != targetHost {
+		t.Fatalf("request Host = %q, want %q", host, targetHost)
+	}
+}
+
+func TestHTTPUnixSocketMissingSocketExits3WithoutLeakingPath(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "absent.sock")
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"http://docker.invalid/info",
+	)
+	if code != exitConnect {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitConnect, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "could not connect") {
+		t.Fatalf("stderr = %q, want could not connect", stderr)
+	}
+	if strings.Contains(stderr, socketPath) || strings.Contains(stderr, "docker.invalid") {
+		t.Fatalf("stderr = %q leaked the request or socket path", stderr)
+	}
+}
+
+func TestHTTPUnixSocketTimeoutExits4(t *testing.T) {
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"--timeout", "100ms",
+		"http://docker.invalid/_ping",
+	)
+	if code != exitTimeout {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitTimeout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "timed out") {
+		t.Fatalf("stderr = %q, want timed out", stderr)
+	}
+}
+
+func TestHTTPUnixSocketDoesNotFollowRedirect(t *testing.T) {
+	var targetHits atomic.Int32
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			targetHits.Add(1)
+			_, _ = w.Write([]byte("target"))
+			return
+		}
+		w.Header().Set("Location", "/target")
+		w.WriteHeader(http.StatusFound)
+		_, _ = w.Write([]byte("redirecting"))
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"http://docker.invalid/start",
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stdout != "redirecting" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want redirecting and empty", stdout, stderr)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatal("client followed the redirect")
 	}
 }
 

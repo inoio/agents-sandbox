@@ -1728,8 +1728,8 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
 		},
 	})}
 	orig := prepareSandbox
@@ -2074,8 +2074,8 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
 		},
 	}
 
@@ -2113,8 +2113,8 @@ func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
 		},
 	}
 	sentinel := errors.New("body boom")
@@ -2150,8 +2150,8 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
 		},
 	}
 	ran := false
@@ -2255,8 +2255,8 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
 		},
 	}
 
