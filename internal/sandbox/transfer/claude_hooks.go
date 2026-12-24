@@ -50,14 +50,21 @@ const (
 	maxShownHookRune = 200
 )
 
+// HookScripts returns why the script a hook calls (its path below
+// hookcheck.ScriptsDir, and whether the file is executed itself) cannot go into
+// the sandbox, or "" when it goes there with the hook. nil means no script does.
+type HookScripts func(path string, direct bool) string
+
 // Hook is one hook handler of a claude-code settings file. Shown is what a
 // prompt may print of it, and Reason why it cannot run in the sandbox, "" when
-// it can.
+// it can. Script is the script below hookcheck.ScriptsDir it needs, "" when
+// it needs none.
 type Hook struct {
 	Event   string
 	Matcher string
 	Shown   string
 	Reason  string
+	Script  string
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -71,10 +78,10 @@ type HookReview struct {
 // ReviewHooks reviews the hooks of a claude-code settings document. ok is false
 // when there is no handler or the table has a shape the review does not know,
 // so nothing of it is split.
-func ReviewHooks(document *configdecode.TransferDocument) (HookReview, bool) {
+func ReviewHooks(document *configdecode.TransferDocument, scripts HookScripts) (HookReview, bool) {
 	review := HookReview{Runnable: nil, Blocked: nil, Fingerprint: EntryFingerprint(document, []string{keyHooks})}
 	known := walkHooks(document, func(event, matcher string, handler *configdecode.TransferValue) bool {
-		hook := reviewHandler(event, matcher, handler)
+		hook := reviewHandler(event, matcher, handler, scripts)
 		if hook.Reason == "" {
 			review.Runnable = append(review.Runnable, hook)
 		} else {
@@ -87,8 +94,8 @@ func ReviewHooks(document *configdecode.TransferDocument) (HookReview, bool) {
 
 // pruneHooks removes every handler that cannot run, then every group, event and
 // table left empty. A table of an unknown shape is left as it is.
-func pruneHooks(document *configdecode.TransferDocument) {
-	if _, ok := ReviewHooks(document); !ok {
+func pruneHooks(document *configdecode.TransferDocument, scripts HookScripts) {
+	if _, ok := ReviewHooks(document, scripts); !ok {
 		return
 	}
 	table := lookupChildValue(document.Root, keyHooks)
@@ -98,7 +105,7 @@ func pruneHooks(document *configdecode.TransferDocument) {
 			matcher := scalarOf(group, "matcher")
 			handlers := lookupChildValue(group, keyHooks)
 			handlers.Elements = slices.DeleteFunc(handlers.Elements, func(handler *configdecode.TransferValue) bool {
-				return reviewHandler(event.Key, matcher, handler).Reason != ""
+				return reviewHandler(event.Key, matcher, handler, scripts).Reason != ""
 			})
 		}
 		event.Value.Elements = slices.DeleteFunc(event.Value.Elements, func(group *configdecode.TransferValue) bool {
@@ -176,8 +183,8 @@ func scalarOf(node *configdecode.TransferValue, name string) string {
 
 // reviewHandler decides one handler. A handler whose text cannot be shown for
 // review never runs: the user could not judge it.
-func reviewHandler(event, matcher string, handler *configdecode.TransferValue) Hook {
-	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: ""}
+func reviewHandler(event, matcher string, handler *configdecode.TransferValue, scripts HookScripts) Hook {
+	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: ""}
 	if matcher != "" {
 		hook.Matcher = shownText(matcher)
 	}
@@ -195,7 +202,7 @@ func reviewHandler(event, matcher string, handler *configdecode.TransferValue) H
 	}
 	switch kind {
 	case hookCommand:
-		reviewCommand(&hook, handler)
+		reviewCommand(&hook, handler, scripts)
 	case hookPrompt, hookAgent:
 		hook.Shown = shownText(kind + ": " + scalarOf(handler, hookPrompt))
 	case "http", "mcp_tool":
@@ -247,7 +254,7 @@ func onlyKeys(handler *configdecode.TransferValue, keys []string) bool {
 	})
 }
 
-func reviewCommand(hook *Hook, handler *configdecode.TransferValue) {
+func reviewCommand(hook *Hook, handler *configdecode.TransferValue, scripts HookScripts) {
 	command := scalarOf(handler, hookCommand)
 	words := []string{command}
 	arguments := lookupChildValue(handler, "args")
@@ -263,6 +270,8 @@ func reviewCommand(hook *Hook, handler *configdecode.TransferValue) {
 			words = append(words, argument.Scalar)
 		}
 		hook.Reason = hookcheck.Exec(command, words[1:])
+	} else if call, isScript := hookcheck.Script(command); isScript && scripts != nil {
+		hook.Script, hook.Reason = call.Path, scripts(call.Path, call.Direct)
 	} else {
 		hook.Reason = hookcheck.Command(command)
 	}
@@ -283,6 +292,12 @@ func shownText(text string) string {
 		return hiddenHook
 	}
 	return strings.ReplaceAll(text, "\n", `\n`)
+}
+
+// ScriptLeaksSecret reports whether a hook script may hold a secret, by the
+// rules that keep a hook's command from being shown.
+func ScriptLeaksSecret(content []byte) bool {
+	return secretshape.TextLeaksSecret(content) || holdsCredential(string(content))
 }
 
 // holdsCredential covers the shapes notification hooks carry that the shared

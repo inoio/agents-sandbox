@@ -77,12 +77,15 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if files[claudeSeedScriptRelPath] != claudeSeedScript {
+		t.Errorf("script = %q, want the hook's script on the host", files[claudeSeedScriptRelPath])
+	}
 	data := []byte(files[claudeSeedSettingsRelPath])
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, data, len(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, ok := transfer.ReviewHooks(document)
+	review, ok := transfer.ReviewHooks(document, func(string, bool) string { return "" })
 	if !ok {
 		t.Fatalf("no hooks to review in %s", files[claudeSeedSettingsRelPath])
 	}
@@ -91,7 +94,14 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 		runnable = append(runnable, hook.Shown)
 	}
 	slices.Sort(runnable)
-	if want := []string{claudeSeedNotifyCommand, claudeSeedHookCommand}; !slices.Equal(runnable, want) {
+	if want := []string{
+		claudeSeedNotifyCommand,
+		claudeSeedHookCommand,
+		claudeSeedScriptCommand,
+	}; !slices.Equal(
+		runnable,
+		want,
+	) {
 		t.Errorf("runnable = %q, want %q", runnable, want)
 	}
 	if len(review.Blocked) != 1 || review.Blocked[0].Shown != claudeSeedHostCommand {
@@ -102,7 +112,8 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:\n  " + claudeSeedHostCommand + "\n"
-		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\nImport these hooks?"
+		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\n  " + claudeSeedScriptCommand +
+			"\nImport these hooks?"
 	)
 	if err := hookOfferProblem(leftOut + runnable); err != nil {
 		t.Errorf("complete offer: %v", err)
@@ -113,8 +124,10 @@ func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 		"both runnable":        "These can run there:\n  " + claudeSeedHostCommand + "\n  " + claudeSeedHookCommand,
 		"host hook unnamed":    "These cannot run in the sandbox and are left out:\n" + runnable,
 		"runnable not offered": leftOut + "These can run there:\nImport these hooks?",
+		"script hook missing":  leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\nImport these hooks?",
 		"no left-out heading":  claudeSeedHostCommand + "\n" + runnable,
-		"no question":          leftOut + "These can run there:\n  " + claudeSeedHookCommand,
+		"no question": leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\n  " +
+			claudeSeedScriptCommand,
 	} {
 		if err := hookOfferProblem(prompt); err == nil {
 			t.Errorf("%s: no problem reported for %q", name, prompt)

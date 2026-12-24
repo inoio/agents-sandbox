@@ -1820,3 +1820,22 @@ func TestBuildNotifyFlagForAgentReportingThroughHooks(t *testing.T) {
 		t.Fatalf("notify = %+v, %v, info %v", opts.Notify, err, ui.InfoCalls)
 	}
 }
+
+func TestHookPromptSaysThatScriptsAreCopiedUnseen(t *testing.T) {
+	const note = "The scripts they call are copied from ~/.claude/hooks/."
+	hook := transfer.Hook{Event: "Stop", Matcher: "", Shown: "~/.claude/hooks/done.sh", Reason: "", Script: ""}
+
+	without := hookOfferPrompt(
+		t,
+		firstrun.HookOffer{Agent: "", HostPath: "", Runnable: []transfer.Hook{hook}, Blocked: nil},
+	)
+	hook.Script = "done.sh"
+	plain := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo", Reason: "", Script: ""}
+	with := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "", HostPath: "", Runnable: []transfer.Hook{hook, plain}, Blocked: nil,
+	})
+
+	if strings.Contains(without, note) || !strings.Contains(with, note) {
+		t.Errorf("without = %q, with = %q", without, with)
+	}
+}

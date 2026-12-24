@@ -88,8 +88,17 @@ refuse it. `prompt` and `agent` hooks run
 as well. This is a filter over the command's text, not a proof: it does not run the command, it assumes the default base
 image, and it says nothing about what the command does, so read the list before you accept.
 
-Left out are, with the reason shown: scripts (also those under `~/.claude/hooks/`), programs the image lacks such as
-`node` or `npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
+A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
+`bash $HOME/.claude/hooks/format.sh`, is runnable too, and accepting copies that script with the hook. A script the
+command executes itself needs a `sh` or `bash` shebang such as `#!/bin/bash` or `#!/usr/bin/env bash`. The dialog does not show what the script contains, and nothing
+checks which programs or files it uses, so a script that calls something the sandbox lacks fails there. A script stays
+out if it is missing, links out of the directory, is not a text file, is very large, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
+script of that name.
+Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
+way: what the agent changes in the sandbox never reaches your host.
+
+Left out are, with the reason shown: other scripts, programs the image lacks such as
+`node`, `python3` or `npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
 with settings beyond the command or prompt and a timeout, and anything too long to show or holding what looks like a
 secret or a webhook URL. A `PreToolUse` check that is left out protects nothing in
 the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in

@@ -82,6 +82,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		setupSnippets: nil,
 		omit:          nil,
 		hooks:         nil,
+		hookScripts:   newHookScripts(hostHome, targetDir),
 		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -209,6 +210,7 @@ func (run seedRun) seedStrict(
 			omittedEntries = installedOmissions(decl.omitted, admitted)
 			leftOutHooks = decl.leftOutHooks
 			created = createdNames
+			skips.refused = append(skips.refused, run.installHookScripts(decl.scripts, admitted)...)
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
 	}
@@ -245,6 +247,21 @@ func (run seedRun) seedStrictInstructions(
 		}
 	}
 	return instructions
+}
+
+// installHookScripts copies the scripts of the accepted hooks once the unit
+// that calls them is installed, and returns what it could not copy.
+func (run seedRun) installHookScripts(scripts []string, admitted []admittedTransfer) []string {
+	// A refused unit admits nothing.
+	if len(admitted) == 0 {
+		return nil
+	}
+	var refusals []string
+	for _, target := range run.hookScripts.install(scripts, atomicwrite.WriteFileMode) {
+		refusals = append(refusals, fmt.Sprintf(
+			"Did not copy a hook script over `%s`; its hook runs what is there until you replace it.", target))
+	}
+	return refusals
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -391,8 +408,10 @@ type seedRun struct {
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
 	omit map[string][]transfer.OmitEntry
 	// hooks are the fingerprints of the hooks tables this walk prunes, per host file.
-	hooks     map[string]string
-	lookupEnv func(name string) (string, bool)
+	hooks map[string]string
+	// hookScripts reads the scripts the pruned hooks call.
+	hookScripts *hookScripts
+	lookupEnv   func(name string) (string, bool)
 }
 
 // hostVariable reads a host environment variable through the seam, else the

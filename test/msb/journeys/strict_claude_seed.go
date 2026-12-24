@@ -36,6 +36,13 @@ const (
 	claudeSeedNotifySubject = "journeys-hook"
 	claudeSeedNotifyCommand = "notify-send " + claudeSeedNotifySubject + " done"
 	claudeSeedNotifyTitle   = "agents-sandbox: " + claudeSeedNotifySubject
+	// A hook calling a script of the host, which travels with it.
+	claudeSeedScriptRelPath = ".claude/hooks/journeys-script.sh"
+	claudeSeedScriptCommand = "~/" + claudeSeedScriptRelPath
+	claudeSeedScriptFile    = "journeys-script.txt"
+	claudeSeedScriptContent = "imported-script-ran"
+	claudeSeedScript        = "#!/bin/sh\nprintf " + claudeSeedScriptContent +
+		" > " + guestWorkspace + "/" + claudeSeedScriptFile + "\n"
 )
 
 // The file the later session's turn writes, which triggers the imported hook.
@@ -67,11 +74,18 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 		}}
 	}
 	settings["hooks"] = map[string]any{
-		"PostToolUse":  hook("Write", claudeSeedHookCommand),
+		"PostToolUse": []any{map[string]any{
+			"matcher": "Write",
+			"hooks": []any{
+				map[string]any{"type": "command", "command": claudeSeedHookCommand},
+				map[string]any{"type": "command", "command": claudeSeedScriptCommand},
+			},
+		}},
 		"Notification": hook("", claudeSeedHostCommand),
 		"Stop":         hook("", claudeSeedNotifyCommand),
 	}
 	files[claudeSeedSettingsRelPath] = mustJSON(settings)
+	files[claudeSeedScriptRelPath] = claudeSeedScript
 	return files, nil
 }
 
@@ -81,8 +95,9 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // holds a model and a literal key. The managed settings.json keeps the model and
 // holds the key only as the ${ANTHROPIC_API_KEY} placeholder, env.secret.yaml
 // scopes the key to the Anthropic host and the x-api-key header, and the VM
-// holds a value other than the key. The settings also define three hooks
-// (#1374): the seed offers the two that can run in the sandbox and leaves out
+// holds a value other than the key. The settings also define four hooks
+// (#1374): the seed offers the three that can run in the sandbox, one of them
+// with its script, and leaves out
 // the one that needs the host desktop. A later session against the stub shows
 // that claude-code runs the imported hooks without asking, and that notify-send
 // in one of them reaches the host's notifier.
@@ -116,6 +131,7 @@ var strictClaudeSeedJourney = Journey{
 		And(StepStopVM()),
 		And(StepConfigureLauncherEnv()),
 		And(StepClearProjectFixture(claudeSeedHookFile)),
+		And(StepClearProjectFixture(claudeSeedScriptFile)),
 		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepFakeDesktopNotifier(claudeSeedNotifyClient)),
 		When(StepLaunch("run", "--notify", "desktop")),
@@ -128,6 +144,7 @@ var strictClaudeSeedJourney = Journey{
 		Then(StepAssertStubServed()),
 		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
+		And(StepAssertProjectFile(claudeSeedScriptFile, claudeSeedScriptContent)),
 		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
 		When(StepQuitToExit()),
 	},
@@ -160,8 +177,10 @@ func hookOfferProblem(prompt string) error {
 	if !strings.Contains(left, "These cannot run in the sandbox") || !strings.Contains(left, claudeSeedHostCommand) {
 		return fmt.Errorf("the hook offer does not list %q as left out", claudeSeedHostCommand)
 	}
-	if !strings.Contains(runnable, claudeSeedHookCommand) || !strings.Contains(runnable, "Import these hooks?") {
-		return fmt.Errorf("the hook offer does not ask about %q", claudeSeedHookCommand)
+	for _, command := range []string{claudeSeedHookCommand, claudeSeedScriptCommand} {
+		if !strings.Contains(runnable, command) || !strings.Contains(runnable, "Import these hooks?") {
+			return fmt.Errorf("the hook offer does not ask about %q", command)
+		}
 	}
 	return nil
 }

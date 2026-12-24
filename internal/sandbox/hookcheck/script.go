@@ -1,0 +1,112 @@
+package hookcheck
+
+import (
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// ScriptsDir is the home-relative directory whose scripts a hook may call.
+const ScriptsDir = ".claude/hooks"
+
+// shells are the interpreters a hook may name before its script.
+var shells = []string{"bash", "sh"}
+
+// scriptName is a path below ScriptsDir that needs no quoting.
+var scriptName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// ScriptCall is a command that runs one script below ScriptsDir: Path is
+// relative to it, and Direct is whether the command executes the file itself.
+type ScriptCall struct {
+	Path   string
+	Direct bool
+}
+
+// Script reads command as the plain call of a script below ScriptsDir in the
+// home, optionally through a shell, with arguments that name nothing of the
+// host. It says nothing about what the script does.
+func Script(command string) (ScriptCall, bool) {
+	none := ScriptCall{Path: "", Direct: false}
+	words, plain := plainCall(command)
+	if !plain {
+		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
+		return none, false
+	}
+	direct := true
+	if name, literal := literalText(words[0]); literal && slices.Contains(shells, name) {
+		words, direct = words[1:], false
+	}
+	if len(words) == 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
+		return none, false
+	}
+	script, ok := homeScript(words[0])
+	if !ok || slices.ContainsFunc(words[1:], func(word *syntax.Word) bool {
+		_, literal := literalText(word)
+		return !literal || outside(word)
+	}) {
+		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
+		return none, false
+	}
+	return ScriptCall{Path: script, Direct: direct}, true
+}
+
+// plainCall returns the words of a command that is one call and nothing else.
+func plainCall(command string) ([]*syntax.Word, bool) {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return nil, false
+	}
+	statement := file.Stmts[0]
+	call, isCall := statement.Cmd.(*syntax.CallExpr)
+	if !isCall || statement.Negated || statement.Background || len(statement.Redirs) > 0 || len(call.Assigns) > 0 {
+		return nil, false
+	}
+	return call.Args, true
+}
+
+// homeScript reads word as a path below ScriptsDir, spelled from "~" or $HOME.
+func homeScript(word *syntax.Word) (string, bool) {
+	parts := word.Parts
+	quoted := false
+	var text strings.Builder
+	for index := 0; index < len(parts); index++ {
+		switch part := parts[index].(type) {
+		case *syntax.DblQuoted:
+			parts = slices.Concat(parts[:index], part.Parts, parts[index+1:])
+			quoted = true
+			index--
+		case *syntax.ParamExp:
+			if !isHome(part) {
+				return "", false
+			}
+			text.WriteString("$HOME")
+		case *syntax.Lit:
+			// A quoted "~" is not expanded.
+			if quoted && strings.HasPrefix(part.Value, "~") {
+				return "", false
+			}
+			text.WriteString(part.Value)
+		default:
+			return "", false
+		}
+	}
+	spelled := text.String()
+	for _, home := range []string{"~/", "$HOME/"} {
+		if rest, found := strings.CutPrefix(spelled, home+ScriptsDir+"/"); found {
+			return rest, scriptName.MatchString(rest) && filepath.IsLocal(rest) && path.Clean(rest) == rest &&
+				rest != "."
+		}
+	}
+	return "", false
+}
+
+// isHome reports whether expansion is $HOME or ${HOME} without any operator.
+func isHome(expansion *syntax.ParamExp) bool {
+	return expansion.Param.Value == "HOME" && !expansion.Excl && !expansion.Length &&
+		expansion.Index == nil && expansion.Slice == nil && expansion.Repl == nil && expansion.Exp == nil
+}

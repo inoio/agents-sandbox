@@ -330,7 +330,13 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   webhook shaped), or that the walk would refuse on its own (`importRefusal`), never runs, a reason never repeats a hidden text, and a saved `hooks` pattern is ignored by every seed. The pattern is still saved, since
   the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
   not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.
-  `prompt` and `agent` handlers run. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
+  `prompt` and `agent` handlers run.
+  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`) is runnable when
+  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too), is not already in the managed scope with
+  other content, and, if executed itself,
+  has a shell shebang. The consent covers command and file, not content. Each script is read once, so the installed bytes
+  are those of the offer, and only an installed unit brings them; it lands in the managed scope's `hooks/` (0755), never over a different file, and is not part
+  of the unit or the write-back. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
   `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the
   entry offers below. The offer is made only when the file would then import. `strict-claude-seed` imports the
   runnable one of two hooks and shows that claude-code runs it in a later session without asking.

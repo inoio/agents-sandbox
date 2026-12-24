@@ -2046,10 +2046,22 @@ func claudeCodeStrictSeed(t *testing.T, settings string) (string, SeedResult, er
 
 func claudeCodeStrictSeedWith(t *testing.T, settings string, opts SeedOptions) (string, SeedResult, error) {
 	t.Helper()
+	return claudeCodeStrictSeedIn(t, settings, nil, opts)
+}
+
+// claudeCodeStrictSeedIn is claudeCodeStrictSeedWith on a host home that also
+// holds files.
+func claudeCodeStrictSeedIn(
+	t *testing.T, settings string, files map[string]string, opts SeedOptions,
+) (string, SeedResult, error) {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".claude/settings.json", settings)
+	for name, content := range files {
+		writeHostFile(t, hostHome, name, content)
+	}
 	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
 	require.NoError(t, err)
 	require.Len(t, facts.HostFiles, 1, "the strict transfer reviews settings.json")

@@ -19,10 +19,11 @@ handlers, 2026-12-24). It is mostly project-level configuration, so it is a prox
 
 1. **Offer to edit the project Dockerfile** when hooks are left out for a missing tool (Node first): show the diff, ask,
    never edit without consent. To settle: the check must then read the image that will be built, not the default base.
-2. **Scripts under `~/.claude/hooks/`** as part of the claude-code `ConfigUnit`, compared exactly on write-back.
-3. **Extend `strict-claude-seed`** to confirm that a `PreToolUse` check whose program is missing does not block (per
+2. **Extend `strict-claude-seed`** to confirm that a `PreToolUse` check whose program is missing does not block (per
    the hooks reference only exit code 2 does).
 
 ## Unchecked
+
+- `node` and `python3` scripts: the hook check admits only shell scripts until their presence in the image is settled.
 
 - Whether the instruction seed carries hooks in the frontmatter of skills and subagents unreviewed.
