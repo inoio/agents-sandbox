@@ -1,0 +1,1115 @@
+// Package enqueue implements the enqueue-pr command.
+package enqueue
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
+)
+
+const (
+	// DefaultRetryDelay is the default interval while waiting for freshly
+	// pushed checks to register.
+	DefaultRetryDelay = 10 * time.Second
+	// DefaultPollDelay is the default interval while waiting in the merge queue.
+	DefaultPollDelay = 30 * time.Second
+	// DefaultSettleDelay is how long a failed check watch waits before
+	// re-reading the PR's head.
+	DefaultSettleDelay = 20 * time.Second
+	// DefaultAdmitPolls is the default number of polls to wait for GitHub to
+	// admit an accepted merge request.
+	DefaultAdmitPolls = 10
+	// DefaultAPIVersion is the REST API version the async merge is requested
+	// under.
+	DefaultAPIVersion = "2026-03-10"
+
+	waitForChecksAttempts = 30
+	watchAttempts         = 3
+	dropStallPolls        = 3
+
+	stateMerged              = "MERGED"
+	stateClosed              = "CLOSED"
+	stateOpen                = "OPEN"
+	decisionApproved         = "APPROVED"
+	decisionChangesRequested = "CHANGES_REQUESTED"
+)
+
+const mergeQueueQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){state isInMergeQueue}}}`
+
+// Mode selects how enqueue-pr is invoked.
+type Mode int
+
+const (
+	// ModeSingle enqueues one pull request.
+	ModeSingle Mode = iota
+	// ModeStack lands a manual stack bottom-up.
+	ModeStack
+	// ModeNativeStack lands a GitHub native stack through its top pending member.
+	ModeNativeStack
+)
+
+// Options are the resolved inputs for enqueue-pr.
+type Options struct {
+	Mode         Mode
+	PullRequests []int
+	Force        bool
+	RetryDelay   time.Duration
+	PollDelay    time.Duration
+	SettleDelay  time.Duration
+	AdmitPolls   int
+	APIVersion   string
+	GateDeps     prreview.Deps
+}
+
+// DefaultOptions returns the production environment defaults.
+func DefaultOptions() Options {
+	return Options{
+		Mode:         ModeSingle,
+		PullRequests: nil,
+		Force:        false,
+		RetryDelay:   DefaultRetryDelay,
+		PollDelay:    DefaultPollDelay,
+		SettleDelay:  DefaultSettleDelay,
+		AdmitPolls:   DefaultAdmitPolls,
+		APIVersion:   DefaultAPIVersion,
+		GateDeps:     prreview.DefaultDeps(),
+	}
+}
+
+type runner struct {
+	ctx      context.Context
+	options  Options
+	ghRunner gh.Runner
+	gate     prreview.GateEvaluator
+	gateDeps prreview.Deps
+	sleeper  poll.Sleeper
+	stdout   io.Writer
+	stderr   io.Writer
+}
+
+// Run executes enqueue-pr and returns its documented exit status: 0 when every
+// PR is merged or was enqueued, 1 on a refusal or failed enqueue, and 2 on an
+// invalid invocation.
+func Run(
+	ctx context.Context,
+	options Options,
+	ghRunner gh.Runner,
+	gate prreview.GateEvaluator,
+	_ poll.Clock,
+	sleeper poll.Sleeper,
+	stdout, stderr io.Writer,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ghRunner == nil {
+		ghRunner = gh.Default()
+	}
+	if gate == nil {
+		gate = prreview.Gate
+	}
+	if sleeper == nil {
+		sleeper = poll.Real{}
+	}
+	if err := validateOptions(options); err != nil {
+		fmt.Fprintf(stderr, "enqueue-pr: %s\n", err.Error())
+		return 2
+	}
+	current := &runner{
+		ctx:      ctx,
+		options:  options,
+		ghRunner: ghRunner,
+		gate:     gate,
+		gateDeps: options.GateDeps,
+		sleeper:  sleeper,
+		stdout:   stdout,
+		stderr:   stderr,
+	}
+	switch options.Mode {
+	case ModeSingle:
+		if _, ok := current.enqueuePR(options.PullRequests[0]); ok {
+			return 0
+		}
+		return 1
+	case ModeStack:
+		return current.runStack(options.PullRequests)
+	case ModeNativeStack:
+		return current.landNativeStack(options.PullRequests[0])
+	default:
+		return 2
+	}
+}
+
+func validateOptions(options Options) error {
+	switch options.Mode {
+	case ModeSingle, ModeNativeStack:
+		if len(options.PullRequests) != 1 {
+			return fmt.Errorf("expected one pull request number")
+		}
+	case ModeStack:
+		if len(options.PullRequests) == 0 {
+			return fmt.Errorf("expected at least one pull request number")
+		}
+	default:
+		return fmt.Errorf("unknown mode")
+	}
+	for _, pullRequest := range options.PullRequests {
+		if pullRequest <= 0 {
+			return fmt.Errorf("expected a pull request number: %d", pullRequest)
+		}
+	}
+	return nil
+}
+
+func (r *runner) apiVersion() string {
+	if r.options.APIVersion != "" {
+		return r.options.APIVersion
+	}
+	return DefaultAPIVersion
+}
+
+func (r *runner) sleep(delay time.Duration) bool {
+	if err := r.sleeper.Sleep(r.ctx, delay); err != nil {
+		return false
+	}
+	return r.ctx.Err() == nil
+}
+
+func writeCommandStderr(stderr io.Writer, err error) {
+	if text := gh.Stderr(err); text != "" {
+		fmt.Fprint(stderr, text)
+	}
+}
+
+func (r *runner) readPRState(pr int) (string, error) {
+	var view struct {
+		State string `json:"state"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"state",
+	); err != nil {
+		return "", err
+	}
+	return view.State, nil
+}
+
+func (r *runner) loadPR(pr int) (string, bool) {
+	state, err := r.readPRState(pr)
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		state = ""
+	}
+	switch state {
+	case stateMerged:
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d is already merged\n", pr)
+		return stateMerged, false
+	case stateClosed:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is closed\n", pr)
+		return stateClosed, false
+	case stateOpen:
+		return stateOpen, true
+	default:
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is in an unexpected state: %s\n", pr, state)
+		return state, false
+	}
+}
+
+func (r *runner) prState(pr int) string {
+	state, err := r.readPRState(pr)
+	if err != nil {
+		return "UNKNOWN"
+	}
+	return state
+}
+
+func (r *runner) headCommit(pr int) string {
+	head, err := gh.PullRequestHead(r.ctx, r.ghRunner, pr)
+	if err != nil {
+		return ""
+	}
+	return head
+}
+
+func (r *runner) refuseIfConflicted(pr int) bool {
+	var view struct {
+		Mergeable        string `json:"mergeable"`
+		MergeStateStatus string `json:"mergeStateStatus"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"mergeable,mergeStateStatus",
+	); err != nil {
+		return r.ctx.Err() == nil
+	}
+	combined := view.Mergeable + " " + view.MergeStateStatus
+	if strings.HasPrefix(combined, "CONFLICTING") || strings.HasSuffix(combined, "DIRTY") {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d has merge conflicts; rebase it before enqueueing\n", pr)
+		return false
+	}
+	return true
+}
+
+func (r *runner) refuseIfChangesRequested(pr int) bool {
+	var decisionView struct {
+		ReviewDecision string `json:"reviewDecision"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&decisionView,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"reviewDecision",
+	); err != nil {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its review decision; not enqueueing\n", pr)
+		return false
+	}
+	if decisionView.ReviewDecision != decisionChangesRequested {
+		return true
+	}
+	requesters := r.requestingReviewers(pr)
+	if requesters != "" {
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d has a CHANGES_REQUESTED review from %s; resolve the addressed threads and request a re-review before enqueueing\n",
+			pr,
+			requesters,
+		)
+	} else {
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n",
+			pr,
+		)
+	}
+	return false
+}
+
+func (r *runner) requestingReviewers(pr int) string {
+	var reviewsView struct {
+		Reviews []struct {
+			Author struct {
+				Login string `json:"login"`
+			} `json:"author"`
+			State       string `json:"state"`
+			SubmittedAt string `json:"submittedAt"`
+		} `json:"reviews"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&reviewsView,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"reviews",
+	); err != nil {
+		return ""
+	}
+	type effectiveReview struct {
+		state       string
+		submittedAt string
+	}
+	latest := map[string]effectiveReview{}
+	for _, review := range reviewsView.Reviews {
+		if review.State != decisionApproved && review.State != decisionChangesRequested {
+			continue
+		}
+		login := review.Author.Login
+		current, seen := latest[login]
+		if !seen || review.SubmittedAt >= current.submittedAt {
+			latest[login] = effectiveReview{state: review.State, submittedAt: review.SubmittedAt}
+		}
+	}
+	requesters := make([]string, 0)
+	for _, login := range slices.Sorted(maps.Keys(latest)) {
+		review := latest[login]
+		if review.state == decisionChangesRequested {
+			requesters = append(requesters, login+" at "+review.submittedAt)
+		}
+	}
+	return strings.Join(requesters, ", ")
+}
+
+func (r *runner) refuseIfUnreviewed(pr int) bool {
+	var output strings.Builder
+	status := r.gate(
+		r.ctx,
+		prreview.GateOptions{PullRequest: pr, ExpectedHead: ""},
+		r.gateDeps,
+		&output,
+		&output,
+	)
+	if status == 0 {
+		return r.ctx.Err() == nil
+	}
+	if r.ctx.Err() != nil {
+		return false
+	}
+	fmt.Fprintln(r.stderr, strings.TrimRight(output.String(), "\n"))
+	fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: not enqueueing; the review gate names what is missing\n", pr)
+	return false
+}
+
+func (r *runner) waitForChecks(pr int) bool {
+	for range waitForChecksAttempts {
+		if !r.refuseIfConflicted(pr) {
+			return false
+		}
+		output, err := gh.Combined(
+			r.ctx,
+			r.ghRunner,
+			"pr",
+			"checks",
+			strconv.Itoa(pr),
+			"--required",
+		)
+		if err == nil {
+			return true
+		}
+		if r.ctx.Err() != nil {
+			return false
+		}
+		if !strings.Contains(output, "no checks reported") {
+			return true
+		}
+		if !r.sleep(r.options.RetryDelay) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *runner) watchChecks(pr int) (string, bool) {
+	if !r.refuseIfConflicted(pr) {
+		return "", false
+	}
+	if !r.waitForChecks(pr) {
+		return "", false
+	}
+	for range watchAttempts {
+		head, finished, ok := r.watchAttempt(pr)
+		if finished {
+			return head, ok
+		}
+	}
+	fmt.Fprintf(
+		r.stderr,
+		"enqueue-pr: PR #%d: gave up after %d watches; its head or checks kept changing\n",
+		pr,
+		watchAttempts,
+	)
+	return "", false
+}
+
+func (r *runner) watchAttempt(pr int) (string, bool, bool) {
+	headBefore := r.headCommit(pr)
+	status := r.runChecksCommand(pr, true)
+	if r.ctx.Err() != nil {
+		return "", true, false
+	}
+	if status == 8 {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is not ready: its checks are still pending\n", pr)
+		return "", true, false
+	}
+	if status != 0 {
+		if r.prState(pr) == stateClosed {
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
+			return "", true, false
+		}
+		if !r.sleep(r.options.SettleDelay) {
+			return "", true, false
+		}
+	}
+	headAfter := r.headCommit(pr)
+	if headBefore == "" || headAfter != headBefore {
+		r.reportMovedHead(pr, headAfter)
+		if !r.waitForChecks(pr) {
+			return "", true, false
+		}
+		return "", false, false
+	}
+	if status == 0 {
+		return headBefore, true, true
+	}
+	confirmStatus := r.runChecksCommand(pr, false)
+	if r.ctx.Err() != nil {
+		return "", true, false
+	}
+	if confirmStatus == 1 {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d checks did not pass\n", pr)
+		return "", true, false
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: its checks changed after the watch; watching again\n", pr)
+	if !r.waitForChecks(pr) {
+		return "", true, false
+	}
+	return "", false, false
+}
+
+func (r *runner) runChecksCommand(pr int, watch bool) int {
+	args := []string{"pr", "checks", strconv.Itoa(pr), "--required"}
+	if watch {
+		args = append(args, "--watch", "--fail-fast")
+	}
+	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
+		return gh.ExitStatus(err)
+	}
+	return 0
+}
+
+func (r *runner) reportMovedHead(pr int, headAfter string) {
+	displayHead := headAfter
+	if displayHead == "" {
+		displayHead = "?"
+	}
+	fmt.Fprintf(
+		r.stdout,
+		"enqueue-pr: PR #%d: its head moved to %s; watching the new commit\n",
+		pr,
+		displayHead,
+	)
+}
+
+func (r *runner) requestAsyncMerge(pr int, head string) (string, error) {
+	output, err := r.ghRunner.Run(
+		r.ctx,
+		"api",
+		"-X",
+		"PUT",
+		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d/merge-async", pr),
+		"-H",
+		"X-GitHub-Api-Version: "+r.apiVersion(),
+		"-f",
+		"merge_action=merge_queue",
+		"-f",
+		"sha="+head,
+	)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(output) == "" {
+		return "", nil
+	}
+	var response struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(output), &response); err != nil {
+		return "", err
+	}
+	return response.Status, nil
+}
+
+func (r *runner) prepareHead(pr int) (string, bool) {
+	if r.options.Force {
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: skipping check wait (--force)\n", pr)
+		return r.headCommit(pr), true
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: waiting for checks\n", pr)
+	return r.watchChecks(pr)
+}
+
+func (r *runner) enqueuePR(pr int) (bool, bool) {
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
+	state, ready := r.loadPR(pr)
+	if !ready {
+		if state == "MERGED" {
+			return true, true
+		}
+		return false, false
+	}
+	if !r.refuseIfChangesRequested(pr) {
+		return false, false
+	}
+	if !r.refuseIfUnreviewed(pr) {
+		return false, false
+	}
+	head, ready := r.prepareHead(pr)
+	if !ready {
+		return false, false
+	}
+	if !r.refuseIfConflicted(pr) {
+		return false, false
+	}
+	if !r.refuseIfChangesRequested(pr) {
+		return false, false
+	}
+	if !r.refuseIfUnreviewed(pr) {
+		return false, false
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueueing\n", pr)
+	if head == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return false, false
+	}
+	status, err := r.requestAsyncMerge(pr, head)
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: enqueue request failed (its required checks must have passed)\n", pr)
+		return false, false
+	}
+	if status == "" {
+		status = "queued"
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueued (%s)\n", pr, status)
+	r.carryBackportMarker(pr)
+	return false, true
+}
+
+func (r *runner) carryBackportMarker(pr int) {
+	if r.ctx.Err() != nil {
+		return
+	}
+	var view struct {
+		ClosingIssuesReferences []struct {
+			Number int `json:"number"`
+		} `json:"closingIssuesReferences"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"closingIssuesReferences",
+	); err != nil {
+		return
+	}
+	for _, reference := range view.ClosingIssuesReferences {
+		var labelsView struct {
+			Labels []gh.Label `json:"labels"`
+		}
+		if err := gh.RunJSON(
+			r.ctx,
+			r.ghRunner,
+			&labelsView,
+			"issue",
+			"view",
+			strconv.Itoa(reference.Number),
+			"--json",
+			"labels",
+		); err != nil {
+			continue
+		}
+		if !hasLabel(labelsView.Labels, "needs-backport") {
+			continue
+		}
+		if _, err := r.ghRunner.Run(
+			r.ctx,
+			"pr",
+			"edit",
+			strconv.Itoa(pr),
+			"--add-label",
+			"needs-backport",
+		); err != nil {
+			writeCommandStderr(r.stderr, err)
+			fmt.Fprintf(
+				r.stderr,
+				"enqueue-pr: PR #%d: could not copy the marker; the issue label still governs the audit\n",
+				pr,
+			)
+			return
+		}
+		fmt.Fprintf(
+			r.stdout,
+			"enqueue-pr: PR #%d: marked needs-backport (a backport PR will be opened by the backport audit)\n",
+			pr,
+		)
+		return
+	}
+}
+
+func hasLabel(labels []gh.Label, name string) bool {
+	for _, label := range labels {
+		if label.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *runner) mergeQueueFields(pr int) (string, bool, error) {
+	var response struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					State          string `json:"state"`
+					IsInMergeQueue bool   `json:"isInMergeQueue"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := gh.GraphQLJSON(
+		r.ctx,
+		r.ghRunner,
+		&response,
+		mergeQueueQuery,
+		gh.TypedVar("owner", "{owner}"),
+		gh.TypedVar("name", "{repo}"),
+		gh.TypedVar("n", strconv.Itoa(pr)),
+	); err != nil {
+		return "", false, err
+	}
+	pull := response.Data.Repository.PullRequest
+	return pull.State, pull.IsInMergeQueue, nil
+}
+
+type queuePoll struct {
+	allMerged bool
+	queuedAny bool
+	moved     bool
+}
+
+type queueWaitState struct {
+	lastStates []string
+	admitted   bool
+	stalled    int
+	polls      int
+}
+
+func (r *runner) waitMergedAll(members []int) bool {
+	state := &queueWaitState{
+		lastStates: make([]string, len(members)),
+		admitted:   false,
+		stalled:    0,
+		polls:      0,
+	}
+	admitAfter := r.options.AdmitPolls
+	fmt.Fprintln(r.stdout, "enqueue-pr: waiting for the merge queue")
+	for {
+		state.polls++
+		poll, ok := r.pollQueueMembers(members, state.lastStates)
+		if !ok {
+			return false
+		}
+		if poll.allMerged {
+			r.reportQueueMerged(members)
+			return true
+		}
+		if done := r.checkQueueProgress(members, poll, admitAfter, state); done {
+			return false
+		}
+		if !r.sleep(r.options.PollDelay) {
+			return false
+		}
+	}
+}
+
+func (r *runner) pollQueueMembers(members []int, lastStates []string) (queuePoll, bool) {
+	mergedCount := 0
+	queuedAny := false
+	moved := false
+	for index, member := range members {
+		state, queued, err := r.mergeQueueFields(member)
+		if err != nil {
+			if r.ctx.Err() == nil {
+				writeCommandStderr(r.stderr, err)
+				fmt.Fprintf(
+					r.stderr,
+					"enqueue-pr: PR #%d: could not read its state while it waits in the queue\n",
+					member,
+				)
+			}
+			return queuePoll{allMerged: false, queuedAny: false, moved: false}, false
+		}
+		switch state {
+		case stateMerged:
+			mergedCount++
+		case stateClosed:
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while it waited in the merge queue\n", member)
+			return queuePoll{allMerged: false, queuedAny: false, moved: false}, false
+		}
+		if queued {
+			queuedAny = true
+		}
+		if lastStates[index] != state {
+			moved = true
+		}
+		lastStates[index] = state
+	}
+	return queuePoll{
+		allMerged: mergedCount == len(members),
+		queuedAny: queuedAny,
+		moved:     moved,
+	}, true
+}
+
+func (r *runner) checkQueueProgress(
+	members []int,
+	poll queuePoll,
+	admitAfter int,
+	state *queueWaitState,
+) bool {
+	if poll.queuedAny {
+		state.admitted = true
+	}
+	if state.admitted {
+		if poll.queuedAny || poll.moved {
+			state.stalled = 0
+		} else {
+			state.stalled++
+		}
+		if state.stalled >= dropStallPolls {
+			r.reportQueueDropped(members)
+			return true
+		}
+		return false
+	}
+	if state.polls <= admitAfter {
+		return false
+	}
+	r.reportAdmissionTimeout(members, admitAfter)
+	return true
+}
+
+func (r *runner) reportQueueMerged(members []int) {
+	if len(members) == 1 {
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: merged\n", members[0])
+		return
+	}
+	fmt.Fprintln(r.stdout, "enqueue-pr: stack: merged")
+}
+
+func (r *runner) reportQueueDropped(members []int) {
+	if len(members) == 1 {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was dropped from the merge queue\n", members[0])
+		return
+	}
+	fmt.Fprintln(r.stderr, "enqueue-pr: the stack was dropped from the merge queue")
+}
+
+func (r *runner) reportAdmissionTimeout(members []int, admitAfter int) {
+	if len(members) == 1 {
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d: the merge queue did not admit it within %d polls; re-run once it is queued\n",
+			members[0],
+			admitAfter,
+		)
+		return
+	}
+	fmt.Fprintf(
+		r.stderr,
+		"enqueue-pr: the merge queue did not admit the stack within %d polls; re-run once it is queued\n",
+		admitAfter,
+	)
+}
+
+func (r *runner) retargetOntoDefault(pr int, defaultBranch, previousHead string) bool {
+	var view struct {
+		BaseRefName string `json:"baseRefName"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&view,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"baseRefName",
+	); err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return false
+	}
+	base := view.BaseRefName
+	if base == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
+		return false
+	}
+	if base == defaultBranch {
+		return true
+	}
+	if previousHead != "" && base == previousHead {
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, base, defaultBranch)
+		if _, err := r.ghRunner.Run(
+			r.ctx,
+			"pr",
+			"edit",
+			strconv.Itoa(pr),
+			"--base",
+			defaultBranch,
+		); err != nil {
+			writeCommandStderr(r.stderr, err)
+			fmt.Fprintf(
+				r.stderr,
+				"enqueue-pr: PR #%d: retargeting to %s failed; not enqueueing it on %s\n",
+				pr,
+				defaultBranch,
+				base,
+			)
+			return false
+		}
+		return true
+	}
+	fmt.Fprintf(
+		r.stderr,
+		"enqueue-pr: PR #%d is based on %s, which is not the previous PR in the stack; land that first\n",
+		pr,
+		base,
+	)
+	return false
+}
+
+func (r *runner) runStack(prs []int) int {
+	var repoView struct {
+		DefaultBranchRef struct {
+			Name string `json:"name"`
+		} `json:"defaultBranchRef"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&repoView,
+		"repo",
+		"view",
+		"--json",
+		"defaultBranchRef",
+	); err != nil {
+		writeCommandStderr(r.stderr, err)
+		return gh.ExitStatus(err)
+	}
+	defaultBranch := repoView.DefaultBranchRef.Name
+	previousHead := ""
+	for _, pr := range prs {
+		if !r.retargetOntoDefault(pr, defaultBranch, previousHead) {
+			return 1
+		}
+		var headView struct {
+			HeadRefName string `json:"headRefName"`
+		}
+		if err := gh.RunJSON(
+			r.ctx,
+			r.ghRunner,
+			&headView,
+			"pr",
+			"view",
+			strconv.Itoa(pr),
+			"--json",
+			"headRefName",
+		); err != nil {
+			writeCommandStderr(r.stderr, err)
+			return 1
+		}
+		merged, ok := r.enqueuePR(pr)
+		if !ok {
+			return 1
+		}
+		if !merged {
+			if !r.waitMergedAll([]int{pr}) {
+				return 1
+			}
+		}
+		previousHead = headView.HeadRefName
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: stack landed: %s\n", joinPullRequests(prs))
+	return 0
+}
+
+func (r *runner) nativeStackNumber(pr int) (int, bool, error) {
+	var view struct {
+		Stack *struct {
+			Number *int `json:"number"`
+		} `json:"stack"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&view,
+		"api",
+		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pr),
+	); err != nil {
+		return 0, false, err
+	}
+	if view.Stack == nil || view.Stack.Number == nil {
+		return 0, false, nil
+	}
+	return *view.Stack.Number, true, nil
+}
+
+func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
+	var stack struct {
+		PullRequests []struct {
+			Number   int    `json:"number"`
+			State    string `json:"state"`
+			MergedAt string `json:"merged_at"`
+		} `json:"pull_requests"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&stack,
+		"api",
+		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", stackNumber),
+	); err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
+		return nil, false
+	}
+	members := make([]int, 0, len(stack.PullRequests))
+	for _, member := range stack.PullRequests {
+		if member.State == "closed" && member.MergedAt == "" {
+			fmt.Fprintf(
+				r.stderr,
+				"enqueue-pr: PR #%d was closed without merging; the stack cannot land\n",
+				member.Number,
+			)
+			return nil, false
+		}
+		if member.MergedAt != "" {
+			continue
+		}
+		members = append(members, member.Number)
+	}
+	return members, true
+}
+
+func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
+	heads := make([]string, 0, len(members))
+	for _, pr := range members {
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
+		if _, ok := r.loadPR(pr); !ok {
+			return nil, false
+		}
+		if !r.refuseIfChangesRequested(pr) {
+			return nil, false
+		}
+		if !r.refuseIfUnreviewed(pr) {
+			return nil, false
+		}
+		head, ready := r.prepareHead(pr)
+		if !ready {
+			return nil, false
+		}
+		if !r.refuseIfConflicted(pr) {
+			return nil, false
+		}
+		if !r.refuseIfChangesRequested(pr) {
+			return nil, false
+		}
+		if head == "" {
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+			return nil, false
+		}
+		heads = append(heads, head)
+	}
+	return heads, true
+}
+
+func (r *runner) verifyNativeMembers(members []int, heads []string) bool {
+	for index, pr := range members {
+		head := r.headCommit(pr)
+		if head == "" {
+			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+			return false
+		}
+		if head != heads[index] {
+			fmt.Fprintf(
+				r.stderr,
+				"enqueue-pr: PR #%d: its head moved to %s after its watch; run the landing again\n",
+				pr,
+				head,
+			)
+			return false
+		}
+		if !r.refuseIfChangesRequested(pr) {
+			return false
+		}
+		if !r.refuseIfUnreviewed(pr) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *runner) landNativeStack(prNumber int) int {
+	stackNumber, found, err := r.nativeStackNumber(prNumber)
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its stack\n", prNumber)
+		return 1
+	}
+	if !found {
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d is not part of a native stack; use --stack for a manual stack\n",
+			prNumber,
+		)
+		return 1
+	}
+	members, ok := r.nativeStackPendingMembers(stackNumber)
+	if !ok {
+		return 1
+	}
+	if len(members) == 0 {
+		fmt.Fprintf(r.stdout, "enqueue-pr: stack %d is already landed\n", stackNumber)
+		return 0
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: stack %d: landing %s\n", stackNumber, joinPullRequests(members))
+	heads, watched := r.watchNativeMembers(members)
+	if !watched {
+		return 1
+	}
+	if !r.verifyNativeMembers(members, heads) {
+		return 1
+	}
+	top := members[len(members)-1]
+	topHead := heads[len(heads)-1]
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: stack landing request\n", top)
+	status, err := r.requestAsyncMerge(top, topHead)
+	if err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d: stack landing request failed (its required checks must have passed)\n",
+			top,
+		)
+		return 1
+	}
+	if status == "" {
+		status = "queued"
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: stack landing accepted (%s)\n", top, status)
+	if !r.waitMergedAll(members) {
+		return 1
+	}
+	fmt.Fprintf(r.stdout, "enqueue-pr: stack landed: %s\n", joinPullRequests(members))
+	return 0
+}
+
+func joinPullRequests(pullRequests []int) string {
+	parts := make([]string, len(pullRequests))
+	for index, pullRequest := range pullRequests {
+		parts[index] = strconv.Itoa(pullRequest)
+	}
+	return strings.Join(parts, " ")
+}
