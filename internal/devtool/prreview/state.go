@@ -128,7 +128,13 @@ func discoverStatePulls(
 		Number int `json:"number"`
 	}
 	if err := gh.RunJSON(ctx, deps.GH, &listed, args...); err != nil {
-		fmt.Fprintf(stderr, "pr-review-state: gh pr list %s failed\n", strings.Join(discoveryArgs, " "))
+		writeGHStderr(stderr, err)
+		fmt.Fprintf(
+			stderr,
+			"pr-review-state: gh pr list %s failed: %s\n",
+			strings.Join(discoveryArgs, " "),
+			firstLineError(err),
+		)
 		return nil, 1
 	}
 	if len(listed) >= stateDiscoveryLimit {
@@ -233,6 +239,7 @@ func snapshotPR(ctx context.Context, deps Deps, pr int, stderr io.Writer) (state
 	}
 	comments, err := gh.IssueComments(ctx, deps.GH, pr)
 	if err != nil {
+		writeGHStderr(stderr, err)
 		fmt.Fprintf(stderr, "pr-review-state: PR #%d: could not read its issue comments: %s\n", pr, firstLineError(err))
 		return statePull{}, 1
 	}
@@ -242,7 +249,13 @@ func snapshotPR(ctx context.Context, deps Deps, pr int, stderr io.Writer) (state
 	}
 	threads, err := readReviewThreads(ctx, deps, pr)
 	if err != nil {
-		fmt.Fprintf(stderr, "pr-review-state: PR #%d: %s\n", pr, err)
+		writeGHStderr(stderr, err)
+		fmt.Fprintf(
+			stderr,
+			"pr-review-state: PR #%d: could not read its review threads: %s\n",
+			pr,
+			firstLineError(err),
+		)
 		return statePull{}, 1
 	}
 	return buildStatePull(meta, reviews, comments, checks, threads), 0
@@ -256,7 +269,13 @@ func fetchPullMetadata(
 ) (graphQLPullRequest, []stateReview, int) {
 	var meta metaResponse
 	if err := gh.GraphQLJSON(ctx, deps.GH, &meta, metaQuery, stateQueryVariables(pr)...); err != nil {
-		fmt.Fprintf(stderr, "pr-review-state: PR #%d: could not read its metadata\n", pr)
+		writeGHStderr(stderr, err)
+		fmt.Fprintf(
+			stderr,
+			"pr-review-state: PR #%d: could not read its metadata: %s\n",
+			pr,
+			firstLineError(err),
+		)
 		return graphQLPullRequest{}, nil, 1
 	}
 	pullMeta := meta.Data.Repository.PullRequest
@@ -301,7 +320,13 @@ func extendReviewHistory(
 		variables := append(stateQueryVariables(pr), gh.StringVar("cursor", cursor))
 		var page olderReviewsResponse
 		if err := gh.GraphQLJSON(ctx, deps.GH, &page, olderReviewsQuery, variables...); err != nil {
-			fmt.Fprintf(stderr, "pr-review-state: PR #%d: could not read its older reviews\n", pr)
+			writeGHStderr(stderr, err)
+			fmt.Fprintf(
+				stderr,
+				"pr-review-state: PR #%d: could not read its older reviews: %s\n",
+				pr,
+				firstLineError(err),
+			)
 			return nil, 1
 		}
 		older := page.Data.Repository.PullRequest.Reviews
@@ -336,6 +361,7 @@ func fetchChecks(ctx context.Context, deps Deps, pr int, stderr io.Writer) ([]st
 		var response checksResponse
 		variables := append(stateQueryVariables(pr), checkCursorVariables(cursor)...)
 		if err := gh.GraphQLJSON(ctx, deps.GH, &response, checksQuery, variables...); err != nil {
+			writeGHStderr(stderr, err)
 			fmt.Fprintf(stderr, "pr-review-state: PR #%d: could not read its checks: %s\n", pr, firstLineError(err))
 			return nil, 1
 		}
@@ -393,7 +419,7 @@ func readReviewThreads(ctx context.Context, deps Deps, pr int) ([]stateThread, e
 		var response threadsResponse
 		variables := append(stateQueryVariables(pr), checkCursorVariables(cursor)...)
 		if err := gh.GraphQLJSON(ctx, deps.GH, &response, threadsQuery, variables...); err != nil {
-			return nil, fmt.Errorf("could not read its review threads: %s", firstLineError(err))
+			return nil, err
 		}
 		connection := response.Data.Repository.PullRequest.ReviewThreads
 		threads = append(threads, connection.Nodes...)

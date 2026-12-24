@@ -49,6 +49,9 @@ func TestRunPrReviewState(t *testing.T) {
 					t.Errorf("stdout = %q, want %q", stdout.String(), want)
 				}
 			}
+			if strings.Contains(stdout.String(), "or the gate errors") {
+				t.Errorf("stdout = %q, must not claim the gate error changes the exit status", stdout.String())
+			}
 			if stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want empty", stderr.String())
 			}

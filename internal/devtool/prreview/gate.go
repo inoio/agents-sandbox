@@ -257,7 +257,7 @@ func (r *gateRun) evaluateSources(sources []reviewSource, changedPaths []string)
 
 	threads, err := readReviewThreads(r.ctx, r.deps, r.options.PullRequest)
 	if err != nil {
-		return r.fail("review-read-failed", "could not read the PR's review threads: "+err.Error())
+		return r.fail("review-read-failed", "could not read the PR's review threads: "+firstLineError(err))
 	}
 	unresolvedThreads := 0
 	for _, thread := range threads {

@@ -73,6 +73,11 @@ The verdict describes one revision: the head is read before the changed files
 and re-read before a pass. A changed-file list shorter than the pull request's
 own count fails closed.
 
+The command writes nothing to GitHub and does not change the working tree; it
+may fetch the reviewed commit or the base branch into the local object
+database. It is a preflight, not a merge-queue guarantee: a state change after
+the read is not covered.
+
 Environment:
   DEVTOOL_REPO_ROOT  Checkout holding the trusted ci/classify-changes.sh
                      classifier (exported by scripts/devtool.sh). A missing root
