@@ -46,6 +46,8 @@ func (fakeStubProvider) ScriptToolCall(ToolCall) {}
 
 func (fakeStubProvider) ScriptTurnFailure() {}
 
+func (fakeStubProvider) EndTurnFailures() {}
+
 func (fakeStubProvider) Replies() []string { return nil }
 
 func (fakeStubProvider) Stop() {}

@@ -359,7 +359,7 @@ func TestBuildNotifyFlagForAgentWithoutDaemon(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
 	ui := &termiotest.Mock{}
 	cmd := buildRunCmd(ui)
-	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {
+	if err := cmd.Flags().Set(flagAgent, "pi"); err != nil {
 		t.Fatalf("set agent: %v", err)
 	}
 	if err := cmd.Flags().Set(flagNotify, "desktop"); err != nil {
@@ -1798,5 +1798,24 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
 		}
+	}
+}
+
+// claude-code reports its events through hooks, so --notify needs no caveat.
+func TestBuildNotifyFlagForAgentReportingThroughHooks(t *testing.T) {
+	ui := &termiotest.Mock{}
+	cmd := buildRunCmd(ui)
+	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if err := cmd.Flags().Set(flagNotify, "on"); err != nil {
+		t.Fatalf("set notify: %v", err)
+	}
+	var r *launcherconfig.Resolver
+
+	opts, err := runoptions.Build(r.Config(), cmd, ui)
+
+	if err != nil || !opts.Notify.Desktop || strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+		t.Fatalf("notify = %+v, %v, info %v", opts.Notify, err, ui.InfoCalls)
 	}
 }

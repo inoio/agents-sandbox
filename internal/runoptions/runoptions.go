@@ -537,7 +537,7 @@ func resolveNotify(
 		return err
 	}
 	opts.Notify = nc
-	if nc.Active() && a.Daemon == nil {
+	if nc.Active() && a.Daemon == nil && a.Hooks == nil {
 		ui.Infof(
 			"agent %q reports no session events: only notify-send in the sandbox, for example from a hook, notifies you",
 			a.Profile.Name(),

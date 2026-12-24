@@ -44,6 +44,7 @@ func TestResolveMaterializesEveryConsumedCapability(t *testing.T) {
 				{"AttachRunner", r.Attach != nil, capabilityPresent(agent.AsAttachRunner(a))},
 				{"EventStreamProvider", r.EventStream != nil, capabilityPresent(agent.AsEventStreamProvider(a))},
 				{"SessionResumer", r.Resume != nil, capabilityPresent(agent.AsSessionResumer(a))},
+				{"HookReporter", r.Hooks != nil, capabilityPresent(agent.AsHookReporter(a))},
 			}
 			for _, c := range cases {
 				if c.resolved != c.asserted {
@@ -75,6 +76,7 @@ func TestResolveOfPlainProfileHasNoCapabilities(t *testing.T) {
 		{"AttachRunner", r.Attach != nil},
 		{"EventStreamProvider", r.EventStream != nil},
 		{"SessionResumer", r.Resume != nil},
+		{"HookReporter", r.Hooks != nil},
 	}
 	for _, c := range absent {
 		if c.present {

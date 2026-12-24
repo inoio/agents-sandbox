@@ -182,6 +182,8 @@ type failingStub struct {
 	failures *int
 }
 
+func (f failingStub) EndTurnFailures() { *f.failures-- }
+
 func (f failingStub) ScriptTurnFailure() { *f.failures++ }
 
 func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
@@ -190,6 +192,9 @@ func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
 	c.Stub = failingStub{failures: &failures}
 	if err := StepScriptTurnFailure().Run(c); err != nil || failures != 1 {
 		t.Errorf("StepScriptTurnFailure = %v, armed %d failures; want one", err, failures)
+	}
+	if err := StepEndTurnFailures().Run(c); err != nil || failures != 0 {
+		t.Errorf("StepEndTurnFailures = %v, %d failures left; want none", err, failures)
 	}
 	if err := StepScriptTurnFailure().Run(notifyContext(t)); err == nil {
 		t.Error("no stub on the context: got no error")
@@ -274,5 +279,36 @@ func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	if err := stepAnswerQuestion("Journeys question?", 200*time.Millisecond).Run(c); err == nil {
 		t.Error("a question never shown: got no error")
+	}
+}
+
+func TestStepEndTurnFailuresNeedsTheStub(t *testing.T) {
+	if err := StepEndTurnFailures().Run(notifyContext(t)); err == nil {
+		t.Error("no stub on the context: got no error")
+	}
+}
+
+func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
+		t.Error("a dialog that never settles: got no error")
+	}
+}
+
+func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
+	call := claudeCodeHarness.Drive.QuestionCall("Proceed?")
+
+	if call.Name != "AskUserQuestion" || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
+		t.Errorf("call = %+v", call)
 	}
 }

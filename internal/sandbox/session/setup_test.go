@@ -88,7 +88,7 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 		t.Fatalf("setupCommand = (%v, done=%v), want a setup", setup, done)
 	}
 	setup.Close()
-	want := []string{"host-notifier-stop", "host-opener-stop", "notify-stop", "session-cleanup", "learn-close"}
+	want := []string{"host-opener-stop", "host-notifier-stop", "notify-stop", "session-cleanup", "learn-close"}
 	if !slices.Equal(events, want) {
 		t.Errorf("teardown order = %v, want %v", events, want)
 	}

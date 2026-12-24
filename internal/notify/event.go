@@ -14,6 +14,16 @@ import (
 // read the same.
 const messagePrefix = "agents-sandbox: "
 
+// The titles of a request for input and of a failed turn, and the bodies used
+// when the session has no known title.
+const (
+	inputTitle = messagePrefix + "input requested"
+	errorTitle = messagePrefix + "session error"
+	doneBody   = "The agent finished."
+	inputBody  = "The agent is waiting for your input."
+	errorBody  = "The session reported an error."
+)
+
 // Tracker derives notification transitions from a stream of events, tracking
 // each session independently plus the parent links, titles, and running
 // background shells the subtree-aware done model needs.
@@ -130,8 +140,8 @@ func (t *Tracker) Handle(e agent.StreamEvent) *Notification {
 				SessionID:   e.SessionID,
 				Trigger:     TriggerError,
 				EventID:     "",
-				Title:       messagePrefix + "session error",
-				Body:        t.body(e.SessionID, "The session reported an error."),
+				Title:       errorTitle,
+				Body:        t.body(e.SessionID, errorBody),
 				DoneReasons: nil,
 			}
 		}
@@ -206,8 +216,8 @@ func (t *Tracker) inputNotification(e agent.StreamEvent) *Notification {
 	return &Notification{
 		SessionID:   sessionID,
 		Trigger:     TriggerInput,
-		Title:       messagePrefix + "input requested",
-		Body:        t.body(sessionID, "The agent is waiting for your input."),
+		Title:       inputTitle,
+		Body:        t.body(sessionID, inputBody),
 		EventID:     e.EventID,
 		DoneReasons: nil,
 	}
@@ -224,6 +234,20 @@ func (t *Tracker) doneNotification(sessionID string) *Notification {
 		commands = len(t.shells[sessionID])
 	}
 
+	title, reasons := doneTitle(subagents, commands)
+	return &Notification{
+		SessionID:   sessionID,
+		Trigger:     TriggerDone,
+		Title:       title,
+		Body:        t.body(sessionID, doneBody),
+		DoneReasons: reasons,
+		EventID:     "",
+	}
+}
+
+// doneTitle titles a done that leaves subagents and commands running, and
+// gives the reasons that gate its alert.
+func doneTitle(subagents, commands int) (string, []DoneReason) {
 	var reasons []DoneReason
 	var parts []string
 	if subagents > 0 {
@@ -234,19 +258,11 @@ func (t *Tracker) doneNotification(sessionID string) *Notification {
 		reasons = append(reasons, DoneCommandsRunning)
 		parts = append(parts, countLabel(commands, "command")+" running")
 	}
-
 	title := messagePrefix + "agent done"
 	if len(parts) > 0 {
 		title += " (" + strings.Join(parts, ", ") + ")"
 	}
-	return &Notification{
-		SessionID:   sessionID,
-		Trigger:     TriggerDone,
-		Title:       title,
-		Body:        t.body(sessionID, "The agent finished."),
-		DoneReasons: reasons,
-		EventID:     "",
-	}
+	return title, reasons
 }
 
 // body names the session when its title is known, else falls back to the

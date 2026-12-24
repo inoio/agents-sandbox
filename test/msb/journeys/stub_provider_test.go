@@ -454,13 +454,19 @@ func TestStubAnswersAnUndecodableTurnWithBadRequest(t *testing.T) {
 	}
 }
 
-func TestStubFailsTheNextTurnOnceWhenScripted(t *testing.T) {
+func TestStubFailsTurnsUntilToldToStopWhenScripted(t *testing.T) {
 	provider := startTestStub(t)
 	provider.ScriptTurnFailure()
 
 	side := postChat(t, provider, `{"model":"stub-title","messages":[{"role":"user","content":"title"}]}`)
 	failed := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"hello"}]}`)
+	retried := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"hello"}]}`)
+	provider.EndTurnFailures()
 	answered := postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[{"role":"user","content":"again"}]}`)
+
+	if retried.StatusCode != http.StatusBadRequest {
+		t.Errorf("retried turn status = %d, want 400: a retry fails too", retried.StatusCode)
+	}
 
 	if side.StatusCode != http.StatusOK {
 		t.Errorf("side request status = %d, want 200: a side request does not take the failure", side.StatusCode)
@@ -480,13 +486,13 @@ func TestStubFailsTheNextTurnOnceWhenScripted(t *testing.T) {
 		t.Errorf("scripted turn body = %+v (%v), want an OpenAI-shaped error with a message", failure, err)
 	}
 	if answered.StatusCode != http.StatusOK {
-		t.Errorf("turn after the failure status = %d, want 200: the failure is armed once", answered.StatusCode)
+		t.Errorf("turn after the failure status = %d, want 200: the failure has ended", answered.StatusCode)
 	}
 	if replies := provider.Replies(); !slices.Equal(replies, []string{stubReply(1)}) {
 		t.Errorf("replies = %v, want only the turn after the failure answered", replies)
 	}
-	if turns := countTurns(provider.Requests()); turns != 2 {
-		t.Errorf("turns = %d, want the failed turn recorded as one of two", turns)
+	if turns := countTurns(provider.Requests()); turns != 3 {
+		t.Errorf("turns = %d, want the failed turns recorded with the answered one", turns)
 	}
 }
 

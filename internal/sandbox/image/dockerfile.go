@@ -662,6 +662,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 		agentAdoptionBlock(a),
 		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
+		hookBlock(a.Profile),
 		finalizationBlock(),
 		runtimeLibsBlock(a.Profile),
 		launcherToolsBlock(),

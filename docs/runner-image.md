@@ -342,6 +342,9 @@ installed at `/usr/share/licenses/msb-trust/LICENSE`. See
 [Secrets]({% link configuration/secrets.md %}#trusting-the-ca-in-applications) for which applications already work, and
 the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 
+A `claude-code` image also carries `/etc/claude-code/managed-settings.d/50-agents-sandbox.json`, whose hooks report
+the events behind [session alerts]({% link configuration/notifications.md %}#claude-code).
+
 The runner links `/usr/local/bin/notify-send` to the compiled guest helper too, which forwards a
 [notification]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) to the host.
 

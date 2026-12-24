@@ -957,7 +957,7 @@ func registerRunFlags(cmd *cobra.Command) {
 		Bool(flagLearn, false, "let agents-sandbox learn your config from this session")
 	cmd.Flags().Bool(flagSetup, false, "Open the sandbox setup menu again")
 	cmd.Flags().
-		String(flagNotify, "", `Notification channels: "on", "off", "desktop", or "audio", for session status (opencode2) and notify-send in the sandbox (every agent); --notify <mode> or --notify=<mode>, bare --notify = on`)
+		String(flagNotify, "", `Notification channels: "on", "off", "desktop", or "audio", for session status (opencode2, claude-code) and notify-send in the sandbox (every agent); --notify <mode> or --notify=<mode>, bare --notify = on`)
 	if notifyFlag := cmd.Flags().Lookup(flagNotify); notifyFlag != nil {
 		notifyFlag.NoOptDefVal = "on"
 	}

@@ -87,6 +87,19 @@ var claudeCodeHarness = Harness{
 	},
 	Drive: Driving{
 		LaunchArgs: []string{"--permission-mode", "acceptEdits"},
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "AskUserQuestion", Arguments: mustJSON(map[string]any{
+				"questions": []map[string]any{{
+					"question":    question,
+					"header":      "Choice",
+					"multiSelect": false,
+					"options": []map[string]any{
+						{"label": "Yes", "description": "go on"},
+						{"label": "No", "description": "stop"},
+					},
+				}},
+			})}
+		},
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "Write", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},

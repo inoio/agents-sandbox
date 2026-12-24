@@ -51,24 +51,30 @@ func runNotifySend(args []string, stdout, stderr io.Writer) int {
 	if len(texts) > 1 {
 		body = texts[1]
 	}
+	spoolNotification(map[string]any{
+		"title": firstRunes(texts[0], notifyTitleRunes),
+		"body":  firstRunes(body, notifyBodyRunes),
+	})
+	return openExitOK
+}
+
+// spoolNotification leaves content for the launcher. A failure is ignored: the
+// sender does not wait and must not fail.
+func spoolNotification(content map[string]any) {
 	spool := notifySpoolPath()
 	// A spool that cannot be created fails the write below, which is ignored.
 	//nolint:gosec // G301: the host watcher traverses the spool through the volume path
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the mode is not a contract; the host owner only needs to traverse the spool"
 	_ = os.MkdirAll(spool, 0o755)
 	dropStaleNotifications(spool)
-	// Marshalling two strings cannot fail.
-	content, _ := json.Marshal(map[string]string{
-		"title": firstRunes(texts[0], notifyTitleRunes),
-		"body":  firstRunes(body, notifyBodyRunes),
-	})
+	// Marshalling strings and ints cannot fail.
+	encoded, _ := json.Marshal(content)
 	identifier := newOpenIdentifier()
 	_ = writeOpenRequest(
 		filepath.Join(spool, "."+identifier+".tmp"),
 		filepath.Join(spool, identifier+".request"),
-		string(content),
+		string(encoded),
 	)
-	return openExitOK
 }
 
 func notifySendTexts(args []string) []string {

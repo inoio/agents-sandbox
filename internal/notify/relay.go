@@ -19,44 +19,74 @@ var errNotANotification = errors.New("not a notification")
 // markup.
 var markupEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-// NewRelay returns the delivery of a notification a process in the VM sent, as
-// the JSON object {"title", "body"}, through the channels cfg turns on. The
-// triggers do not apply: they describe the agent events the launcher watches.
-// The text is untrusted, so it is stripped of control characters, bounded, and
-// the title says that it comes from the sandbox.
+// NewRelay returns the delivery of what a process in the VM spooled, through
+// the channels cfg turns on. It is either a notification of its own, the JSON
+// object {"title", "body"}, or an agent event reported by a hook,
+// {"event", "subagents", "commands"}, which the triggers gate like a watched
+// one. A notification of its own passes no trigger: the sender decided. Its
+// text is untrusted, so it is stripped of control characters, bounded, and the
+// title says that it comes from the sandbox.
 func NewRelay(cfg Config) func(content string) error {
 	channels := channelParts(cfg)
 	return func(content string) error {
-		return relay(runtime.GOOS, channels, content)
+		return relay(runtime.GOOS, cfg, channels, content)
 	}
 }
 
-func relay(goos string, channels []Backend, content string) error {
-	var sent struct {
-		Title string `json:"title"`
-		Body  string `json:"body"`
-	}
+type spooled struct {
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Event     string `json:"event"`
+	Subagents int    `json:"subagents"`
+	Commands  int    `json:"commands"`
+}
+
+func relay(goos string, cfg Config, channels []Backend, content string) error {
+	var sent spooled
 	if err := json.Unmarshal([]byte(content), &sent); err != nil {
 		return errNotANotification
 	}
-	title := printable(strings.ReplaceAll(sent.Title, "\n", " "), relayedTitleRunes)
-	if title == "" {
-		return errNotANotification
+	notification, err := notificationFor(goos, sent)
+	if err != nil {
+		return err
 	}
-	body := printable(sent.Body, relayedBodyRunes)
-	if goos != "darwin" {
-		body = markupEscaper.Replace(body)
+	if sent.Event != "" && !triggersEnabled(cfg, notification) {
+		return nil
 	}
-	notification := Notification{
-		SessionID: "", Trigger: TriggerDone, EventID: "", DoneReasons: nil,
-		Title: messagePrefix + title, Body: body,
-	}
-	// No channel reads the trigger; it only matters to the trigger filter,
-	// which a relayed notification does not pass through.
 	for _, channel := range channels {
 		channel.Notify(notification)
 	}
 	return nil
+}
+
+func notificationFor(goos string, sent spooled) (Notification, error) {
+	notification := Notification{
+		SessionID: "", Trigger: TriggerDone, EventID: "", DoneReasons: nil, Title: "", Body: "",
+	}
+	switch sent.Event {
+	case "done":
+		notification.Title, notification.DoneReasons = doneTitle(sent.Subagents, sent.Commands)
+		notification.Body = doneBody
+	case "input":
+		notification.Trigger, notification.Title, notification.Body = TriggerInput, inputTitle, inputBody
+	case "error":
+		notification.Trigger, notification.Title, notification.Body = TriggerError, errorTitle, errorBody
+	case "":
+		title := printable(strings.ReplaceAll(sent.Title, "\n", " "), relayedTitleRunes)
+		if title == "" {
+			// gomutants:disable-next-line RETURN_ZERO reason="the caller drops the notification when there is an error"
+			return notification, errNotANotification
+		}
+		body := printable(sent.Body, relayedBodyRunes)
+		if goos != "darwin" {
+			body = markupEscaper.Replace(body)
+		}
+		notification.Title, notification.Body = messagePrefix+title, body
+	default:
+		// gomutants:disable-next-line RETURN_ZERO reason="the caller drops the notification when there is an error"
+		return notification, errNotANotification
+	}
+	return notification, nil
 }
 
 // printable keeps the graphic characters and line breaks of text, up to limit.

@@ -23,7 +23,7 @@ const (
 // too, and the other profiles have none.
 var notifyJourney = Journey{
 	Name:      "notify",
-	Harnesses: []string{opencode2AgentName},
+	Harnesses: []string{opencode2AgentName, claudeCodeAgentName},
 	Network:   hostNetwork,
 	Steps: []Step{
 		Given(StepOwnProject("notify")),
@@ -45,6 +45,7 @@ var notifyJourney = Journey{
 		When(StepScriptTurnFailure()),
 		And(StepSendPrompt(notifyErrorPrompt)),
 		Then(StepAssertNotified(notifyingClient, notifyErrorTitle)),
+		And(StepEndTurnFailures()),
 		Given(StepFakeDesktopNotifier(quietClient)),
 		When(StepAttachClient()),
 		Then(StepWaitReady()),

@@ -1,0 +1,63 @@
+package main
+
+import (
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestNotifyHookReportsTheEvent(t *testing.T) {
+	cases := map[string]struct {
+		args  []string
+		stdin string
+		want  map[string]any
+	}{
+		"input": {[]string{"input"}, `{"tool_name":"Bash"}`, map[string]any{"event": "input"}},
+		"error": {[]string{"error"}, "", map[string]any{"event": "error"}},
+		"quiet done": {
+			[]string{"done"},
+			`{"background_tasks":[]}`,
+			map[string]any{"event": "done", "subagents": 0.0, "commands": 0.0},
+		},
+		"done with work left": {
+			[]string{"done"},
+			`{"background_tasks":[{"type":"subagent","status":"running"},{"type":"shell","status":"running"},` +
+				`{"type":"monitor","status":"running"},{"type":"shell","status":"completed"}]}`,
+			map[string]any{"event": "done", "subagents": 1.0, "commands": 2.0},
+		},
+		"unreadable input": {
+			[]string{"done"},
+			"not json",
+			map[string]any{"event": "done", "subagents": 0.0, "commands": 0.0},
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			spool := t.TempDir()
+			t.Setenv("AGENTS_SANDBOX_NOTIFY_SPOOL", spool)
+			var stdout strings.Builder
+
+			code := runProgram(
+				"agents-sandbox-guest", append([]string{"notify-hook"}, testCase.args...),
+				strings.NewReader(testCase.stdin), &stdout, io.Discard,
+			)
+
+			got := spooledRequests(t, spool)
+			if code != 0 || stdout.Len() != 0 || len(got) != 1 || !reflect.DeepEqual(got[0], testCase.want) {
+				t.Errorf("code %d, stdout %q, requests %v, want %v", code, stdout.String(), got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestNotifyHookWithoutAnEventReportsNothing(t *testing.T) {
+	spool := t.TempDir()
+	t.Setenv("AGENTS_SANDBOX_NOTIFY_SPOOL", spool)
+
+	code := runProgram("agents-sandbox-guest", []string{"notify-hook"}, nil, io.Discard, io.Discard)
+
+	if got := spooledRequests(t, spool); code != 0 || len(got) != 0 {
+		t.Errorf("code %d, requests %v", code, got)
+	}
+}

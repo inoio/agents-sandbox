@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. Only the `opencode2` agent exposes a session event stream, so only it raises these alerts itself.
-Every agent can notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
+audio notifications. `opencode2` and `claude-code` raise these alerts. Every agent can also notify you through
+[`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -51,6 +51,23 @@ Alerts use a fixed `agents-sandbox:` title and the body `in session '<title>'` w
 A done with pending work appends its reasons, e.g. `agents-sandbox: agent done (2 subagents, 1 command running)`.
 When the title is unknown, the body falls back to `The agent is waiting for your input.`, `The agent finished.`, or
 `The session reported an error.`.
+
+### claude-code
+
+The runner image carries [managed hooks](https://code.claude.com/docs/en/settings) that report a finished turn, a failed
+turn, and a request for your input (a permission prompt, a question, an MCP elicitation). Your own settings stay as they
+are, and nothing needs to be configured besides a channel. The same triggers apply; a done alert that leaves a
+background task running counts it as a subagent or a command. The alerts name no session.
+
+Each alert is shown once, by one of the attached clients that has a channel on, with that client's channels and
+triggers.
+
+The hooks cannot see everything, so expect these:
+
+- A `Stop` hook of yours that makes claude continue gives a done alert each time claude stops.
+- A `claude -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- A `PermissionRequest` hook of yours that answers for you does not stop the input alert.
+- With a `Stop` or `Notification` hook that calls `notify-send`, you are notified twice.
 
 ## notify-send in the sandbox
 

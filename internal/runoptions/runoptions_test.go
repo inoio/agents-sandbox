@@ -3027,8 +3027,9 @@ func TestResolveDockerSettingBothExplicitOff(t *testing.T) {
 func TestBuildExplainsNotifyLimitOnlyWhereItApplies(t *testing.T) {
 	isolateLauncherEnv(t)
 	for name, testCase := range map[string]struct{ agent, flag string }{
-		"agent with a daemon": {"opencode2", "on"},
-		"no channel":          {"pi", "off"},
+		"agent with a daemon":           {"opencode2", "on"},
+		"agent reporting through hooks": {"claude-code", "on"},
+		"no channel":                    {"pi", "off"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ui := &termiotest.Mock{}

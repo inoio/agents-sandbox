@@ -34,6 +34,8 @@ type StubProvider interface {
 	// ScriptTurnFailure makes the stub answer the next main-model turn with a
 	// client error, once, which a harness reports rather than retries.
 	ScriptTurnFailure()
+	// EndTurnFailures lets turns succeed again.
+	EndTurnFailures()
 	// Requests returns the requests the stub served so far, in arrival order,
 	// so a journey can assert that a turn reached it.
 	Requests() []StubRequest
@@ -246,7 +248,7 @@ func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Req
 	}
 	path := request.URL.Path
 	if protocol, ok := turnProtocolFor(path); ok {
-		if p.takeTurnFailure(completion.side()) {
+		if p.turnFails(completion.side()) {
 			serveTurnFailure(response)
 			return
 		}
@@ -328,24 +330,27 @@ func (p *stubProvider) ScriptToolCall(call ToolCall) {
 	p.toolCall = &call
 }
 
-// ScriptTurnFailure arms a failure for the next main-model turn.
-func (p *stubProvider) ScriptTurnFailure() {
+// ScriptTurnFailure makes main-model turns fail until EndTurnFailures.
+func (p *stubProvider) ScriptTurnFailure() { p.setTurnFailure(true) }
+
+// EndTurnFailures lets main-model turns succeed again.
+func (p *stubProvider) EndTurnFailures() { p.setTurnFailure(false) }
+
+func (p *stubProvider) setTurnFailure(fail bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.failTurn = true
+	p.failTurn = fail
 }
 
-// takeTurnFailure reports whether a turn (not a side request) is to fail,
-// disarming the failure.
-func (p *stubProvider) takeTurnFailure(side bool) bool {
+// turnFails reports whether a turn (not a side request) is to fail. A harness
+// may retry a failed turn, so the failure stays until it is ended.
+func (p *stubProvider) turnFails(side bool) bool {
 	if side {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	failing := p.failTurn
-	p.failTurn = false
-	return failing
+	return p.failTurn
 }
 
 // stubTurnFailureMessage is the error a scripted turn failure carries.
