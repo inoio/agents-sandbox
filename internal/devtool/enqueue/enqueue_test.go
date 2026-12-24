@@ -1233,7 +1233,10 @@ func TestRunCancellationTearsDownBlockingGHChild(t *testing.T) {
 	if err := os.WriteFile(ghPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake gh: %v", err)
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(
+		"PATH",
+		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow preserves the caller PATH beside the fake gh directory
 	t.Setenv("ENQUEUE_PR_TEST_TICKS", ticksPath)
 	t.Setenv("ENQUEUE_PR_TEST_PID", pidPath)
 	t.Cleanup(func() {
