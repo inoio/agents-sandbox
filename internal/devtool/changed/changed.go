@@ -245,6 +245,8 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/enqueue_pr_test.go":                {enqueuePRTest},
 	"test/scripts/pr_review_gate_test.go":            {"pr-review-gate-test"},
 	"test/scripts/pr_review_state_test.go":           {prReviewStateTest},
+	"test/scripts/pr_review_state_flow_test.go":      {prReviewStateTest},
+	"test/scripts/pr_review_state_fixtures_test.go":  {prReviewStateTest},
 	"test/scripts/pr_review_resolve_test.go":         {prReviewStateTest},
 	"test/scripts/pr_review_record_test.go":          {prReviewStateTest},
 	"test/scripts/coderabbit_allowance_test.go":      {prReviewStateTest},

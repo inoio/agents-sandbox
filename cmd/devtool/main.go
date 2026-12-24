@@ -314,7 +314,7 @@ func runContext(
 	case "open-backport-pr":
 		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
 	case "pr-review-state":
-		return runPrReviewState(ctx, args[1:], stdout, stderr)
+		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
 	case "pr-review-record":
 		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
 	case "pr-review-resolve":

@@ -173,6 +173,21 @@ func TestMergeTree(t *testing.T) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
 	})
+
+	t.Run("cancelled context is not a conflict", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{Stderr: "killed", ExitCode: 1}
+		}}
+		result, err := MergeTree(ctx, runner, "repo", "base", "commit")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if result.Conflict {
+			t.Fatalf("result = %+v, want no conflict classification", result)
+		}
+	})
 }
 
 func TestCheckAttrMerge(t *testing.T) {
@@ -232,6 +247,21 @@ func TestConfigGet(t *testing.T) {
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
 		if _, _, err := ConfigGet(context.Background(), runner, "repo", "merge.driver"); !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("cancelled context is not unset", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{Stderr: "killed", ExitCode: 1}
+		}}
+		_, found, err := ConfigGet(ctx, runner, "repo", "merge.driver")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if found {
+			t.Fatal("found = true on cancellation, want false")
 		}
 	})
 }

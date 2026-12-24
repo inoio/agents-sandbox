@@ -17,37 +17,6 @@ type Label struct {
 	Name string `json:"name"`
 }
 
-// PullRequest is the shared pull-request view shape.
-type PullRequest struct {
-	Number           int      `json:"number"`
-	Title            string   `json:"title"`
-	State            string   `json:"state"`
-	HeadRefOid       string   `json:"headRefOid"`
-	HeadRefName      string   `json:"headRefName"`
-	BaseRefName      string   `json:"baseRefName"`
-	BaseRefOid       string   `json:"baseRefOid"`
-	ReviewDecision   string   `json:"reviewDecision"`
-	Mergeable        string   `json:"mergeable"`
-	MergeStateStatus string   `json:"mergeStateStatus"`
-	ChangedFiles     int      `json:"changedFiles"`
-	IsDraft          bool     `json:"isDraft"`
-	IsInMergeQueue   bool     `json:"isInMergeQueue"`
-	Author           User     `json:"author"`
-	Labels           []Label  `json:"labels"`
-	MergeCommit      *Commit  `json:"mergeCommit"`
-	BaseRef          *BaseRef `json:"defaultBranchRef"`
-}
-
-// Commit is a commit reference.
-type Commit struct {
-	OID string `json:"oid"`
-}
-
-// BaseRef is a branch reference returned by `gh repo view`.
-type BaseRef struct {
-	Name string `json:"name"`
-}
-
 // Review is a pull-request review.
 type Review struct {
 	ID          int64  `json:"id"`

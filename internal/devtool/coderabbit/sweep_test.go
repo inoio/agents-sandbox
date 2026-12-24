@@ -1300,6 +1300,7 @@ func TestRequestCoderabbitReviewAccountAndEmptyLogin(t *testing.T) {
 
 func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
 	t.Run("requires DEVTOOL_REPO_ROOT when no classifier seam is set", func(t *testing.T) {
+		t.Setenv("DEVTOOL_REPO_ROOT", "")
 		clock := &sweepFakeClock{now: sweepNow}
 		sleeper := &sweepFakeSleeper{clock: clock}
 		fake := newSweepFake()

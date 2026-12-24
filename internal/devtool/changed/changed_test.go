@@ -426,6 +426,28 @@ func TestMapTargets(t *testing.T) {
 			},
 		},
 		{
+			name:  "pr-review-state flow test selects pr-review-state-test",
+			files: []string{"test/scripts/pr_review_state_flow_test.go"},
+			want: []string{
+				"compile-all",
+				"lint-changed",
+				"pr-review-state-test",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			name:  "pr-review-state fixtures test selects pr-review-state-test",
+			files: []string{"test/scripts/pr_review_state_fixtures_test.go"},
+			want: []string{
+				"compile-all",
+				"lint-changed",
+				"pr-review-state-test",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
 			name:  "test go file selects go targets",
 			files: []string{"test/foo_test.go"},
 			want:  goTargets,

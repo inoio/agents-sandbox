@@ -13,7 +13,36 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+func isolateGateIntegrationGitEnvironment(t *testing.T) {
+	t.Helper()
+	original := os.Environ()
+	isolated := testutil.GitIsolationEnvironment(original)
+	originalValues := make(map[string]string, len(original))
+	for _, entry := range original {
+		name, value, _ := strings.Cut(entry, "=")
+		originalValues[name] = value
+	}
+	isolatedValues := make(map[string]string, len(isolated))
+	for _, entry := range isolated {
+		name, value, _ := strings.Cut(entry, "=")
+		isolatedValues[name] = value
+	}
+	for name, value := range originalValues {
+		if _, kept := isolatedValues[name]; !kept {
+			_ = os.Unsetenv(name)
+			//nolint:usetesting // t.Setenv from a cleanup registers its own cleanup that undoes the restore
+			t.Cleanup(func() { _ = os.Setenv(name, value) })
+		}
+	}
+	for name, value := range isolatedValues {
+		if previous, existed := originalValues[name]; !existed || previous != value {
+			t.Setenv(name, value)
+		}
+	}
+}
 
 func runGateIntegrationGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -49,6 +78,7 @@ func writeGateIntegrationFile(t *testing.T, dir, name, content string) {
 
 func gateIntegrationFixture(t *testing.T) (string, string, string, string) {
 	t.Helper()
+	isolateGateIntegrationGitEnvironment(t)
 	dir := t.TempDir()
 	runGateIntegrationGit(t, dir, "init", "-q", "-b", "main")
 	readme := "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n"
