@@ -41,6 +41,20 @@ type spooled struct {
 	Commands  int    `json:"commands"`
 }
 
+// Unwanted reports the spooled agent events the triggers of cfg do not show,
+// so they spend none of the rate budget.
+func Unwanted(cfg Config) func(content string) bool {
+	return func(content string) bool {
+		var sent spooled
+		if err := json.Unmarshal([]byte(content), &sent); err != nil || sent.Event == "" {
+			return false
+		}
+		notification, err := notificationFor(runtime.GOOS, sent)
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a refused content has no event, which the triggers do not drop"
+		return err == nil && !triggersEnabled(cfg, notification)
+	}
+}
+
 func relay(goos string, cfg Config, channels []Backend, content string) error {
 	var sent spooled
 	if err := json.Unmarshal([]byte(content), &sent); err != nil {

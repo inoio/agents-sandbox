@@ -31,8 +31,8 @@ type StubProvider interface {
 	// ScriptToolCall makes the stub answer the next main-model turn with call
 	// instead of its text reply, once; the turn after it gets the text reply.
 	ScriptToolCall(call ToolCall)
-	// ScriptTurnFailure makes the stub answer the next main-model turn with a
-	// client error, once, which a harness reports rather than retries.
+	// ScriptTurnFailure makes the stub answer main-model turns with a client
+	// error until EndTurnFailures, because a harness may retry a failed turn.
 	ScriptTurnFailure()
 	// EndTurnFailures lets turns succeed again.
 	EndTurnFailures()

@@ -150,7 +150,10 @@ never changes a decision.
 - A done counts the running `background_tasks` of the hook input: `subagent` as subagents, every other type as commands.
 - No session title and no `(session, trigger)` dedup. The spool's atomic claim gives each event to one attached launcher
   with a channel on, whose triggers decide, also when another attached one would have shown it.
-- Accepted limits: a user `Stop` hook that continues the turn yields a done per stop; a nested or headless `claude -p`
+- An event whose trigger is off is dropped before the rate bound, so it cannot crowd out a wanted one.
+- Accepted limits: an alert no launcher took is still shown by one that attaches within the spool's 15 seconds; a VM older than the hooks reports nothing until recreated; server-managed organisation settings
+  replace the drop-in (per the Claude Code docs, not verified here); a network prompt of claude's own sandbox raises no
+  input alert (unverified); a user `Stop` hook that continues the turn yields a done per stop; a nested or headless `claude -p`
   reports too; a user hook that answers `PermissionRequest` does not suppress the input alert.
 
 ## Invariants

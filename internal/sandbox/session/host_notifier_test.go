@@ -20,7 +20,12 @@ func stubHostNotifications(t *testing.T, report opener.Report, watchErr error) *
 	stubHostOpener(t, "/host/volumes/home-vol", opener.Report{}, nil)
 	var watched []string
 	original := watchHostNotifications
-	watchHostNotifications = func(ctx context.Context, path string, deliver opener.Handler) (opener.Report, error) {
+	watchHostNotifications = func(
+		ctx context.Context, path string, ignore func(string) bool, deliver opener.Handler,
+	) (opener.Report, error) {
+		if !ignore(`{"event":"input"}`) {
+			t.Error("an event of a trigger that is off is not ignored")
+		}
 		watched = append(watched, path)
 		if err := deliver(ctx, "not json"); err == nil {
 			t.Error("a request that is no notification was accepted")
@@ -115,10 +120,15 @@ func TestWatchHostNotificationsDeliversFromTheNotificationSpool(t *testing.T) {
 	cancel()
 	var delivered []string
 
-	_, err := watchHostNotifications(ctx, homeVolume, func(_ context.Context, content string) error {
-		delivered = append(delivered, content)
-		return nil
-	})
+	_, err := watchHostNotifications(
+		ctx,
+		homeVolume,
+		func(string) bool { return false },
+		func(_ context.Context, content string) error {
+			delivered = append(delivered, content)
+			return nil
+		},
+	)
 
 	left, readErr := os.ReadDir(directory)
 	if err != nil || readErr != nil || len(left) != 0 || len(delivered) != 1 || delivered[0] != "payload" {

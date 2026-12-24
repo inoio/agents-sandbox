@@ -1803,6 +1803,7 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 
 // claude-code reports its events through hooks, so --notify needs no caveat.
 func TestBuildNotifyFlagForAgentReportingThroughHooks(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
 	ui := &termiotest.Mock{}
 	cmd := buildRunCmd(ui)
 	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {

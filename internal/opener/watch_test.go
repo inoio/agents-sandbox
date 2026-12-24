@@ -910,3 +910,41 @@ func TestSilentWatcherDrainsMoreThanFitInFlightAtTheEnd(t *testing.T) {
 		t.Errorf("handled %d of %d", handled.Load(), pending)
 	}
 }
+
+func TestIgnoredRequestsSpendNoBudget(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxOpensPerMinute + 1 {
+		name := filepath.Join(directory, strconv.Itoa(index)+".request")
+		if err := os.WriteFile(name, []byte("ignored"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Sorted after the ignored ones, so it is handled only if they spent nothing.
+	if err := os.WriteFile(filepath.Join(directory, "wanted.request"), []byte("wanted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var handled atomic.Int32
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		Ignore:         func(target string) bool { return target == "ignored" },
+		Handle: func(context.Context, string) error {
+			handled.Add(1)
+			return nil
+		},
+	}
+
+	report, err := watcher.Watch(ctx)
+
+	left, readErr := os.ReadDir(directory)
+	if err != nil || readErr != nil || len(left) != 0 || handled.Load() != 1 || len(report.Refusals) != 0 {
+		t.Errorf("err %v %v, left %v, handled %d, refused %v", err, readErr, left, handled.Load(), report.Refusals)
+	}
+}

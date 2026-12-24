@@ -115,3 +115,26 @@ func TestRelayRefusesAnUnknownEvent(t *testing.T) {
 		t.Errorf("err %v, delivered %v", err, backend.got)
 	}
 }
+
+func TestUnwantedNamesOnlyEventsTheTriggersDrop(t *testing.T) {
+	unwanted := Unwanted(Config{OnDone: true})
+	for content, want := range map[string]bool{
+		`{"event":"input"}`:                true,
+		`{"event":"done","commands":1}`:    true,
+		`{"event":"done"}`:                 false,
+		`{"event":"other"}`:                false,
+		`{"title":"T"}`:                    false,
+		`{"event":"input","commands":"x"}`: false,
+		"text":                             false,
+	} {
+		if got := unwanted(content); got != want {
+			t.Errorf("unwanted(%q) = %v, want %v", content, got, want)
+		}
+	}
+}
+
+func TestUnwantedKeepsOwnNotificationsWithEveryTriggerOff(t *testing.T) {
+	if Unwanted(Config{})(`{"title":"T","body":"b"}`) {
+		t.Error("a notification of its own passes no trigger")
+	}
+}

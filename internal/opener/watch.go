@@ -49,6 +49,9 @@ type Watcher struct {
 	Directory string
 	// Silent leaves requests unanswered, for senders that do not wait.
 	Silent bool
+	// Ignore, when set, reports the requests that are answered without acting
+	// and spend none of the per-minute budget.
+	Ignore func(target string) bool
 	now    func() time.Time
 
 	// inFlight bounds the requests being served concurrently. Requests are
@@ -166,7 +169,7 @@ func (w *Watcher) startServing(ctx context.Context, spoolDirectory *spool, ident
 
 func (w *Watcher) serve(ctx context.Context, spoolDirectory *spool, identifier string) {
 	target, err := spoolDirectory.readClaimed(identifier)
-	if err == nil {
+	if err == nil && (w.Ignore == nil || !w.Ignore(target)) {
 		err = w.handleWithinRate(ctx, target)
 	}
 	if err != nil {

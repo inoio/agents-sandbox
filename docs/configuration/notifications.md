@@ -33,8 +33,8 @@ The trigger defaults hold whether or not you set any `notify:` key: `on-input`, 
 
 A done alert fires when its pending reasons are enabled. `on-done` gates the empty set (the session is fully at rest),
 and each reason toggle gates its own reason. Under the defaults a done that still has live work stays silent — only the
-genuinely-quiet done alerts, and it arrives as the session's later, real execution-succeeded event once the tree is
-quiet.
+genuinely-quiet done alerts. In `opencode2` it arrives as the session's later, real execution-succeeded event once the
+tree is quiet; in `claude-code` it arrives when claude stops again with nothing left running.
 
 A subagent (child) session carries a `parentID`. `opencode2` tracks the whole session tree: a child never notifies for
 its own done or error, but its input request surfaces as the top-level session's input, since the tree is blocked on
@@ -56,7 +56,10 @@ When the title is unknown, the body falls back to `The agent is waiting for your
 
 The runner image carries [managed hooks](https://code.claude.com/docs/en/settings) that report a finished turn, a failed
 turn, and a request for your input (a permission prompt, a question, an MCP elicitation). Your own settings stay as they
-are, and nothing needs to be configured besides a channel. The same triggers apply; a done alert that leaves a
+are, and besides a channel nothing needs to be configured. A VM that predates the hooks reports nothing until it is
+recreated from a rebuilt image. According to the Claude Code documentation,
+[server-managed settings](https://code.claude.com/docs/en/server-managed-settings) of an organization replace such
+files; there you get no alerts. The same triggers apply; a done alert that leaves a
 background task running counts it as a subagent or a command. The alerts name no session.
 
 Each alert is shown once, by one of the attached clients that has a channel on, with that client's channels and
@@ -67,7 +70,7 @@ The hooks cannot see everything, so expect these:
 - A `Stop` hook of yours that makes claude continue gives a done alert each time claude stops.
 - A `claude -p` started inside the sandbox, by a script or by the agent, reports like your session does.
 - A `PermissionRequest` hook of yours that answers for you does not stop the input alert.
-- With a `Stop` or `Notification` hook that calls `notify-send`, you are notified twice.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
 ## notify-send in the sandbox
 
