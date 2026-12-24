@@ -1,16 +1,16 @@
 package scripts
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestRequestCoderabbit drives scripts/request-coderabbit.sh through a fake gh
-// and a fake allowance check: the file-count preflight, the allowance verdict,
-// and the label-versus-comment request it posts.
+// TestRequestCoderabbit drives `devtool request-coderabbit` through a fake gh:
+// the file-count preflight, the in-process allowance verdict, and the
+// label-versus-comment request it posts.
 func TestRequestCoderabbit(t *testing.T) {
 	t.Parallel()
 
@@ -25,6 +25,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "review-ready label")
 		assertContains(t, "argv", h.argv(), "pr edit 42 --add-label review-ready")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
+		assertContains(t, "argv", h.argv(), "api user")
 	})
 
 	t.Run("allows exactly one hundred files", func(t *testing.T) {
@@ -51,9 +52,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "Greptile")
 		assertNotContains(t, "argv", h.argv(), "pr edit")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
-		if called := readText(t, h.allowanceCalled); called != "" {
-			t.Errorf("the allowance check ran for an oversized PR: %q", called)
-		}
+		assertNotContains(t, "argv", h.argv(), "api user")
 	})
 
 	t.Run("requests by comment when the label is already present", func(t *testing.T) {
@@ -85,15 +84,29 @@ func TestRequestCoderabbit(t *testing.T) {
 		t.Parallel()
 		h := newRequestCoderabbitHarness(t)
 		h.writePR(12, false)
-		h.extraEnv = map[string]string{
-			"FAKE_ALLOWANCE_STATUS": "3",
-			"FAKE_ALLOWANCE_OUTPUT": "coderabbit-allowance: spent until 2026-12-20T13:00:00Z (https://example.test/pull/1)\n",
-		}
+		now := time.Now().UTC()
+		older := now.Add(-20 * time.Minute).Truncate(time.Second)
+		newer := now.Add(-10 * time.Minute).Truncate(time.Second)
+		h.writeComments(
+			coderabbitComment(
+				"me",
+				"@coderabbitai review",
+				older.Format(time.RFC3339),
+				"https://example.test/pull/1#older",
+			),
+			coderabbitComment(
+				"me",
+				"@coderabbitai full review",
+				newer.Format(time.RFC3339),
+				"https://example.test/pull/2#newer",
+			),
+		)
 
 		result := h.run("42")
 
 		assertStatus(t, result, 3)
-		assertContains(t, "stdout", result.Stdout, "spent until 2026-12-20T13:00:00Z")
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+older.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/1#older)")
 		assertNotContains(t, "argv", h.argv(), "pr edit")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
 	})
@@ -102,9 +115,8 @@ func TestRequestCoderabbit(t *testing.T) {
 		t.Parallel()
 		h := newRequestCoderabbitHarness(t)
 		h.writePR(12, false)
-		h.extraEnv = map[string]string{
-			"FAKE_ALLOWANCE_STATUS": "1",
-			"FAKE_ALLOWANCE_OUTPUT": "coderabbit-allowance: cannot read the issue events\n",
+		if err := os.Remove(filepath.Join(h.dataDir, "events-1.json")); err != nil {
+			t.Fatalf("remove events fixture: %v", err)
 		}
 
 		result := h.run("42")
@@ -119,7 +131,6 @@ func TestRequestCoderabbit(t *testing.T) {
 	t.Run("fails when the pull request cannot be read", func(t *testing.T) {
 		t.Parallel()
 		h := newRequestCoderabbitHarness(t)
-		_ = os.Remove(filepath.Join(h.dataDir, "pr.json"))
 
 		result := h.run("42")
 
@@ -187,20 +198,16 @@ func TestRequestCoderabbit(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "Usage:")
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit.sh <PR_NUMBER> [--comment]")
+		assertContains(t, "stdout", result.Stdout, "devtool request-coderabbit <PR_NUMBER> [--comment]")
 	})
 }
 
 type requestCoderabbitHarness struct {
-	t               *testing.T
-	workDir         string
-	dataDir         string
-	binDir          string
-	argvPath        string
-	allowancePath   string
-	allowanceCalled string
-	allowanceScript string
-	extraEnv        map[string]string
+	t        *testing.T
+	workDir  string
+	dataDir  string
+	binDir   string
+	argvPath string
 }
 
 func newRequestCoderabbitHarness(t *testing.T) *requestCoderabbitHarness {
@@ -210,48 +217,27 @@ func newRequestCoderabbitHarness(t *testing.T) *requestCoderabbitHarness {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		t.Fatalf("create data dir: %v", err)
 	}
-	allowanceScript := filepath.Join(root, "fake-allowance.sh")
-	writeExecutable(t, allowanceScript, `#!/usr/bin/env bash
-if [[ -n "${FAKE_ALLOWANCE_CALLED:-}" ]]; then
-  printf 'called\n' >> "$FAKE_ALLOWANCE_CALLED"
-fi
-printf '%s' "${FAKE_ALLOWANCE_OUTPUT:-coderabbit-allowance: free - request CodeRabbit
-}"
-exit "${FAKE_ALLOWANCE_STATUS:-0}"
-`)
-	return &requestCoderabbitHarness{
-		t:               t,
-		workDir:         root,
-		dataDir:         dataDir,
-		binDir:          BinDir(t, "gh"),
-		argvPath:        filepath.Join(root, "argv.txt"),
-		allowancePath:   allowanceScript,
-		allowanceCalled: filepath.Join(root, "allowance-called"),
-		allowanceScript: allowanceScript,
+	h := &requestCoderabbitHarness{
+		t:        t,
+		workDir:  root,
+		dataDir:  dataDir,
+		binDir:   BinDir(t, "gh"),
+		argvPath: filepath.Join(root, "argv.txt"),
 	}
-}
-
-func writeExecutable(tb testing.TB, path, content string) {
-	tb.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		tb.Fatalf("write %s: %v", path, err)
-	}
+	h.writeComments()
+	h.writeEvents()
+	return h
 }
 
 func (h *requestCoderabbitHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	_ = os.Remove(h.allowanceCalled)
-	env := map[string]string{
-		"REQUEST_CODERABBIT_FAKE_GH":   "1",
-		"REQUEST_CODERABBIT_DIR":       h.dataDir,
-		"REQUEST_CODERABBIT_ALLOWANCE": h.allowanceScript,
-		"FAKE_ALLOWANCE_CALLED":        h.allowanceCalled,
-		"GH_ARGV":                      h.argvPath,
-		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}
-	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "request-coderabbit.sh"), args...)
+	return RunDevtool(h.t, h.workDir, map[string]string{
+		"REQUEST_CODERABBIT_FAKE_GH": "1",
+		"REQUEST_CODERABBIT_DIR":     h.dataDir,
+		"GH_ARGV":                    h.argvPath,
+		"PATH":                       h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}, append([]string{"request-coderabbit"}, args...)...)
 }
 
 func (h *requestCoderabbitHarness) writePR(changedFiles int, labeled bool) {
@@ -266,6 +252,16 @@ func (h *requestCoderabbitHarness) writePR(changedFiles int, labeled bool) {
 	})
 }
 
+func (h *requestCoderabbitHarness) writeComments(comments ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, "comments-1.json"), append([]map[string]any{}, comments...))
+}
+
+func (h *requestCoderabbitHarness) writeEvents(events ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, "events-1.json"), append([]map[string]any{}, events...))
+}
+
 func (h *requestCoderabbitHarness) writePostError(message string) {
 	h.t.Helper()
 	writeDoc(h.t, filepath.Join(h.dataDir, "post-error.txt"), message)
@@ -275,8 +271,16 @@ func (h *requestCoderabbitHarness) argv() string {
 	return readText(h.t, h.argvPath)
 }
 
-// requestCoderabbitFakeGh serves the PR metadata read and the label/comment
-// post for request-coderabbit.sh. It activates only under its own env marker.
+func writeExecutable(tb testing.TB, path, content string) {
+	tb.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		tb.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// requestCoderabbitFakeGh serves the PR metadata read, the label/comment post,
+// and the in-process allowance reads for request-coderabbit. It activates only
+// under its own env marker.
 func requestCoderabbitFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
 	if envOption("REQUEST_CODERABBIT_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
@@ -291,6 +295,8 @@ func requestCoderabbitFakeGh(args []string) (handled bool, stdout, stderr string
 			return true, "", string(message), 1
 		}
 		return true, "", "", 0
+	case args[0] == "api":
+		return coderabbitAllowanceServe(args, dir)
 	default:
 		return true, "", "fake gh: unexpected call: " + joined + "\n", 1
 	}

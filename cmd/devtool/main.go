@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
@@ -37,6 +38,9 @@ var (
 	prReviewState   = prreview.State
 	prReviewRecord  = prreview.Record
 	prReviewResolve = prreview.Resolve
+
+	coderabbitAllowance = coderabbit.Allowance
+	coderabbitRequest   = coderabbit.Request
 
 	workingDirectory = os.Getwd
 )
@@ -165,6 +169,8 @@ Subcommands:
   pr-review-state     Snapshot a pull request's review state to a table and JSON file.
   pr-review-record    Post a review record marker at the current head.
   pr-review-resolve   Reply to and resolve a pull request review thread.
+  coderabbit-allowance  Report whether this account's hourly CodeRabbit allowance is free or spent.
+  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -217,7 +223,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, coderabbit-allowance, request-coderabbit",
 		)
 		return 2
 	}
@@ -243,6 +249,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runPrReviewRecord(args[1:], stdout, stderr)
 	case "pr-review-resolve":
 		return runPrReviewResolve(args[1:], stdout, stderr)
+	case "coderabbit-allowance":
+		return runCoderabbitAllowance(args[1:], stdout, stderr)
+	case "request-coderabbit":
+		return runRequestCoderabbit(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2

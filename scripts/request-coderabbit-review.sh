@@ -5,7 +5,7 @@
 # Usage:
 #   request-coderabbit-review.sh [--once] [--dry-run] [--list]
 #
-# Runs one pass over the open pull requests. It asks scripts/coderabbit-allowance.sh
+# Runs one pass over the open pull requests. It asks `devtool coderabbit-allowance`
 # whether this account has a free slot in its hourly CodeRabbit allowance; when
 # both slots are spent, the default mode idles until the reported reset time
 # (re-checking the allowance after sleeping) and then runs its pass. --once
@@ -37,7 +37,7 @@
 # nothing line and exits 0. --dry-run prints the chosen action without writing
 # and does not wait out a spent allowance. Each pass triggers at most one pull
 # request, so when both slots are free a later pass uses the second.
-# REQUEST_CODERABBIT_REVIEW_ALLOWANCE overrides the allowance script.
+# REQUEST_CODERABBIT_REVIEW_ALLOWANCE overrides the allowance command.
 #
 # Exit status: 0 when a trigger was written, dry-run printed, or nothing was
 # needed; 1 on a read/write/allowance failure; 2 on a usage error.
@@ -45,7 +45,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-allowance_script="${REQUEST_CODERABBIT_REVIEW_ALLOWANCE:-$script_dir/coderabbit-allowance.sh}"
+allowance_override="${REQUEST_CODERABBIT_REVIEW_ALLOWANCE:-}"
+devtool="$script_dir/devtool.sh"
 classify_script="$script_dir/../ci/classify-changes.sh"
 settle_seconds="${REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS:-900}"
 inflight_seconds=3600
@@ -66,6 +67,14 @@ usage_error() {
 fail() {
   printf 'request-coderabbit-review: %s\n' "$1" >&2
   exit 1
+}
+
+run_allowance() {
+  if [[ -n "$allowance_override" ]]; then
+    "$allowance_override"
+  else
+    "$devtool" coderabbit-allowance
+  fi
 }
 
 first_line() {
@@ -105,7 +114,7 @@ fi
 if [[ "$list_eligible" != true ]]; then
   while :; do
     allowance_status=0
-    allowance_output="$("$allowance_script" 2>"$tmp/allowance.err")" || allowance_status=$?
+    allowance_output="$(run_allowance 2>"$tmp/allowance.err")" || allowance_status=$?
     if [[ "$allowance_status" -eq 0 ]]; then
       break
     fi
