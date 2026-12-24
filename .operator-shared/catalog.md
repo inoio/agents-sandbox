@@ -208,6 +208,9 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-24-devtool-pr-review-cluster.md`
+  - Description: Design for porting the PR-review read/state shell cluster to `cmd/devtool`, with shared `gh`/`poll`/`proc` packages, in-process composition, and parity tests.
+  - Read If: Changing the PR-review/CodeRabbit/enqueue devtool commands, shared `gh`/`poll`/`proc` helpers, or their `test/scripts` parity harnesses.
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
