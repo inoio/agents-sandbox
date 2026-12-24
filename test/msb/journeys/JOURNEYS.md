@@ -692,13 +692,13 @@ Scenario: docker-in-sandbox
 
 ## notify
 
-Runs on: opencode2
+Runs on: opencode2, claude-code
 
 Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)
 
 ```gherkin
 Scenario: notify
@@ -723,10 +723,11 @@ Scenario: notify
   Then the harness shows the stub's reply
   # check
   And the notifying client notifier shows "agents-sandbox: agent done"
-  When the stub fails the next turn
+  When the stub fails the turns
   And the user sends the prompt "journeys notify error turn"
   # check
   Then the notifying client notifier shows "agents-sandbox: session error"
+  And the stub answers turns again
   Given the host's desktop notifier is a recorder (quiet client)
   When another client runs `agents-sandbox run` on the same project
   Then the harness TUI comes up
@@ -803,13 +804,13 @@ Scenario: curl-less-worktree-session
 
 ## curl-less-notify
 
-Runs on: opencode2
+Runs on: opencode2, claude-code
 
 Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
 
 ```gherkin
 Scenario: curl-less-notify
@@ -835,10 +836,11 @@ Scenario: curl-less-notify
   Then the harness shows the stub's reply
   # check
   And the notifying client notifier shows "agents-sandbox: agent done"
-  When the stub fails the next turn
+  When the stub fails the turns
   And the user sends the prompt "journeys notify error turn"
   # check
   Then the notifying client notifier shows "agents-sandbox: session error"
+  And the stub answers turns again
   Given the host's desktop notifier is a recorder (quiet client)
   When another client runs `agents-sandbox run` on the same project
   Then the harness TUI comes up

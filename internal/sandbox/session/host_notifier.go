@@ -12,11 +12,17 @@ import (
 // watchHostNotifications delivers what the in-VM notify-send spools until ctx
 // is done. It is a test seam; production runs an opener.Watcher over the
 // notification spool, which also bounds the rate.
-var watchHostNotifications = func(ctx context.Context, homeVolumePath string, deliver opener.Handler) (opener.Report, error) {
+var watchHostNotifications = func(
+	ctx context.Context,
+	homeVolumePath string,
+	ignore func(string) bool,
+	deliver opener.Handler,
+) (opener.Report, error) {
 	watcher := &opener.Watcher{
 		HomeVolumePath: homeVolumePath,
 		Directory:      opener.NotificationSpoolRelativePath,
 		Silent:         true,
+		Ignore:         ignore,
 		Handle:         deliver,
 	}
 	return watcher.Watch(ctx)
@@ -36,7 +42,7 @@ func startHostNotifier(ctx context.Context, ses *prepare.Session, cfg notify.Con
 		ui.Verbosef("not forwarding notify-send: home volume path unavailable: %v", err)
 		return func() {}
 	}
-	deliver := notify.NewRelay(cfg)
+	deliver, unwanted := notify.NewRelay(cfg), notify.Unwanted(cfg)
 	watchContext, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	var report opener.Report
@@ -46,6 +52,7 @@ func startHostNotifier(ctx context.Context, ses *prepare.Session, cfg notify.Con
 		report, watchErr = watchHostNotifications(
 			watchContext,
 			homeVolumePath,
+			unwanted,
 			func(_ context.Context, content string) error {
 				return deliver(content)
 			},

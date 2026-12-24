@@ -42,6 +42,8 @@ func runProgram(program string, args []string, stdin io.Reader, stdout, stderr i
 		return runFS(args, stderr)
 	case "disk":
 		return runDisk(args[1:], stdin, stdout, stderr)
+	case "notify-hook":
+		return runNotifyHook(args[1:], stdin)
 	case "open":
 		return runOpen(program, args[1:], stdout, stderr)
 	default:

@@ -59,7 +59,9 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 	t.Cleanup(func() { resolveHomeVolumePath, watchHostOpener = origResolve, origWatch })
 
 	origNotifications := watchHostNotifications
-	watchHostNotifications = func(ctx context.Context, _ string, _ opener.Handler) (opener.Report, error) {
+	watchHostNotifications = func(
+		ctx context.Context, _ string, _ func(string) bool, _ opener.Handler,
+	) (opener.Report, error) {
 		<-ctx.Done()
 		events = append(events, "host-notifier-stop")
 		return opener.Report{}, nil
@@ -88,7 +90,7 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 		t.Fatalf("setupCommand = (%v, done=%v), want a setup", setup, done)
 	}
 	setup.Close()
-	want := []string{"host-notifier-stop", "host-opener-stop", "notify-stop", "session-cleanup", "learn-close"}
+	want := []string{"host-opener-stop", "host-notifier-stop", "notify-stop", "session-cleanup", "learn-close"}
 	if !slices.Equal(events, want) {
 		t.Errorf("teardown order = %v, want %v", events, want)
 	}

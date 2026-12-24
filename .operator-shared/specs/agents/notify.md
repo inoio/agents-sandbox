@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the notify event watcher on opencode2 - the agent owns the harness JSON via `EventStreamSpec.Parse`/`SessionListSpec`, `notify` keeps only SSE framing; a session''s own state is live from busy to settle, a subagent (`parentID` non-empty) never notifies except for input, and a top-level `session.execution.succeeded` is classified by subtree-wide pending reasons (`subagents`, `commands`) that gate the done alert.'
-read_if: 'Changing `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
+read_if: 'Changing claude-code session alerts (`agent.HookReporter`, the managed-settings hooks, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
 ---
 
 # notify: opencode2 event stream and subtree-aware done
@@ -135,6 +135,26 @@ after 10 s so it cannot hold the session. There is no `osascript` counterpart: i
 AppleScript.
 
 For an agent without a daemon the notify channels therefore stay on, with a note that only `notify-send` uses them.
+
+## claude-code: events through hooks
+
+`claude-code` has no event stream. Its profile is an `agent.HookReporter`: the runner image carries a drop-in of the
+managed settings whose hooks run `agents-sandbox-guest notify-hook done|error|input`, which spools
+`{"event", "subagents", "commands"}` to the same directory as `notify-send`. The host builds title and body itself,
+applies the triggers like for a watched event, and ignores any text. The helper prints nothing and exits 0, so a hook
+never changes a decision.
+
+- `Stop` is done, `StopFailure` is error; input is `PermissionRequest` and `Notification` `elicitation_dialog`.
+  `PermissionRequest` also fires for `AskUserQuestion`, also with bypassed permissions (verified in a VM), so a hook on
+  the tool would alert twice. `permission_prompt` is not used: it waits about six seconds. `idle_prompt` repeats a done.
+- A done counts the running `background_tasks` of the hook input: `subagent` as subagents, every other type as commands.
+- No session title and no `(session, trigger)` dedup. The spool's atomic claim gives each event to one attached launcher
+  with a channel on, whose triggers decide, also when another attached one would have shown it.
+- An event whose trigger is off is dropped before the rate bound, so it cannot crowd out a wanted one.
+- Accepted limits: an alert no launcher took is still shown by one that attaches within the spool's 15 seconds; a VM older than the hooks reports nothing until recreated; server-managed organisation settings
+  replace the drop-in (per the Claude Code docs, not verified here); a network prompt of claude's own sandbox raises no
+  input alert (unverified); a user `Stop` hook that continues the turn yields a done per stop; a nested or headless `claude -p`
+  reports too; a user hook that answers `PermissionRequest` does not suppress the input alert.
 
 ## Invariants
 

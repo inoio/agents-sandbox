@@ -139,9 +139,20 @@ func StepScriptQuestion(question string) Step {
 	}
 }
 
-// StepScriptTurnFailure makes the stub fail the next turn with a client error.
+// StepEndTurnFailures lets the stub answer turns again.
+func StepEndTurnFailures() Step {
+	return Step{Name: "the stub answers turns again", Run: func(c *Context) error {
+		if c.Stub == nil {
+			return errors.New("no stub provider on the context; seed it first")
+		}
+		c.Stub.EndTurnFailures()
+		return nil
+	}}
+}
+
+// StepScriptTurnFailure makes the stub fail turns with a client error.
 func StepScriptTurnFailure() Step {
-	return Step{Name: "the stub fails the next turn", Run: func(c *Context) error {
+	return Step{Name: "the stub fails the turns", Run: func(c *Context) error {
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
@@ -163,6 +174,10 @@ func stepAnswerQuestion(question string, budget time.Duration) Step {
 			return err
 		}
 		if err := ses.WaitForMarker(question, budget); err != nil {
+			return err
+		}
+		// A dialog that is still painting can drop the key.
+		if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
 			return err
 		}
 		return ses.Write([]byte("\r"))

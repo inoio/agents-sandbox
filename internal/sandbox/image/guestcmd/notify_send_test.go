@@ -10,23 +10,23 @@ import (
 	"time"
 )
 
-func spooledNotifications(t *testing.T, spool string) []map[string]string {
+func spooledRequests(t *testing.T, spool string) []map[string]any {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(spool, "*.request"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result []map[string]string
+	var result []map[string]any
 	for _, path := range paths {
 		content, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		notification := map[string]string{}
-		if err := json.Unmarshal(content, &notification); err != nil {
+		request := map[string]any{}
+		if err := json.Unmarshal(content, &request); err != nil {
 			t.Fatalf("request %q: %v", content, err)
 		}
-		result = append(result, notification)
+		result = append(result, request)
 	}
 	return result
 }
@@ -87,7 +87,7 @@ func TestNotifySendSpoolsSummaryAndBody(t *testing.T) {
 
 			code := runProgram("notify-send", testCase.args, nil, io.Discard, io.Discard)
 
-			got := spooledNotifications(t, spool)
+			got := spooledRequests(t, spool)
 			if code != 0 || len(got) != 1 || got[0]["title"] != testCase.title || got[0]["body"] != testCase.body {
 				t.Errorf("code %d, requests %v, want title %q body %q", code, got, testCase.title, testCase.body)
 			}
@@ -118,7 +118,7 @@ func TestNotifySendBoundsTheTextByCharacters(t *testing.T) {
 		io.Discard,
 	)
 
-	got := spooledNotifications(t, spool)
+	got := spooledRequests(t, spool)
 	if len(got) != 1 || got[0]["title"] != strings.Repeat("ä", 200) || got[0]["body"] != strings.Repeat("<", 1000) {
 		t.Fatalf("requests %v", got)
 	}
