@@ -66,7 +66,7 @@ func parseRequestCoderabbitArgs(args []string) (coderabbit.RequestOptions, prRev
 		}
 	}
 	if prText == "" {
-		return options, prReviewParseError, "expected a pull request number"
+		return options, prReviewParseError, expectedPullRequestNumber
 	}
 	number, ok := parsePullRequestNumber(prText)
 	if !ok {
