@@ -530,7 +530,7 @@ func TestProbeDaemonHealth(t *testing.T) {
 func TestProbeDaemonHealthThroughHelper(t *testing.T) {
 	provider := opencodeProvider(t)
 	const (
-		helperKey = "/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+		helperKey = guest.HelperPath + " http --method GET " +
 			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
 			"http://127.0.0.1:4096/api/info"
 		wantSuccess = `{"version":"2.0.0"}`
@@ -587,7 +587,7 @@ func TestProbeDaemonHealthThroughHelper(t *testing.T) {
 // its helper or exec cause.
 func TestDaemonHealthFunc(t *testing.T) {
 	req := opencodeProvider(t).DaemonHealthRequest()
-	const helperKey = "/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+	const helperKey = guest.HelperPath + " http --method GET " +
 		"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
 		"http://127.0.0.1:4096/api/info"
 	execCalls := &[]string{}
@@ -648,7 +648,7 @@ func (s *legacyHealthSandbox) Exec(
 	*s.execCalls = append(*s.execCalls, command+" "+strings.Join(args, " "))
 	if command == guest.HelperPath {
 		return nil, errors.New(
-			`exec failed: spawn "/opt/agents-sandbox/bin/agents-sandbox-guest": no such file or directory`,
+			`exec failed: spawn "` + guest.HelperPath + `": no such file or directory`,
 		)
 	}
 	if command == "curl" {
@@ -692,7 +692,7 @@ func TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper(t *testing.T) 
 		t.Fatalf("verbose calls = %q, want an already-healthy note", testUI.VerboseCalls)
 	}
 	want := []string{
-		"/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+		guest.HelperPath + " http --method GET " +
 			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
 			"http://127.0.0.1:4096/api/info",
 		"curl --silent --globoff --noproxy * --request GET " +

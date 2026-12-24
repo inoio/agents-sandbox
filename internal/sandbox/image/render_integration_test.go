@@ -189,8 +189,8 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 
 // TestRenderDockerfileBuildsOpencode2WithoutCurl proves a curl-less custom
 // base needs no in-VM curl for opencode2: the build succeeds, the bundled
-// static guest helper lands executable in /opt/agents-sandbox/bin, and running
-// it with no arguments exits 2 with usage on stderr.
+// static guest helper lands executable at guest.HelperPath, and running it
+// with no arguments exits 2 with usage on stderr.
 func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	origGet := docker.Get
 	docker.Get = docker.RealClient
@@ -244,6 +244,61 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
 		t.Errorf("helper stderr = %q, want usage", stderr.String())
+	}
+}
+
+// TestRenderDockerfileNormalizesDevWritableHelperAncestor proves a custom base
+// whose Dockerfile body leaves the helper ancestor writable by dev is
+// normalized to a root-owned, dev-unwritable chain, while a restrictive
+// ancestor stays restrictive but traversable by dev.
+func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	a, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	version := integrationAgentVersion(t, a)
+
+	ctx := context.Background()
+	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+		t.Skipf("docker daemon not available: %v", err)
+	}
+
+	tag := "agents-sandbox/it-helper-ancestors"
+	t.Cleanup(func() { removeTestImage(tag) })
+	project := []byte(
+		"FROM debian:trixie-slim\n" +
+			"RUN mkdir -p /opt/agents-sandbox/libexec && " +
+			"chmod 0777 /opt/agents-sandbox && chmod 0700 /opt/agents-sandbox/libexec\n",
+	)
+	buildDockerfileTag(
+		t, a,
+		renderBytesVersion(t, a, version, project, dockerOff),
+		version, false, tag,
+	)
+
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/opt/agents-sandbox", "755 root:root"},
+		{"/opt/agents-sandbox/libexec", "711 root:root"},
+		{guest.HelperPath, "755 root:root"},
+	} {
+		out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%a %U:%G", tc.path).Output()
+		if err != nil {
+			t.Fatalf("stat %s in built image: %v", tc.path, err)
+		}
+		if got := strings.TrimSpace(string(out)); got != tc.want {
+			t.Errorf("%s = %q, want %s", tc.path, got, tc.want)
+		}
+	}
+	if out, err := exec.Command("docker", "run", "--rm", "--user", "dev", tag, "test", "-x", guest.HelperPath).
+		CombinedOutput(); err != nil {
+		t.Fatalf("%s is not traversable/executable by dev: %v\n%s", guest.HelperPath, err, out)
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -69,6 +71,9 @@ func (vm *Manager) PrefillVolume(
 			execErrPrefix: "prefill copy",
 			failurePrefix: "prefill copy failed",
 			script:        prefillScript(),
+			after: func(ctx context.Context) error {
+				return chownVolumeTarget(ctx, sb, homeMount)
+			},
 		})
 	})
 }
@@ -157,20 +162,28 @@ func (vm *Manager) cleanupUncommittedVolume(
 const copySourceFailedMarker = "/tmp/copy-source-failed"
 
 // copyVolumeScript copies the old home volume onto the new one in the copy
-// sandbox and hands the result to dev. It needs tar in the runner image, which
+// sandbox; chownVolumeTarget hands the copied tree to dev through the guest
+// helper afterwards. It needs tar in the runner image, which
 // image.launcherGuestTools enforces.
 var copyVolumeScript = copyHomeScript(srcMount, dstMount)
 
-// prefillScript copies the image's home directory onto a new volume and hands
-// the result to dev. It uses tar rather than cp so the runner floor has one
-// copy tool, the one migrate already needs.
+// prefillScript copies the image's home directory onto a new volume; it uses
+// tar rather than cp so the runner floor has one copy tool, the one migrate
+// already needs.
 func prefillScript() string {
 	return copyHomeScript("/home/dev", homeMount)
 }
 
-// copyHomeScript copies source's contents onto target and hands target to dev.
+// copyHomeScript copies source's contents onto target.
 func copyHomeScript(source, target string) string {
-	return copyTreeCommand(source, target, copySourceFailedMarker) + " && chown -R dev:dev " + target
+	return copyTreeCommand(source, target, copySourceFailedMarker)
+}
+
+// chownVolumeTarget hands target to the runtime user through the guest helper,
+// so the volume copy needs no guest chown.
+func chownVolumeTarget(ctx context.Context, sb msb.Sandbox, target string) error {
+	owner := guest.DefaultUser + ":" + guest.DefaultUser
+	return guesthelper.ChownRecursive(ctx, sb, owner, target)
 }
 
 // copyTreeCommand returns a shell command that copies the contents of source
@@ -212,6 +225,9 @@ func (vm *Manager) CopyVolume(
 			execErrPrefix: "copy files",
 			failurePrefix: "copy failed",
 			script:        copyVolumeScript,
+			after: func(ctx context.Context) error {
+				return chownVolumeTarget(ctx, sb, dstMount)
+			},
 		})
 	})
 }

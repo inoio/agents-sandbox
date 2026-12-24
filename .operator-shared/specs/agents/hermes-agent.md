@@ -48,7 +48,9 @@ home volume must boot without network.
   `--chown=dev:dev` and hands it to the `dev` user at copy time (no separate chown layer). The name resolves because
   `devUserBlock` guarantees a `dev` group for every base, even one that pre-creates a `dev` user without one and even when
   `USER_GID` is taken. Hermes writes its dependency ledger and bytecode markers there, and git rejects a checkout owned by
-  another user.
+  another user. The helper-ancestor hardening later nonrecursively returns `/opt/agents-sandbox` and
+  `/opt/agents-sandbox/libexec` to `root:root`, leaving the copied agent subtrees `dev`-owned; narrowing the remaining
+  dev-owned `bin` subtree is tracked in #1395.
 - **Version pin:** the one resolved semver is passed as `--commit v<version>`, the release tag that `git checkout
   --detach` and the installer's ancestry check both accept.
 

@@ -88,6 +88,33 @@ type imageDispositionDecision struct {
 	useUpgrade  bool
 }
 
+// requiresGuestHelperRebuild reports whether the stale current image predates
+// the protected guest helper. Keeping such an image would leave the run
+// without the helper-backed filesystem setup and the background rebuild task
+// would not start once setup fails, so the rebuild cannot be deferred.
+func requiresGuestHelperRebuild(plan image.ImagePlan) bool {
+	return plan.HasCurrent && plan.NeedsBuild && !plan.Current.GuestHelperSupported
+}
+
+// rejectGuestHelperlessNoRebuild refuses an explicit --no-rebuild that selects
+// a pre-helper image. Reusing it would fail helper-backed setup after starting
+// work, while silently overriding --no-rebuild would violate its contract.
+func rejectGuestHelperlessNoRebuild(plan image.ImagePlan, opts options.RunOptions) error {
+	return rejectPreHelperNoRebuild(plan.HasCurrent, plan.Current.GuestHelperSupported, opts.NoRebuild)
+}
+
+// rejectPreHelperNoRebuild is the shared compatibility rule for the real image
+// plan and the read-only preview: --no-rebuild refuses a present image without
+// the guest helper, while an absent or supported image passes.
+func rejectPreHelperNoRebuild(hasCurrent, guestHelperSupported, noRebuild bool) error {
+	if !noRebuild || !hasCurrent || guestHelperSupported {
+		return nil
+	}
+	return errors.New(
+		"the current runner image lacks the guest helper; remove --no-rebuild to rebuild it",
+	)
+}
+
 // resolveImageDisposition decides what this run does with the runner image from
 // the stale causes and an optional agent-upgrade cause. Stale-only causes obey
 // image.rebuild; an upgrade cause always prompts interactively, regardless of
@@ -105,6 +132,9 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDispositionDecis
 	if explicitAgentVersionChanged(req) {
 		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
 		return imageDispositionDecision{}, nil
+	}
+	if requiresGuestHelperRebuild(req.Plan) {
+		req.Eligible = false
 	}
 	if req.Upgrade != nil && !req.UI.IsInteractive() {
 		logAvailableAgentUpgrade(req.UI, req.AgentName, req.Upgrade)
@@ -141,7 +171,7 @@ func resolveUpgradeDisposition(
 		upgrade:         req.Upgrade,
 		agentName:       req.AgentName,
 		allowBackground: req.Eligible && !req.Opts.Rebuild,
-		allowSkip:       !req.Opts.Rebuild,
+		allowSkip:       !req.Opts.Rebuild && !requiresGuestHelperRebuild(req.Plan),
 	})
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"

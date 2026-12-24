@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -388,12 +389,13 @@ func TestPrefillVolumeCopiesWithTarNotGuestCP(t *testing.T) {
 		ui,
 	)
 	require.NoError(t, err)
-	require.Len(t, *execs, 1)
+	require.Len(t, *execs, 2)
 	script := strings.TrimPrefix((*execs)[0], "sh -c ")
 	require.Contains(t, script, "tar -C /home/dev")
 	require.Contains(t, script, "tar -C "+homeMount)
-	require.Contains(t, script, "chown -R dev:dev "+homeMount)
+	require.NotContains(t, script, "chown")
 	require.NotContains(t, script, "cp ")
+	require.Equal(t, guest.HelperPath+" chown --recursive dev:dev "+homeMount, (*execs)[1])
 }
 
 func TestPrefillVolume_DestroyToleratesReplaced(t *testing.T) {
@@ -901,6 +903,41 @@ func TestPrefillVolume_ExecExitFailure(t *testing.T) {
 	}
 }
 
+func TestPrefillVolume_ChownHelperFailure(t *testing.T) {
+	dockertest.WithNoopDockerMock(t)
+	mock := &msbtest.MockMsbClient{}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
+			ExecOut: map[string]msb.ShellResult{
+				guest.HelperPath + " chown --recursive dev:dev " + homeMount: msbtest.NewTestResult(
+					false,
+					1,
+					"",
+					"chown failed: permission denied",
+					nil,
+				),
+			},
+		}), nil
+	}
+	ui := &termiotest.Mock{}
+	vm := NewManager(docker.Get())
+
+	err := vm.PrefillVolume(
+		context.Background(),
+		mock,
+		state.Key{Slug: "myproject", Agent: "opencode"},
+		"test-home-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag"},
+		ui,
+	)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "prefill copy failed") || !strings.Contains(err.Error(), "chown failed") {
+		t.Errorf("error = %v, want prefill copy failure with the helper diagnostic", err)
+	}
+}
+
 func TestCopyVolume_CreateSandboxFails(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	mock := &msbtest.MockMsbClient{}
@@ -962,7 +999,7 @@ func TestCopyVolume_ExecExitFailure(t *testing.T) {
 					false,
 					1,
 					"",
-					"chown: permission denied",
+					"tar: permission denied",
 					nil,
 				),
 			},
@@ -985,6 +1022,42 @@ func TestCopyVolume_ExecExitFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "copy failed") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestCopyVolume_ChownHelperFailure(t *testing.T) {
+	dockertest.WithNoopDockerMock(t)
+	mock := &msbtest.MockMsbClient{}
+	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
+		return msbtest.NewMockSandbox(msbtest.SandboxOpts{
+			ExecOut: map[string]msb.ShellResult{
+				guest.HelperPath + " chown --recursive dev:dev " + dstMount: msbtest.NewTestResult(
+					false,
+					1,
+					"",
+					"chown failed: permission denied",
+					nil,
+				),
+			},
+		}), nil
+	}
+	ui := &termiotest.Mock{}
+	vm := NewManager(docker.Get())
+
+	err := vm.CopyVolume(
+		context.Background(),
+		mock,
+		state.Key{Slug: "myproject", Agent: "opencode"},
+		"old-vol",
+		"new-vol",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag"},
+		ui,
+	)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "copy failed") || !strings.Contains(err.Error(), "chown failed") {
+		t.Errorf("error = %v, want copy failure with the helper diagnostic", err)
 	}
 }
 

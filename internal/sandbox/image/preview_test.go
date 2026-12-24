@@ -102,6 +102,53 @@ func TestPreviewImageReportsReuseWhenDockerfileIDMatches(t *testing.T) {
 	}
 }
 
+// TestPreviewImageReportsGuestHelperCapability pins that the read-only preview
+// carries the inspected image's presence and guest-helper capability so callers
+// can apply the same compatibility rejection as the real run.
+func TestPreviewImageReportsGuestHelperCapability(t *testing.T) {
+	a := agentOpencode(t)
+	rendered, err := RenderDockerfile(a, testAgentVersion, nil, dockerOff)
+	if err != nil {
+		t.Fatalf("RenderDockerfile: %v", err)
+	}
+	id := computeDockerfileID(rendered, testAgentVersion)
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		want   bool
+	}{
+		"supported": {labels: map[string]string{
+			dockerfileIDLabelKey: id,
+			guestHelperLabelKey:  guestHelperLabelValue,
+		}, want: true},
+		"pre-helper": {labels: map[string]string{dockerfileIDLabelKey: id}, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageInspectFn: func(
+					_ context.Context, _ string, _ ...client.ImageInspectOption,
+				) (client.ImageInspectResult, error) {
+					return client.ImageInspectResult{
+						Config: &dockerspec.DockerOCIImageConfig{Labels: tc.labels},
+					}, nil
+				},
+			})
+
+			p, err := previewRunnerImage(context.Background(), docker.Get(), a, nil, "slug",
+				BuildOptions{AgentVersion: testAgentVersion}, &termiotest.Mock{},
+			)
+			if err != nil {
+				t.Fatalf("previewRunnerImage: %v", err)
+			}
+			if !p.ImagePresent {
+				t.Error("ImagePresent = false, want true")
+			}
+			if p.GuestHelperSupported != tc.want {
+				t.Errorf("GuestHelperSupported = %v, want %v", p.GuestHelperSupported, tc.want)
+			}
+		})
+	}
+}
+
 // TestPreviewImageReportsComposeIdentityChange pins that the read-only preview
 // names a changed Compose identity component like the real build decision does.
 func TestPreviewImageReportsComposeIdentityChange(t *testing.T) {

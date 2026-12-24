@@ -195,14 +195,21 @@ func (s *countingSandbox) ExecDetached(
 	return s.MockSandbox.ExecDetached(ctx, cmd, args, spec)
 }
 
-// userRecordingSandbox is an msbtest.MockSandbox that records every shell command
-// with the user it ran as, so a test can pin which setup steps run as root and
-// which as the engine's user.
+// userRecordingSandbox is an msbtest.MockSandbox that records every shell
+// command and direct exec with the user it ran as, so a test can pin which
+// setup steps run as root and which as the engine's user.
 type userRecordingSandbox struct {
 	*msbtest.MockSandbox
 
-	commands []string
-	users    []string
+	commands  []string
+	users     []string
+	execCalls []recordedExec
+}
+
+type recordedExec struct {
+	command string
+	args    []string
+	user    string
 }
 
 func (s *userRecordingSandbox) Shell(
@@ -213,6 +220,20 @@ func (s *userRecordingSandbox) Shell(
 	s.commands = append(s.commands, command)
 	s.users = append(s.users, req.User)
 	return s.MockSandbox.Shell(ctx, command, req)
+}
+
+func (s *userRecordingSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	s.execCalls = append(s.execCalls, recordedExec{
+		command: command,
+		args:    append([]string(nil), args...),
+		user:    req.User,
+	})
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 // commandErrorSandbox is an msbtest.MockSandbox whose Shell fails with err for one

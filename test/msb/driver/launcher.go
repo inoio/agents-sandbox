@@ -462,6 +462,32 @@ func buildProjectImage(
 	return imageTag, nil
 }
 
+// InstallProjectDockerfile writes projectDockerfile into projectDir and approves
+// it under both the suite state and the journey's isolated homeBase state. The
+// suite approval covers prebuild-style commands; the home approval covers the
+// journey's launcher invocations, so a later command such as `volume migrate`
+// or `shell` uses the same custom-base image without asking to approve the
+// restored project config.
+func InstallProjectDockerfile(root, homeBase, projectDir string, projectDockerfile []byte) error {
+	projectName := filepath.Base(projectDir)
+	if filepath.Clean(ProjectDir(root, projectName)) != filepath.Clean(projectDir) {
+		return fmt.Errorf("project image path %s is outside suite root %s", projectDir, root)
+	}
+	project, err := projectWithinRoot(root, projectName, true)
+	if err != nil {
+		return fmt.Errorf("prepare project dir %s: %w", projectDir, err)
+	}
+	if err := writeProjectDockerfile(project.Dir, projectDockerfile); err != nil {
+		return fmt.Errorf("write test project Dockerfile %s: %w", projectDir, err)
+	}
+	for _, stateRoot := range []string{root, homeBase} {
+		if err := approveProjectConfigUnder(stateRoot, project.Dir); err != nil {
+			return fmt.Errorf("approve test project %s: %w", projectDir, err)
+		}
+	}
+	return nil
+}
+
 // SweepSandboxes best-effort destroys any sandbox left in the isolated home. It
 // runs at suite start — so a reused root never carries a previous run's
 // stopped-but-persisted VM into this run's subtests — and again at teardown, so

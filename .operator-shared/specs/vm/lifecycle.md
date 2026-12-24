@@ -153,7 +153,8 @@ choice first — with an upgrade candidate, an interactive non-`--dry-run-vm` ru
 now or building the current version now and recording an explicit don't-offer mark; a non-interactive run (including
 `--dry-run-vm`) logs availability and builds the current version — then materializes the target immediately and returns
 it as the run image; the mandatory first build
-stays off the deferral path. It clears a pending-image marker whose source signature was superseded by the desired
+stays off the deferral path. An explicit `--no-rebuild` selecting a current pre-helper image is rejected here before
+home prefill or VM work with rebuild guidance. It clears a pending-image marker whose source signature was superseded by the desired
 source only while the key's background-job lock proves no live job holds it and no completed marker still matches the
 currently published image, and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
@@ -211,7 +212,7 @@ interactive upgrade prompt drove the decision. `background` registers the outliv
 `RunOptions.RegisterMaintenance` after the final eligibility check, falling back to `now` when no registrar/store is
 available, eligibility was lost, or task registration rejects it; its pre-build failure/cancellation clears the marker and its post-build
 failure/cancellation keeps the `built` marker, writing no offered mark either way.
-`--no-rebuild` keeps its reuse path. Only an explicit don't-offer choice returns an offered mark, persisted later in
+`--no-rebuild` keeps its reuse path for a helper-compatible current image. Only an explicit don't-offer choice returns an offered mark, persisted later in
 `ensure-image`. See `specs/runner-image/image-build.md`.
 
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the

@@ -130,16 +130,50 @@ func TestPlanImageReportsCurrentInfoWithoutBuilding(t *testing.T) {
 		ContentID: imageContentID(testDockerImageID),
 	}
 	wantCurrent := ImageInfo{
-		DockerTag:    plan.Tag,
-		Ref:          wantIdentity.Ref(),
-		Identity:     wantIdentity,
-		Digest:       testDockerImageID,
-		DockerfileID: wantDockerfileID,
-		Env:          map[string]string{"PATH": "/usr/bin", "HOME": "/root"},
-		AgentVersion: testAgentVersion,
+		DockerTag:            plan.Tag,
+		Ref:                  wantIdentity.Ref(),
+		Identity:             wantIdentity,
+		Digest:               testDockerImageID,
+		DockerfileID:         wantDockerfileID,
+		Env:                  map[string]string{"PATH": "/usr/bin", "HOME": "/root"},
+		AgentVersion:         testAgentVersion,
+		GuestHelperSupported: true,
 	}
 	if !reflect.DeepEqual(plan.Current, wantCurrent) {
 		t.Errorf("Current = %+v, want %+v", plan.Current, wantCurrent)
+	}
+}
+
+func TestImageInfoFromInspectionReportsGuestHelperSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{
+			name:   "labelled helper image",
+			labels: map[string]string{guestHelperLabelKey: guestHelperLabelValue},
+			want:   true,
+		},
+		{
+			name:   "legacy image without label",
+			labels: map[string]string{dockerfileIDLabelKey: "legacy"},
+			want:   false,
+		},
+		{
+			name:   "nil labels",
+			labels: nil,
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := imageInfoFromInspection(
+				"repo:tag", "proj", "opencode2", "sig", "sha256:image", tc.labels, nil,
+			)
+			if info.GuestHelperSupported != tc.want {
+				t.Errorf("GuestHelperSupported = %v, want %v", info.GuestHelperSupported, tc.want)
+			}
+		})
 	}
 }
 

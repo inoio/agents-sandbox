@@ -360,6 +360,15 @@ a missing-curl shell diagnostic (`curl: command not found` or `curl: not found`)
 must work without a base `curl`. The
 owned contract is `specs/runner-image/image-composition.md`'s guest-helper section.
 
+The `no-coreutils-custom-base` journey builds a Docker-enabled fixture
+(`driver.NoCoreutilsProjectDockerfile`) from `debian:trixie-slim` with the Docker prerequisites and `git`, leaves
+`/opt/agents-sandbox` and `/opt/agents-sandbox/libexec` writable by `dev`, removes `chmod`, `chown`, `mkdir`, and `ln`, and
+runs a shell in its VM.
+It asserts the helper, its ancestor, and the tool root are root-owned `0755`, the helper provisioned a home file with its mode/owner and
+prepared the rootless-Docker runtime directories, mode, owners, and default socket link, then stops the VM, restores the
+project Dockerfile, runs `volume migrate --rm`, and checks a shell in the replacement volume keeps the copied marker on
+the same coreutils-less base.
+
 ## Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`

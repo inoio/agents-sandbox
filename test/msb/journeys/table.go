@@ -27,6 +27,7 @@ var Journeys = []Journey{
 	notifyJourney,
 	curlLessWorktreeJourney,
 	curlLessNotifyJourney,
+	noCoreutilsJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -147,6 +148,11 @@ var Exemptions = map[string]map[string]string{
 	curlLessNotifyJourney.Name: exemptionsFor(
 		curlLessNotifyJourney,
 		"the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)",
+		nil,
+	),
+	noCoreutilsJourney.Name: exemptionsFor(
+		noCoreutilsJourney,
+		"the no-coreutils custom-base acceptance journey drives opencode2's guest helper paths (#263)",
 		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(

@@ -129,7 +129,7 @@ earlier callback still being answered in the guest does not close the listener w
 it cannot cut off the browser callback the new login is still waiting for.
 
 The replay runs through the static `agents-sandbox-guest` helper (`http --include`) every current
-runner image ships at `/opt/agents-sandbox/bin/agents-sandbox-guest`; the helper uses `net/http`
+runner image ships at `/opt/agents-sandbox/libexec/agents-sandbox-guest`; the helper uses `net/http`
 directly, so a custom base needs no `curl` and a connect failure retries the callback on `::1`. It
 is invoked by absolute path through `guesthelper.Do`, never through a shell, and its error text
 never includes the callback URL. A retained pre-upgrade image without the helper falls back to its

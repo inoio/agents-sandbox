@@ -868,7 +868,7 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 			daemonCalls := &[]msbtest.MockDetachedCall{}
 			wantSB := &msbtest.MockSandbox{
 				Name_:             vm.ProjectVMName(k),
-				FSValue_:          msbtest.NewTestFS(nil),
+				FSValue_:          newPrepareTestFS(nil),
 				ExecDetachedCalls: daemonCalls,
 				ShellOut: map[string]msb.ShellResult{
 					dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -2257,7 +2257,7 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
 		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
-	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+	sb := &msbtest.MockSandbox{FSValue_: newPrepareTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
@@ -3061,6 +3061,21 @@ func TestBackgroundRebuildEligibleEarlyRejections(t *testing.T) {
 			home:     preparedHome{client: &msbtest.MockMsbClient{}},
 			decision: imageDecision{Plan: image.ImagePlan{HasCurrent: true}},
 			want:     true,
+		},
+		{
+			name:    "pre-helper stale image",
+			opts:    options.RunOptions{RegisterMaintenance: registrar},
+			dclient: docker.Get(),
+			home:    preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{
+				Plan: image.ImagePlan{
+					HasCurrent: true,
+					NeedsBuild: true,
+					Current:    image.ImageInfo{Digest: "sha256:old"},
+				},
+				RunInfo: image.ImageInfo{Digest: "sha256:old"},
+			},
+			want: false,
 		},
 		{
 			name:     "no registrar",
@@ -3978,7 +3993,7 @@ func TestCommitPendingFreshHomePopulatesPreparedHome(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	created := &msbtest.MockSandbox{
 		Name_:    "prefill",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 	}
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(context.Context, string) error { return nil },

@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -32,7 +34,7 @@ import (
 func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	configpathstest.WithMockConfigPaths(t)
-	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)}
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := SetUpSandbox(
@@ -71,7 +73,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	ui := termiotest.NewTestMock(t)
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
@@ -109,6 +111,63 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	}
 }
 
+// newSetupTestFS builds a sandbox filesystem with the guest helper installed,
+// so setup tests exercise the post-preflight path.
+func newSetupTestFS(files map[string][]byte) *msbtest.TestFS {
+	contents := make(map[string][]byte, len(files)+1)
+	maps.Copy(contents, files)
+	if _, ok := contents[guest.HelperPath]; !ok {
+		contents[guest.HelperPath] = []byte("helper")
+	}
+	return msbtest.NewTestFS(contents)
+}
+
+// TestSetUpSandboxStopsBeforeProvisioningWhenGuestHelperIsMissing pins that a
+// retained pre-helper VM fails with recreation guidance before any stale path
+// is removed or config is written.
+func TestSetUpSandboxStopsBeforeProvisioningWhenGuestHelperIsMissing(t *testing.T) {
+	seams := healthyOpencodeDaemon(t)
+	configpathstest.WithMockConfigPaths(t)
+
+	stale := "/home/dev/.config/opencode/stale.json"
+	fs := msbtest.NewTestFS(map[string][]byte{stale: []byte("old")})
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Remove:     []string{stale},
+		HomeFiles:  map[string][]byte{"/home/dev/.config/opencode/new.json": []byte("new")},
+		MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
+	}
+
+	_, err := SetUpSandbox(
+		context.Background(),
+		SandboxSetup{
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            false,
+			Boot:               VMBootConnected,
+			ImageDigest:        "",
+			GuestCWD:           mounts.WorkspaceMountPath,
+			DockerReadyTimeout: testReadinessTimeout,
+			DaemonReadyTimeout: testReadinessTimeout,
+			Seams:              seams,
+		},
+	)
+	if !errors.Is(err, guesthelper.ErrHelperMissing) {
+		t.Fatalf("SetUpSandbox error = %v, want helper-missing failure", err)
+	}
+	if !strings.Contains(err.Error(), "recreate the VM") {
+		t.Errorf("SetUpSandbox error = %v, want recreation guidance", err)
+	}
+	if len(fs.Writes) != 0 || len(fs.Mkdirs) != 0 || len(fs.Removed) != 0 {
+		t.Errorf("SetUpSandbox mutated state without the helper: writes %v, mkdirs %v, removed %v",
+			fs.Writes, fs.Mkdirs, fs.Removed)
+	}
+}
+
 // TestSetUpSandboxReportsADaemonThatCannotStart pins that an unhealthy daemon
 // that cannot be started fails the setup with the start's cause.
 func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
@@ -122,7 +181,7 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -188,7 +247,7 @@ func TestSetUpSandboxProvisionsEachConfigKind(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			seams := healthyOpencodeDaemon(t)
 			configpathstest.WithMockConfigPaths(t)
-			fs := msbtest.NewTestFS(map[string][]byte{path: []byte("old")})
+			fs := newSetupTestFS(map[string][]byte{path: []byte("old")})
 			sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 			ui := termiotest.NewTestMock(t)
 
@@ -208,7 +267,7 @@ func TestSetUpSandboxProvisionsThroughTheGuard(t *testing.T) {
 	const path = "/home/dev/.config/example"
 	seams := healthyOpencodeDaemon(t)
 	configpathstest.WithMockConfigPaths(t)
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 	ui := termiotest.NewTestMock(t)
 	writtenInsideTheGuard := false
@@ -261,7 +320,7 @@ func TestSetUpSandboxRecordsProvenanceOnlyOnBoot(t *testing.T) {
 			if err := seedHomeState(testVMKey(), state.HomeState{AgentSource: state.AgentSourceTool}); err != nil {
 				t.Fatalf("seed home state: %v", err)
 			}
-			fs := msbtest.NewTestFS(map[string][]byte{agentSourcePath: []byte(state.AgentSourceUser + "\n")})
+			fs := newSetupTestFS(map[string][]byte{agentSourcePath: []byte(state.AgentSourceUser + "\n")})
 			sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 			ui := termiotest.NewTestMock(t)
 
@@ -287,7 +346,7 @@ func TestSetUpSandboxStopsWhenDockerdCannotStart(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ShellErr:          shellErr,
 		ExecDetachedCalls: calls,
 	}
@@ -315,7 +374,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return false }
 	configpathstest.WithMockConfigPaths(t)
-	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil)}
 	ui := termiotest.NewTestMock(t)
 	cfs := &reprovision.ConfigFiles{
 		Keys:  []string{"/home/dev/.config/example"},
@@ -395,7 +454,7 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 	launchedAfterPreCheck := false
 	sb := &msbtest.MockSandbox{
 		Name_:             "test-vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ShellCalls:        &shellCalls,
 		ExecDetachedCalls: calls,
 		ShellOut: map[string]msb.ShellResult{
@@ -461,7 +520,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 
 	var shellCalls []string
 	calls := &[]msbtest.MockDetachedCall{}
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{
 		Name_:             "test-vm",
 		FSValue_:          fs,
@@ -541,7 +600,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	ui := termiotest.NewTestMock(t)
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
 	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 
@@ -601,7 +660,7 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
 	var shellCalls []string
 	sb := &msbtest.MockSandbox{
@@ -662,7 +721,7 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 	// restart, but the updated config must still be provisioned so the next
 	// daemon start picks it up.
 	ocPath := opencodeMergedConfigPath
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newSetupTestFS(map[string][]byte{
 		ocPath: []byte(`{"model":"old"}`),
 	})
 	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs}
@@ -724,7 +783,7 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return false }
 
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs}
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
@@ -784,7 +843,7 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return true }
 
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs}
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
@@ -836,7 +895,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	sb := &msbtest.MockSandbox{
 		Name_:    "test-vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		AttachFn: func(ctx context.Context) (int, error) {
 			//testenv:allow sends SIGINT to this process to exercise the signal scope
 			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
@@ -920,7 +979,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedDockerHook(t *testing.T) {
 	attaches := 0
 	sb := &msbtest.MockSandbox{
 		Name_:    "test-vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -956,7 +1015,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedReadyHook(t *testing.T) {
 	attaches := 0
 	sb := &msbtest.MockSandbox{
 		Name_:    "test-vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -984,7 +1043,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedReadyHook(t *testing.T) {
 func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs}
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -1082,7 +1141,7 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 	t.Helper()
 	seams := healthyOpencodeDaemon(t)
 
-	fs := msbtest.NewTestFS(nil) // empty FS simulates a VM with empty config dir
+	fs := newSetupTestFS(nil) // empty FS simulates a VM with empty config dir
 	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs}
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -1145,7 +1204,7 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 	for boot, wantTip := range map[VMBoot]bool{VMBootCreated: true, VMBootStarted: false, VMBootConnected: false} {
 		configpathstest.WithMockConfigPaths(t)
 		ui := termiotest.NewTestMock(t)
-		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}}
+		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil), ShellCalls: &[]string{}}
 		cfs := &reprovision.ConfigFiles{SuggestedSnippetDir: "~/.config/agents-sandbox/opencode2"}
 
 		if _, err := SetUpSandbox(
@@ -1178,7 +1237,7 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
-	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}}
+	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: newSetupTestFS(nil), ShellCalls: &[]string{}}
 
 	if _, err := SetUpSandbox(
 		context.Background(),
@@ -1214,7 +1273,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 		k := testVMKey()
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 		}
 		ui := termiotest.NewTestMock(t)
@@ -1257,7 +1316,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 		}
 		sb := &msbtest.MockSandbox{
 			Name_:    "vm",
-			FSValue_: msbtest.NewTestFS(nil),
+			FSValue_: newSetupTestFS(nil),
 			ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
 				return nil, errors.New("launch failed")
 			},
@@ -1295,7 +1354,7 @@ func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T
 
 	t.Run("provisioning failure", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
-		fs := msbtest.NewTestFS(nil)
+		fs := newSetupTestFS(nil)
 		fs.WriteErr = errors.New("write denied")
 		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
 		ui := termiotest.NewTestMock(t)
@@ -1345,7 +1404,7 @@ func TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes(t 
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ShellCalls:        &shellCalls,
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
@@ -1429,7 +1488,7 @@ func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *te
 	}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
-	fs := msbtest.NewTestFS(nil)
+	fs := newSetupTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
@@ -1505,7 +1564,7 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingRecord(t *testing.T) {
 	shellErr := errors.New("dockerd check failed")
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellErr: shellErr,
 	}
 	ui := termiotest.NewTestMock(t)
@@ -1547,7 +1606,7 @@ func TestSetUpSandboxPendingCompletionFailureWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 	}
 	ui := termiotest.NewTestMock(t)
@@ -1591,7 +1650,7 @@ func TestSetUpSandboxCanceledReadyHookRetainsPendingRecord(t *testing.T) {
 	defer cancel()
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -1656,7 +1715,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		daemonCalls := &[]msbtest.MockDetachedCall{}
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 		}
 		ui := termiotest.NewTestMock(t)
@@ -1711,7 +1770,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		daemonCalls := &[]msbtest.MockDetachedCall{}
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -1769,7 +1828,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 		}
 		ui := termiotest.NewTestMock(t)
@@ -1813,7 +1872,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 		}
 		ui := termiotest.NewTestMock(t)
@@ -1866,7 +1925,7 @@ func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
 		var events []string
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -1947,7 +2006,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		daemonCalls := &[]msbtest.MockDetachedCall{}
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 		}
 		ui := termiotest.NewTestMock(t)
@@ -2007,7 +2066,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		var events []string
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -2083,7 +2142,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		owned := true
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -2161,7 +2220,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		var events []string
 		sb := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newSetupTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -2260,7 +2319,7 @@ func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
 	sb := &bootEventSandbox{
 		MockSandbox: &msbtest.MockSandbox{
 			Name_:    "vm",
-			FSValue_: msbtest.NewTestFS(nil),
+			FSValue_: newSetupTestFS(nil),
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(true, 0, "", "", nil),
 				"docker info":         msbtest.NewTestResult(true, 0, "", "", nil),
@@ -2311,7 +2370,7 @@ func TestSetUpSandboxWarnsAndRunsDockerHookWhenDockerIsOff(t *testing.T) {
 	seams.HookInteractive = func() bool { return false }
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -2341,7 +2400,7 @@ func TestSetUpSandboxSkipsDockerPhaseHooksWhenDockerdFails(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ShellErr:          shellErr,
 		ExecDetachedCalls: calls,
 	}
@@ -2378,7 +2437,7 @@ func TestSetUpSandboxSkipsReadyPhaseHooksWhenDaemonFails(t *testing.T) {
 	}
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -2410,7 +2469,7 @@ func TestSetUpSandboxSkipsAllHookPhasesOnConnectedVM(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newSetupTestFS(nil),
 		ExecDetachedCalls: calls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -2465,7 +2524,7 @@ func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
 	streamCalls := 0
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newSetupTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},

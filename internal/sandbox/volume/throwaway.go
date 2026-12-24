@@ -81,14 +81,17 @@ func destroyThrowawaySandbox(sb msb.Sandbox, sandboxName, purpose string, ui ter
 }
 
 // shellStep is a shell script run in a throwaway sandbox, with the prefixes
-// that label its two failure modes.
+// that label its two failure modes and an optional completion step that runs
+// only after the script succeeds.
 type shellStep struct {
 	execErrPrefix string // the command could not be run
-	failurePrefix string // the command ran and exited non-zero
+	failurePrefix string // the command ran and exited non-zero, or after failed
 	script        string
+	after         func(context.Context) error
 }
 
-// runShell runs the step's script via `sh -c` and stops spin with the outcome.
+// runShell runs the step's script via `sh -c`, then its optional after step,
+// and stops spin with the outcome.
 func runShell(ctx context.Context, sb msb.Sandbox, spin termio.Spinner, step shellStep) error {
 	out, err := sb.Exec(ctx, "sh", []string{"-c", step.script}, msb.ExecRequest{})
 	if err != nil {
@@ -99,6 +102,13 @@ func runShell(ctx context.Context, sb msb.Sandbox, spin termio.Spinner, step she
 		err := fmt.Errorf("%s (exit %d): %s", step.failurePrefix, out.ExitCode(), out.Stderr())
 		spin.StopError(err)
 		return err
+	}
+	if step.after != nil {
+		if err := step.after(ctx); err != nil {
+			wrapped := fmt.Errorf("%s: %w", step.failurePrefix, err)
+			spin.StopError(wrapped)
+			return wrapped
+		}
 	}
 	spin.Stop()
 	return nil

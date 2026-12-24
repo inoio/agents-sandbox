@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -41,7 +41,7 @@ FROM <baseRoot> AS agents-sandbox-base         # managed: debian:trixie-slim + e
 FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
-  COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest
+  COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/libexec/agents-sandbox-guest
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
@@ -56,17 +56,24 @@ finalized `PATH`. `docker-engine.md` owns what each one verifies.
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,
 `ca-certificates`, and `tar`), not on the user's base, so a custom base needs no `curl` or `tar` to build those tool
 layers and the tool layers cache across bases. The final image still requires `tar` for home-volume creation and
-migration (`launcherToolsBlock`), while no custom base needs `curl` for launcher HTTP calls: the `agents-sandbox-guest`
-stage supplies the helper. The tool base is never part of the runner's lineage; the runner still builds on
-`agents-sandbox-base` (the managed block or the custom base).
+migration (`launcherToolsBlock`), while no custom base needs `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for
+launcher HTTP, disk-probe, filesystem calls, and link opening: the `agents-sandbox-guest` stage supplies the helper.
+`mkdir` remains a runtime dependency only of Chrome NSS initialization. The tool base is never part of the runner's
+lineage; the runner still builds on `agents-sandbox-base` (the managed block or the custom base).
 
 **Guest helper.** The always-emitted `agents-sandbox-guest` stage builds the `guestcmd` sources on the tool base with
 `ARG GUEST_HELPER_GO_VERSION` (pinned to the repo's Go version) and
 `CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off`, writing the static binary to `/out/agents-sandbox-guest`; it
 generates a `go.mod` in place because the helper is a standalone stdlib-only module. The toolchain install is a separate
 `RUN` layer from the source `COPY`/compile, so a source edit re-runs only the compile step. The runner copies only that
-binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`, which the host launches by absolute path (never through a shell
-or PATH), so the helper runs on any custom base without `curl` or `df`. The helper's production `.go` sources are embedded as
+binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, which the host launches by absolute path (never through a
+shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for the
+launcher's operations. After the user body and helper copy, the runner enforces the helper's root-owned, dev-unwritable
+ancestor chain: `/`, `/opt`, `/opt/agents-sandbox`, and `/opt/agents-sandbox/libexec` must be real directories, and the
+block chowns them to `root:root`, clears their group/other write bits, and adds execute bits for dev traversal while
+preserving the rest of each mode (so restrictive custom-base directories stay restrictive but traversable) through the
+helper's own `chown`/`chmod` verbs, so a base without coreutils still works; a symlinked or non-directory ancestor fails
+the build. The helper leaf must be a regular file (not a symlink) and is set `root:root` `0755`. The helper's production `.go` sources are embedded as
 build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
@@ -98,11 +105,12 @@ also copies the public certificate, though nothing installs or trusts it there. 
 preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
 at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) sets `ImageSpec.OwnsToolTree`; the
 runner then emits `COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`, handing the
-whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up `chown`: a chown that rewrites ownership
-on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice — the
-doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
+whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up recursive `chown`: a chown that rewrites
+ownership on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice
+— the doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
 invariant is that the agent tool tree appears **once** in the runner image: no step rewrites ownership on the tree after
-the copy.
+the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`
+to `root:root`, leaving the copied agent subtrees `dev`-owned.
 
 `--chown=dev:dev` names the group, so it must always resolve. `devUserBlock` guarantees it for every base by running
 `groupadd -f -g "$USER_GID" dev` before the `dev` user guard: a custom base that pre-creates `dev` without a `dev` user
@@ -110,10 +118,10 @@ group still gets one, and when `USER_GID` is already taken (macOS `dialout`/20) 
 the name still resolves to it. This matters because the production classic builder (`client.ImageBuild`) fails on an
 unresolvable `--chown` group name, where BuildKit silently falls back to the user's primary group. Guaranteeing the group
 adds no custom-base requirement — `shadow-utils` is already one (`docs/runner-image.md`) — and the runtime home-volume
-scripts (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume`) already run `chown -R dev:dev`, which needs the same
-group: a base that pre-creates a `dev` user without a `dev` group already fails first-run prefill/migrate, so guaranteeing
-the group only makes the build and the runtime agree and moves any failure to build time. Agents that do not set
-`OwnsToolTree` get the plain, root-owned copy.
+helper steps (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume` call `guesthelper.ChownRecursive` with
+`dev:dev`) need the same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run
+prefill/migrate, so guaranteeing the group only makes the build and the runtime agree and moves any failure to build
+time. Agents that do not set `OwnsToolTree` get the plain, root-owned copy.
 
 ### Pinned versions are rendered into the content
 
@@ -141,8 +149,9 @@ Resulting cache behaviour:
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The static `agents-sandbox-guest` helper lives at
-  `/opt/agents-sandbox/bin/agents-sandbox-guest` and the launcher invokes it by absolute path; the host-opener shim names
-  under `/usr/local/bin` symlink to it, so agents reach its `open` verb through those names. The buildx and
+  `/opt/agents-sandbox/libexec/agents-sandbox-guest` but is invoked by absolute path, not through `PATH`; the
+  host-opener shim names under `/usr/local/bin` symlink to it, so agents reach its `open` verb through those names. The
+  buildx and
   optional Compose plugin binaries are the exception to the `/opt/agents-sandbox/bin` location: they live at stable
   paths under
   `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
@@ -186,7 +195,8 @@ Resulting cache behaviour:
 ## Guest helper contract
 
 The helper is the single guest-side command surface for the launcher. It is one multi-verb binary at
-`/opt/agents-sandbox/bin/agents-sandbox-guest` (mode `0755`, root-owned, no setuid/capabilities), invoked as
+`/opt/agents-sandbox/libexec/agents-sandbox-guest` (mode `0755`, root-owned under a root-owned, dev-unwritable,
+dev-traversable ancestor chain, no setuid/capabilities), invoked as
 `agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
 shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
 bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing or
@@ -197,8 +207,36 @@ diagnostic or flag usage (no verbose logging or request/response dumps). The `op
 are the exception to the generic helper usage/exit contract: they preserve the xdg-open shim's own public contract
 described below.
 
-**Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
-keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
+The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w|a+x> <path>...` (`octal-mode` accepts
+`0000` through `0777` only, not special-bit modes such as `4755`; `go-w` clears the
+group/other write bits and `a+x` adds the owner/group/other execute bits, both preserving the remaining mode bits including
+setuid, setgid, and sticky), `chown
+[--recursive] <user:group> <path>...`, `mkdir <path>...` (parents included, existing directories tolerated), and `ln
+<target> <link>` (replacing an existing non-directory link or file; refusing a directory). Owner resolution accepts
+numeric ids up to `4294967294` or names whose looked-up ids are in that range (the all-ones `4294967295` is rejected).
+Non-recursive chown follows directory symlinks to change the target; recursive chown walks real directories through
+pinned descriptors without following symlinks, so it preserves directory identity and works beyond `PATH_MAX`. Failures
+exit `1` with a sanitized diagnostic (`<verb> failed` plus a short permission/not-found/directory cause, never the path).
+The host seam `guesthelper` runs them with `ExecRequest{User: guest.RootUser}`: `Chmod` groups paths by mode in
+provisioning, `ChownRecursive` owns provisioned paths and copied home volumes, `Chown` owns rootless-Docker directories,
+`MkdirAll` and `SymlinkReplace` prepare them, and the rendered Dockerfile uses the same verbs (the installed helper at
+the protected path, copied and ancestor-hardened before the Docker merge block's dev probes and again after the user
+body for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`, `mkdir`, or `ln` for the
+runner's setup. The `open` verb needs no shell or guest coreutils for its spool directory, and `msb-trust chrome` runs
+`mkdir -p` when it creates a Chrome NSS store. The installed helper lives
+in the tool root's `libexec` directory, outside the agent-owned tool subtrees; the rendered runner chowns every helper
+ancestor (including `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`) to `root:root`, clears its group/other write
+bits, and adds execute bits for dev traversal while preserving its remaining mode bits after the user body, verifies the
+helper leaf is a regular file, and sets it `root:root` `0755`; the helper cannot be replaced by the runtime user.
+
+**Pre-helper retained images.** Only released images are supported as retained images; the helper has never shipped at
+an earlier path in a release, so an image built from an unreleased snapshot with the helper at
+`/opt/agents-sandbox/bin/agents-sandbox-guest` is not covered and must be rebuilt. An explicit `--no-rebuild` that
+selects a pre-helper current image is rejected before home prefill or VM work with rebuild guidance instead of silently
+overriding the flag. A VM retained across an upgrade keeps an image without the helper; provisioning probes the VM's
+helper path before removing or writing any config, so a retained pre-helper VM stops with recreation guidance rather
+than leaving partially provisioned files behind.
+Every image built before the helper verified `curl` in its final stage, so the host
 seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
 `sb.Exec`/`sb.ExecStream`. The fallback preserves the request method (explicitly emitting `--request` with GET as the
@@ -214,14 +252,30 @@ errors, so URLs and credentials stay out. The filesystem check runs only after a
 127, or an `OpenStream` start error, `ExecEventFailed`, or any nonzero stream exit — never on the success path, and a
 check error does not trigger fallback; fallback runs only when the check confirms the helper file is absent, so current
 images never invoke `curl`. `OpenStream` swaps to `curl` when the helper stream reports a failed start
-(`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent. The disk probe has no
-legacy fallback: `pressure.DiskProbeCommand` invokes the `disk` verb by absolute path, so a pre-helper retained
-image's best-effort probe fails and disk-pressure offers stay off until the image is rebuilt.
+(`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent. The filesystem seam has
+no legacy command fallback: when the helper is missing after an exec error or exit `127`, it returns a clear
+helper-missing error telling the user to rebuild the runner image, so a retained pre-helper image fails filesystem setup
+(home provisioning, rootless Docker preparation, home-volume copies) instead of executing guest `chmod`/`chown`/
+`mkdir`/`ln`. The disk probe has no legacy fallback either: `pressure.DiskProbeCommand` invokes the `disk` verb by
+absolute path, so a pre-helper retained image's best-effort probe fails and disk-pressure offers stay off until the
+image is rebuilt.
+
+**Deprecated: pre-helper retained-image compatibility.** The `curl` HTTP/SSE fallback for pre-helper retained images is
+deprecated and eligible for removal in 0.10.0. It exists only so images built before the helper keep HTTP and SSE calls
+working without a rebuild; current-image code paths must not depend on it, and retained pre-helper images need a rebuild
+for filesystem setup and the disk probe. Because a pre-helper image cannot complete helper-backed setup before a
+background task starts, the image disposition does not offer background or skip for such a stale image and rebuilds now.
+
+**Guest-helper capability label.** A rendered runner image carries `org.agents-sandbox.guest-helper=filesystem`; the
+image disposition reads the label to decide whether a stale current image may be kept. Released images without the label
+are pre-helper: normally they force the synchronous rebuild described above, and under `--no-rebuild` their reuse is
+rejected with rebuild guidance.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
-`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`,
-`open.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
-checked in. It ships the `http`, `sse`, `disk`, and `open` verbs.
+`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,
+`sse.go`, `disk.go`, `open.go`, and the filesystem verbs in `fs.go` with the Linux descriptor traversal in
+`fs_linux.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
+checked in. It ships the `http`, `sse`, `disk`, `open`, `chmod`, `chown`, `mkdir`, and `ln` verbs.
 
 **`open` verb and the `xdg-open` shim.** Invoking the helper under `xdg-open`, `x-www-browser`, or `sensible-browser`
 dispatches to `open`, and `agents-sandbox-guest open` exposes the same behavior explicitly. It preserves the historical
@@ -293,12 +347,21 @@ or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stder
 `msbSdk.WithExecStdinBytes`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
 `WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option).
 
-**Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper on newly built images, a custom
-base needs no `curl` for opencode2, notifications, or host-opener callback replay; the disk probe uses the helper's
-`disk` verb, so it needs no `df` either. `tar` (and the POSIX shell/shadow-utils base contract) is still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
-(`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
-`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no shell missing-curl diagnostic (`curl: command
-not found` or `curl: not found`) appears in the output.
+**Curl-less and coreutils-less custom bases.** Because every launcher guest HTTP/SSE, disk-probe, and filesystem path
+uses this helper on newly built images, a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for
+opencode2, notifications, host-opener callback replay, disk-pressure probes, home provisioning, rootless Docker
+preparation, or home-volume copies; `tar` (and the POSIX shell/shadow-utils base contract) is still required, and
+`mkdir` is still needed for link opening and Chrome NSS initialization. Integration coverage builds opencode2 on
+`FROM debian:trixie-slim` and runs the helper in the final image (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and
+verifies a dev-writable helper ancestor is normalized and a restrictive ancestor stays traversable
+(`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the
+`msb`
+journeys rerun the opencode2 `worktree-session` and `notify` flows on a curl-less `debian:trixie-slim` fixture and
+assert no shell missing-curl diagnostic (`curl: command not found` or `curl: not found`) appears in the output. The
+`no-coreutils-custom-base` journey builds a docker-enabled `debian:trixie-slim` fixture with `chmod`, `chown`, `mkdir`,
+and `ln` removed and a dev-writable `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`, and checks the helper, its
+ancestor, and the tool root are root-owned `0755`, the helper prepared home mode/ownership, rootless-Docker
+directories/socket, and a migrated home volume.
 
 ## Node dependency
 

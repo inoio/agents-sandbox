@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -115,7 +117,7 @@ const (
 // a browser.
 const (
 	hostOpenerShimDest   = "/usr/local/bin/xdg-open"
-	hostOpenerShimTarget = toolBin + "/agents-sandbox-guest"
+	hostOpenerShimTarget = guest.HelperPath
 )
 
 var hostOpenerShimAliases = []string{"x-www-browser", "sensible-browser"}
@@ -127,12 +129,14 @@ var hostOpenerShimAliases = []string{"x-www-browser", "sensible-browser"}
 // clients in the VM from trying to reach a display that does not exist.
 func hostOpenerBlock() string {
 	var block strings.Builder
-	links := []string{fmt.Sprintf("ln -sf %s %s", hostOpenerShimTarget, hostOpenerShimDest)}
+	links := []string{fmt.Sprintf("%s ln %s %s", guest.HelperPath, hostOpenerShimTarget, hostOpenerShimDest)}
 	for _, alias := range hostOpenerShimAliases {
-		links = append(
-			links,
-			fmt.Sprintf("ln -sf %s %s", hostOpenerShimTarget, path.Join(path.Dir(hostOpenerShimDest), alias)),
-		)
+		links = append(links, fmt.Sprintf(
+			"%s ln %s %s",
+			guest.HelperPath,
+			hostOpenerShimTarget,
+			path.Join(path.Dir(hostOpenerShimDest), alias),
+		))
 	}
 	fmt.Fprintf(&block, "RUN %s\n", strings.Join(links, " && "))
 	block.WriteString("ENV BROWSER=\"xdg-open\"\n")
@@ -148,6 +152,15 @@ const agentLabelKey = "org.agents-sandbox.agent"
 const (
 	managedLabelKey   = "org.agents-sandbox.managed"
 	managedLabelValue = "true"
+)
+
+// guestHelperLabelKey and guestHelperLabelValue mark a runner image that carries
+// the protected guest helper with the filesystem verbs at guest.HelperPath.
+// Older images have no label and cannot keep running when helper-backed setup
+// is required, so the image disposition gates deferral on this marker.
+const (
+	guestHelperLabelKey   = "org.agents-sandbox.guest-helper"
+	guestHelperLabelValue = "filesystem"
 )
 
 // dockerfileIDLabelKey is the image label carrying the content identity of the
@@ -640,6 +653,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 	parts = append(parts,
 		agentToolTreeCopy(a.Profile),
 		guestHelperCopyBlock(),
+		guestHelperAncestorBlock(),
 		agentAdoptionBlock(a),
 		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
@@ -665,10 +679,58 @@ func agentToolTreeCopy(a agent.Agent) string {
 	return fmt.Sprintf("COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
 }
 
-// guestHelperCopyBlock installs the static guest helper from its build stage.
-// The absolute path keeps a base-provided command from shadowing it.
+// guestHelperCopyBlock installs the static guest helper from its build stage
+// under the root-owned libexec directory of the tool tree. The absolute path
+// keeps a base-provided command from shadowing it, and the libexec directory
+// stays outside the dev-owned tool bins so the dev user cannot replace a binary
+// the launcher runs as root.
 func guestHelperCopyBlock() string {
-	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s/agents-sandbox-guest\n", guestStageAlias, toolBin)
+	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s\n", guestStageAlias, guest.HelperPath)
+}
+
+// guestHelperAncestorDirectories returns the helper's ancestors from / downwards,
+// so the block enforces the whole chain a custom base or Dockerfile body could
+// have left writable by dev. The root path ends the traversal explicitly because
+// path.Dir("/") returns "/".
+func guestHelperAncestorDirectories() []string {
+	var reversed []string
+	for dir := path.Dir(guest.HelperPath); ; dir = path.Dir(dir) {
+		reversed = append(reversed, dir)
+		if dir == "/" {
+			break
+		}
+	}
+	ancestors := make([]string, 0, len(reversed))
+	for _, dir := range slices.Backward(reversed) {
+		ancestors = append(ancestors, dir)
+	}
+	return ancestors
+}
+
+// guestHelperAncestorBlock enforces the root-owned, dev-unwritable ancestor
+// chain the helper runs under after the user body has had its chance to alter
+// it, while ensuring dev can traverse it. It uses the helper's own chown/chmod
+// verbs so a custom base without coreutils can still be normalized, and rejects
+// a symlinked or non-directory ancestor rather than following it.
+func guestHelperAncestorBlock() string {
+	directories := strings.Join(guestHelperAncestorDirectories(), " ")
+	return fmt.Sprintf(`USER root
+RUN set -e; for d in %s; do \
+      [ -d "$d" ] && [ ! -L "$d" ] || \
+        { echo "error: guest helper ancestor $d must be a real directory" >&2; exit 1; }; \
+    done; \
+    [ -f %s ] && [ ! -L %s ] || \
+      { echo "error: guest helper %s must be a regular file" >&2; exit 1; }; \
+    %s chown 0:0 %s %s; \
+    %s chmod go-w %s; \
+    %s chmod a+x %s; \
+    %s chmod 0755 %s
+`, directories,
+		guest.HelperPath, guest.HelperPath, guest.HelperPath,
+		guest.HelperPath, directories, guest.HelperPath,
+		guest.HelperPath, directories,
+		guest.HelperPath, directories,
+		guest.HelperPath, guest.HelperPath)
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the
@@ -685,13 +747,17 @@ func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (
 	return string(bytes.Join(bodyLines[:markerAt], nil)) + block + string(bytes.Join(bodyLines[markerAt+1:], nil)), true
 }
 
-// dockerMergeBlock copies the docker tool tree and each enabled plugin binary
-// into its stable location, links the plugins into the standard plugin
-// directory, and records the docker provenance, so steps after the marker see
-// docker, buildx, and (when enabled) compose. The plugin binaries never enter
-// toolBin, so a custom base's own toolBin targets are untouched.
+// dockerMergeBlock installs the protected guest helper, copies the docker tool
+// tree and each enabled plugin binary into its stable location, links the
+// plugins into the standard plugin directory, and records the docker provenance,
+// so steps after the marker see docker, buildx, and (when enabled) compose. The
+// helper and its ancestors are hardened before the dev probes run, and the
+// plugin binaries never enter toolBin, so a custom base's own toolBin targets
+// are untouched.
 func dockerMergeBlock(compose bool) string {
 	var block strings.Builder
+	block.WriteString(guestHelperCopyBlock())
+	block.WriteString(guestHelperAncestorBlock())
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
 	if compose {
@@ -766,10 +832,10 @@ func dockerPluginLinkBlock(compose bool) string {
       if [ -e %s ] || [ -L %s ]; then \
         echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
       fi; \
-      ln -s %s %s; \
+      %s ln %s %s; \
     fi`,
 			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
-			plugin.binary, dest)
+			guest.HelperPath, plugin.binary, dest)
 	}
 	block.WriteString("\nUSER dev\n")
 	for i, plugin := range plugins {
@@ -800,7 +866,7 @@ func pluginProbeMarker(name string) string {
 // runs as dev and owns its socket.
 func dockerAdoptionBlock() string {
 	return fmt.Sprintf(`USER root
-RUN set -e; mkdir -p /etc/agents-sandbox; \
+RUN set -e; %s mkdir /etc/agents-sandbox; \
     bin="$(command -v dockerd 2>/dev/null || true)"; \
     case "$bin" in %s/*) echo tool ;; *) echo user ;; esac \
       > /etc/agents-sandbox/docker-source; \
@@ -815,7 +881,7 @@ RUN set -e; mkdir -p /etc/agents-sandbox; \
         { echo "error: rootless docker prerequisite missing: $p" >&2; exit 1; }; \
     done; \
     for f in /etc/subuid /etc/subgid; do grep -q '^dev:' "$f" || echo 'dev:100000:65536' >> "$f"; done
-`, toolDir)
+`, guest.HelperPath, toolDir)
 }
 
 // agentAdoptionBlock records whether the agent was provided by the base (user)
@@ -824,11 +890,11 @@ RUN set -e; mkdir -p /etc/agents-sandbox; \
 // resolves outside toolDir.
 func agentAdoptionBlock(a agent.Resolved) string {
 	return fmt.Sprintf(`USER root
-RUN set -e; mkdir -p /etc/agents-sandbox; \
+RUN set -e; %s mkdir /etc/agents-sandbox; \
     bin="$(command -v %s 2>/dev/null || true)"; \
     case "$bin" in %s/*) echo tool ;; *) echo user ;; esac \
       > /etc/agents-sandbox/agent-source
-`, agentBinary(a), toolDir)
+`, guest.HelperPath, agentBinary(a), toolDir)
 }
 
 // launcherGuestTool is an in-VM tool one of the launcher's own features invokes,
@@ -1007,6 +1073,7 @@ ENV PATH="/home/dev/.local/bin:${PATH}"
 ENV AGENTS_SANDBOX_IMAGE_PATH="${PATH}"
 WORKDIR /workspace
 LABEL %s=%s
+LABEL %s=%s
 LABEL org.agents-sandbox.base=$BASE_IMAGE
 LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID
 LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH
@@ -1015,7 +1082,7 @@ LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER
 LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
-		hostOpenerBlock(), managedLabelKey, managedLabelValue)
+		hostOpenerBlock(), managedLabelKey, managedLabelValue, guestHelperLabelKey, guestHelperLabelValue)
 }
 
 // RenderProjectDockerfile renders the runner Dockerfile exactly as it would be

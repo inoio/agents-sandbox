@@ -87,6 +87,9 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	if err != nil {
 		return Preview{}, err
 	}
+	if err = rejectPreHelperNoRebuild(img.ImagePresent, img.GuestHelperSupported, opts.NoRebuild); err != nil {
+		return Preview{}, err
+	}
 
 	homeVolume, createHome, err := volume.PreviewHomeVolume(ctx, client, k, func() (string, error) {
 		return liveHomeVolume(ctx, client, k, ui)
