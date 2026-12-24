@@ -371,6 +371,7 @@ func TestMapTargets(t *testing.T) {
 				"test",
 				"validate-fmt",
 				"wait-for-checks-test",
+				"wait-for-review-test",
 			},
 		},
 		{
@@ -391,6 +392,7 @@ func TestMapTargets(t *testing.T) {
 				"test",
 				"validate-fmt",
 				"wait-for-checks-test",
+				"wait-for-review-test",
 			},
 		},
 		{
@@ -411,6 +413,7 @@ func TestMapTargets(t *testing.T) {
 				"test",
 				"validate-fmt",
 				"wait-for-checks-test",
+				"wait-for-review-test",
 			},
 		},
 		{
