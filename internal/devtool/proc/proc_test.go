@@ -1,18 +1,69 @@
 package proc
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+type fakeClock struct {
+	mu             sync.Mutex
+	current        time.Time
+	sleeps         []time.Duration
+	afterRequested chan time.Duration
+	afterRelease   chan time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{
+		current:        time.Unix(0, 0),
+		afterRequested: make(chan time.Duration, 1),
+		afterRelease:   make(chan time.Time, 1),
+	}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current
+}
+
+func (c *fakeClock) NewTimer(delay time.Duration) (<-chan time.Time, func()) {
+	c.afterRequested <- delay
+	return c.afterRelease, func() {}
+}
+
+func (c *fakeClock) Sleep(delay time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sleeps = append(c.sleeps, delay)
+	c.current = c.current.Add(delay)
+}
+
+func (c *fakeClock) sleepsSnapshot() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]time.Duration(nil), c.sleeps...)
+}
+
+func stubProcClock(t *testing.T, replacement clock) {
+	t.Helper()
+	previous := procClock
+	procClock = replacement
+	t.Cleanup(func() { procClock = previous })
+}
 
 func TestProcHelper(t *testing.T) {
 	mode := os.Getenv("PROC_HELPER_MODE") //testenv:allow reads the helper-process guard the child sets
@@ -33,50 +84,52 @@ func TestProcHelper(t *testing.T) {
 	case "signal":
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		os.Exit(1)
-	case "block":
-		if os.Getenv("PROC_HELPER_IGNORE_TERM") == "1" { //testenv:allow reads the helper-process guard the child sets
-			signal.Ignore(syscall.SIGTERM)
-		}
-		if err := os.WriteFile(
-			os.Getenv("PROC_HELPER_STARTED"),
-			[]byte("started"),
-			0o600,
-		); err != nil { //testenv:allow reads the helper path the test set
+	case "ignore-term":
+		signal.Ignore(syscall.SIGTERM)
+		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
+		file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
 			os.Exit(2)
 		}
-		time.Sleep(150 * time.Millisecond)
-		_ = os.WriteFile(
-			os.Getenv("PROC_HELPER_DONE"),
-			[]byte("done"),
-			0o600,
-		) //testenv:allow reads the helper path the test set
+		if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+			os.Exit(2)
+		}
+		if err := file.Close(); err != nil {
+			os.Exit(2)
+		}
+		time.Sleep(24 * time.Hour)
+		os.Exit(0)
+	case "term-marker":
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM)
+		if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
+			os.Exit(2)
+		}
+		<-signals
+		done := os.Getenv("PROC_HELPER_DONE") //testenv:allow reads the helper path the test set
+		if err := os.WriteFile(done, []byte("term"), 0o600); err != nil {
+			os.Exit(2)
+		}
 		os.Exit(0)
 	case "spawn":
 		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
 		//testenv:allow the re-exec'd helper child inherits the parent environment
-		child.Env = withEnv(
-			os.Environ(),
-			"PROC_HELPER_MODE=block",
-			"PROC_HELPER_STARTED="+os.Getenv(
-				"PROC_HELPER_STARTED",
-			), //testenv:allow forwards the helper path the test set
-			"PROC_HELPER_DONE="+os.Getenv(
-				"PROC_HELPER_DONE",
-			), //testenv:allow forwards the helper path the test set
+		child.Env = withEnv(os.Environ(),
+			"PROC_HELPER_MODE=term-marker",
+			"PROC_HELPER_DONE="+os.Getenv("PROC_HELPER_DONE"), //testenv:allow forwards the helper path the test set
 		)
+		stdout, err := child.StdoutPipe()
+		if err != nil {
+			os.Exit(3)
+		}
 		if err := child.Start(); err != nil {
 			os.Exit(3)
 		}
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(
-				os.Getenv("PROC_HELPER_STARTED"),
-			); err == nil { //testenv:allow reads the helper path the test set
-				os.Exit(0)
-			}
-			time.Sleep(5 * time.Millisecond)
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil || line != "ready\n" {
+			os.Exit(4)
 		}
-		os.Exit(4)
+		os.Exit(0)
 	default:
 		os.Exit(5)
 	}
@@ -112,16 +165,45 @@ func helperEnv(mode string, extra ...string) []string {
 	return append([]string{"PROC_HELPER_MODE=" + mode}, extra...)
 }
 
-func waitForFile(t *testing.T, path string, timeout time.Duration) {
+func readReadyFIFO(t *testing.T, path string) int {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
+	type readyResult struct {
+		pid int
+		err error
+	}
+	ready := make(chan readyResult, 1)
+	go func() {
+		file, err := os.OpenFile(path, os.O_RDONLY, 0)
+		if err != nil {
+			ready <- readyResult{err: err}
 			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		data, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		if readErr == nil {
+			readErr = closeErr
+		}
+		if readErr != nil {
+			ready <- readyResult{err: readErr}
+			return
+		}
+		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if parseErr != nil {
+			ready <- readyResult{err: fmt.Errorf("parse helper pid %q: %w", data, parseErr)}
+			return
+		}
+		ready <- readyResult{pid: pid}
+	}()
+	select {
+	case got := <-ready:
+		if got.err != nil {
+			t.Fatalf("ready fifo: %v", got.err)
+		}
+		return got.pid
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for helper readiness")
+		return 0
 	}
-	t.Fatalf("file %s did not appear within %s", path, timeout)
 }
 
 func TestRunCapturesOutputOptionsAndError(t *testing.T) {
@@ -129,16 +211,20 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 
 	t.Run("captures stdout stderr dir env and stdin", func(t *testing.T) {
 		dir := t.TempDir()
+		resolvedDir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%s): %v", dir, err)
+		}
 		argv := helperCommand(t)
 		output, err := Run(ctx, argv, Options{
-			Dir:   dir,
+			Dir:   resolvedDir,
 			Env:   helperEnv("echo", "PROC_HELPER_VALUE=value"),
 			Stdin: []byte("hello"),
 		})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		want := "stdin=hello\nwd=" + dir + "\nenv=value\n"
+		want := "stdin=hello\nwd=" + resolvedDir + "\nenv=value\n"
 		if output.Stdout != want {
 			t.Fatalf("stdout = %q, want %q", output.Stdout, want)
 		}
@@ -215,32 +301,65 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 	})
 }
 
+func TestWaitForGroupGone(t *testing.T) {
+	t.Run("times out against the injected clock", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		pgid := syscall.Getpgrp()
+		if gone := waitForGroupGone(pgid, 25*time.Millisecond); gone {
+			t.Fatal("waitForGroupGone reported the live test process group gone")
+		}
+		sleeps := clock.sleepsSnapshot()
+		var total time.Duration
+		for _, delay := range sleeps {
+			if delay > 10*time.Millisecond {
+				t.Fatalf("sleep %s exceeds the poll interval", delay)
+			}
+			total += delay
+		}
+		if total != 25*time.Millisecond {
+			t.Fatalf("slept %s, want the full 25ms timeout", total)
+		}
+	})
+
+	t.Run("returns immediately for a vanished group", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		if !waitForGroupGone(1<<30, time.Second) {
+			t.Fatal("waitForGroupGone returned false for a vanished group")
+		}
+		if sleeps := clock.sleepsSnapshot(); len(sleeps) != 0 {
+			t.Fatalf("slept %v for a vanished group", sleeps)
+		}
+	})
+}
+
 func TestRunCleansUpProcessGroup(t *testing.T) {
-	t.Run("normal exit kills remaining group members", func(t *testing.T) {
-		dir := t.TempDir()
-		started := filepath.Join(dir, "started")
-		done := filepath.Join(dir, "done")
+	t.Run("normal exit kills remaining group members through SIGTERM", func(t *testing.T) {
+		done := filepath.Join(t.TempDir(), "done")
 		argv := helperCommand(t)
 		_, err := Run(context.Background(), argv, Options{
-			Env:   helperEnv("spawn", "PROC_HELPER_STARTED="+started, "PROC_HELPER_DONE="+done),
-			Grace: 50 * time.Millisecond,
+			Env: helperEnv("spawn", "PROC_HELPER_DONE="+done),
 		})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if _, statErr := os.Stat(started); statErr != nil {
-			t.Fatalf("grandchild did not start: %v", statErr)
+		data, err := os.ReadFile(done)
+		if err != nil {
+			t.Fatalf("descendant did not receive SIGTERM: %v", err)
 		}
-		time.Sleep(250 * time.Millisecond)
-		if _, statErr := os.Stat(done); statErr == nil {
-			t.Fatal("descendant outlived the command's process-group cleanup")
+		if string(data) != "term" {
+			t.Fatalf("descendant marker = %q, want term", data)
 		}
 	})
 
 	t.Run("cancel terminates a term-ignoring process group after grace", func(t *testing.T) {
-		dir := t.TempDir()
-		started := filepath.Join(dir, "started")
-		done := filepath.Join(dir, "done")
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		fifo := filepath.Join(t.TempDir(), "ready.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		type result struct {
@@ -249,16 +368,30 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 		}
 		results := make(chan result, 1)
 		argv := helperCommand(t)
+		const grace = 37 * time.Millisecond
 		go func() {
 			output, err := Run(ctx, argv, Options{
-				Env: helperEnv("block", "PROC_HELPER_IGNORE_TERM=1",
-					"PROC_HELPER_STARTED="+started, "PROC_HELPER_DONE="+done),
-				Grace: 30 * time.Millisecond,
+				Env:   helperEnv("ignore-term", "PROC_HELPER_READY_FIFO="+fifo),
+				Grace: grace,
 			})
 			results <- result{output: output, err: err}
 		}()
-		waitForFile(t, started, 2*time.Second)
+		pid := readReadyFIFO(t, fifo)
 		cancel()
+		select {
+		case gotGrace := <-clock.afterRequested:
+			if gotGrace != grace {
+				t.Fatalf("grace wait = %s, want %s", gotGrace, grace)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not wait for the grace period")
+		}
+		select {
+		case got := <-results:
+			t.Fatalf("Run returned before the grace timer fired: %+v", got)
+		default:
+		}
+		clock.afterRelease <- time.Unix(1, 0)
 		select {
 		case got := <-results:
 			var commandErr *Error
@@ -268,12 +401,11 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 			if commandErr.ExitCode != 1 {
 				t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("Run did not return after canceling a term-ignoring child")
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run did not return after the grace period expired")
 		}
-		time.Sleep(180 * time.Millisecond)
-		if _, statErr := os.Stat(done); statErr == nil {
-			t.Fatal("term-ignoring child was not killed")
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("term-ignoring child %d still exists after cancellation: %v", pid, err)
 		}
 	})
 }
