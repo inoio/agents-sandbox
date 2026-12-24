@@ -624,7 +624,7 @@ enqueue-pr-test:
 pr-review-gate-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestReviewGate
 
-# Test the PR review-state snapshot, resolve, and record scripts and the CodeRabbit allowance check.
+# Test the PR review-state snapshot, resolve, and record commands and the CodeRabbit allowance check.
 pr-review-state-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run 'TestPrReview|TestCoderabbitAllowance'
 
@@ -644,7 +644,7 @@ request-coderabbit-review-test:
 wait-for-checks-test:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForChecks
 
-# Test the Greptile summary waiter and record helper.
+# Test the Greptile summary waiter and record command.
 wait-for-greptile-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForGreptile
 

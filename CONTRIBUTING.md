@@ -217,7 +217,7 @@ rather than in the queue; the podman suite is not in the queue either.
   (e.g. `v0.1.0`); releases and the `version` command use the bare version (e.g. `0.1.0`).
 - A fix that must also reach a shipped line carries the `needs-backport` label on its issue. That label is
   the only trigger: a fix without it is intentionally `main`-only. It is a permanent record — the audit, not the
-  label, decides done-ness. `scripts/enqueue-pr.sh` copies the label onto the PR when the fix enters the merge
+  label, decides done-ness. `scripts/devtool.sh enqueue-pr` copies the label onto the PR when the fix enters the merge
   queue, and the nightly `backport-audit` workflow reports merged `needs-backport` PRs whose commits never reached
   `release/<major>.<minor>`, opening the missing backport PRs.
 - Add a changelog **fragment**, don't edit `CHANGELOG.md`. For any user-visible change, create
