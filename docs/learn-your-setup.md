@@ -89,11 +89,15 @@ as well. This is a filter over the command's text, not a proof: it does not run 
 image, and it says nothing about what the command does, so read the list before you accept.
 
 Left out are, with the reason shown: scripts (also those under `~/.claude/hooks/`), programs the image lacks such as
-`node` or `npx`, host desktop tools such as `osascript`, `notify-send` or `afplay`, `http` and `mcp_tool` hooks, hooks
+`node` or `npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
 with settings beyond the command or prompt and a timeout, and anything too long to show or holding what looks like a
 secret or a webhook URL. A `PreToolUse` check that is left out protects nothing in
 the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
 a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
+
+For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
+[forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
+on.
 
 To add a hook that was left out, add an equivalent to the imported copy on your host,
 `~/.config/agents-sandbox/<slug>/claude/settings.json`, and add missing tools to your

@@ -11,7 +11,7 @@ import (
 )
 
 func TestOpenSpoolReportsMissingVolume(t *testing.T) {
-	if _, err := openSpool(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := openSpool(filepath.Join(t.TempDir(), "missing"), SpoolRelativePath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("err = %v, want it to wrap fs.ErrNotExist", err)
 	}
 }
@@ -33,7 +33,7 @@ func TestSpoolEntriesListsEveryEntry(t *testing.T) {
 	for _, identifier := range []string{"a1", "b2", "c3"} {
 		writeRequest(t, spoolDirectory, identifier, "https://example.com")
 	}
-	spoolDirectoryHandle, err := openSpool(homeVolume)
+	spoolDirectoryHandle, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestSpoolEntriesSkipsMalformedNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spoolDirectoryHandle, err := openSpool(homeVolume)
+	spoolDirectoryHandle, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestParseSpoolNameRejectsNamesWithoutASuffix(t *testing.T) {
 
 func TestReadClaimedReportsMissingClaim(t *testing.T) {
 	homeVolume, _ := newSpoolDirectory(t)
-	spoolDirectory, err := openSpool(homeVolume)
+	spoolDirectory, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestReadClaimedRefusesNonRegularFile(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(spoolDirectory, "fifo"+claimedSuffix), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spoolDirectoryHandle, err := openSpool(homeVolume)
+	spoolDirectoryHandle, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestReadClaimedReadsAtMostMaxTargetBytesPlusOne(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(spoolDirectory, "long"+claimedSuffix), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	spoolDirectoryHandle, err := openSpool(homeVolume)
+	spoolDirectoryHandle, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}

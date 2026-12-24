@@ -353,6 +353,30 @@ func TestBuildInvalidNotifyFlag(t *testing.T) {
 	}
 }
 
+// --notify is accepted for an agent that reports no session events: its
+// channels carry what notify-send in the sandbox sends.
+func TestBuildNotifyFlagForAgentWithoutDaemon(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
+	ui := &termiotest.Mock{}
+	cmd := buildRunCmd(ui)
+	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if err := cmd.Flags().Set(flagNotify, "desktop"); err != nil {
+		t.Fatalf("set notify: %v", err)
+	}
+	var r *launcherconfig.Resolver
+
+	opts, err := runoptions.Build(r.Config(), cmd, ui)
+
+	if err != nil || !opts.Notify.Desktop {
+		t.Fatalf("notify = %+v, %v; want the desktop channel on", opts.Notify, err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+		t.Errorf("info calls = %v, want the limit explained", ui.InfoCalls)
+	}
+}
+
 // TestRunNotifySpaceFormOffDisablesWatcherAndLeaksNothing pins F18 end to end:
 // the space form `--notify off` must disable the notify watcher exactly like
 // `--notify=off` and must not leak the word into the agent argv. It runs

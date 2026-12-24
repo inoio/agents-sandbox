@@ -23,6 +23,8 @@ const (
 const (
 	maxRequestsInFlight = 8 // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="a concurrency bound, not a contract; the burst test uses the constant"
 	maxOpensPerMinute   = 20
+	// drainRounds covers more requests than maxOpensPerMinute lets through.
+	drainRounds = 3 // gomutants:disable INTEGER_INCREMENT reason="one spare round is unobservable"
 )
 
 // Response lines understood by the shim.
@@ -42,7 +44,12 @@ type Watcher struct {
 	HomeVolumePath string
 	Handle         Handler
 	PollInterval   time.Duration
-	now            func() time.Time
+	// Directory is the spool below the home volume; empty means
+	// SpoolRelativePath.
+	Directory string
+	// Silent leaves requests unanswered, for senders that do not wait.
+	Silent bool
+	now    func() time.Time
 
 	// inFlight bounds the requests being served concurrently. Requests are
 	// served concurrently because a host handler may take up to
@@ -58,7 +65,11 @@ type Watcher struct {
 
 // Watch serves requests until ctx is done and returns what was refused.
 func (w *Watcher) Watch(ctx context.Context) (Report, error) {
-	spoolDirectory, err := openSpool(w.HomeVolumePath)
+	directory := w.Directory
+	if directory == "" {
+		directory = SpoolRelativePath
+	}
+	spoolDirectory, err := openSpool(w.HomeVolumePath, directory)
 	if err != nil {
 		return Report{}, err
 	}
@@ -68,9 +79,24 @@ func (w *Watcher) Watch(ctx context.Context) (Report, error) {
 	for {
 		w.poll(ctx, spoolDirectory)
 		if !waitForTick(ctx, ticker.C) {
+			// A silent sender does not wait, so what it spooled just before
+			// the end is still served; a link is not opened that late.
+			if w.Silent {
+				w.drain(ctx, spoolDirectory)
+			}
 			w.serving.Wait()
 			return w.report, nil
 		}
+	}
+}
+
+// drain serves what is pending when a silent watcher ends, also beyond the
+// requests that can be in flight at once. The rounds are bounded, so a guest
+// that keeps spooling cannot hold the session.
+func (w *Watcher) drain(ctx context.Context, spoolDirectory *spool) {
+	for range drainRounds {
+		w.poll(ctx, spoolDirectory)
+		w.serving.Wait()
 	}
 }
 
@@ -148,10 +174,18 @@ func (w *Watcher) serve(ctx context.Context, spoolDirectory *spool, identifier s
 		w.mutex.Lock()
 		w.report.addRefusal(target, reason)
 		w.mutex.Unlock()
-		spoolDirectory.respond(identifier, responseRefused+reason)
+		w.answer(spoolDirectory, identifier, responseRefused+reason)
 		return
 	}
-	spoolDirectory.respond(identifier, responseOpened)
+	w.answer(spoolDirectory, identifier, responseOpened)
+}
+
+func (w *Watcher) answer(spoolDirectory *spool, identifier, response string) {
+	if w.Silent {
+		spoolDirectory.release(identifier)
+		return
+	}
+	spoolDirectory.respond(identifier, response)
 }
 
 func (w *Watcher) handleWithinRate(ctx context.Context, target string) error {

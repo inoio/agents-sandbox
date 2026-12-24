@@ -27,7 +27,6 @@ func TestCommandThatCannotRunSaysWhy(t *testing.T) {
 	t.Parallel()
 	for command, reason := range map[string]string{
 		`osascript -e 'display notification "done"'`:          "osascript drives the host desktop",
-		`notify-send 'Claude Code' 'done'`:                    "notify-send drives the host desktop",
 		`npx prettier --write x`:                              "npx is not in the sandbox image",
 		`echo "$(node -v)"`:                                   "node is not in the sandbox image",
 		`~/.claude/hooks/format.sh`:                           "runs a file the sandbox does not have",

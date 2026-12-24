@@ -24,13 +24,18 @@ const (
 	claudeSeedKeyHost   = "api.anthropic.com"
 )
 
-// The hooks of the strict-seed journey's host settings: one that can run in the
-// sandbox and leaves a file in the project, and one that needs the host desktop.
+// The hooks of the strict-seed journey's host settings: two that can run in the
+// sandbox, one leaving a file in the project and one notifying the user through
+// notify-send, and one that needs the host desktop.
 const (
 	claudeSeedHookFile    = "journeys-hook.txt"
 	claudeSeedHookContent = "imported-hook-ran"
 	claudeSeedHookCommand = "printf " + claudeSeedHookContent + " > " + guestWorkspace + "/" + claudeSeedHookFile
 	claudeSeedHostCommand = "osascript -e beep"
+	// The title notify-send gets in the VM, and the one the host then shows.
+	claudeSeedNotifySubject = "journeys-hook"
+	claudeSeedNotifyCommand = "notify-send " + claudeSeedNotifySubject + " done"
+	claudeSeedNotifyTitle   = "agents-sandbox: " + claudeSeedNotifySubject
 )
 
 // The file the later session's turn writes, which triggers the imported hook.
@@ -39,6 +44,9 @@ const (
 	claudeSeedTurnContent = "written by the turn that runs the hook"
 	claudeSeedTurnPrompt  = "journeys strict seed turn"
 )
+
+// claudeSeedNotifyClient labels the fake notifier of the later session.
+const claudeSeedNotifyClient = "hook"
 
 // hookOfferClosing ends the seed's hook question, so once it shows the whole
 // question has arrived.
@@ -61,6 +69,7 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 	settings["hooks"] = map[string]any{
 		"PostToolUse":  hook("Write", claudeSeedHookCommand),
 		"Notification": hook("", claudeSeedHostCommand),
+		"Stop":         hook("", claudeSeedNotifyCommand),
 	}
 	files[claudeSeedSettingsRelPath] = mustJSON(settings)
 	return files, nil
@@ -72,10 +81,11 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // holds a model and a literal key. The managed settings.json keeps the model and
 // holds the key only as the ${ANTHROPIC_API_KEY} placeholder, env.secret.yaml
 // scopes the key to the Anthropic host and the x-api-key header, and the VM
-// holds a value other than the key. The settings also define two hooks (#1374):
-// the seed offers the one that can run in the sandbox and leaves out the one
-// that needs the host desktop. A later session against the stub shows that
-// claude-code runs the imported hook without asking.
+// holds a value other than the key. The settings also define three hooks
+// (#1374): the seed offers the two that can run in the sandbox and leaves out
+// the one that needs the host desktop. A later session against the stub shows
+// that claude-code runs the imported hooks without asking, and that notify-send
+// in one of them reaches the host's notifier.
 var strictClaudeSeedJourney = Journey{
 	Name:      "strict-claude-seed",
 	Harnesses: []string{claudeCodeAgentName},
@@ -107,7 +117,8 @@ var strictClaudeSeedJourney = Journey{
 		And(StepConfigureLauncherEnv()),
 		And(StepClearProjectFixture(claudeSeedHookFile)),
 		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
-		When(StepLaunch("run")),
+		And(StepFakeDesktopNotifier(claudeSeedNotifyClient)),
+		When(StepLaunch("run", "--notify", "desktop")),
 		// The adapter's home seed rewrites claude-code's state on each run, so
 		// it asks about the key again.
 		Then(StepAssertClaudeAsksToApproveTheKey()),
@@ -117,6 +128,7 @@ var strictClaudeSeedJourney = Journey{
 		Then(StepAssertStubServed()),
 		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
+		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
 		When(StepQuitToExit()),
 	},
 }

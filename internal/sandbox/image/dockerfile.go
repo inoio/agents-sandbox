@@ -122,6 +122,10 @@ const (
 
 var hostOpenerShimAliases = []string{"x-www-browser", "sensible-browser"}
 
+// hostNotifyShimDest is the in-VM notify-send: the guest helper under that name
+// forwards the notification to the host.
+const hostNotifyShimDest = "/usr/local/bin/notify-send"
+
 // hostOpenerBlock links the xdg-open shim names to the guest helper and points
 // BROWSER at xdg-open. claude-code consults BROWSER before its headless check,
 // which otherwise refuses to open anything when DISPLAY is unset; codex's
@@ -138,6 +142,7 @@ func hostOpenerBlock() string {
 			path.Join(path.Dir(hostOpenerShimDest), alias),
 		))
 	}
+	links = append(links, fmt.Sprintf("%s ln %s %s", guest.HelperPath, hostOpenerShimTarget, hostNotifyShimDest))
 	fmt.Fprintf(&block, "RUN %s\n", strings.Join(links, " && "))
 	block.WriteString("ENV BROWSER=\"xdg-open\"\n")
 	return block.String()

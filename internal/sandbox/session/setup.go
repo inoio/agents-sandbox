@@ -94,5 +94,6 @@ func setupCommand(
 		}
 	}
 	setup.deferCleanup(startHostOpener(ctx, ses, setup.Options.OpenLinks, ui))
+	setup.deferCleanup(startHostNotifier(ctx, ses, setup.Options.Notify, ui))
 	return setup, false, nil
 }
