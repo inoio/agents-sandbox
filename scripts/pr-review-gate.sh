@@ -577,18 +577,18 @@ if [[ -z "$counting_source" ]]; then
   fail no-review "request a review: add the review-ready label or comment @coderabbitai review (fall back to @greptileai when rate-limited), or post a delegated review record"
 fi
 
-# Unresolved threads still carry findings the review raised; the snapshot script
-# pages them to completion and refuses a truncated read, so a zero here means
-# none, never a partial read that looked empty. The state script reads the GATE
-# column for a named PR by running this gate, so it is told to skip it here:
-# this gate needs only the thread count, and the nested run would read the same
-# snapshot again.
-if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" --no-gate 2>"$tmp/state.err")"; then
+# Unresolved threads still carry findings the review raised; the snapshot
+# command pages them to completion and refuses a truncated read, so a zero here
+# means none, never a partial read that looked empty. The state command reads
+# the GATE column for a named PR by running this gate, so it is told to skip it
+# here: this gate needs only the thread count, and the nested run would read the
+# same snapshot again.
+if ! review_state="$("$repo_root/scripts/devtool.sh" pr-review-state "$pr" --no-gate 2>"$tmp/state.err")"; then
   fail review-read-failed "could not read the PR's review threads: $(first_line "$tmp/state.err")"
 fi
 snapshot_path="$(sed -n 's/^snapshot: //p' <<<"$review_state" | tail -n 1)"
 if [[ -z "$snapshot_path" ]]; then
-  fail review-read-failed "pr-review-state.sh printed no snapshot path: $(first_line "$tmp/state.err")"
+  fail review-read-failed "pr-review-state printed no snapshot path: $(first_line "$tmp/state.err")"
 fi
 snapshot_dir="$(dirname "$snapshot_path")"
 if ! unresolved_threads="$(jq -r '.pulls[0].unresolved_thread_count // empty' "$snapshot_path" 2>"$tmp/threads.err")"; then

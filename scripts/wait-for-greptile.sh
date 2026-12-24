@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # wait-for-greptile.sh - wait for Greptile's summary comment at one head, print
-# its score and findings, and write the adoption body for pr-review-record.sh.
+# its score and findings, and write the adoption body for pr-review-record.
 #
 # Usage:
 #   wait-for-greptile.sh <PR> <SHA> [TIMEOUT_SECONDS] [--body-file <FILE>] [--record] [--poll <SECONDS>]
@@ -14,16 +14,16 @@
 # adoption body on stdout - the confidence score, the full 40-character reviewed
 # commit, and the comment with its marker removed - and a one-line status on
 # stderr. `--body-file` writes the same body to FILE. `--record` posts it through
-# pr-review-record.sh as a greptile record (using a temporary body file when
-# --body-file is absent).
+# devtool pr-review-record as a greptile record (using a temporary body file
+# when --body-file is absent).
 #
 # Comments are re-read every `--poll` seconds (default 20, or
 # WAIT_FOR_GREPTILE_POLL_SECONDS); a failed read is retried on the next poll.
 # The single deadline TIMEOUT_SECONDS (default 900) is checked between reads,
 # so one synchronous `gh` read may run past it.
 #
-# The record script is WAIT_FOR_GREPTILE_RECORD (default: the sibling
-# pr-review-record.sh), overridable so a test drives it without GitHub.
+# WAIT_FOR_GREPTILE_RECORD overrides the record command, so a test drives it
+# without GitHub.
 #
 # Exit status: 0 found (and recorded when --record is given), 1 on timeout, a
 # failed read, or a failed record, 2 on a usage error.
@@ -31,7 +31,7 @@
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-record_script="${WAIT_FOR_GREPTILE_RECORD:-$script_dir/pr-review-record.sh}"
+record_script="${WAIT_FOR_GREPTILE_RECORD:-}"
 default_timeout=900
 poll_seconds="${WAIT_FOR_GREPTILE_POLL_SECONDS:-20}"
 timeout_seconds=""
@@ -178,7 +178,11 @@ if (( record == 1 )); then
     write_body_file "$body_tmp"
     record_body="$body_tmp"
   fi
-  if ! record_output="$("$record_script" "$pr" greptile "$sha" --body-file "$record_body" 2>&1)"; then
+  record_command=("${record_script:-$script_dir/devtool.sh}")
+  if [[ -z "$record_script" ]]; then
+    record_command+=("pr-review-record")
+  fi
+  if ! record_output="$("${record_command[@]}" "$pr" greptile "$sha" --body-file "$record_body" 2>&1)"; then
     printf 'wait-for-greptile: could not record the Greptile review: %s\n' "$record_output" >&2
     exit 1
   fi

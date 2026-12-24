@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -32,6 +33,10 @@ var (
 	backportAudit = backport.RunAudit
 	backportOpen  = backport.RunOpen
 	nowEpoch      = func() int64 { return time.Now().Unix() }
+
+	prReviewState   = prreview.State
+	prReviewRecord  = prreview.Record
+	prReviewResolve = prreview.Resolve
 
 	workingDirectory = os.Getwd
 )
@@ -157,6 +162,9 @@ Subcommands:
   release-branch      Print the highest release branch as "major minor ref name".
   backport-audit      Report merged needs-backport PRs missing from the newest release line.
   open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
+  pr-review-state     Snapshot a pull request's review state to a table and JSON file.
+  pr-review-record    Post a review record marker at the current head.
+  pr-review-resolve   Reply to and resolve a pull request review thread.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -209,7 +217,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve",
 		)
 		return 2
 	}
@@ -229,6 +237,12 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runBackportAudit(args[1:], stdout, stderr, getenv)
 	case "open-backport-pr":
 		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
+	case "pr-review-state":
+		return runPrReviewState(args[1:], stdout, stderr)
+	case "pr-review-record":
+		return runPrReviewRecord(args[1:], stdout, stderr)
+	case "pr-review-resolve":
+		return runPrReviewResolve(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
