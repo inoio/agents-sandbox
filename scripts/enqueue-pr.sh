@@ -73,9 +73,13 @@ ENQUEUE_PR_ADMIT_POLLS="${ENQUEUE_PR_ADMIT_POLLS:-10}"
 # How long a failed check watch waits before it re-reads the PR's head, so a
 # push GitHub has not registered yet shows; overridable so a test does not sleep.
 ENQUEUE_PR_SETTLE_SECONDS="${ENQUEUE_PR_SETTLE_SECONDS:-20}"
-# The review preflight: a sibling script, overridable so a test can drive its
-# verdicts without a GitHub read or a checkout.
-ENQUEUE_PR_REVIEW_GATE="${ENQUEUE_PR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
+# The review preflight: `devtool pr-review-gate`, overridable so a test can
+# drive its verdicts without a GitHub read or a checkout.
+if [[ -n "${ENQUEUE_PR_REVIEW_GATE:-}" ]]; then
+  review_gate_command=("$ENQUEUE_PR_REVIEW_GATE")
+else
+  review_gate_command=("$script_dir/devtool.sh" pr-review-gate)
+fi
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -160,12 +164,12 @@ refuse_if_changes_requested() {
 }
 
 # A non-trivial PR needs a review of its current content: CodeRabbit, Greptile,
-# a delegated record, or a human. scripts/pr-review-gate.sh owns the clauses and
+# a delegated record, or a human. devtool pr-review-gate owns the clauses and
 # names the one that fails; this only refuses on its verdict. Like the decision
 # check above, it is a preflight, not a queue guarantee.
 refuse_if_unreviewed() {
   local verdict status=0
-  verdict="$("$ENQUEUE_PR_REVIEW_GATE" "$pr" 2>&1)" || status=$?
+  verdict="$("${review_gate_command[@]}" "$pr" 2>&1)" || status=$?
   if [[ "$status" == 0 ]]; then
     return 0
   fi

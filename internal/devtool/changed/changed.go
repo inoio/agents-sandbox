@@ -242,7 +242,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/rebase_status_test.go":           {"rebase-status-test"},
 	"scripts/enqueue-pr.sh":                        {"enqueue-pr-test"},
 	"test/scripts/enqueue_pr_test.go":              {"enqueue-pr-test"},
-	"scripts/pr-review-gate.sh":                    {prReviewGateTest},
 	"test/scripts/pr_review_gate_test.go":          {"pr-review-gate-test"},
 	"scripts/coderabbit-summary.jq": {
 		prReviewGateTest,
@@ -290,6 +289,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-packages-test",
 			"changed-targets-test",
 			"open-backport-pr-test",
+			prReviewGateTest,
 			prReviewStateTest,
 			requestCoderabbitTest,
 			waitForChecksTest,
