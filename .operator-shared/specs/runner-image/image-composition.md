@@ -204,7 +204,8 @@ unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's
 `invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
 diagnostic or flag usage (no verbose logging or request/response dumps).
 
-The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w|a+x> <path>...` (`go-w` clears the
+The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w|a+x> <path>...` (`octal-mode` accepts
+`0000` through `0777` only, not special-bit modes such as `4755`; `go-w` clears the
 group/other write bits and `a+x` adds the owner/group/other execute bits, both preserving the remaining mode bits including
 setuid, setgid, and sticky), `chown
 [--recursive] <user:group> <path>...`, `mkdir <path>...` (parents included, existing directories tolerated), and `ln
