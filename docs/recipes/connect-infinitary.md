@@ -8,13 +8,13 @@ nav_order: 22
 
 # Connect Infinitary Desktop
 
-Run Infinitary's first mate and crew inside an agents-sandbox sandbox, and control them from Infinitary Desktop on the host. You start Infinitary in a shell and connect the desktop app over a port published on the host's loopback address.
+Run [Infinitary](https://getinfinitary.com/)'s first mate and crew inside an agents-sandbox sandbox, and control them from Infinitary Desktop on the host. You start Infinitary in a shell and connect the desktop app over a port published on the host's loopback address.
 
 > **Note:** The first mate and its crew share one sandbox. Keep the shell open while you use Infinitary. The desktop app can lose its connection when the shell ends.
 
 ## Before you start
 
-Use a Linux x86-64 host with agents-sandbox installed, Infinitary Desktop 0.8.20, and a Claude plan that includes Claude Code. The example pins the Linux amd64 Infinitary package to 0.8.20 and Claude Code to 2.1.357. Start in a disposable Git checkout so you can test writes safely.
+Use a Linux x86-64 host with agents-sandbox installed, [Infinitary Desktop 0.8.20](https://github.com/infinitary-labs/infinitary-apps/releases/tag/v0.8.20), and a Claude plan that includes Claude Code. The example pins the Linux amd64 Infinitary package to 0.8.20 and Claude Code to 2.1.357. Start in a disposable Git checkout so you can test writes safely.
 
 ## Configure the checkout
 
