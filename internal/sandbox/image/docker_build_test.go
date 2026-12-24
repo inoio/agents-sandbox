@@ -407,21 +407,14 @@ func TestScanBuildOutputReturnsErrorMessage(t *testing.T) {
 	}
 }
 
-func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
+func TestWriteDockerfileTarOmitsRemovedHostOpenerShimScript(t *testing.T) {
 	var buildContext bytes.Buffer
 	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), ""); err != nil {
 		t.Fatalf("writeDockerfileTar: %v", err)
 	}
-	entries, modes := readTarEntries(t, &buildContext)
-	want, err := os.ReadFile(hostOpenerShimPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if entries[hostOpenerShimAsset] != string(want) {
-		t.Errorf("tar entry %q does not carry the shim", hostOpenerShimAsset)
-	}
-	if modes[hostOpenerShimAsset] != 0o755 {
-		t.Errorf("tar entry %q mode = %o, want 755", hostOpenerShimAsset, modes[hostOpenerShimAsset])
+	entries, _ := readTarEntries(t, &buildContext)
+	if _, ok := entries["xdg-open.sh"]; ok {
+		t.Error("build context still carries the removed xdg-open.sh shim script")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,39 @@ import (
 
 func TestMain(m *testing.M) {
 	mocks.InitFailFastMocks(m)
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runProgram("agents-sandbox-guest", args, stdin, stdout, stderr)
+}
+
+func TestOpenDispatchesFromShimNamesAndVerb(t *testing.T) {
+	for _, name := range []string{"xdg-open", "x-www-browser", "sensible-browser"} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runProgram(name, []string{"--version"}, strings.NewReader(""), &stdout, &stderr)
+			if code != openExitOK {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
+			}
+			want := name + " (agents-sandbox host opener shim)\n"
+			if stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", stdout.String(), want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"open", "--version"}, strings.NewReader(""), &stdout, &stderr)
+	if code != openExitOK {
+		t.Fatalf("open verb exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
+	}
+	want := "agents-sandbox-guest (agents-sandbox host opener shim)\n"
+	if stdout.String() != want {
+		t.Errorf("open verb stdout = %q, want %q", stdout.String(), want)
+	}
 }
 
 func TestRunUnknownVerbIsUsage(t *testing.T) {
@@ -269,5 +303,28 @@ func TestMainEntrypointExitsWithUsage(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
 		t.Errorf("helper stderr = %q, want usage", stderr.String())
+	}
+}
+
+func TestMainEntrypointRunsVerbAfterProgramName(t *testing.T) {
+	//testenv:allow the re-exec helper selects its child branch through the process environment
+	if os.Getenv("GUESTCMD_TEST_MAIN_RUN_OPEN_VERSION") == "1" {
+		os.Args = []string{"agents-sandbox-guest", "open", "--version"}
+		main()
+		return
+	}
+
+	command := exec.Command(os.Args[0], "-test.run=^TestMainEntrypointRunsVerbAfterProgramName$")
+	//testenv:allow the child helper process inherits the parent environment plus its branch selector
+	command.Env = append(os.Environ(), "GUESTCMD_TEST_MAIN_RUN_OPEN_VERSION=1")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run helper main: %v (stdout %q, stderr %q)", err, stdout.String(), stderr.String())
+	}
+	want := "agents-sandbox-guest (agents-sandbox host opener shim)\n"
+	if stdout.String() != want || stderr.Len() != 0 {
+		t.Errorf("helper stdout = %q, stderr = %q; want %q and empty", stdout.String(), stderr.String(), want)
 	}
 }

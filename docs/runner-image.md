@@ -89,7 +89,7 @@ reference, silently migrating the project.
 
 The Docker build is skipped when the baked `org.agents-sandbox.dockerfile-id` label matches the current content. This
 label is a hash of the rendered Dockerfile, the build-context files it installs (the `/etc/profile.d` `PATH` merge
-script, the CA-trust helper and its license, the `xdg-open` shim, and the embedded `guestcmd` guest helper sources), and
+script, the CA-trust helper and its license, and the embedded `guestcmd` guest helper sources), and
 the agent version, so an image already built from the exact same inputs is reused instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
@@ -303,18 +303,19 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay), the post-session disk probe (`disk`, using `statfs`), and its direct-argv filesystem operations (mode and
-  ownership changes, directory creation, and symlink replacement for home provisioning, rootless Docker preparation,
-  and home-volume copies). The runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest` and
-  enforces a root-owned, dev-unwritable, dev-traversable ancestor chain after your Dockerfile body runs; the launcher
-  invokes it by
-  absolute path, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for those features. A VM
-  retained from a released pre-helper image falls back to its legacy `curl` path for HTTP and SSE calls; its filesystem
-  setup requires a rebuilt image, and its disk probe is absent, so disk-pressure detection degrades until the image is
-  rebuilt. Only released images are supported as retained images: an image built from an unreleased snapshot that
-  carried the helper at the old `/opt/agents-sandbox/bin/agents-sandbox-guest` path is not supported and must be rebuilt;
-  `--no-rebuild` rejects reusing a pre-helper image. The retained-image curl fallback is deprecated and eligible for
-  removal in 0.10.0.
+  replay), the post-session disk probe (`disk`, using `statfs`), the in-VM link opener (`open`), and its direct-argv
+  filesystem operations (mode and ownership changes, directory creation, and symlink replacement for home provisioning,
+  rootless Docker preparation, and home-volume copies). The runner copies the binary to
+  `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links `/usr/local/bin/xdg-open`, `x-www-browser`, and
+  `sensible-browser` to it, and enforces a root-owned, dev-unwritable, dev-traversable ancestor chain after your
+  Dockerfile body runs. The launcher invokes the binary by absolute path, and the shim names dispatch to the `open`
+  verb without a shell or guest coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`,
+  `mv`, `rm`, `od`, `tr`, `wc`, or `sleep` for these features. A VM retained from a released pre-helper image falls
+  back to its legacy `curl` path for HTTP and SSE calls; its filesystem setup requires a rebuilt image, and its disk
+  probe is absent, so disk-pressure detection degrades until the image is rebuilt. Only released images are supported
+  as retained images: an image built from an unreleased snapshot that carried the helper at the old
+  `/opt/agents-sandbox/bin/agents-sandbox-guest` path is not supported and must be rebuilt; `--no-rebuild` rejects
+  reusing a pre-helper image. The retained-image curl fallback is deprecated and eligible for removal in 0.10.0.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -341,10 +342,13 @@ installed at `/usr/share/licenses/msb-trust/LICENSE`. See
 [Secrets]({% link configuration/secrets.md %}#trusting-the-ca-in-applications) for which applications already work, and
 the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 
-The runner installs an `xdg-open` replacement at `/usr/local/bin/xdg-open`, links `x-www-browser` and
-`sensible-browser` to it, and sets `BROWSER=xdg-open`. It hands links to agents-sandbox on the host instead of opening
-them in the sandbox. `/usr/local/bin` comes before `/usr/bin` on `PATH`, so it also replaces an `xdg-open` your base
-image installs. See [Opening links]({% link configuration/opening-links.md %}).
+The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to the compiled guest helper at
+`/opt/agents-sandbox/libexec/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
+runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no
+shell or guest coreutils. On standard bases `/usr/local/bin` precedes `/usr/bin` on `PATH`, so it also replaces an
+`xdg-open` the base image installs. A base or project `ENV PATH` that lists another directory with an `xdg-open` first
+keeps that opener for non-login commands; in a login shell the reset-`PATH` merge restores reachability, not position
+(see [ENV configuration](#env-configuration)). See [Opening links]({% link configuration/opening-links.md %}).
 
 ## The base image contract
 
@@ -395,11 +399,11 @@ base stage. The custom base must meet these requirements:
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
   build naming the tool.
-- **No `chmod`, `chown`, or `ln` requirement, and `mkdir` only for link opening and Chrome NSS initialization**: the
-  runner and the launcher use the bundled `agents-sandbox-guest` helper for file modes, ownership, directory creation,
-  and symlink replacement in home provisioning, rootless Docker preparation, home-volume copies, and runner-image setup.
-  The host-opener `xdg-open` shim still runs `mkdir -p` for its spool directory, and `msb-trust chrome` runs `mkdir -p`
-  when it creates a Chrome NSS store, so install `mkdir` if you use link opening or that CA-trust command.
+- **No `chmod`, `chown`, `mkdir`, or `ln` requirement, except `mkdir` for Chrome NSS initialization**: the runner and
+  the launcher use the bundled `agents-sandbox-guest` helper for file modes, ownership, directory creation, and symlink
+  replacement in home provisioning, rootless Docker preparation, home-volume copies, runner-image setup, and link
+  opening. `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store, so install `mkdir` if you use that
+  CA-trust command.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
@@ -417,7 +421,8 @@ base stage. The custom base must meet these requirements:
   so the tool trees can always be handed to `dev` at copy time.
 
 The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
-(`statfs`), so a custom base does not need `df`.
+(`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
+base needs no shell or guest coreutils for `xdg-open` at runtime either.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**

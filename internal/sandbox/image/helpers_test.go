@@ -189,8 +189,6 @@ func renderBytesVersion(
 	return out
 }
 
-const hostOpenerShimPath = "data/xdg-open.sh"
-
 // identityLabels is the label map an image built from id carries. Production
 // writes those labels through the identity build args and the Dockerfile's LABEL
 // lines, so this is a test-side oracle only.

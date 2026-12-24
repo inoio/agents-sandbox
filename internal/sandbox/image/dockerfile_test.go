@@ -605,24 +605,29 @@ func TestEmitProjectDockerfileDiagnostics(t *testing.T) {
 }
 
 // TestRenderDockerfileInstallsHostOpenerShim covers the final-stage wiring: the
-// shim lands in /usr/local/bin, which precedes /usr/bin on PATH so it shadows a
-// real xdg-open a custom base might ship, under every name agents call, and
-// BROWSER points at it so claude-code skips its headless no_display guard.
+// shim names are symlinks to the compiled guest helper in /usr/local/bin, which
+// precedes /usr/bin on PATH so it shadows a real xdg-open a custom base might
+// ship, and BROWSER points at xdg-open so claude-code skips its headless
+// no_display guard.
 func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
 	a, ok := agent.Lookup("opencode2")
 	if !ok {
 		t.Fatal("opencode2 agent not registered")
 	}
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
+	target := guest.HelperPath
 	for _, want := range []string{
-		"COPY " + hostOpenerShimAsset + " /usr/local/bin/xdg-open",
-		"RUN " + guest.HelperPath + " ln xdg-open /usr/local/bin/x-www-browser",
-		guest.HelperPath + " ln xdg-open /usr/local/bin/sensible-browser",
+		"RUN " + guest.HelperPath + " ln " + target + " /usr/local/bin/xdg-open",
+		target + " ln " + target + " /usr/local/bin/x-www-browser",
+		target + " ln " + target + " /usr/local/bin/sensible-browser",
 		`ENV BROWSER="xdg-open"`,
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage lacks %q; got:\n%s", want, final)
 		}
+	}
+	if strings.Contains(final, "xdg-open.sh") {
+		t.Errorf("final stage still installs the removed shell shim; got:\n%s", final)
 	}
 }
 

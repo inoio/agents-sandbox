@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 const (
@@ -16,10 +17,14 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	program := filepath.Base(os.Args[0])
+	os.Exit(runProgram(program, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runProgram(program string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if isHostOpenerShimName(program) {
+		return runOpen(program, args, stdout, stderr)
+	}
 	if len(args) == 0 {
 		printUsage(stderr)
 		return exitUsage
@@ -34,6 +39,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runFS(args, stderr)
 	case "disk":
 		return runDisk(args[1:], stdin, stdout, stderr)
+	case "open":
+		return runOpen(program, args[1:], stdout, stderr)
 	default:
 		printUsage(stderr)
 		return exitUsage

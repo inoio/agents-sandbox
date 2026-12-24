@@ -340,7 +340,7 @@ func TestMapTargets(t *testing.T) {
 		},
 		{
 			name:  "image data shell script selects the full check set",
-			files: []string{"internal/sandbox/image/data/xdg-open.sh"},
+			files: []string{"internal/sandbox/image/data/agents-sandbox-path.sh"},
 			want:  fullImageTargets,
 		},
 		{
@@ -493,7 +493,7 @@ func TestAddScriptTargets(t *testing.T) {
 		path string
 		want bool
 	}{
-		{path: "internal/sandbox/image/data/xdg-open.sh", want: true},
+		{path: "internal/sandbox/image/data/agents-sandbox-path.sh", want: true},
 		{path: "scripts/foo.sh", want: true},
 		{path: "scripts/foo.jq", want: false},
 	}

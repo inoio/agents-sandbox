@@ -121,8 +121,8 @@ independent of your image. See [Runner Image]({% link runner-image.md %}) for th
 must provide `/bin/sh` unconditionally, a `sh` on `PATH` for the volume scripts, a POSIX login shell for the `dev` user
 (the launcher runs that shell for attach and volume-edit sessions), `tar` for home-volume creation and migration, the
 docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. It does not need `chmod`,
-`chown`, `mkdir`, or `ln` for home provisioning, rootless Docker preparation, volume copies, or runner-image setup:
-the bundled guest helper performs those operations. `mkdir` is still needed for link opening and `msb-trust chrome`.
+`chown`, `mkdir`, or `ln` for home provisioning, rootless Docker preparation, volume copies, runner-image setup, or
+link opening: the bundled guest helper performs those operations. `mkdir` is still needed for `msb-trust chrome`.
 A retained pre-helper image keeps HTTP and SSE through the curl fallback but needs a rebuild before filesystem setup
 runs; `--no-rebuild` rejects reusing a pre-helper image, and a retained pre-helper VM stops before provisioning writes
 with recreation guidance. The build checks its runtime prerequisites, so a missing one fails early with its name.
