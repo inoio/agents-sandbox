@@ -201,6 +201,7 @@ const (
 	ciGuardsCheck               = "ci-guards-check"
 	prReviewGateTest            = "pr-review-gate-test"
 	prReviewStateTest           = "pr-review-state-test"
+	requestCoderabbitTest       = "request-coderabbit-test"
 	requestCoderabbitReviewTest = "request-coderabbit-review-test"
 	waitForReviewTest           = "wait-for-review-test"
 	coveragePatchTest           = "coverage-patch-test"
@@ -248,13 +249,11 @@ var exactTargetGroups = map[string][]string{
 		requestCoderabbitReviewTest,
 		waitForReviewTest,
 	},
-	"scripts/coderabbit-allowance.sh":                {prReviewStateTest},
 	"test/scripts/pr_review_state_test.go":           {prReviewStateTest},
 	"test/scripts/pr_review_resolve_test.go":         {prReviewStateTest},
 	"test/scripts/pr_review_record_test.go":          {prReviewStateTest},
 	"test/scripts/coderabbit_allowance_test.go":      {prReviewStateTest},
-	"scripts/request-coderabbit.sh":                  {"request-coderabbit-test"},
-	"test/scripts/request_coderabbit_test.go":        {"request-coderabbit-test"},
+	"test/scripts/request_coderabbit_test.go":        {requestCoderabbitTest},
 	"scripts/request-coderabbit-review.sh":           {requestCoderabbitReviewTest},
 	"test/scripts/request_coderabbit_review_test.go": {requestCoderabbitReviewTest},
 	"scripts/wait-for-review.sh":                     {waitForReviewTest},
@@ -292,6 +291,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-targets-test",
 			"open-backport-pr-test",
 			prReviewStateTest,
+			requestCoderabbitTest,
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):
