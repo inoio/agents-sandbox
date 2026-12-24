@@ -208,6 +208,10 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-24-claude-hooks-transfer-design.md`
+  - Description: Proposed design for transferring claude-code hooks: per-hook classification, dialog guidance, scripts, image hints (#1374).
+  - Read If: Working on #1374; `hooks` in the strict claude-code seed; what a hook needs to run in the VM.
+
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
