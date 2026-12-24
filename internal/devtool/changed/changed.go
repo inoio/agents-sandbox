@@ -206,6 +206,7 @@ const (
 	waitForReviewTest           = "wait-for-review-test"
 	waitForGreptileTest         = "wait-for-greptile-test"
 	waitForChecksTest           = "wait-for-checks-test"
+	enqueuePRTest               = "enqueue-pr-test"
 	coveragePatchTest           = "coverage-patch-test"
 )
 
@@ -241,8 +242,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/upstream_drift_test.go":            {"upstream-drift-test"},
 	"scripts/rebase-status.sh":                       {"rebase-status-test"},
 	"test/scripts/rebase_status_test.go":             {"rebase-status-test"},
-	"scripts/enqueue-pr.sh":                          {"enqueue-pr-test"},
-	"test/scripts/enqueue_pr_test.go":                {"enqueue-pr-test"},
+	"test/scripts/enqueue_pr_test.go":                {enqueuePRTest},
 	"test/scripts/pr_review_gate_test.go":            {"pr-review-gate-test"},
 	"test/scripts/pr_review_state_test.go":           {prReviewStateTest},
 	"test/scripts/pr_review_resolve_test.go":         {prReviewStateTest},
@@ -288,6 +288,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			waitForChecksTest,
 			waitForGreptileTest,
 			waitForReviewTest,
+			enqueuePRTest,
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):

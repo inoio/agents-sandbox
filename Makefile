@@ -620,7 +620,7 @@ rebase-status-test:
 enqueue-pr-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run EnqueuePr
 
-# Test the review preflight that enqueue-pr.sh calls.
+# Test the review preflight that enqueue-pr calls in-process.
 pr-review-gate-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestReviewGate
 
