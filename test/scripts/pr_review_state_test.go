@@ -684,3 +684,93 @@ func TestPrReviewStateSummaryNotices(t *testing.T) {
 		}
 	})
 }
+
+// TestPrReviewStateLiveGate drives the GATE column through the real review gate
+// in-process for named PRs, with a real git checkout, fake gh, and the real
+// ci/classify-changes.sh classifier.
+func TestPrReviewStateLiveGate(t *testing.T) {
+	t.Parallel()
+
+	head := strings.Repeat("a", 40)
+	cases := map[string]struct {
+		files       []string
+		reviews     []map[string]any
+		threads     int
+		wantGate    string
+		wantInTable bool
+	}{
+		"trivial docs PR passes without a review": {
+			files:    []string{"docs/guide.md"},
+			wantGate: "pass(trivial: no code change)",
+		},
+		"non-trivial PR without a review fails no-review": {
+			files:    []string{"internal/thing.go"},
+			wantGate: "fail(no-review)",
+		},
+		"delegated record at the head passes": {
+			files: []string{"internal/thing.go"},
+			reviews: []map[string]any{{
+				"user":      map[string]any{"login": "inoio", "type": "User"},
+				"state":     "COMMENTED",
+				"commit_id": head,
+				"body":      "<!-- review-record source=delegated sha=" + head + " -->\n\nNo defects.",
+			}},
+			wantGate: "pass(review at head from delegated)",
+		},
+		"unresolved threads fail": {
+			files: []string{"internal/thing.go"},
+			reviews: []map[string]any{{
+				"user":      map[string]any{"login": "inoio", "type": "User"},
+				"state":     "COMMENTED",
+				"commit_id": head,
+				"body":      "<!-- review-record source=delegated sha=" + head + " -->\n\nNo defects.",
+			}},
+			threads:  1,
+			wantGate: "fail(unresolved-threads)",
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newPrReviewStateHarness(t)
+			h.writeMeta(42)
+			h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+			h.writeChecks(42, prReviewStatePassingChecks()...)
+			h.writeThreads(42, prReviewStateThreads(testCase.threads, 0)...)
+			writeJSON(t, h.dataFile("view.json"), map[string]any{
+				"headRefOid":   head,
+				"baseRefName":  "main",
+				"baseRefOid":   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				"changedFiles": len(testCase.files),
+			})
+			entries := make([]map[string]any, 0, len(testCase.files))
+			for _, path := range testCase.files {
+				entries = append(entries, map[string]any{"filename": path})
+			}
+			writeJSON(t, h.dataFile("files.json"), entries)
+			reviews := testCase.reviews
+			if reviews == nil {
+				reviews = []map[string]any{}
+			}
+			writeJSON(t, h.dataFile("reviews.json"), reviews)
+			writeJSON(t, h.dataFile("user.json"), map[string]any{"login": "inoio"})
+			writeJSON(t, h.dataFile("permissions.json"), map[string]string{"inoio": "admin"})
+
+			repo := New(t)
+			env := h.env()
+			env["PR_REVIEW_GATE_FAKE_GH"] = "1"
+			env["PR_REVIEW_GATE_DIR"] = h.dataDir
+			env["DEVTOOL_REPO_ROOT"] = repositoryRoot(t)
+			result := RunDevtool(t, repo.Dir(), env, "pr-review-state", "42")
+
+			assertStatus(t, result, 0)
+			if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != testCase.wantGate {
+				t.Errorf("GATE = %q, want %q", got, testCase.wantGate)
+			}
+			pull := h.readSnapshot(result.Stdout).Pulls[0]
+			if pull.Gate == nil || *pull.Gate != testCase.wantGate {
+				t.Errorf("snapshot gate = %v, want %q", pull.Gate, testCase.wantGate)
+			}
+		})
+	}
+}
