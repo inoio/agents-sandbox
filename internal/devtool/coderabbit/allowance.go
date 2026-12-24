@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,13 +30,22 @@ var pullURLPattern = regexp.MustCompile(`/pull/[0-9]+`)
 
 // Deps bundles the external seams the CodeRabbit commands use.
 type Deps struct {
-	GH    gh.Runner
-	Clock poll.Clock
+	GH         gh.Runner
+	Clock      poll.Clock
+	Sleeper    poll.Sleeper
+	RepoRoot   string
+	Classifier prreview.Classifier
 }
 
 // DefaultDeps returns production seams.
 func DefaultDeps() Deps {
-	return Deps{GH: gh.Default(), Clock: poll.Real{}}
+	return Deps{
+		GH:         gh.Default(),
+		Clock:      poll.Real{},
+		Sleeper:    poll.Real{},
+		RepoRoot:   os.Getenv("DEVTOOL_REPO_ROOT"),
+		Classifier: nil,
+	}
 }
 
 func (deps Deps) withDefaults() Deps {
@@ -44,6 +54,12 @@ func (deps Deps) withDefaults() Deps {
 	}
 	if deps.Clock == nil {
 		deps.Clock = poll.Real{}
+	}
+	if deps.Sleeper == nil {
+		deps.Sleeper = poll.Real{}
+	}
+	if deps.RepoRoot == "" {
+		deps.RepoRoot = os.Getenv("DEVTOOL_REPO_ROOT")
 	}
 	return deps
 }
