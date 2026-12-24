@@ -1669,6 +1669,55 @@ func TestRunNativeStack(t *testing.T) {
 		})
 	})
 
+	t.Run("incomplete member reads fail closed", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"absent pull requests":  `{"number":900}`,
+			"null pull requests":    `{"number":900,"pull_requests":null}`,
+			"missing member state":  `{"number":900,"pull_requests":[{"number":41,"merged_at":null}]}`,
+			"missing member number": `{"number":900,"pull_requests":[{"state":"open","merged_at":null}]}`,
+			"null member entry":     `{"number":900,"pull_requests":[null]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newMulti(nil,
+					pullStackRoute(41),
+					newRoute(
+						exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+						okResult(body),
+					),
+				)
+				gate := &gateStub{calls: nil, results: nil}
+
+				result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+				assertStatus(t, result, 1)
+				assertContains(t, "stderr", result.stderr, "stack 900: could not read its members")
+				assertNotContains(t, "stdout", result.stdout, "already landed")
+				if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+					t.Errorf("incomplete member read was processed: %v", fake.joinedCalls())
+				}
+			})
+		}
+	})
+
+	t.Run("empty pull requests array is already landed", func(t *testing.T) {
+		fake := newMulti(nil,
+			pullStackRoute(41),
+			newRoute(
+				exactArgs("api", "repos/{owner}/{repo}/stacks/900"),
+				okResult(`{"number":900,"pull_requests":[]}`),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.stdout, "stack 900 is already landed")
+		if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+			t.Errorf("empty stack was processed: %v", fake.joinedCalls())
+		}
+	})
+
 	t.Run("force skips checks but keeps preflights", func(t *testing.T) {
 		options := nativeOptions(41)
 		options.Force = true

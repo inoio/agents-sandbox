@@ -958,10 +958,10 @@ func (r *runner) nativeStackNumber(pr int) (int, bool, error) {
 
 func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 	var stack struct {
-		PullRequests []struct {
-			Number   int    `json:"number"`
-			State    string `json:"state"`
-			MergedAt string `json:"merged_at"`
+		PullRequests *[]struct {
+			Number   *int    `json:"number"`
+			State    *string `json:"state"`
+			MergedAt string  `json:"merged_at"`
 		} `json:"pull_requests"`
 	}
 	if err := gh.RunJSON(
@@ -972,25 +972,39 @@ func (r *runner) nativeStackPendingMembers(stackNumber int) ([]int, bool) {
 		fmt.Sprintf("repos/{owner}/{repo}/stacks/%d", stackNumber),
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
-		fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
+		r.reportStackMembersReadFailure(stackNumber)
 		return nil, false
 	}
-	members := make([]int, 0, len(stack.PullRequests))
-	for _, member := range stack.PullRequests {
-		if member.State == "closed" && member.MergedAt == "" {
+	if stack.PullRequests == nil {
+		r.reportStackMembersReadFailure(stackNumber)
+		return nil, false
+	}
+	members := make([]int, 0, len(*stack.PullRequests))
+	for _, member := range *stack.PullRequests {
+		if member.Number == nil || *member.Number <= 0 || member.State == nil || *member.State == "" {
+			r.reportStackMembersReadFailure(stackNumber)
+			return nil, false
+		}
+		number := *member.Number
+		state := *member.State
+		if state == "closed" && member.MergedAt == "" {
 			fmt.Fprintf(
 				r.stderr,
 				"enqueue-pr: PR #%d was closed without merging; the stack cannot land\n",
-				member.Number,
+				number,
 			)
 			return nil, false
 		}
 		if member.MergedAt != "" {
 			continue
 		}
-		members = append(members, member.Number)
+		members = append(members, number)
 	}
 	return members, true
+}
+
+func (r *runner) reportStackMembersReadFailure(stackNumber int) {
+	fmt.Fprintf(r.stderr, "enqueue-pr: stack %d: could not read its members\n", stackNumber)
 }
 
 func (r *runner) watchNativeMembers(members []int) ([]string, bool) {
