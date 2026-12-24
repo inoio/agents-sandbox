@@ -558,6 +558,41 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
+	t.Run("native stack refuses an incomplete members read", func(t *testing.T) {
+		t.Parallel()
+		for name, stack := range map[string]string{
+			"absent pull requests": `{"number":900}`,
+			"null pull requests":   `{"number":900,"pull_requests":null}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newEnqueuePrHarness(t)
+
+				result := h.runNative(map[string]string{
+					"41": nativeView(41, "feat-a", "a41"),
+				}, stack, nil, "41")
+
+				assertStatus(t, result, 1)
+				assertContains(t, "stderr", result.Stderr, "stack 900: could not read its members")
+				assertNotContains(t, "stdout", result.Stdout, "already landed")
+				assertNotContains(t, "argv", h.argv(), "merge-async")
+			})
+		}
+	})
+
+	t.Run("native stack treats an empty members array as already landed", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNative(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, `{"number":900,"pull_requests":[]}`, nil, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack 900 is already landed")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
 	t.Run("native stack refuses a pull request outside a stack", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
