@@ -1,0 +1,321 @@
+package transfer
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// claudeWriteBack compares a session's settings.json against the baseline
+// effect, with ANTHROPIC_API_KEY declared for the Anthropic API.
+func claudeWriteBack(t *testing.T, baseline, candidate string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+	declared := map[string][]string{"ANTHROPIC_API_KEY": {claudeCodeAPIHost, "llm.example.com"}}
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint, Held: nil,
+		Files:           []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}},
+		UserPatterns:    nil,
+		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+	})
+}
+
+func TestClaudeWriteBackOfAnUnchangedSettingsFileChangesNothing(t *testing.T) {
+	t.Parallel()
+	const settings = `{"model":"sonnet","permissions":{"allow":["Bash(ls)"],"deny":["Read(.env)"],"defaultMode":"plan"},` +
+		`"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`
+
+	result := claudeWriteBack(t, settings, settings)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.Consents)
+	require.False(t, result.RemovesSettings)
+}
+
+func TestClaudeWriteBackCarriesAPlainSettingChangeWithoutConsent(t *testing.T) {
+	t.Parallel()
+	for name, candidate := range map[string]string{
+		"model":    `{"model":"opus","theme":"dark","verbose":true}`,
+		"new file": `{"model":"opus","theme":"dark","verbose":true,"cleanupPeriodDays":7,"includeCoAuthoredBy":false}`,
+	} {
+		result := claudeWriteBack(t, `{"model":"sonnet"}`, candidate)
+
+		require.Empty(t, result.Refusals, name)
+		require.Empty(t, result.Consents, name)
+		require.Equal(t, `"opus"`, effectAt(t, result, "model"), name)
+		require.Contains(t, result.Changes, []string{"model"}, name)
+		require.Contains(t, result.Changes, []string{"theme"}, name)
+	}
+}
+
+func TestClaudeWriteBackAsksConsentForEachNewAllowRule(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"permissions":{"allow":["Bash(ls)"]}}`
+
+	result := claudeWriteBack(t, baseline, `{"permissions":{"allow":["Bash(ls)","Bash(curl:*)","Edit(src/**)"]}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentPermission, Provider: "", Host: "", EnvVar: "", Integration: "Bash(curl:*)"},
+		{Kind: ConsentPermission, Provider: "", Host: "", EnvVar: "", Integration: "Edit(src/**)"},
+	}, result.Consents)
+	require.Equal(t, [][]string{{"permissions", "allow"}}, result.Changes)
+	require.Len(t, result.ConsentsFor(result.Changes), 2)
+}
+
+func TestClaudeWriteBackAsksConsentForAnAllowListTheBaselineLacks(t *testing.T) {
+	t.Parallel()
+	for baseline, candidate := range map[string]string{
+		`{}`:                                     `{"permissions":{"allow":["Bash(ls)"]}}`,
+		`{"model":"sonnet"}`:                     `{"model":"sonnet","permissions":{"allow":["Bash(ls)"]}}`,
+		`{"permissions":{"defaultMode":"plan"}}`: `{"permissions":{"defaultMode":"plan","allow":["Bash(ls)"]}}`,
+	} {
+		result := claudeWriteBack(t, baseline, candidate)
+
+		require.Empty(t, result.Refusals, baseline)
+		require.Len(t, result.Consents, 1, baseline)
+	}
+}
+
+func TestClaudeWriteBackNeedsNoConsentForATighteningRuleOrAMovedAllowRule(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"permissions":{"allow":["Bash(ls)","Bash(pwd)"],"ask":["Bash(rm:*)"],"deny":["Read(.env)"]}}`
+
+	added := claudeWriteBack(
+		t,
+		baseline,
+		`{"permissions":{"allow":["Bash(ls)","Bash(pwd)"],"ask":["Bash(rm:*)","Bash(git push:*)"],"deny":["Read(.env)","Read(.ssh/**)"]}}`,
+	)
+	require.Empty(t, added.Refusals)
+	require.Empty(t, added.Consents)
+	require.Equal(t, [][]string{{"permissions", "ask"}, {"permissions", "deny"}}, added.Changes)
+
+	reordered := claudeWriteBack(t, baseline,
+		`{"permissions":{"allow":["Bash(pwd)","Bash(ls)"],"ask":["Bash(rm:*)"],"deny":["Read(.env)"]}}`)
+	require.Empty(t, reordered.Refusals)
+	require.Empty(t, reordered.Consents, "no rule was added")
+
+	narrowed := claudeWriteBack(t, baseline,
+		`{"permissions":{"allow":["Bash(ls)"],"ask":["Bash(rm:*)"],"deny":["Read(.env)"]}}`)
+	require.Empty(t, narrowed.Refusals, "dropping an allow rule tightens")
+	require.Empty(t, narrowed.Consents)
+}
+
+func TestClaudeWriteBackRefusesToDropARestriction(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"permissions":{"ask":["Bash(rm:*)"],"deny":["Read(.env)"]}}`
+	for name, candidate := range map[string]string{
+		"deny rule removed": `{"permissions":{"ask":["Bash(rm:*)"],"deny":[]}}`,
+		"deny rule swapped": `{"permissions":{"ask":["Bash(rm:*)"],"deny":["Read(.ssh/**)"]}}`,
+		"ask rule removed":  `{"permissions":{"ask":[],"deny":["Read(.env)"]}}`,
+		"deny list dropped": `{"permissions":{"ask":["Bash(rm:*)"]}}`,
+		"permissions gone":  `{"model":"sonnet"}`,
+	} {
+		result := claudeWriteBack(t, baseline, candidate)
+
+		require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result), name)
+		require.Empty(t, result.Changes, name)
+	}
+}
+
+func TestClaudeWriteBackRefusesARestrictionListThatStoppedBeingAList(t *testing.T) {
+	t.Parallel()
+	result := claudeWriteBack(t, `{"permissions":{"deny":["Read(.env)"]}}`, `{"permissions":{"deny":"Read(.env)"}}`)
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, refusalReasons(result))
+	require.Equal(t, []string{"permissions", "deny"}, result.Refusals[0].Refusal.Location)
+}
+
+func TestClaudeWriteBackRefusesARuleListThatIsNoFlatListOfStrings(t *testing.T) {
+	t.Parallel()
+	for _, candidate := range []string{
+		`{"permissions":{"allow":"Bash(*)"}}`,
+		`{"permissions":{"allow":["Bash(ls)",["Bash(*)"]]}}`,
+		`{"permissions":{"ask":[["Bash(*)"]]}}`,
+		`{"permissions":{"deny":[1]}}`,
+	} {
+		result := claudeWriteBack(t, `{"permissions":{"allow":["Bash(ls)"]}}`, candidate)
+
+		require.NotEmpty(t, result.Refusals, candidate)
+		require.Empty(t, result.Consents, candidate)
+	}
+}
+
+func TestClaudeWriteBackAsksConsentOnlyWhenTheDefaultModeLoosens(t *testing.T) {
+	t.Parallel()
+	loosened := claudeWriteBack(
+		t,
+		`{"permissions":{"defaultMode":"default"}}`,
+		`{"permissions":{"defaultMode":"acceptEdits"}}`,
+	)
+	require.Empty(t, loosened.Refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentPermissionMode, Provider: "", Host: "", EnvVar: "", Integration: "acceptEdits"},
+	}, loosened.Consents)
+
+	unchanged := claudeWriteBack(
+		t,
+		`{"permissions":{"defaultMode":"acceptEdits"}}`,
+		`{"permissions":{"defaultMode":"acceptEdits"}}`,
+	)
+	require.Empty(t, unchanged.Consents)
+
+	fromPlan := claudeWriteBack(
+		t,
+		`{"permissions":{"defaultMode":"plan"}}`,
+		`{"permissions":{"defaultMode":"default"}}`,
+	)
+	require.Empty(t, fromPlan.Refusals)
+	require.Equal(t, []Consent{
+		{Kind: ConsentPermissionMode, Provider: "", Host: "", EnvVar: "", Integration: "default"},
+	}, fromPlan.Consents, "leaving plan loosens")
+
+	looseFromAbsent := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"acceptEdits"}}`)
+	require.Len(t, looseFromAbsent.Consents, 1, "a mode the baseline lacked still asks when it is not the default")
+
+	fromAbsent := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"default"}}`)
+	require.Empty(t, fromAbsent.Consents, "default is what an absent mode means")
+
+	removed := claudeWriteBack(t, `{"permissions":{"defaultMode":"plan"}}`, `{"permissions":{}}`)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(removed), "a removed mode loosens")
+
+	tightened := claudeWriteBack(
+		t,
+		`{"permissions":{"defaultMode":"acceptEdits"}}`,
+		`{"permissions":{"defaultMode":"plan"}}`,
+	)
+	require.Empty(t, tightened.Refusals)
+	require.Empty(t, tightened.Consents)
+	require.Equal(t, [][]string{{"permissions", "defaultMode"}}, tightened.Changes)
+
+	bypass := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"bypassPermissions"}}`)
+	require.NotEmpty(t, bypass.Refusals, "bypassPermissions is the user tier's")
+}
+
+func TestClaudeWriteBackHoldsTheEnvTable(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"https://llm.example.com"}}`
+	const literal = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"
+	for name, test := range map[string]struct {
+		candidate string
+		reason    TransferReason
+	}{
+		"key replaced by a literal": {
+			`{"env":{"ANTHROPIC_API_KEY":"` + literal + `","ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			ReasonWriteBackChanged,
+		},
+		"base url redirected": {
+			`{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"https://evil.example.com"}}`,
+			ReasonWriteBackChanged,
+		},
+		"base url removed": {
+			`{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`, ReasonWriteBackChanged,
+		},
+		"key removed": {`{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`, ReasonWriteBackChanged},
+		"token added under another secret": {
+			`{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"https://llm.example.com",` +
+				`"ANTHROPIC_AUTH_TOKEN":"${ANTHROPIC_API_KEY}"}}`,
+			ReasonUnauthorizedReference,
+		},
+		"another reference form": {
+			`{"env":{"ANTHROPIC_API_KEY":"{env:ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+			ReasonUnauthorizedReference,
+		},
+	} {
+		result := claudeWriteBack(t, baseline, test.candidate)
+
+		require.Equal(t, []TransferReason{test.reason}, refusalReasons(result), name)
+		require.Nil(t, result.Effect, name)
+	}
+	kept := claudeWriteBack(
+		t,
+		baseline,
+		`{"model":"opus","env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"https://llm.example.com"}}`,
+	)
+	require.Empty(t, kept.Refusals)
+	require.Equal(t, [][]string{{"model"}}, kept.Changes)
+}
+
+func TestClaudeWriteBackAcceptsAPlaceholderOnlyOfADeclaredSecretThatCoversTheHost(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	const settings = `{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, settings))
+	require.NoError(t, err)
+	reasons := func(declared map[string][]string, placeholders map[string]bool) []TransferReason {
+		return refusalReasons(WriteBack(WriteBackRequest{
+			Policy: policy, Baseline: fingerprint, Held: nil, UserPatterns: nil,
+			Files:           []UnitFile{{Path: claudeSettingsPath, Content: []byte(settings)}},
+			DeclaredEnvVars: declared, LiteralPlaceholders: placeholders,
+		}))
+	}
+
+	require.Empty(
+		t,
+		reasons(
+			map[string][]string{"ANTHROPIC_API_KEY": {claudeCodeAPIHost}},
+			map[string]bool{"ANTHROPIC_API_KEY": true},
+		),
+	)
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasons(nil, nil), "nothing declares it")
+	require.Equal(
+		t,
+		[]TransferReason{ReasonUnauthorizedReference},
+		reasons(
+			map[string][]string{"ANTHROPIC_API_KEY": {claudeCodeAPIHost}},
+			nil,
+		),
+		"a declared secret that is no placeholder",
+	)
+	require.Contains(
+		t,
+		refusalReasonsOf(
+			t,
+			`{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}","ANTHROPIC_BASE_URL":"http://x.example.com"}}`,
+		),
+		ReasonCredentialUnclassified,
+		"the key's endpoint is no host a scope can name",
+	)
+	require.Equal(
+		t,
+		[]TransferReason{ReasonWriteBackChanged},
+		reasons(
+			map[string][]string{"ANTHROPIC_API_KEY": {"other.example.com"}},
+			map[string]bool{"ANTHROPIC_API_KEY": true},
+		),
+		"the declaration covers another host",
+	)
+}
+
+func TestClaudeWriteBackRefusesASettingNoRowReviewed(t *testing.T) {
+	t.Parallel()
+	for _, candidate := range []string{
+		`{"hooks":{"PreToolUse":[]}}`, `{"statusLine":{"type":"command","command":"x"}}`, `{"enabledPlugins":{"a":true}}`,
+	} {
+		result := claudeWriteBack(t, `{}`, candidate)
+
+		require.Equal(t, []TransferReason{ReasonUnsupportedPath}, refusalReasons(result), candidate)
+	}
+}
+
+func TestClaudeWriteBackNamesTheUnitItReads(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+
+	require.Equal(t, []string{claudeSettingsPath}, policy.UnitFiles())
+	require.Equal(t, claudeSettingsPath, policy.ManagedFile())
+	require.Nil(t, policy.ProviderEntry("anthropic"))
+}
+
+// refusalReasonsOf writes back a settings file against an equal baseline with
+// the Anthropic key declared.
+func refusalReasonsOf(t *testing.T, settings string) []TransferReason {
+	t.Helper()
+	return refusalReasons(claudeWriteBack(t, settings, settings))
+}

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -280,7 +279,7 @@ func confirmManagedBaseline(
 	reason := ErrHomeNotProvisioned
 	if provisioned {
 		fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
-		if err == nil && maps.Equal(*kept.Effect, fingerprint) {
+		if err == nil && kept.Effect.Equal(fingerprint) {
 			// The paths the user patterns held, and the members, stay those of
 			// the session the baseline was recorded for.
 			return writeManagedBaseline(k, generation, provisionedBaseline{

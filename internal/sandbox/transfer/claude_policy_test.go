@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
 const claudeSettingsPath = ".claude/settings.json"
@@ -37,16 +39,31 @@ func TestClaudeCodePolicyIsRegisteredForTheSettingsUnit(t *testing.T) {
 	require.False(t, policy.FileSupported(".claude/settings.local.json"))
 	require.False(t, policy.UnitMember(".claude/.credentials.json"))
 	_, hasWriteBack := WriteBackPolicyFor("claude-code")
-	require.False(t, hasWriteBack, "the policy decides the seed only")
+	require.True(t, hasWriteBack)
 }
 
-func TestClaudeCodePolicyHasNoSpellingPairsOrComparison(t *testing.T) {
+func TestClaudeCodePolicyHasNoSpellingPairsAndComparesTheWriteBackRows(t *testing.T) {
 	t.Parallel()
 	policy := claudeCodeTransferPolicy()
 
 	require.Equal(t, "unverified", policy.HarnessVersion())
 	require.Empty(t, policy.SpellingPairs())
-	require.Equal(t, CompareNone, policy.Compare([]string{"model"}))
+	for keyPath, mode := range map[string]CompareMode{
+		"model":                             CompareNone,
+		"permissions":                       CompareNone,
+		"permissions.defaultMode":           CompareHeld,
+		"permissions.allow":                 CompareElements,
+		"permissions.ask":                   CompareAppend,
+		"permissions.deny":                  CompareAppend,
+		"env":                               CompareNone,
+		"env.ANTHROPIC_API_KEY":             CompareExact,
+		"env.ANTHROPIC_AUTH_TOKEN":          CompareExact,
+		"env.ANTHROPIC_BASE_URL":            CompareExact,
+		"hooks":                             CompareNone,
+		"permissions.additionalDirectories": CompareNone,
+	} {
+		require.Equal(t, mode, policy.Compare(strings.Split(keyPath, ".")), keyPath)
+	}
 	require.True(t, policy.StaticSegment([]string{"env", "ANTHROPIC_API_KEY"}))
 	require.False(t, policy.StaticSegment([]string{"env", "OTHER"}))
 }
@@ -342,4 +359,118 @@ func TestClaudeCodePolicyJudgesTheOtherEnvEntriesIndividually(t *testing.T) {
 		})
 	}
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, claudeRefusalReasons(claudeSeed(t, `{"env":[]}`)))
+}
+
+func TestClaudeCodePolicyConsentsOnlyToWhatLoosensPermissions(t *testing.T) {
+	t.Parallel()
+	writeBack, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	ctx := &PolicyContext{}
+	for name, test := range map[string]struct {
+		keyPath []string
+		value   string
+		want    Consent
+		wanted  bool
+	}{
+		"an allow rule": {
+			[]string{"permissions", "allow"},
+			"Bash(ls)",
+			Consent{Kind: ConsentPermission, Integration: "Bash(ls)"},
+			true,
+		},
+		"an ask rule":    {[]string{"permissions", "ask"}, "Bash(ls)", Consent{}, false},
+		"a deny rule":    {[]string{"permissions", "deny"}, "Bash(ls)", Consent{}, false},
+		"the loose mode": {[]string{"permissions", "defaultMode"}, "acceptEdits", Consent{Kind: ConsentPermissionMode, Integration: "acceptEdits"}, true},
+		"plan mode":      {[]string{"permissions", "defaultMode"}, "plan", Consent{}, false},
+		"the default mode": {
+			[]string{"permissions", "defaultMode"},
+			"default",
+			Consent{Kind: ConsentPermissionMode, Integration: "default"},
+			true,
+		},
+		"the model":   {[]string{"model"}, "opus", Consent{}, false},
+		"the api key": {[]string{"env", "ANTHROPIC_API_KEY"}, "x", Consent{}, false},
+	} {
+		consent, wanted := writeBack.Consent(test.keyPath, &configdecode.TransferValue{
+			Kind: configdecode.TransferString, Scalar: test.value,
+		}, ctx)
+
+		require.Equal(t, test.wanted, wanted, name)
+		require.Equal(t, test.want, consent, name)
+	}
+	_, wanted := writeBack.Consent([]string{"permissions", "allow"}, &configdecode.TransferValue{
+		Kind: configdecode.TransferArray,
+	}, ctx)
+	require.False(t, wanted, "a list is asked about by its elements")
+	_, wanted = writeBack.Consent([]string{"permissions", "defaultMode"}, &configdecode.TransferValue{
+		Kind: configdecode.TransferBool, Scalar: "acceptEdits",
+	}, ctx)
+	require.False(t, wanted, "only a string names a mode")
+}
+
+func TestClaudePermissionRuleListIsAFlatArrayOfStringsInTheWalkedDocument(t *testing.T) {
+	t.Parallel()
+	decide := func(document, member string, nested bool) Decision {
+		root := parsedEffect(t, document)
+		node := lookupMember(root, "permissions", member)
+		if nested {
+			node = node.Elements[0]
+		}
+		if node == nil {
+			node = &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "Bash(ls)"}
+		}
+		return claudePermissionRuleDecision([]string{"permissions", member}, node, &PolicyContext{Document: root})
+	}
+
+	require.Equal(t, Allow, decide(`{"permissions":{"allow":["Bash(ls)"]}}`, "allow", false).Disposition)
+	require.Equal(t, Refuse, decide(`{"permissions":{"allow":"Bash(ls)"}}`, "allow", false).Disposition, "no list")
+	require.Equal(t, Refuse, decide(`{"permissions":{}}`, "allow", false).Disposition, "no such member")
+	require.Equal(
+		t,
+		Refuse,
+		decide(`{"permissions":{"allow":["a",1]}}`, "allow", false).Disposition,
+		"a number element",
+	)
+	require.Equal(t, Refuse, decide(`{"permissions":{"allow":[["a"]]}}`, "allow", true).Disposition, "a nested list")
+}
+
+func TestClaudePlaceholderIsAuthorizedOnlyForTheEntrysOwnCoveredSecretOnWriteBack(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`)
+	node := lookupMember(document, "env", "ANTHROPIC_API_KEY")
+	context := func(mutate func(*PolicyContext)) *PolicyContext {
+		ctx := &PolicyContext{
+			Direction: TransferWriteBack, Document: document,
+			DeclaredEnvVars:     map[string][]string{"ANTHROPIC_API_KEY": {claudeCodeAPIHost}},
+			LiteralPlaceholders: map[string]bool{"ANTHROPIC_API_KEY": true},
+		}
+		mutate(ctx)
+		return ctx
+	}
+	reasonFor := func(value *configdecode.TransferValue, ctx *PolicyContext, envVar string) TransferReason {
+		return claudePlaceholderDecision(value, ctx, envVar).Reason
+	}
+	unchanged := func(*PolicyContext) {}
+
+	require.Equal(
+		t,
+		AuthorizedReference,
+		claudePlaceholderDecision(node, context(unchanged), keyAnthropicAPIKey).Disposition,
+	)
+	require.Equal(t, ReasonUnauthorizedReference,
+		reasonFor(node, context(func(c *PolicyContext) { c.Direction = TransferSeed }), keyAnthropicAPIKey))
+	require.Equal(
+		t,
+		ReasonUnauthorizedReference,
+		reasonFor(node, context(unchanged), keyAnthropicAuthToken),
+		"another entry's secret",
+	)
+	require.Equal(t, ReasonUnauthorizedReference,
+		reasonFor(node, context(func(c *PolicyContext) { c.DeclaredEnvVars = nil }), keyAnthropicAPIKey))
+	require.Equal(t, ReasonUnauthorizedReference,
+		reasonFor(node, context(func(c *PolicyContext) { c.LiteralPlaceholders = nil }), keyAnthropicAPIKey))
+	envForm := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "{env:ANTHROPIC_API_KEY}"}
+	require.Equal(t, ReasonUnauthorizedReference, reasonFor(envForm, context(unchanged), keyAnthropicAPIKey))
+	notAReference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${NOT A NAME}"}
+	require.Equal(t, ReasonUnauthorizedReference, reasonFor(notAReference, context(unchanged), keyAnthropicAPIKey))
 }

@@ -76,11 +76,14 @@ func (claudeCodeProfile) ProvisionRules() []ProvisionRule {
 // ~/.config/anthropic/credentials, one per profile, where its Console /login
 // keeps its tokens; a guest that sets ANTHROPIC_CONFIG_DIR or
 // XDG_CONFIG_HOME moves that store elsewhere. The profile store's configs
-// and active_config hold no secret. settings.json is withheld: it can hold
-// credentials in shapes the read-back does not classify, so it is neither
-// read back nor copied into managed config.
+// and active_config hold no secret. settings.json is declared so the strict
+// write-back sees that a session changed it; the read-back never classifies
+// it and the heuristic write-back never copies it, because it can hold
+// credentials in shapes the read-back does not classify.
 func (claudeCodeProfile) ReadBackPaths() []string {
-	return []string{".claude/.credentials.json", ".config/anthropic/credentials/*.json"}
+	return []string{
+		".claude/.credentials.json", ".config/anthropic/credentials/*.json", ".claude/" + settingsFileName,
+	}
 }
 
 func (claudeCodeProfile) CredentialProbes() []string { return nil }
