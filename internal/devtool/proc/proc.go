@@ -73,14 +73,6 @@ func Stderr(err error) string {
 	return ""
 }
 
-// ExitStatus maps a command error to the process exit status it should carry.
-func ExitStatus(err error) int {
-	if commandErr, ok := errors.AsType[*Error](err); ok {
-		return max(commandErr.ExitCode, 1)
-	}
-	return 1
-}
-
 // Run executes argv in its own process group, capturing stdout and stderr to
 // temporary files so a descendant that outlives the child cannot hold the
 // caller. When ctx ends, the group receives SIGTERM followed by SIGKILL after

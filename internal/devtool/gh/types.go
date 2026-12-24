@@ -158,8 +158,3 @@ func Reviews(ctx context.Context, runner Runner, pr int) ([]Review, error) {
 func ChangedFiles(ctx context.Context, runner Runner, pr int) ([]ChangedFile, error) {
 	return APIPaginatedSlurp[ChangedFile](ctx, runner, fmt.Sprintf("repos/{owner}/{repo}/pulls/%d/files", pr))
 }
-
-// IssueEvents reads every timeline event on pr.
-func IssueEvents(ctx context.Context, runner Runner, pr int) ([]IssueEvent, error) {
-	return APIPaginatedRaw[IssueEvent](ctx, runner, fmt.Sprintf("repos/{owner}/{repo}/issues/%d/events", pr))
-}

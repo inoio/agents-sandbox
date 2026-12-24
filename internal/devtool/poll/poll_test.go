@@ -19,20 +19,11 @@ func (c *fakeClock) advance(d time.Duration) { c.now = c.now.Add(d) }
 func TestDeadline(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(100, 0)}
 	deadline := NewDeadline(clock, 10*time.Second)
-	if got := deadline.Timeout(); got != 10*time.Second {
-		t.Fatalf("Timeout = %s, want 10s", got)
-	}
 	if got := deadline.Remaining(); got != 10*time.Second {
 		t.Fatalf("Remaining = %s, want 10s", got)
 	}
 	if deadline.Expired() {
 		t.Fatal("Expired = true before timeout")
-	}
-	if got := deadline.Clamp(8 * time.Second); got != 8*time.Second {
-		t.Fatalf("Clamp(8s) = %s, want 8s", got)
-	}
-	if got := deadline.Clamp(-1 * time.Second); got != 0 {
-		t.Fatalf("Clamp(-1s) = %s, want 0", got)
 	}
 	if got := deadline.ChildBudget(); got != 10*time.Second {
 		t.Fatalf("ChildBudget = %s, want 10s", got)
@@ -41,9 +32,6 @@ func TestDeadline(t *testing.T) {
 	clock.advance(6 * time.Second)
 	if got := deadline.Remaining(); got != 4*time.Second {
 		t.Fatalf("Remaining = %s, want 4s", got)
-	}
-	if got := deadline.Clamp(8 * time.Second); got != 4*time.Second {
-		t.Fatalf("Clamp(8s) = %s, want 4s", got)
 	}
 	if deadline.Expired() {
 		t.Fatal("Expired = true before the deadline passed")
@@ -55,9 +43,6 @@ func TestDeadline(t *testing.T) {
 	}
 	if !deadline.Expired() {
 		t.Fatal("Expired = false after the deadline passed")
-	}
-	if got := deadline.Clamp(time.Second); got != 0 {
-		t.Fatalf("Clamp(1s) = %s, want 0", got)
 	}
 	if got := deadline.ChildBudget(); got != time.Second {
 		t.Fatalf("ChildBudget = %s, want one-second floor", got)

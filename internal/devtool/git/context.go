@@ -18,17 +18,6 @@ type Runner interface {
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
 
-// RunContext runs git in repo under ctx through the production runner.
-func RunContext(ctx context.Context, repo string, args ...string) (string, error) {
-	return DefaultRunner().Run(ctx, repo, args...)
-}
-
-// RunInputContext runs git in repo under ctx with input on stdin through the
-// production runner.
-func RunInputContext(ctx context.Context, repo, input string, args ...string) (string, error) {
-	return DefaultRunner().RunInput(ctx, repo, input, args...)
-}
-
 type productionRunner struct{}
 
 func (productionRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {

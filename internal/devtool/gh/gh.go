@@ -39,6 +39,8 @@ type Runner interface {
 type RunnerFunc func(ctx context.Context, args ...string) (string, error)
 
 // Run implements Runner.
+//
+//deadcode:ignore reason="test adapter for gh.Runner used by command test packages"
 func (f RunnerFunc) Run(ctx context.Context, args ...string) (string, error) {
 	return f(ctx, args...)
 }

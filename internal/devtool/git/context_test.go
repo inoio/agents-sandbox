@@ -263,25 +263,6 @@ func TestDefaultContextRunner(t *testing.T) {
 		}
 	})
 
-	t.Run("package helpers delegate to the production runner", func(t *testing.T) {
-		dir := writeFakeGit(t, "printf '%s\\n' \"$*\"\n")
-		t.Setenv("PATH", dir)
-		got, err := RunContext(context.Background(), "repo", "status", "--short")
-		if err != nil {
-			t.Fatalf("RunContext: %v", err)
-		}
-		if got != "-C repo status --short" {
-			t.Fatalf("RunContext = %q", got)
-		}
-		inputGot, err := RunInputContext(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
-		if err != nil {
-			t.Fatalf("RunInputContext: %v", err)
-		}
-		if inputGot != "-C repo check-attr merge --stdin" {
-			t.Fatalf("RunInputContext = %q", inputGot)
-		}
-	})
-
 	t.Run("passes stdin", func(t *testing.T) {
 		dir := writeFakeGit(t, "IFS= read -r line || true\nprintf 'got:%s\\n' \"$line\"\n")
 		t.Setenv("PATH", dir)
@@ -291,13 +272,6 @@ func TestDefaultContextRunner(t *testing.T) {
 		}
 		if got != "got:input" {
 			t.Fatalf("RunInput = %q", got)
-		}
-		got, err = RunInputContext(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
-		if err != nil {
-			t.Fatalf("RunInputContext: %v", err)
-		}
-		if got != "got:input" {
-			t.Fatalf("RunInputContext = %q", got)
 		}
 	})
 

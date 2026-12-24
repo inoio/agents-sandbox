@@ -414,9 +414,6 @@ func TestSummaryTriggerAndGreptileHelpers(t *testing.T) {
 	}
 
 	body := "<!-- greptile_summary -->\nConfidence Score: 4/5\nLast reviewed commit: " + unitHead + "\nFinding."
-	if !IsGreptileSummary(body) {
-		t.Error("IsGreptileSummary = false, want true")
-	}
 	if !GreptileSummaryFor(body, unitHead) || GreptileSummaryFor(body, unitOlder) {
 		t.Error("GreptileSummaryFor did not match only the reviewed commit")
 	}

@@ -251,9 +251,6 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		if got := Stderr(err); got != "boom\n" {
 			t.Fatalf("Stderr = %q, want boom", got)
 		}
-		if got := ExitStatus(err); got != 7 {
-			t.Fatalf("ExitStatus = %d, want 7", got)
-		}
 		if got := commandErr.Error(); got != "boom" {
 			t.Fatalf("Error() = %q, want trimmed stderr", got)
 		}
@@ -288,17 +285,15 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 
 	t.Run("empty command fails", func(t *testing.T) {
 		_, err := Run(ctx, nil, Options{})
-		if ExitStatus(err) != 1 {
-			t.Fatalf("ExitStatus = %d, want 1", ExitStatus(err))
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 {
+			t.Fatalf("err = %v, want *Error with status 1", err)
 		}
 		if got := (&Error{ExitCode: 3}).Error(); got != "command exited with status 3" {
 			t.Fatalf("Error() = %q, want status message", got)
 		}
 		if got := Stderr(errors.New("plain")); got != "" {
 			t.Fatalf("Stderr(plain) = %q, want empty", got)
-		}
-		if got := ExitStatus(errors.New("plain")); got != 1 {
-			t.Fatalf("ExitStatus(plain) = %d, want 1", got)
 		}
 	})
 }
