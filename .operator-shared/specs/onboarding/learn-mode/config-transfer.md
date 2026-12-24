@@ -311,7 +311,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
-  guest variable's value; this was not run against claude-code (journey #1369). The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
+  guest variable's value; the `strict-claude-seed` journey runs this seed in a real VM and checks the scope and that the VM holds only the placeholder, but not that the upstream accepts the substituted key. claude-code asks "Do you want to use this API key?" on its first start after the seed, defaulting to No. The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
   (and the key scoped to its host) only as an `https` URL with a lowercase DNS name of at least two labels and a letter-led
   top label, no port, userinfo, query, fragment or path beyond `/`. Any other base URL (http, local name, address)
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its

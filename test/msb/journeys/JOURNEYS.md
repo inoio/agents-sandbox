@@ -9,7 +9,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -41,7 +41,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -72,7 +72,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -106,7 +106,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -171,7 +171,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)
 
 ```gherkin
 Scenario: strict-config-seed
@@ -194,6 +194,71 @@ Scenario: strict-config-seed
   And the per-slug scope holds the servers, the reference and the scoped secret
   # check
   And the VM's variable holds a value other than the token
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+```
+
+## strict-claude-seed
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)
+
+```gherkin
+Scenario: strict-claude-seed
+  Given the journey runs on a project of its own (strictclaudeseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  # check
+  Then claude-code asks whether to use the seeded key
+  When the user lets claude-code use the key
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the model, the key's placeholder and the scoped secret
+  # check
+  And the VM's key variable is the placeholder, not the key
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+```
+
+## strict-claude-subscription-seed
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)
+
+```gherkin
+Scenario: strict-claude-subscription-seed
+  Given the journey runs on a project of its own (strictclaudesub)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the model, no key and no login store
+  # check
+  And the VM holds no copy of the host's login
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
 ```

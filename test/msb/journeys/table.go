@@ -12,6 +12,8 @@ var Journeys = []Journey{
 	attributionJourney,
 	strictWriteBackJourney,
 	strictSeedJourney,
+	strictClaudeSeedJourney,
+	strictClaudeSubscriptionSeedJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -69,7 +71,7 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 // host-scoped credential on it yet, or its config transfer has no reviewed
 // policy yet, so a journey cannot cover it.
 var learnBlockers = map[string]string{
-	"claude-code": "learn mode on this harness waits for the product: its read-back reads only the OAuth login " +
+	"claude-code": "learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login " +
 		"store and withholds settings.json, which only the strict first-run seed reviews (#821)",
 	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
 		"learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, " +
@@ -102,7 +104,17 @@ var Exemptions = map[string]map[string]string{
 		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
 	strictSeedJourney.Name: exemptionsFor(
 		strictSeedJourney,
-		"the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)",
+		"the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)",
+		nil,
+	),
+	strictClaudeSeedJourney.Name: exemptionsFor(
+		strictClaudeSeedJourney,
+		"the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)",
+		nil,
+	),
+	strictClaudeSubscriptionSeedJourney.Name: exemptionsFor(
+		strictClaudeSubscriptionSeedJourney,
+		"the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)",
 		nil,
 	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
