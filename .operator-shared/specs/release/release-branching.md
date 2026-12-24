@@ -69,9 +69,12 @@ read_if: 'Deciding where a release tag or a fix lands, cherry-picking a fix down
 The `release` skill runs these as the **tag precondition** for a micro release, before authoring the
 micro's changelog/tag commit:
 
-- **`scripts/backport-audit.sh`** — the audit. It reports, and `scripts/open-backport-pr.sh <n>`
-  creates a port (cherry-pick down, open the PR against the branch); the workflow runs both. The
-  audit:
+- **`devtool backport-audit`** — the audit. It reports, and `devtool open-backport-pr <n>` creates
+  a port (cherry-pick down, open the PR against the branch); the workflow builds devtool once
+  outside the checkout and runs both from that binary. Both share
+  `internal/devtool/release.LatestBranch` for the newest line and
+  the patch-id/commit helpers in `internal/devtool/git`; `gh` responses are decoded as JSON in Go.
+  Raw `gh`/git failures propagate stderr and exit status instead of reading as clean. The audit:
   - derives the **expected set** from merged `needs-backport` fixes on `main` — the union of merged
     PRs carrying the label and merged PRs that close a labeled issue, deduplicated by PR number,
     recomputed from scratch and independent of whether any creation step ran;
@@ -102,7 +105,7 @@ micro's changelog/tag commit:
   patch-id), or a fix authored straight on the branch. A mature line prints many `+` lines, not one per
   micro; any other `+` is an unexplained branch commit.
 
-The porter, `scripts/open-backport-pr.sh <n>`, skips a source commit whose patch-id is already on the
+The porter, `devtool open-backport-pr <n>`, skips a source commit whose patch-id is already on the
 line, so a partially ported PR (a commit hand-ported earlier, an adapted port) is completed instead of
 aborting on an empty cherry-pick. It also skips a commit with an empty patch-id (an empty commit) and
 a pick git reports as now empty (the change is present in another form), both with nothing to port; a
@@ -110,8 +113,13 @@ real conflict still aborts. A fully ported PR — including one whose every rema
 empty — is a no-op that pushes nothing and exits `3` (distinct from `0`, which means a branch was
 pushed and a PR opened); the workflow reports it as "already fully ported" rather than "opened". After
 opening the PR it renames the carried `changelog.d/<n>.*.md` fragments to the backport PR's number,
-appends a line noting the backport, and pushes that second commit; if that push fails it exits `4`
-(the PR exists but fails the `changelog` slug check). It references the tracker as `Part of #<n>`
+appends a line noting the backport, and pushes that second commit; matching non-regular fragment
+entries (such as symlinks) are refused with exit `4` before any rename or note write, and the note
+writer only appends to a regular destination; if that commit or push fails it exits `4`
+(the PR exists but fails the `changelog` slug check). Exit `4` is also ambiguous because raw
+`gh`/git failures propagate their status and `gh` can itself exit `4` before any PR exists; the
+workflow's status-4 message therefore directs operators to stderr and the actual PR state. It
+references the tracker as `Part of #<n>`
 (non-closing, so merging a backport does not close the tracker) when `BACKPORT_TRACKER_ISSUE` is set.
 
 A porter run that hits a **real conflict** aborts and pushes nothing (exit `1`); it does not resume, so the

@@ -3,7 +3,6 @@ package learn
 import (
 	"context"
 	"errors"
-	"maps"
 	"sort"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -150,7 +149,7 @@ func (a Analysis) holdComparison(ctx context.Context) (func(), error) {
 	case err != nil && !errors.Is(err, ErrManagedBaselineMissing):
 		release()
 		return nil, err
-	case err != nil || !maps.Equal(current, a.ManagedBaseline):
+	case err != nil || !current.Equal(a.ManagedBaseline):
 		release()
 		return nil, learnapply.ErrComparisonChanged
 	}

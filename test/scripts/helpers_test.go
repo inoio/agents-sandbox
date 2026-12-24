@@ -444,7 +444,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	}
 }
 
-// openHarness drives a script with a fake gh on PATH and a per-case argv log.
+// openHarness drives devtool open-backport-pr with a fake gh on PATH and a per-case argv log.
 type openHarness struct {
 	t        *testing.T
 	binDir   string
@@ -476,7 +476,7 @@ func (h *openHarness) run(dir, mergeOID string, extra map[string]string, args ..
 		"PATH":          h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, extra)
-	return RunScript(h.t, dir, env, repositoryScript(h.t, "open-backport-pr.sh"), args...)
+	return RunDevtool(h.t, dir, env, append([]string{"open-backport-pr"}, args...)...)
 }
 
 // argv returns the recorded gh argv log.
@@ -618,7 +618,7 @@ func assertNotContains(t *testing.T, label, haystack, needle string) {
 	}
 }
 
-// auditHarness drives backport-audit.sh with a fake gh and the canned gh
+// auditHarness drives devtool backport-audit with a fake gh and the canned gh
 // documents the audit reads.
 type auditHarness struct {
 	t                   *testing.T
@@ -667,7 +667,7 @@ func (h *auditHarness) run(repoDir string, extra map[string]string, args ...stri
 		"PATH":                     h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, extra)
-	return RunScript(h.t, repoDir, env, repositoryScript(h.t, "backport-audit.sh"), args...)
+	return RunDevtool(h.t, repoDir, env, append([]string{"backport-audit"}, args...)...)
 }
 
 func (h *auditHarness) argv() string {

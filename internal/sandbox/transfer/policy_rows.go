@@ -91,8 +91,12 @@ type policyRow struct {
 
 // comparingExactly returns the row with an exact write-back comparison of its
 // path alone.
-func (r policyRow) comparingExactly() policyRow {
-	r.compare = CompareExact
+func (r policyRow) comparingExactly() policyRow { return r.comparing(CompareExact) }
+
+// comparing returns the row with the write-back comparison mode of its path
+// alone.
+func (r policyRow) comparing(mode CompareMode) policyRow {
+	r.compare = mode
 	return r
 }
 

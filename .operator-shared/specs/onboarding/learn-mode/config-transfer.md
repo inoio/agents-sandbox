@@ -298,11 +298,11 @@ cannot be distinguished from a credential by intent. This is a bounded supported
 prevention of arbitrary covert encoding by a malicious writer. That limitation does not authorize
 unrestricted identifiers, prompts, commands, permission resources, package selectors, or endpoint paths.
 
-### claude-code `settings.json` (seed only)
+### claude-code `settings.json`
 
 `claudeCodePolicy` (`claude_policy.go`) decides the host seed of `~/.claude/settings.json`, the unit `agent.ConfigUnit`
-names for claude-code; it has no write-back, so `WriteBackPolicyFor("claude-code")` is false and a session's changes are
-not carried. Its rows were taken from claude-code's documented settings, not checked against a release
+names for claude-code. It also implements `WriteBackPolicy` (below), so a session's changes are compared with the
+baseline and carried. Its rows were taken from claude-code's documented settings, not checked against a release
 (`HarnessVersion` is `unverified`).
 
 - **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
@@ -324,6 +324,21 @@ not carried. Its rows were taken from claude-code's documented settings, not che
   it (`specs/onboarding/learn-mode/entry-omission.md`). The unit installs whole or not at all, so any other unreviewed
   path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
+- **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
+  `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
+  is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free
+  and a dropped one, or a dropped list, refuses (`writeback-changed`); `env.ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
+  `ANTHROPIC_BASE_URL` compare exactly, so a redirected endpoint or a typed key never carries; `permissions.defaultMode`
+  may change but not disappear (`CompareHeld`). A rule list is a flat array of strings, in the seed and the write-back
+  alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
+  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
+  mode counts as `default`); the finding names them and asks
+  as a whole, defaulting to Skip. An `env` credential that holds the entry's own `${NAME}` placeholder, declared as a
+  literal-placeholder secret whose scope covers the key's host, is an authorized reference on write-back (the seed
+  wrote it); any other reference refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
+  refuses the unit, like the seed.
+- `agent.ReadBackPaths` declares `.claude/settings.json` so the strict write-back sees the session change it; the
+  read-back never classifies it (`readback.SkipsInlineCredentials`) and the heuristic write-back skips it.
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.

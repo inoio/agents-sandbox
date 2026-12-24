@@ -20,6 +20,18 @@ func TestRowTableComparesAnExactRowAtItsPathOnly(t *testing.T) {
 	require.Equal(t, CompareNone, table.compareMode([]string{"a", "b", "c"}))
 }
 
+func TestRowTableComparesTheModeAGivenRowCarriesAtItsPathOnly(t *testing.T) {
+	t.Parallel()
+	table := rowTable{
+		rows:     []policyRow{rowAndBelow(nil, named("a"), named("b")).comparing(CompareAppend)},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	require.Equal(t, CompareAppend, table.compareMode([]string{"a", "b"}))
+	require.Equal(t, CompareNone, table.compareMode([]string{"a", "b", "c"}))
+	require.Equal(t, CompareNone, table.compareMode([]string{"a"}))
+}
+
 func TestRowTableComparesBelowAPathThatComparesBelow(t *testing.T) {
 	t.Parallel()
 	table := rowTable{

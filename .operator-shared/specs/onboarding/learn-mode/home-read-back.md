@@ -74,7 +74,8 @@ API-key login's plain-text key in it is moved out (see [exposed login keys](#exp
 credential in an MCP or hook entry's own `env` table is not, so the guard judges those entries by shape and refuses a
 file holding a credential-shaped value or an unknown name rather than copy it (the env-table rule is a heuristic; see
 [the no-raw-sibling rule](findings-and-apply.md#the-no-raw-sibling-rule-holds-on-both-paths)). `claude-code`
-withholds `~/.claude/settings.json` for the same reason, and more strictly: it is also excluded from the inline walk
+declares `~/.claude/settings.json` only so the strict write-back sees it change; the heuristic seed and write-back
+withhold it for the same reason, and more strictly: it is also excluded from the inline walk
 and the first-run host seed (`readback.SkipsInlineCredentials`), because it carries credentials in values whose key
 names no secret (custom auth headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).
 

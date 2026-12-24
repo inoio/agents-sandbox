@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestOpenBackportPR ports every case of the bash harness scripts/test-open-backport-pr.sh,
-// asserting the same exit codes, output substrings, gh argv, and origin refs.
+// TestOpenBackportPR covers the backport porter contract as migrated from the
+// bash harness, asserting the same exit codes, output substrings, gh argv, and origin refs.
 func TestOpenBackportPR(t *testing.T) {
 	t.Parallel()
 	t.Run("clean port", func(t *testing.T) {
