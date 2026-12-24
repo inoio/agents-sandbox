@@ -14,9 +14,9 @@ Run [Infinitary](https://getinfinitary.com/)'s first mate and crew inside an age
 
 ## Before you start
 
-Use a Linux x86-64 host with agents-sandbox installed, [Infinitary Desktop](https://getinfinitary.com/downloads/), and a Claude plan that includes Claude Code. Start in a disposable Git checkout so you can test writes safely.
+Install agents-sandbox and [Infinitary Desktop](https://getinfinitary.com/downloads/) on your host, and use a Claude plan that includes Claude Code. The desktop app runs on the host. The sandbox runs Linux on both Linux and Apple silicon macOS hosts, so the Dockerfile selects a Linux package for the guest architecture. Start in a disposable Git checkout so you can test writes safely.
 
-The recipe was tested with [Infinitary 0.8.20](https://github.com/infinitary-labs/infinitary-apps/releases/tag/v0.8.20) and Claude Code 2.1.357. The Dockerfile pins those versions so you can reproduce the example. For a newer Infinitary release, use the same release on the desktop and in the sandbox, and update the Linux amd64 package URL and SHA-256 checksum together. You can also update the version passed to the Claude Code installer.
+The recipe was tested end to end on Linux x86-64 with [Infinitary 0.8.20](https://github.com/infinitary-labs/infinitary-apps/releases/tag/v0.8.20) and Claude Code 2.1.357. The Dockerfile also selects the Linux arm64 package for Apple silicon; the full desktop workflow has not been tested on macOS. The example pins both versions for reproducibility. For a newer Infinitary release, use the same release on the desktop and in the sandbox, and update the release version and the package checksums together. You can also update the version passed to the Claude Code installer.
 
 ## Configure the checkout
 
@@ -41,9 +41,18 @@ Create `.agents-sandbox/Dockerfile` beside the config. The Dockerfile adds Infin
 FROM agents-sandbox/runner-base:latest
 
 USER root
+ARG INFINITARY_VERSION=0.8.20
 RUN set -eu; \
-    curl -fsSL --retry 2 -o /tmp/infinitary.deb https://github.com/infinitary-labs/infinitary-apps/releases/download/v0.8.20/infinitary-0.8.20-linux-amd64.deb; \
-    printf '%s  %s\n' ca9dc8ad38f073d9e6761552d33df257059d4f7d7d416668706766113b1009fe /tmp/infinitary.deb | sha256sum -c; \
+    architecture=$(dpkg --print-architecture); \
+    case "$architecture" in \
+      amd64) checksum=ca9dc8ad38f073d9e6761552d33df257059d4f7d7d416668706766113b1009fe ;; \
+      arm64) checksum=0d22eedcfcc4da1bdac5116b35cb6da45eed7055a855f2db36cbe76031d81ece ;; \
+      *) echo "Unsupported Infinitary package architecture: $architecture" >&2; exit 1 ;; \
+    esac; \
+    release_url="https://github.com/infinitary-labs/infinitary-apps/releases/download/v${INFINITARY_VERSION}"; \
+    curl -fsSL --retry 2 -o /tmp/infinitary.deb \
+      "$release_url/infinitary-${INFINITARY_VERSION}-linux-${architecture}.deb"; \
+    printf '%s  %s\n' "$checksum" /tmp/infinitary.deb | sha256sum -c; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /tmp/infinitary.deb; \
     rm /tmp/infinitary.deb; \
