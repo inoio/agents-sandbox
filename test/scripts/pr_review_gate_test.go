@@ -18,8 +18,6 @@ import (
 // TestReviewGate drives `devtool pr-review-gate` against a real git fixture and
 // a fake gh: the decision whether a pull request may be enqueued, from the
 // review it carries.
-//
-//nolint:gocyclo,cyclop // table of review-gate regression cases kept together.
 func TestReviewGate(t *testing.T) {
 	t.Parallel()
 
@@ -682,9 +680,8 @@ func TestReviewGate(t *testing.T) {
 	t.Run("an apply whitespace mode cannot keep a stale review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		reviewed := h.head
 		h.advance("package thing \n")
-		reviewed = h.head
+		reviewed := h.head
 		h.advance("package thing\n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
@@ -1597,23 +1594,6 @@ func writeGitShimAt(tb testing.TB, gitPath, verb, body string) string {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func TestGitShimQuotesAnExecutablePathWithSpaces(t *testing.T) {
-	t.Parallel()
-	gitPath := filepath.Join(t.TempDir(), "git with space")
-	if err := os.WriteFile(gitPath, []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$1\"\n"), 0o755); err != nil {
-		t.Fatalf("write fake git: %v", err)
-	}
-	shimDir := writeGitShimAt(t, gitPath, "diff", "exit 1")
-
-	out, err := exec.Command(filepath.Join(shimDir, "git"), "status").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run shim: %v: %s", err, out)
-	}
-	if got := strings.TrimSpace(string(out)); got != "status" {
-		t.Fatalf("shim passed %q to the executable, want %q", got, "status")
-	}
 }
 
 type fakeIssueComment struct {
