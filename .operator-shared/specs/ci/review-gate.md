@@ -1,6 +1,6 @@
 ---
 description: 'The review a non-trivial PR needs before enqueueing (sources, records, freshness, the hosted rule) and the loop''s review-churn protocol (detection, the bar, the verdicts, the park state).'
-read_if: 'Changing scripts/pr-review-gate.sh or the enqueue preflight; deciding what counts as a review or whether a PR is trivial; parking or simplifying a PR whose rounds keep re-finding one mechanism.'
+read_if: 'Changing prreview.Gate or scripts/devtool.sh pr-review-gate or the enqueue preflight; deciding what counts as a review or whether a PR is trivial; parking or simplifying a PR whose rounds keep re-finding one mechanism.'
 ---
 
 # Review gate and churn protocol
@@ -28,7 +28,7 @@ contract those procedures implement.
 - **Review at content:** the base commit GitHub reports for the pull request merges with the record's
   commit and with the head into the same tree (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
-- **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
+- **High-risk paths:** the paths in `internal/devtool/prreview`'s `requiresHostedReview` pattern. They
   are the subset of `.coderabbit.yaml`'s `merge_risk_instructions` that a path can express: the secret,
   network, trust-gate, mount, image-build, self-update, atomicwrite, and state-locking packages. The
   prose source is behavioural and broader - a RootState read-modify-write in another package is high risk
@@ -38,7 +38,7 @@ contract those procedures implement.
 
 A pull request may be enqueued when all of these hold:
 
-1. no standing `CHANGES_REQUESTED` review decision. This is `scripts/enqueue-pr.sh`'s own check and
+1. no standing `CHANGES_REQUESTED` review decision. This is `scripts/devtool.sh enqueue-pr`'s own check and
    applies to trivial PRs too;
 2. it is trivial, or it carries a review at content from an accepted source;
 3. it is trivial, or every review thread on it is resolved;
@@ -68,12 +68,12 @@ as blocked rather than merging on a delegated review alone.
   `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
   pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as
   an issue comment and the approval with no body.
-- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which
+- **Greptile** - adopt it with `scripts/devtool.sh pr-review-record <n> greptile <sha> --body-file <file>`, which
   posts one `gh pr review <n> --comment` carrying
   `<!-- review-record source=greptile sha=<sha> -->` and the body quoting the confidence score, the reviewed
   commit, and the findings; the helper refuses a stale head or a pending review.
 - **Delegated** - post the aggregated report with
-  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>` immediately after the round, with the
+  `scripts/devtool.sh pr-review-record <n> delegated <sha> --body-file <file>` immediately after the round, with the
   head unchanged; the helper adds `<!-- review-record source=delegated sha=<sha> -->` and refuses a stale head
   or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands. A bot
@@ -95,9 +95,11 @@ An adoption or record is never posted for any commit but the current head. GitHu
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
 review and the recording. The helper reads `headRefOid` and refuses both a stale head, naming both commits,
 and a PENDING review by the recording account: GitHub keeps one pending review per pull request, so the
-record cannot be posted until it is submitted. `scripts/pr-review-resolve.sh` submits it: a reply it posts
-belongs to that review, and the script submits the PENDING review that owns the reply after resolving the
-thread, so the reply becomes visible and the next record is not blocked.
+record cannot be posted until it is submitted. `scripts/devtool.sh pr-review-resolve` submits it: it verifies
+the thread belongs to the named PR and repository before mutating, posts the reply, resolves the thread, and
+submits the PENDING review that owns the reply, so the reply becomes visible and the next record is not
+blocked; it then prints the thread's path and the last commit that touched it, and `--print-fixing-commit`
+reads and prints those without posting or resolving.
 
 ## Freshness
 
@@ -155,16 +157,17 @@ refuses the PR rather than assuming equality.
 
 ## Enforcement
 
-`scripts/pr-review-gate.sh <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
+`scripts/devtool.sh pr-review-gate <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
 next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
 it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
 exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
-second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
-one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
-again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
-the gate's lines.
+second argument is a usage error, never the one-argument form. Triviality comes from `ci/classify-changes.sh`
+under `DEVTOOL_REPO_ROOT`; a missing root fails the gate as `review-read-failed` naming it, never as an
+assumption that the PR is trivial. `scripts/devtool.sh enqueue-pr` runs the one-argument gate in-process
+after the review-decision preflight and, unless `--force` skips the check watch, again after it, for a
+single PR and for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
 
-`scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
+`scripts/devtool.sh wait-for-review <n> <sha> [timeout]` runs the gate in-process for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -
 a `pass (...)`, or a `fail (unresolved-threads)` or `fail (hosted-review-required)` verdict, which are
 reachable only after a review of the content was found - and likewise when the PR passes trivially
@@ -184,21 +187,20 @@ when its read fails. The head is read before the gate and again, with retries, b
 a review whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
 first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
-it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
-and each of its streams is captured to a file the wait owns, so a descendant that left the child's group
-cannot hold the caller's read on a pipe either while a caller's `2>&1` and `2>/dev/null` keep their
-meaning; the timeout is then reported and the wait exits 1. A TERM or INT to the wait's process group
-cancels it the same way: the running child's group and its watchdog are ended before the wait ends -
-death by SIGTERM or SIGINT as a supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a
-canceled gate cannot outlive the wait that supervised it, and a signal landing during that cleanup does
-not leave the child's group with no deadline. A child that starts with nothing left gets one second, the
-deadline's granularity,
-plus its one-second kill grace, so a child can take about two seconds past `TIMEOUT_SECONDS`; a last
-poll that ends in a review runs five children (the head, the gate, and three confirm-head reads), so the
-wait can run about ten seconds past it. The three-poll read-failure count is consecutive: a poll whose
-gate reports a review resets it, even when that review could not be confirmed.
+it is ended with its whole process group - the gate's `gh`, `git`, and classifier children included - and
+its stdout/stderr are captured to temporary files, so a descendant that left the child's group cannot hold
+the caller's read on a pipe while caller redirections keep their meaning; the timeout is then reported
+and the wait exits 1. A TERM or INT cancels the wait: the running child's group is sent SIGTERM, waits a
+one-second grace, then gets SIGKILL and is reaped before the wait exits 143 or 130 (as a shell's `$?`
+reports it), so a canceled gate cannot outlive the wait that supervised it, and a signal landing during
+that cleanup does not leave the child's group with no deadline. A child that starts with nothing left gets
+one second, the deadline's granularity, plus its one-second kill grace, so a child can take about two
+seconds past `TIMEOUT_SECONDS`; a last poll that ends in a review runs five children (the head, the gate,
+and three confirm-head reads), so the wait can run about ten seconds past it. The three-poll read-failure
+count is consecutive: a poll whose gate reports a review resets it, even when that review could not be
+confirmed.
 
-`scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
+`scripts/devtool.sh pr-review-state` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is
 advisory and no approval rule applies, while `GATE` is this gate's verdict. The gate is read for the PRs the
 user names and not for a discovery query, which would cost a run per PR, and it is asked about the head the
@@ -206,9 +208,13 @@ row's metadata reports; when the gate refuses that head as a read failure, the r
 cheap head read shows the head has moved since, so a refusal with another cause (no checkout, a merge
 driver, an unreadable permission) keeps its first verdict. The re-reads are bounded at three, so the
 printed head and verdict name one revision. A row whose metadata reports no head is not sent to the gate;
-its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
-therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
-other without bound. The snapshot also carries `review_body`: the latest non-empty CodeRabbit review
+its cell is `error`. The gate reads the unresolved-thread count through the shared GraphQL `reviewThreads`
+query rather than invoking state; state evaluates the gate in-process (`EvaluateGate`) for its GATE column,
+so `--no-gate` only skips that column on named PRs. Snapshot discovery (`--mine`/`--search`) sorts and
+deduplicates, refuses rather than truncates at the 1000-PR limit, and state pagination caps, missing
+cursors, or an incomplete page fail closed; the snapshot JSON schema and table remain the documented
+shape and the snapshot is written under a temporary directory whose path the table prints. The snapshot
+also carries `review_body`: the latest non-empty CodeRabbit review
 body or reviewed summary issue comment, preferring an at-head review object over an at-head summary comment
 (the review object carries the detailed body), then an older review object, then an older summary comment.
 Review objects parse their prompt block, falling back to rendered failed pre-merge check table rows when
@@ -219,11 +225,60 @@ the table's `BODY` column
 summarizes the findings and checks. A push leaves the previous body in
 place until the next CodeRabbit review, so findings from an older head remain in `review_body` and flagged by
 `--attention` but are stale rather than current-head feedback. The
-state script's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither
+state command's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither
 `APPROVED` nor `NONE`, a check that is not pass or skipping, a DIRTY/BLOCKED/CONFLICTING merge state, an
 unresolved thread, a review body with a finding or failed pre-merge check, a merge-queue entry that is
 `UNMERGEABLE`, or a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR
 may be enqueued). A discovered row has no gate and is not flagged for it.
+
+## Command contracts
+
+The PR-review workflow commands are flat `cmd/devtool` subcommands with thin wrappers; sibling commands
+call each other in-process and never shell out to a ported command. `pr-review-state`, `pr-review-record`,
+`pr-review-resolve`, `pr-review-gate`, and `wait-for-review` are contracted above; the remaining commands
+keep these contracts:
+
+- **`wait-for-checks <PR> <HEAD_SHA> [--required] [--timeout S] [--interval S]`**: polls `gh pr checks`
+  (`--required` reads only required checks), takes the latest check per name with an empty `startedAt`
+  treated as newer than a dated one, and binds the verdict to `HEAD_SHA` - the head is read before every
+  checks read and re-read with retries before a pass or failure, refusing a mismatch or a move. A required
+  fail/cancel fails; pending checks retry at `--interval`; failed or unreadable reads retry with
+  exponential backoff (`--interval` start, cap `WAIT_FOR_CHECKS_MAX_BACKOFF` default 120s) until
+  `--timeout` (default 3600s). The default scope also waits for advisory checks to settle and names
+  advisory failures on the success line; `--required` skips them. Exit 0 pass at the bound head, 1
+  failure/head mismatch/timeout, 2 usage.
+- **`wait-for-greptile <PR> <SHA> [--body-file FILE] [--record] [--poll S]`**: polls issue comments for
+  Greptile's bot summary whose footer names the full SHA, prints the adoption body (confidence score,
+  reviewed commit, findings, marker removed), optionally writes it, and with `--record` calls
+  `pr-review-record` in-process as a greptile record. Poll interval defaults to 20s
+  (`WAIT_FOR_GREPTILE_POLL_SECONDS`); one deadline (default 900s) is checked between reads, and a failed
+  read retries. Exit 0 found/recorded, 1 timeout/failure, 2 usage.
+- **`coderabbit-allowance`**: counts this account's triggers (unfenced/unindented `@coderabbitai review` or
+  `@coderabbitai full review` comments and `review-ready` label adds) in the rolling hour, newest-first
+  paginated, and prints `free` or `spent until <time> (<trigger url>)` naming the older of the two most
+  recent triggers; exit 0 free, 3 spent, 1 read failure, 2 usage.
+- **`request-coderabbit <PR> [--comment]`**: refuses more than 100 changed files (exit 4) and a spent
+  allowance (exit 3) before adding `review-ready` (default) or commenting `@coderabbitai review` (when the
+  label is already present or `--comment` is set); exit 0 requested, 1 failure.
+- **`request-coderabbit-review [--once] [--dry-run] [--list]`**: selects at most one eligible open PR per
+  pass (filters and ordering in the review guide), locating `ci/classify-changes.sh` under
+  `DEVTOOL_REPO_ROOT`; `--list` prints selection order without allowance checks or writes, `--dry-run`
+  previews without writing or waiting, `--once` returns when both slots are spent instead of idling until
+  reset, and the head is re-read before writing. `REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` (default 900)
+  tunes the settle window.
+- **`enqueue-pr [--force] <PR> | --stack <bottom>...<top> | --native-stack <PR>`**: runs conflict,
+  `CHANGES_REQUESTED`, and in-process review-gate preflights, watches required checks unless `--force`,
+  submits the REST async merge pinned to the read head, copies the linked issue's `needs-backport` label
+  onto the PR, and polls admission/drop. A manual stack retargets each upper PR to the default branch
+  after the lower merges and waits for each to merge; a native stack watches pending members bottom-up,
+  pins and re-reads each head and review decision, requests landing through the top pending member, and
+  waits for pending members. Tuning knobs: `ENQUEUE_PR_RETRY_SECONDS`, `ENQUEUE_PR_POLL_SECONDS`,
+  `ENQUEUE_PR_ADMIT_POLLS`, `ENQUEUE_PR_SETTLE_SECONDS`, `ENQUEUE_PR_API_VERSION`; the in-process gate
+  needs `DEVTOOL_REPO_ROOT`. Exit 0 landed/enqueued, 1 refusal/failure/timeout, 2 usage.
+- **Shared process contract**: child `gh`/`git`/classifier processes run through `internal/devtool/proc`
+  in their own process groups, with bounded deadlines and temp-file stdout/stderr capture; deadline or
+  `SIGTERM`/`SIGINT` cancellation exits 143/130 after TERM, a one-second grace, and KILL to the group.
+  The retired script-path override environment variables are not supported.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the

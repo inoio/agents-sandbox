@@ -66,15 +66,17 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 ### Where harnesses live
 
 The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
-file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
-`cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
-`scripts/devtool.sh` launches it from a fresh temporary build directory outside the workspace (Go's build cache makes a
-warm build cheap) and lets an explicit `DEVTOOL` name an executable it runs instead; `test/scripts` builds its own copy
-lazily in the helper used by devtool-consuming tests and passes it through `DEVTOOL`. Both execute a binary from the
-temporary parent (`TMPDIR`/`os.TempDir()`), so that parent must be host-controlled and outside guest-writable mounts;
-the launcher trusts it to preserve the binary's pathname between build and execution. The Makefile root for
-`changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` (exported by the launcher), never the inspected
-`--repo` or the caller's working directory; no persistent devtool binary lives in the checkout.
+file from a checkout with no build step. The Go devtool commands are the deliberate exception: they live in
+`cmd/devtool` (with helper packages in `internal/devtool`) because they share the diff/target mapping, `gh`/`git`
+transport, process-group teardown, polling, and PR-review domain logic. `scripts/devtool.sh` launches it from a fresh
+temporary build directory outside the workspace (Go's build cache makes a warm build cheap) and lets an explicit
+`DEVTOOL` name an executable it runs instead; `test/scripts` builds its own copy lazily in the helper used by
+devtool-consuming tests and invokes it directly, with classifier-using harnesses passing `DEVTOOL_REPO_ROOT` in their
+environment. Both execute a binary from the temporary parent (`TMPDIR`/`os.TempDir()`), so that parent must be
+host-controlled and outside guest-writable mounts; the launcher trusts it to preserve the binary's pathname between
+build and execution. The Makefile root for `changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT`
+(exported by the launcher), never the inspected `--repo` or the caller's working directory; no persistent devtool
+binary lives in the checkout.
 
 The devtool packages' default tests never spawn real `git` or `make`: `internal/devtool/git` exposes `SetCommand` and the
 changed/release/CLI packages use their own command seams or the git seam with fakes, while filesystem fixtures stay in temp
@@ -137,22 +139,29 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Thirty-five harnesses live in the Go `test/scripts` package —
-`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets` (all five through `RunDevtool`),
-`upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
-`pr-review-resolve`, `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-greptile`,
-`wait-for-checks`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
-`changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
-`rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, `coverage-patch`,
-`check-base-merge`, `fetch-base`, and `with-run-lock` — each
-driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` (the five devtool commands through
-`RunDevtool`) with go-git `gittest` fixtures and re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
-`check-base-merge`, `fetch-base`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
-exec-git helper. The helpers are `GitIsolationEnvironment` in
-`internal/testutil`, and `RunScript`, `RunDevtool`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
-`test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
-`cmd/devtool changed-targets` selects it from both the tool path and the
-`test/scripts/<tool>_test.go` path.
+The migration is complete. The Go `test/scripts` package holds the harnesses for every standalone
+`scripts/*.sh` or `ci/*.sh` tool and for the devtool commands:
+- Shell-tool harnesses drive the tool through `RunScript` with go-git `gittest` fixtures and re-exec fakes:
+  `upstream-drift`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`, `changelog`,
+  `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
+  `rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, `coverage-patch`,
+  `check-base-merge`, `fetch-base`, and `with-run-lock`; the exec-git fixtures (`rebase-status`,
+  `cleanup-merged-branches`, `ci-guards`, `check-base-merge`, `fetch-base`, `check-shell-portability`,
+  and `with-run-lock`) drive real git through the shared exec-git helper.
+- Devtool harnesses drive `cmd/devtool` through `RunDevtool` (`DEVTOOL_REPO_ROOT` passed where the command
+  uses the classifier or Makefile root): the changed-file and backport commands `changed-files`,
+  `changed-packages`, `changed-targets`, `backport-audit`, and `open-backport-pr`; and the PR-review
+  cluster `pr-review-state` (`TestPrReviewState*`), `pr-review-record` (`TestPrReviewRecord`),
+  `pr-review-resolve` (`TestPrReviewResolve`), `pr-review-gate` (`TestReviewGate`), `coderabbit-allowance`
+  (`TestCoderabbitAllowance`), `request-coderabbit` (`TestRequestCoderabbit`),
+  `request-coderabbit-review` (`TestRequestCoderabbitReview`), `wait-for-checks` (`TestWaitForChecks`),
+  `wait-for-review` (`TestWaitForReview`), `wait-for-greptile` (`TestWaitForGreptile`), and
+  `enqueue-pr` (`TestEnqueuePr`).
+- The helpers are `GitIsolationEnvironment` in `internal/testutil`, and `RunScript`, `RunDevtool`,
+  `gittest`, and `fakecmd` as `*_helpers_test.go` in `test/scripts`; each migrated Make target runs
+  `go test ./test/scripts/ -run <Tool>`, and `cmd/devtool changed-targets` selects the harness target
+  from the tool path (a changed `cmd/devtool/` or `internal/devtool/` source selects the devtool
+  `*-test` targets) and the `test/scripts/<tool>_test.go` path.
 
 No bash test harness remains. `ci/check-docs.sh` itself stays bash — only its harness moved — and
 the other standalone tools stay bash for the same reason they always did.

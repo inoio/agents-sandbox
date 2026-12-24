@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review reference: accepted sources, request order and budget, records and freshness, the enqueue gate, rounds, behaviour-flip review rules, CodeRabbit config.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a round (`scripts/wait-for-review.sh`); timing `request-coderabbit-review.sh`; `pr-review-state.sh`'s columns; reviewing a behaviour flip.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `devtool pr-review-gate`; changing reviewer setup or CodeRabbit settings; running a round (`devtool wait-for-review`); timing `devtool request-coderabbit-review`; `devtool pr-review-state`'s columns; reviewing a behaviour flip.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -208,12 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-24-devtool-pr-review-cluster.md`
-  - Description: Design for porting the PR-review read/state shell cluster to `cmd/devtool`, with shared `gh`/`poll`/`proc` packages, in-process composition, and parity tests.
-  - Read If: Changing the PR-review/CodeRabbit/enqueue devtool commands, shared `gh`/`poll`/`proc` helpers, or their `test/scripts` parity harnesses.
-- `plans/2026-12-24-devtool-pr-review-cluster-plan.md`
-  - Description: TDD implementation plan for the #1382 PR-review devtool port, in dependency order through enqueue-pr.
-  - Read If: Executing the #1382 PR-review devtool port task-by-task.
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
