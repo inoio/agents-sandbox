@@ -3,6 +3,7 @@ package prreview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,28 +30,12 @@ type StateOptions struct {
 	PullRequests []int
 }
 
-// GateOptions names the pull request and revision the state GATE column asks
-// the review gate about.
-type GateOptions struct {
-	PullRequest  int
-	ExpectedHead string
-}
+// gateCall is the seam the state GATE column evaluates through. It calls the
+// review gate in-process, and tests replace it to isolate state from git.
+var gateCall = evaluateGateCall
 
-// GateResult is the review gate's verdict for one pull request. Exit 0 with
-// Detail is a pass, Exit 1 with Clause is a refusal, and anything else prints
-// "error".
-type GateResult struct {
-	Exit   int
-	Detail string
-	Clause string
-}
-
-// gateCall is the seam the state GATE column evaluates through. Task 5 replaces
-// the placeholder with the in-process review gate.
-var gateCall = placeholderGateCall
-
-func placeholderGateCall(context.Context, GateOptions, Deps) GateResult {
-	return GateResult{Exit: 2, Detail: "", Clause: ""}
+func evaluateGateCall(ctx context.Context, options GateOptions, deps Deps) GateResult {
+	return EvaluateGate(ctx, options, deps)
 }
 
 const metaQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position} reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{author{login} state body commit{oid} submittedAt}}}}}`
@@ -255,9 +240,10 @@ func snapshotPR(ctx context.Context, deps Deps, pr int, stderr io.Writer) (state
 	if code != 0 {
 		return statePull{}, code
 	}
-	threads, code := fetchThreads(ctx, deps, pr, stderr)
-	if code != 0 {
-		return statePull{}, code
+	threads, err := readReviewThreads(ctx, deps, pr)
+	if err != nil {
+		fmt.Fprintf(stderr, "pr-review-state: PR #%d: %s\n", pr, err)
+		return statePull{}, 1
 	}
 	return buildStatePull(meta, reviews, comments, checks, threads), 0
 }
@@ -398,20 +384,16 @@ func checkCursorVariables(cursor string) []gh.Variable {
 	return []gh.Variable{gh.StringVar("cursor", cursor)}
 }
 
-func fetchThreads(ctx context.Context, deps Deps, pr int, stderr io.Writer) ([]stateThread, int) {
+// readReviewThreads pages every review thread on pr, refusing an incomplete
+// read. The gate and the state snapshot share this query and count.
+func readReviewThreads(ctx context.Context, deps Deps, pr int) ([]stateThread, error) {
 	threads := make([]stateThread, 0)
 	cursor := ""
 	for pageIndex := 0; ; pageIndex++ {
 		var response threadsResponse
 		variables := append(stateQueryVariables(pr), checkCursorVariables(cursor)...)
 		if err := gh.GraphQLJSON(ctx, deps.GH, &response, threadsQuery, variables...); err != nil {
-			fmt.Fprintf(
-				stderr,
-				"pr-review-state: PR #%d: could not read its review threads: %s\n",
-				pr,
-				firstLineError(err),
-			)
-			return nil, 1
+			return nil, fmt.Errorf("could not read its review threads: %s", firstLineError(err))
 		}
 		connection := response.Data.Repository.PullRequest.ReviewThreads
 		threads = append(threads, connection.Nodes...)
@@ -419,24 +401,18 @@ func fetchThreads(ctx context.Context, deps Deps, pr int, stderr io.Writer) ([]s
 			break
 		}
 		if connection.PageInfo.EndCursor == "" {
-			fmt.Fprintf(
-				stderr,
-				"pr-review-state: PR #%d: reviewThreads reports another page but no endCursor; refusing an incomplete snapshot\n",
-				pr,
+			return nil, errors.New(
+				"reviewThreads reports another page but no endCursor; refusing an incomplete snapshot",
 			)
-			return nil, 1
 		}
 		cursor = connection.PageInfo.EndCursor
 		if pageIndex+1 >= statePageLimit {
-			fmt.Fprintf(
-				stderr,
-				"pr-review-state: PR #%d: reviewThreads did not finish after 1000 pages; refusing an incomplete snapshot\n",
-				pr,
+			return nil, errors.New(
+				"reviewThreads did not finish after 1000 pages; refusing an incomplete snapshot",
 			)
-			return nil, 1
 		}
 	}
-	return threads, 0
+	return threads, nil
 }
 
 func buildStatePull(

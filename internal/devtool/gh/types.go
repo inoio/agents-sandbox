@@ -109,6 +109,19 @@ func AccountLogin(ctx context.Context, runner Runner) (string, error) {
 	return account.Login, nil
 }
 
+// CollaboratorPermission returns login's repository permission. A
+// non-collaborator is an HTTP 404 failure the caller decides how to treat.
+func CollaboratorPermission(ctx context.Context, runner Runner, login string) (string, error) {
+	var result struct {
+		Permission string `json:"permission"`
+	}
+	path := fmt.Sprintf("repos/{owner}/{repo}/collaborators/%s/permission", login)
+	if err := RunJSON(ctx, runner, &result, apiCommand, path); err != nil {
+		return "", err
+	}
+	return result.Permission, nil
+}
+
 // RepoNameWithOwner returns the current repository's owner/name.
 func RepoNameWithOwner(ctx context.Context, runner Runner) (string, error) {
 	var repo struct {
