@@ -1,0 +1,328 @@
+package transfer
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+)
+
+func hooksDocument(t *testing.T, content string) *configdecode.TransferDocument {
+	t.Helper()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
+	require.NoError(t, err)
+	return document
+}
+
+func TestReviewHooksSplitsHandlersByWhetherTheyCanRun(t *testing.T) {
+	t.Parallel()
+	document := hooksDocument(t, `{"hooks":{
+		"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"~/bin/guard"}]}],
+		"Stop":[{"hooks":[
+			{"type":"command","command":"echo done"},
+			{"type":"prompt","prompt":"Are the tests green?"},
+			{"type":"http","url":"https://example.com"},
+			{"type":"command","command":"printf","args":["%s","a b"]}]}]}}`)
+
+	review, ok := ReviewHooks(document)
+
+	require.True(t, ok)
+	require.Equal(t, []Hook{
+		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""},
+		{Event: "Stop", Matcher: "", Shown: "prompt: Are the tests green?", Reason: ""},
+		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: ""},
+	}, review.Runnable)
+	require.Equal(t, []Hook{
+		{Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file the sandbox does not have"},
+		{Event: "Stop", Matcher: "", Shown: "http handler", Reason: "needs a server the sandbox may not reach"},
+	}, review.Blocked)
+	require.NotEmpty(t, review.Fingerprint)
+}
+
+func TestReviewHooksNeverShowsWhatLooksLikeASecretOrCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{
+		"curl -H 'x-api-key: sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' example.com",
+		"echo " + strings.Repeat("a ", 200),
+		"echo \\u001b[2K",
+		"curl -u admin:hunter2pass example.com",
+		"curl https://hooks.slack.com/services/T0/B0/abc",
+		"curl https://example.com/hook/a1b2c3d4e5f6a7b8c9d0",
+		"PGPASSWORD=hunter2 echo x",
+	} {
+		review, ok := ReviewHooks(hooksDocument(t,
+			`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`))
+
+		require.True(t, ok, command)
+		require.Empty(t, review.Runnable, command)
+		require.Equal(t, "not shown", review.Blocked[0].Shown, command)
+	}
+}
+
+func TestReviewHooksLeavesAnUnexpectedShapeAlone(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{
+		`{}`, `{"hooks":{}}`, `{"hooks":[]}`, `{"hooks":{"Stop":{}}}`, `{"hooks":{"Stop":[1]}}`,
+		`{"hooks":{"Stop":[{"hooks":[1]}]}}`, `{"hooks":{"Stop":[{"matcher":"x"}]}}`,
+		`{"hooks":{"a b":[{"hooks":[{"type":"command","command":"echo"}]}]}}`,
+	} {
+		_, ok := ReviewHooks(hooksDocument(t, content))
+
+		require.False(t, ok, content)
+	}
+}
+
+func TestPruneHooksKeepsOnlyWhatCanRun(t *testing.T) {
+	t.Parallel()
+	document := hooksDocument(t, `{"model":"sonnet","hooks":{
+		"Notification":[{"hooks":[{"type":"command","command":"osascript -e 1"}]}],
+		"Stop":[{"hooks":[{"type":"command","command":"echo done"},{"type":"command","command":"say done"}]}]}}`)
+
+	pruneHooks(document)
+
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t,
+		`{"model":"sonnet","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`,
+		string(encoded))
+}
+
+func TestPruneHooksDropsTheTableWhenNothingCanRun(t *testing.T) {
+	t.Parallel()
+	document := hooksDocument(t,
+		`{"model":"sonnet","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`)
+
+	pruneHooks(document)
+
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"sonnet"}`, string(encoded))
+}
+
+func TestReviewHooksImportsNothingThePromptCannotShow(t *testing.T) {
+	t.Parallel()
+	for _, handler := range []string{
+		`{"type":"command","command":"echo","args":"rm -rf x"}`,
+		`{"type":"command","command":"echo","args":[1]}`,
+		`{"type":"command","command":"echo","shell":"powershell"}`,
+		`{"type":"command","command":"echo","statusMessage":"ok"}`,
+		`{"type":"prompt","prompt":"ok","model":"x"}`,
+	} {
+		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`))
+
+		require.True(t, ok, handler)
+		require.Empty(t, review.Runnable, handler)
+	}
+	for _, group := range []string{`"evil":"x",`, `"matcher":["x"],`} {
+		_, ok := ReviewHooks(hooksDocument(t,
+			`{"hooks":{"Stop":[{`+group+`"hooks":[{"type":"command","command":"echo"}]}]}}`))
+
+		require.False(t, ok, group)
+	}
+}
+
+func reviewStopHandler(t *testing.T, handler string) Hook {
+	t.Helper()
+	review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`))
+	require.True(t, ok, handler)
+	hooks := slices.Concat(review.Runnable, review.Blocked)
+	require.Len(t, hooks, 1, handler)
+	return hooks[0]
+}
+
+func TestReviewHooksRejectsAHandlerWithoutATextToShow(t *testing.T) {
+	t.Parallel()
+	for _, handler := range []string{
+		`{"type":"command"}`,
+		`{"type":"command","command":5}`,
+		`{"type":"command","command":["rm","-rf"]}`,
+		`{"type":"prompt"}`,
+		`{"type":"agent","prompt":{}}`,
+	} {
+		require.Equal(t, "has no text the prompt could show", reviewStopHandler(t, handler).Reason, handler)
+	}
+}
+
+func TestReviewHooksShowsATextOnlyWhenItCanBeJudgedWhole(t *testing.T) {
+	t.Parallel()
+	const hidden = "not shown"
+	for prompt, shown := range map[string]string{
+		strings.Repeat("a", 192):                                          "prompt: " + strings.Repeat("a", 192),
+		strings.Repeat("a", 193):                                          hidden,
+		`one\ntwo`:                                                        `prompt: one\ntwo`,
+		"FOO=abcdefghijklmnopqrst":                                        hidden,
+		"https://example.com/abcdefghij12345":                             "prompt: https://example.com/abcdefghij12345",
+		"https://example.com/abcdefghij123456":                            hidden,
+		"https://example.com/abcdefghijklmnopqrst":                        "prompt: https://example.com/abcdefghijklmnopqrst",
+		"https://example.com/abcdefghijklmnopqrst/v1":                     "prompt: https://example.com/abcdefghijklmnopqrst/v1",
+		"https://a.example.com/x1 https://b.example.com/abcdefghij123456": hidden,
+	} {
+		hook := reviewStopHandler(t, `{"type":"prompt","prompt":"`+prompt+`"}`)
+
+		require.Equal(t, shown, hook.Shown, prompt)
+	}
+}
+
+func TestReviewHooksBlocksARunnableHandlerUnderAMatcherItCannotShow(t *testing.T) {
+	t.Parallel()
+	for command, reason := range map[string]string{
+		"echo":  "cannot be shown for review (too long, or it may hold a secret)",
+		"say x": "say drives the host desktop",
+	} {
+		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"matcher":"`+strings.Repeat("m", 201)+
+			`","hooks":[{"type":"command","command":"`+command+`"}]}]}}`))
+
+		require.True(t, ok)
+		require.Empty(t, review.Runnable)
+		require.Equal(t, reason, review.Blocked[0].Reason)
+		require.Equal(t, "not shown", review.Blocked[0].Matcher)
+	}
+}
+
+func TestReviewHooksJudgesTheExecFormByProgramAndArguments(t *testing.T) {
+	t.Parallel()
+	require.Empty(t, reviewStopHandler(t, `{"type":"command","command":"git","args":["status"]}`).Reason)
+	require.NotEmpty(t, reviewStopHandler(t, `{"type":"command","command":"git","args":["commit"]}`).Reason)
+}
+
+// One valid handler must not carry a table with an unknown part.
+func TestReviewHooksRefusesTheWholeTableForOneUnknownPart(t *testing.T) {
+	t.Parallel()
+	const valid = `{"hooks":[{"type":"command","command":"echo"}]}`
+	for _, table := range []string{
+		`{"Stop":[` + valid + `,1]}`,
+		`{"Stop":[` + valid + `],"PreToolUse":"x"}`,
+		`{"Stop":[` + valid + `],"a b":[]}`,
+		`{"Stop":[` + valid + `,{"matcher":"x"}]}`,
+		`{"Stop":[` + valid + `,{"hooks":{}}]}`,
+		`{"Stop":[` + valid + `,{"hooks":[1]}]}`,
+	} {
+		document := hooksDocument(t, `{"hooks":`+table+`}`)
+
+		_, ok := ReviewHooks(document)
+		require.False(t, ok, table)
+
+		pruneHooks(document)
+		encoded, err := configdecode.Encode(document)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"hooks":`+table+`}`, string(encoded), "an unknown shape is left as it is")
+	}
+	_, ok := ReviewHooks(nil)
+	require.False(t, ok)
+}
+
+func TestTransferPrunesTheReviewedHooksOnly(t *testing.T) {
+	t.Parallel()
+	const content = `{"model":"sonnet","hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"echo done"},{"type":"command","command":"say done"}]}]}}`
+	reviewed := EntryFingerprint(hooksDocument(t, content), []string{"hooks"})
+	allowHooks, err := keypattern.Compile("hooks.**")
+	require.NoError(t, err)
+	transfer := func(fingerprint string, omit []OmitEntry) TransferResult {
+		return Transfer(TransferRequest{
+			Path: "settings.json", Content: []byte(content), Policy: claudeCodePolicy{},
+			Direction: TransferSeed, UserPatterns: []keypattern.Pattern{allowHooks},
+			PruneHooks: fingerprint, Omit: omit,
+		})
+	}
+
+	pruned := transfer(reviewed, nil)
+	require.Empty(t, pruned.Refusals)
+	require.Contains(t, string(pruned.Content), "echo done")
+	require.NotContains(t, string(pruned.Content), "say done")
+
+	changed := transfer("another table", nil)
+	require.Len(t, changed.Refusals, 1)
+	require.Equal(t, ReasonOmittedEntryChanged, changed.Refusals[0].Reason)
+
+	const other = `{"statusLine":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`
+	leftOut := func(fingerprint string) TransferResult {
+		return Transfer(TransferRequest{
+			Path: "settings.json", Content: []byte(other), Policy: claudeCodePolicy{}, Direction: TransferSeed,
+			PruneHooks: EntryFingerprint(hooksDocument(t, other), []string{"hooks"}),
+			Omit:       []OmitEntry{{Path: []string{"statusLine"}, Fingerprint: fingerprint}},
+		})
+	}
+	kept := leftOut(EntryFingerprint(hooksDocument(t, other), []string{"statusLine"}))
+	require.Empty(t, kept.Refusals, "another left-out entry does not stop the pruning")
+	require.NotContains(t, string(kept.Content), "say done")
+	require.Equal(t, ReasonOmittedEntryChanged, leftOut("stale").Refusals[0].Reason)
+
+	omitted := transfer(reviewed, []OmitEntry{{Path: []string{"hooks"}, Fingerprint: reviewed}})
+	require.Empty(t, omitted.Refusals, "a table left out as a whole needs no pruning")
+	require.NotContains(t, string(omitted.Content), "hooks")
+}
+
+// What the prompt lists as left out must be what pruning removes, whatever the
+// reason.
+func TestPruneHooksRemovesEveryBlockedHandler(t *testing.T) {
+	t.Parallel()
+	for _, group := range []string{
+		`{"matcher":"token=abc123def","hooks":[{"type":"command","command":"echo LEFTOUT"}]}`,
+		`{"matcher":"` + strings.Repeat("m", 201) + `","hooks":[{"type":"command","command":"echo LEFTOUT"}]}`,
+		`{"matcher":"${x}","hooks":[{"type":"command","command":"echo LEFTOUT"}]}`,
+		`{"hooks":[{"type":"command","command":"echo ${LEFTOUT}"}]}`,
+		`{"hooks":[{"type":"command","command":"echo","args":["${LEFTOUT}"]}]}`,
+		`{"hooks":[{"type":"prompt","prompt":"{env:LEFTOUT}"}]}`,
+		`{"hooks":[{"type":"command","command":"say LEFTOUT"}]}`,
+		`{"hooks":[{"type":"command","command":"echo LEFTOUT","shell":"x"}]}`,
+		`{"hooks":[{"type":"http","url":"https://LEFTOUT.example.com"}]}`,
+	} {
+		document := hooksDocument(t, `{"hooks":{"Stop":[`+group+`]}}`)
+		review, ok := ReviewHooks(document)
+		require.True(t, ok, group)
+		require.Empty(t, review.Runnable, group)
+
+		pruneHooks(document)
+
+		encoded, err := configdecode.Encode(document)
+		require.NoError(t, err)
+		require.JSONEq(t, `{}`, string(encoded), group)
+	}
+}
+
+func TestReviewHooksReasonNeverRepeatsAHiddenText(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"'PASSWORD=hunter2secret'", "ghp_0123456789abcdefghij0123 x"} {
+		hook := reviewStopHandler(t, `{"type":"command","command":"`+command+`"}`)
+
+		require.Equal(t, "not shown", hook.Shown, command)
+		require.Equal(t, "cannot run in the sandbox", hook.Reason, command)
+	}
+}
+
+func TestReviewHooksBlocksATypeItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	hook := reviewStopHandler(t, `{"type":"sorcery","command":"echo"}`)
+
+	require.Equal(t, "not shown", hook.Shown)
+	require.Equal(t, "has a type that is not known", hook.Reason)
+}
+
+func TestReviewHooksKeepsTheReasonThatNamesTheProblem(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "say drives the host desktop",
+		reviewStopHandler(t, `{"type":"command","command":"say ${x}"}`).Reason)
+	require.Equal(t, "cannot be shown for review (too long, or it may hold a secret)",
+		reviewStopHandler(t, `{"type":"command","command":"echo `+strings.Repeat("a", 200)+`"}`).Reason)
+}
+
+// A handler the import walk would refuse is left out on its own.
+func TestReviewHooksLeavesOutAHandlerTheImportRefuses(t *testing.T) {
+	t.Parallel()
+	for handler, reason := range map[string]string{
+		`{"type":"command","command":"curl","args":["-d","text=Done","https://ntfy.sh/t"]}`: "holds a credential",
+		`{"type":"command","command":"echo ${x}"}`:                                          "the import refuses it",
+	} {
+		hook := reviewStopHandler(t, handler)
+
+		require.Contains(t, hook.Reason, "the import refuses it", handler)
+		require.Contains(t, hook.Reason, reason, handler)
+		require.Equal(t, reason == "holds a credential", hook.Shown == "not shown", handler)
+	}
+	require.Empty(t, reviewStopHandler(t, `{"type":"command","command":"echo","timeout":5}`).Reason)
+}

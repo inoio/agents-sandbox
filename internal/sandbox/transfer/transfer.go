@@ -265,6 +265,11 @@ type TransferRequest struct {
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
 	OmitNames []string
+	// PruneHooks, when set, is the fingerprint of the hooks table the user
+	// reviewed (ReviewHooks): the handlers that cannot run are removed before
+	// the walk, and a table that changed since refuses the file.
+	//exhaustruct:optional
+	PruneHooks string
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -436,6 +441,15 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	walk.document = document
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
+	// A table left out as a whole needs no pruning.
+	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
+		return slices.Equal(path, []string{keyHooks})
+	}) {
+		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks
+		if !changed {
+			pruneHooks(document)
+		}
+	}
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},

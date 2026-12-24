@@ -324,6 +324,16 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   it (`specs/onboarding/learn-mode/entry-omission.md`). The unit installs whole or not at all, so any other unreviewed
   path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
+- **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
+  `ReviewHooks`): one question naming every handler, default no. Consent covers what that question showed: a handler or
+  matcher group with any other key, or a text that cannot be shown whole (too long, control characters, secret or
+  webhook shaped), or that the walk would refuse on its own (`importRefusal`), never runs, a reason never repeats a hidden text, and a saved `hooks` pattern is ignored by every seed. The pattern is still saved, since
+  the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
+  not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.
+  `prompt` and `agent` handlers run. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
+  `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the
+  entry offers below. The offer is made only when the file would then import. `strict-claude-seed` imports the
+  runnable one of two hooks and shows that claude-code runs it in a later session without asking.
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
   is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free

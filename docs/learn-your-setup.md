@@ -76,6 +76,33 @@ file unless you agree in the dialog to leave that entry out and import the rest.
 dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
 rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
 
+### Claude Code hooks
+
+On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot,
+and asks once whether to import the first group, every time it imports. A command counts as runnable when the programs
+it calls are on a short list of shell builtins and tools of the
+[default runner image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path.
+`awk`, `sed`, `find`, scripts and `git` commands other than reading ones are not on it, and a command written with
+`${…}` or an `args` entry such as `text=Done` that reads as a credential assignment does not count, since the import would
+refuse it. `prompt` and `agent` hooks run
+as well. This is a filter over the command's text, not a proof: it does not run the command, it assumes the default base
+image, and it says nothing about what the command does, so read the list before you accept.
+
+Left out are, with the reason shown: scripts (also those under `~/.claude/hooks/`), programs the image lacks such as
+`node` or `npx`, host desktop tools such as `osascript`, `notify-send` or `afplay`, `http` and `mcp_tool` hooks, hooks
+with settings beyond the command or prompt and a timeout, and anything too long to show or holding what looks like a
+secret or a webhook URL. A `PreToolUse` check that is left out protects nothing in
+the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
+a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
+
+To add a hook that was left out, add an equivalent to the imported copy on your host,
+`~/.config/agents-sandbox/<slug>/claude/settings.json`, and add missing tools to your
+[project Dockerfile]({% link runner-image.md %}). A hook added only inside the sandbox is lost on the next run when its
+event also has an imported hook, since that copy is applied again every run. If the import took no hook (none could
+run, or you left `hooks` out), also list `hooks.**` under `learn.safe-key-patterns.claude-code` in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration); without it learn mode saves no setting
+change from that file.
+
 The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
 `oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
 include the remote GitHub server (`https://api.githubcopilot.com/mcp/` or its `/readonly` variant, with

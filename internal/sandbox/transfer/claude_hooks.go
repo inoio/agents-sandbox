@@ -1,0 +1,302 @@
+package transfer
+
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+// The handler types the review knows; command and prompt also name the key
+// that holds what a handler of that type runs.
+const (
+	hookCommand = "command"
+	hookPrompt  = "prompt"
+	hookAgent   = "agent"
+	hookTimeout = "timeout"
+	hookType    = "type"
+)
+
+// handlerKeys are the keys of each handler type the review understands. A
+// handler with another key is not imported: the prompt would not show it.
+var handlerKeys = map[string][]string{
+	hookCommand: {hookType, hookCommand, "args", hookTimeout},
+	hookPrompt:  {hookType, hookPrompt, hookTimeout},
+	hookAgent:   {hookType, hookPrompt, hookTimeout},
+}
+
+// webhookHosts are endpoints whose URL is itself the credential.
+var webhookHosts = []string{"hooks.slack.com", "discord.com/api/webhooks", "api.telegram.org/bot"}
+
+var (
+	secretAssignment = regexp.MustCompile(`(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?[^$'" ]`)
+	// opaqueURLPart is a long URL segment holding a digit, the shape of a token.
+	opaqueURLPart = regexp.MustCompile(`https?://[^\s'"]*[/=?&:][A-Za-z_-]*[0-9][A-Za-z0-9_-]*`)
+	urlSegment    = regexp.MustCompile(`[^/=?&:.]+`)
+)
+
+const minOpaqueSegment = 16
+
+const (
+	keyHooks         = "hooks"
+	hiddenHook       = "not shown"
+	maxShownHookRune = 200
+)
+
+// Hook is one hook handler of a claude-code settings file. Shown is what a
+// prompt may print of it, and Reason why it cannot run in the sandbox, "" when
+// it can.
+type Hook struct {
+	Event   string
+	Matcher string
+	Shown   string
+	Reason  string
+}
+
+// HookReview is a settings file's hooks, split by whether they can run in the
+// sandbox. Fingerprint identifies the hooks reviewed.
+type HookReview struct {
+	Runnable    []Hook
+	Blocked     []Hook
+	Fingerprint string
+}
+
+// ReviewHooks reviews the hooks of a claude-code settings document. ok is false
+// when there is no handler or the table has a shape the review does not know,
+// so nothing of it is split.
+func ReviewHooks(document *configdecode.TransferDocument) (HookReview, bool) {
+	review := HookReview{Runnable: nil, Blocked: nil, Fingerprint: EntryFingerprint(document, []string{keyHooks})}
+	known := walkHooks(document, func(event, matcher string, handler *configdecode.TransferValue) bool {
+		hook := reviewHandler(event, matcher, handler)
+		if hook.Reason == "" {
+			review.Runnable = append(review.Runnable, hook)
+		} else {
+			review.Blocked = append(review.Blocked, hook)
+		}
+		return true
+	})
+	return review, known && len(review.Runnable)+len(review.Blocked) > 0
+}
+
+// pruneHooks removes every handler that cannot run, then every group, event and
+// table left empty. A table of an unknown shape is left as it is.
+func pruneHooks(document *configdecode.TransferDocument) {
+	if _, ok := ReviewHooks(document); !ok {
+		return
+	}
+	table := lookupChildValue(document.Root, keyHooks)
+	for eventIndex := range table.Members {
+		event := table.Members[eventIndex]
+		for _, group := range event.Value.Elements {
+			matcher := scalarOf(group, "matcher")
+			handlers := lookupChildValue(group, keyHooks)
+			handlers.Elements = slices.DeleteFunc(handlers.Elements, func(handler *configdecode.TransferValue) bool {
+				return reviewHandler(event.Key, matcher, handler).Reason != ""
+			})
+		}
+		event.Value.Elements = slices.DeleteFunc(event.Value.Elements, func(group *configdecode.TransferValue) bool {
+			return len(lookupChildValue(group, keyHooks).Elements) == 0
+		})
+	}
+	table.Members = slices.DeleteFunc(table.Members, func(event configdecode.TransferMember) bool {
+		return len(event.Value.Elements) == 0
+	})
+	if len(table.Members) == 0 {
+		document.Root.Members = slices.DeleteFunc(document.Root.Members, func(member configdecode.TransferMember) bool {
+			return member.Key == keyHooks
+		})
+	}
+}
+
+// walkHooks visits each handler of the hooks table and reports whether the
+// table has the documented shape.
+func walkHooks(
+	document *configdecode.TransferDocument,
+	visit func(event, matcher string, handler *configdecode.TransferValue) bool,
+) bool {
+	if document == nil {
+		return false // gomutants:disable RETURN_TRUE reason="no handler was visited, so ReviewHooks reports not ok either way"
+	}
+	table := lookupChildValue(document.Root, keyHooks)
+	if table == nil {
+		return false // gomutants:disable RETURN_TRUE reason="no handler was visited, so ReviewHooks reports not ok either way"
+	}
+	for _, event := range table.Members {
+		if !SafeEntryName(event.Key) || event.Value.Kind != configdecode.TransferArray {
+			return false
+		}
+		for _, group := range event.Value.Elements {
+			if !knownGroup(group) || !walkHookGroup(event.Key, group, visit) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// knownGroup admits a matcher group holding nothing but its matcher and hooks.
+func knownGroup(group *configdecode.TransferValue) bool {
+	return !slices.ContainsFunc(group.Members, func(member configdecode.TransferMember) bool {
+		return member.Key != keyHooks &&
+			(member.Key != "matcher" || member.Value.Kind != configdecode.TransferString)
+	})
+}
+
+func walkHookGroup(
+	event string, group *configdecode.TransferValue,
+	visit func(event, matcher string, handler *configdecode.TransferValue) bool,
+) bool {
+	handlers := lookupChildValue(group, keyHooks)
+	if handlers == nil || handlers.Kind != configdecode.TransferArray {
+		return false
+	}
+	matcher := scalarOf(group, "matcher")
+	for _, handler := range handlers.Elements {
+		if handler.Kind != configdecode.TransferObject || !visit(event, matcher, handler) {
+			return false
+		}
+	}
+	return true
+}
+
+func scalarOf(node *configdecode.TransferValue, name string) string {
+	child := lookupChildValue(node, name)
+	if child == nil || child.Kind != configdecode.TransferString {
+		return ""
+	}
+	return child.Scalar
+}
+
+// reviewHandler decides one handler. A handler whose text cannot be shown for
+// review never runs: the user could not judge it.
+func reviewHandler(event, matcher string, handler *configdecode.TransferValue) Hook {
+	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: ""}
+	if matcher != "" {
+		hook.Matcher = shownText(matcher)
+	}
+	kind := scalarOf(handler, hookType)
+	if keys, known := handlerKeys[kind]; known && !onlyKeys(handler, keys) {
+		hook.Shown, hook.Reason = hiddenHook, "has settings the prompt cannot show"
+		return hook
+	}
+	// What runs is named by the key of the handler's type; without it as a text
+	// there is nothing a prompt could show.
+	if (kind == hookCommand && scalarOf(handler, hookCommand) == "") ||
+		((kind == hookPrompt || kind == hookAgent) && scalarOf(handler, hookPrompt) == "") {
+		hook.Shown, hook.Reason = hiddenHook, "has no text the prompt could show"
+		return hook
+	}
+	switch kind {
+	case hookCommand:
+		reviewCommand(&hook, handler)
+	case hookPrompt, hookAgent:
+		hook.Shown = shownText(kind + ": " + scalarOf(handler, hookPrompt))
+	case "http", "mcp_tool":
+		hook.Shown, hook.Reason = kind+" handler", "needs a server the sandbox may not reach"
+	default:
+		hook.Shown, hook.Reason = hiddenHook, "has a type that is not known"
+	}
+	switch {
+	case hook.Reason == "" && (hook.Shown == hiddenHook || hook.Matcher == hiddenHook):
+		hook.Reason = "cannot be shown for review (too long, or it may hold a secret)"
+	case hook.Reason == "":
+		refusal, refused := importRefusal(event, matcher, handler)
+		if !refused {
+			break
+		}
+		hook.Reason = "the import refuses it: " + ReasonMeaning(refusal.Reason)
+		// What the import takes for a credential is not printed either.
+		if refusal.Reason == ReasonExcludedPath {
+			hook.Shown = hiddenHook
+		}
+	}
+	return hook
+}
+
+// importRefusal is the refusal the import would give the handler: it walks a
+// settings file holding only this handler, so no rule of the walk (references,
+// credential shapes) can later refuse the whole file for one selected hook.
+func importRefusal(event, matcher string, handler *configdecode.TransferValue) (TransferRefusal, bool) {
+	// Strings, numbers, booleans and containers of them always marshal.
+	content, _ := json.Marshal(map[string]any{keyHooks: map[string]any{event: []any{map[string]any{
+		"matcher": matcher, keyHooks: []any{transferToAny(handler)},
+	}}}})
+	// The literal is a valid pattern.
+	allowHooks, _ := keypattern.Compile(keyHooks + ".**")
+	//exhaustruct:ignore // No secret is declared for this walk: only the handler is judged.
+	result := Transfer(TransferRequest{
+		Path:         claudeCodeConfigUnit().HomePaths()[0],
+		Content:      content,
+		Policy:       claudeCodePolicy{},
+		Direction:    TransferSeed,
+		UserPatterns: []keypattern.Pattern{allowHooks},
+	})
+	return Highest(result.Refusals)
+}
+
+func onlyKeys(handler *configdecode.TransferValue, keys []string) bool {
+	return !slices.ContainsFunc(handler.Members, func(member configdecode.TransferMember) bool {
+		return !slices.Contains(keys, member.Key)
+	})
+}
+
+func reviewCommand(hook *Hook, handler *configdecode.TransferValue) {
+	command := scalarOf(handler, hookCommand)
+	words := []string{command}
+	arguments := lookupChildValue(handler, "args")
+	if arguments != nil {
+		if arguments.Kind != configdecode.TransferArray || slices.ContainsFunc(
+			arguments.Elements,
+			func(argument *configdecode.TransferValue) bool { return argument.Kind != configdecode.TransferString },
+		) {
+			hook.Shown, hook.Reason = hiddenHook, "has settings the prompt cannot show"
+			return
+		}
+		for _, argument := range arguments.Elements {
+			words = append(words, argument.Scalar)
+		}
+		hook.Reason = hookcheck.Exec(command, words[1:])
+	} else {
+		hook.Reason = hookcheck.Command(command)
+	}
+	hook.Shown = shownText(strings.Join(words, " "))
+	if hook.Shown == hiddenHook && hook.Reason != "" {
+		// The reason could repeat what the text is hidden for.
+		hook.Reason = "cannot run in the sandbox"
+	}
+}
+
+// shownText is text when a prompt may print all of it, and hiddenHook when it
+// is too long to judge, holds control characters, or may hold a secret. It is
+// never shortened: the part cut off would be consented to unseen.
+func shownText(text string) string {
+	if utf8.RuneCountInString(text) > maxShownHookRune || claudeSecretRun.MatchString(text) ||
+		secretshape.TextLeaksSecret([]byte(text)) || holdsCredential(text) ||
+		strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) && r != '\n' }) {
+		return hiddenHook
+	}
+	return strings.ReplaceAll(text, "\n", `\n`)
+}
+
+// holdsCredential covers the shapes notification hooks carry that the shared
+// secret rules miss: webhook URLs, opaque URL parts, and password assignments.
+func holdsCredential(text string) bool {
+	if secretAssignment.MatchString(text) ||
+		slices.ContainsFunc(webhookHosts, func(host string) bool { return strings.Contains(text, host) }) {
+		return true
+	}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
+	return slices.ContainsFunc(opaqueURLPart.FindAllString(text, -1), func(url string) bool {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
+		return slices.ContainsFunc(urlSegment.FindAllString(url, -1), func(segment string) bool {
+			return len(segment) >= minOpaqueSegment && strings.ContainsAny(segment, "0123456789")
+		})
+	})
+}

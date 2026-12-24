@@ -1634,3 +1634,145 @@ func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectRunnableHooksNamesEveryHookAndWarnsOfALostCheck(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Agent: "claude-code", HostPath: "settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""}},
+		Blocked: []transfer.Hook{
+			{Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file"},
+		},
+	})
+
+	if !accepted || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("accepted = %v, confirm calls = %d, want one accepted prompt", accepted, len(ui.ConfirmCalls))
+	}
+	for _, want := range []string{
+		"PreToolUse [Bash]: ~/bin/guard (runs a file)", "Stop: echo done", "not active in the sandbox",
+	} {
+		if !strings.Contains(ui.ConfirmCalls[0], want) {
+			t.Errorf("prompt = %q, want it to contain %q", ui.ConfirmCalls[0], want)
+		}
+	}
+}
+
+// hookPrompt is the question selectRunnableHooks asks for offer, answered yes.
+func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
+	t.Helper()
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	if !selectRunnableHooks(ui, offer) || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("confirm calls = %d, want one accepted prompt", len(ui.ConfirmCalls))
+	}
+	return ui.ConfirmCalls[0]
+}
+
+func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
+	const (
+		leftOut  = "These cannot run in the sandbox and are left out:"
+		runnable = "These can run there:"
+		guard    = "not active in the sandbox"
+		importQ  = "Import these hooks? The agent runs them in the sandbox without asking."
+		restQ    = "Import the rest of the file without them?"
+	)
+	run := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""}
+	blocked := func(event string) transfer.Hook {
+		return transfer.Hook{Event: event, Matcher: "", Shown: "say x", Reason: "drives the host desktop"}
+	}
+	for name, test := range map[string]struct {
+		offer       firstrun.HookOffer
+		want, avoid []string
+	}{
+		"only runnable": {
+			offer: firstrun.HookOffer{Runnable: []transfer.Hook{run}},
+			want:  []string{runnable, importQ}, avoid: []string{leftOut, guard, restQ},
+		},
+		"only left out": {
+			offer: firstrun.HookOffer{Blocked: []transfer.Hook{blocked("Stop")}},
+			want:  []string{leftOut, restQ}, avoid: []string{runnable, guard, importQ},
+		},
+		"a lost permission check": {
+			offer: firstrun.HookOffer{Blocked: []transfer.Hook{blocked("PermissionRequest"), blocked("Stop")}},
+			want:  []string{guard},
+		},
+	} {
+		prompt := hookOfferPrompt(t, test.offer)
+		for _, want := range test.want {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s: prompt = %q, want %q", name, prompt, want)
+			}
+		}
+		for _, avoid := range test.avoid {
+			if strings.Contains(prompt, avoid) {
+				t.Errorf("%s: prompt = %q, must not hold %q", name, prompt, avoid)
+			}
+		}
+	}
+}
+
+func TestSelectRunnableHooksImportsOnlyOnAYes(t *testing.T) {
+	for name, ui := range map[string]*termiotest.Mock{
+		"declined":     {IsInteractiveResult: true, ConfirmResult: false},
+		"prompt fails": {IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")},
+	} {
+		if selectRunnableHooks(ui, firstrun.HookOffer{}) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestSeedOptionsOffersHooksOnlyInteractively(t *testing.T) {
+	initTestProjectDir(t)
+	_, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code")
+	if options.SelectHooks == nil || !options.SelectHooks(firstrun.HookOffer{}) || len(ui.ConfirmCalls) != 1 {
+		t.Errorf("confirm calls = %d, want the interactive seed to ask about hooks", len(ui.ConfirmCalls))
+	}
+	if seedOptions(&termiotest.Mock{}, configpaths.Get(), "slug", "claude-code").SelectHooks != nil {
+		t.Error("a non-interactive seed must not offer hooks")
+	}
+}
+
+func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "claude-code",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".claude")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "settings.json", `{"hooks":{`+
+		`"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],`+
+		`"Notification":[{"hooks":[{"type":"command","command":"osascript -e 1"}]}]}}`)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	infos := strings.Join(ui.InfoCalls, "\n")
+	for _, want := range []string{
+		"left out the Stop hook `say done`: say drives the host desktop",
+		"left out the Notification hook `osascript -e 1`: osascript drives the host desktop",
+	} {
+		if !strings.Contains(infos, want) {
+			t.Errorf("info lines = %q, want %q", infos, want)
+		}
+	}
+}
