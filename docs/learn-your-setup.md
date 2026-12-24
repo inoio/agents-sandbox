@@ -64,8 +64,8 @@ after a learning session; every other agent uses the default copy in both cases.
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
-For claude-code the setting applies to the first-run copy of `~/.claude/settings.json` only; the configuration saved
-after a learning session is not covered. The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
+For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
+changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
 `default`, `acceptEdits` and `plan`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
@@ -278,6 +278,14 @@ so every clone of it shares the same settings. It proposes:
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
   session's changes were saved, it saves nothing and asks you to start the agent again with learn mode; that start
   warns when it happens.
+
+  For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
+  agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
+  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` and a
+  `permissions.defaultMode` other than `plan` widen what the agent does without asking, so one question names each of them
+  and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  session removed a rule from `ask` or `deny`, changed anything in the `env` table (the key's placeholder, the base
+  URL), or wrote a setting outside the reviewed ones, such as `hooks` or `enabledPlugins`.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a

@@ -132,6 +132,14 @@ const (
 	CompareExact
 	// CompareOrderedGroup requires the ordered group to equal the baseline's.
 	CompareOrderedGroup
+	// CompareAppend lets a list of values gain elements and refuses the loss
+	// of any element the baseline holds.
+	CompareAppend
+	// CompareHeld lets the value change and refuses its removal.
+	CompareHeld
+	// CompareElements lets a list of values gain or lose elements; the
+	// baseline records them so an addition is told from an unchanged element.
+	CompareElements
 )
 
 // ConsentKind is what a write-back addition needs individual consent for.
@@ -142,6 +150,10 @@ const (
 	ConsentAPIKey
 	ConsentMCP
 	ConsentPlugin
+	// ConsentPermission is a rule the agent may use without asking.
+	ConsentPermission
+	// ConsentPermissionMode is a default permission mode that asks less.
+	ConsentPermissionMode
 )
 
 // Consent is one individual consent a write-back addition needs.

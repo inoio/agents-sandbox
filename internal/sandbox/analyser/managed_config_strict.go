@@ -943,6 +943,10 @@ func describeConsents(consents []transfer.Consent) string {
 			what = "the remote MCP server at " + consent.Integration
 		case transfer.ConsentPlugin:
 			what = "the executable plugin " + consent.Integration + " (provides session-history tools)"
+		case transfer.ConsentPermission:
+			what = "the permission rule " + consent.Integration + " (the agent may use it without asking)"
+		case transfer.ConsentPermissionMode:
+			what = "the default permission mode " + consent.Integration + " (the agent edits files without asking)"
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {

@@ -81,7 +81,14 @@ func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 		// (opencode2 inherits opencode's auth.json and provisions it). A probe
 		// login's "<agent>:<probe>" source never reaches ConfigPaths, so it needs
 		// no separate filter here.
-		if !f.changed(configPath) || readback.IsCredentialStorePath(configPath) {
+		// A file the read-back never classifies (claude-code's settings.json,
+		// declared only so the strict write-back sees it change) is skipped too:
+		// the heuristic copy would carry it with the credentials it did not
+		// recognize.
+		//
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="SkipsInlineCredentials also skips every login store; the store check stays as the agent-independent refusal"
+		if !f.changed(configPath) || readback.IsCredentialStorePath(configPath) ||
+			readback.SkipsInlineCredentials(configPath) {
 			continue
 		}
 		// Only a file the agent's snippet pattern matches is provisioned; a
