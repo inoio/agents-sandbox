@@ -247,7 +247,6 @@ var exactTargetGroups = map[string][]string{
 		prReviewGateTest,
 		prReviewStateTest,
 		requestCoderabbitReviewTest,
-		waitForReviewTest,
 	},
 	"test/scripts/pr_review_state_test.go":           {prReviewStateTest},
 	"test/scripts/pr_review_resolve_test.go":         {prReviewStateTest},
@@ -256,7 +255,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/request_coderabbit_test.go":        {requestCoderabbitTest},
 	"scripts/request-coderabbit-review.sh":           {requestCoderabbitReviewTest},
 	"test/scripts/request_coderabbit_review_test.go": {requestCoderabbitReviewTest},
-	"scripts/wait-for-review.sh":                     {waitForReviewTest},
 	"test/scripts/wait_for_review_test.go":           {waitForReviewTest},
 	"scripts/wait-for-greptile.sh":                   {"wait-for-greptile-test"},
 	"test/scripts/wait_for_greptile_test.go":         {"wait-for-greptile-test"},
@@ -293,6 +291,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			prReviewStateTest,
 			requestCoderabbitTest,
 			waitForChecksTest,
+			waitForReviewTest,
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):
