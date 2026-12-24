@@ -34,10 +34,7 @@ func writeClassifierScript(t *testing.T, body string) string {
 }
 
 func TestClassifyChanges(t *testing.T) {
-	t.Parallel()
-
 	t.Run("missing repository root names DEVTOOL_REPO_ROOT", func(t *testing.T) {
-		t.Parallel()
 		_, err := ClassifyChanges(context.Background(), classifierDeps(""), []string{"a.go"})
 		if err == nil || !strings.Contains(err.Error(), "DEVTOOL_REPO_ROOT") {
 			t.Fatalf("err = %v, want a DEVTOOL_REPO_ROOT error", err)
@@ -45,7 +42,6 @@ func TestClassifyChanges(t *testing.T) {
 	})
 
 	t.Run("missing classifier script is an error", func(t *testing.T) {
-		t.Parallel()
 		_, err := ClassifyChanges(context.Background(), classifierDeps(t.TempDir()), []string{"a.go"})
 		if err == nil || !strings.Contains(err.Error(), "classify-changes.sh") {
 			t.Fatalf("err = %v, want a classifier location error", err)
@@ -53,7 +49,6 @@ func TestClassifyChanges(t *testing.T) {
 	})
 
 	t.Run("reads code=false and writes one path per line", func(t *testing.T) {
-		t.Parallel()
 		copied := filepath.Join(t.TempDir(), "copied-paths")
 		root := writeClassifierScript(
 			t,
@@ -82,7 +77,6 @@ func TestClassifyChanges(t *testing.T) {
 	})
 
 	t.Run("reads code=true", func(t *testing.T) {
-		t.Parallel()
 		root := writeClassifierScript(t, "printf 'code=true\\n'")
 
 		hasCode, err := ClassifyChanges(context.Background(), classifierDeps(root), []string{"internal/thing.go"})
@@ -95,7 +89,6 @@ func TestClassifyChanges(t *testing.T) {
 	})
 
 	t.Run("classifier failure reports its first stderr line", func(t *testing.T) {
-		t.Parallel()
 		root := writeClassifierScript(t, "printf 'boom\\nsecond line\\n' >&2\nexit 1")
 
 		_, err := ClassifyChanges(context.Background(), classifierDeps(root), []string{"a.go"})
@@ -106,7 +99,6 @@ func TestClassifyChanges(t *testing.T) {
 	})
 
 	t.Run("missing and unexpected code lines fail", func(t *testing.T) {
-		t.Parallel()
 		for name, body := range map[string]string{
 			"no code line":     "printf 'exec=true\\n'",
 			"unexpected value": "printf 'code=maybe\\n'",
