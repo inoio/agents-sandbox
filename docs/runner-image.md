@@ -334,8 +334,9 @@ the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to the compiled guest helper at
 `/opt/agents-sandbox/bin/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
 runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no
-shell or guest coreutils. `/usr/local/bin` comes before `/usr/bin` on `PATH`, so it also replaces an `xdg-open` your
-base image installs. See [Opening links]({% link configuration/opening-links.md %}).
+shell or guest coreutils. On standard bases `/usr/local/bin` precedes `/usr/bin` on `PATH`, so it also replaces an
+`xdg-open` the base image installs; a base or project `ENV PATH` that lists another directory with an `xdg-open` first
+keeps that opener. See [Opening links]({% link configuration/opening-links.md %}).
 
 ## The base image contract
 

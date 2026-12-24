@@ -36,6 +36,7 @@ var (
 	newOpenIdentifier = randomOpenIdentifier
 	openSleep         = time.Sleep
 	openResponseFile  = os.Open
+	openEvalSymlinks  = filepath.EvalSymlinks
 )
 
 func isHostOpenerShimName(name string) bool {
@@ -75,6 +76,12 @@ func runOpen(name string, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "%s: cannot create %s; open this yourself: %s\n", name, spool, target)
 		return openExitNoLauncher
 	}
+	resolvedSpool, err := openEvalSymlinks(spool)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: cannot create %s; open this yourself: %s\n", name, spool, target)
+		return openExitNoLauncher
+	}
+	spool = resolvedSpool
 	identifier := newOpenIdentifier()
 	requestPath := filepath.Join(spool, identifier+".request")
 	responsePath := filepath.Join(spool, identifier+".response")
@@ -85,11 +92,13 @@ func runOpen(name string, args []string, stdout, stderr io.Writer) int {
 
 	timeoutTenths := openTimeoutTenths()
 	for range timeoutTenths {
-		if verdict, found := readOpenResponse(responsePath); found {
-			_ = os.Remove(responsePath)
-			return reportOpenVerdict(name, target, verdict, stderr)
+		if code, found := respondOpen(name, target, responsePath, stderr); found {
+			return code
 		}
 		openSleep(openPollInterval)
+	}
+	if code, found := respondOpen(name, target, responsePath, stderr); found {
+		return code
 	}
 	_ = os.Remove(requestPath)
 	_, _ = fmt.Fprintf(
@@ -113,7 +122,7 @@ func openTimeoutTenths() int {
 	if raw == "" {
 		return hostOpenerTimeoutTenths
 	}
-	tenths, err := strconv.Atoi(strings.TrimLeft(raw, " \t\n\v\f\r"))
+	tenths, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {
 		// The shell shim's numeric test failed on a non-integer, ending the
 		// poll loop immediately.
@@ -131,9 +140,23 @@ func randomOpenIdentifier() string {
 func writeOpenRequest(temporaryPath, requestPath, target string) error {
 	//nolint:gosec // G306: the host watcher reads the request through the volume path, even when written by guest root
 	if err := os.WriteFile(temporaryPath, []byte(target+"\n"), 0o644); err != nil {
+		_ = os.Remove(temporaryPath)
 		return err
 	}
-	return os.Rename(temporaryPath, requestPath)
+	if err := os.Rename(temporaryPath, requestPath); err != nil {
+		_ = os.Remove(temporaryPath)
+		return err
+	}
+	return nil
+}
+
+func respondOpen(name, target, responsePath string, stderr io.Writer) (int, bool) {
+	verdict, found := readOpenResponse(responsePath)
+	if !found {
+		return 0, false
+	}
+	_ = os.Remove(responsePath)
+	return reportOpenVerdict(name, target, verdict, stderr), true
 }
 
 // readOpenResponse mirrors the shell shim's `[ -f "$response" ]` and

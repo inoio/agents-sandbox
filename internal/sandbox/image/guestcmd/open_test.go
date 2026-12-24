@@ -93,6 +93,53 @@ func TestOpenCannotCreateSpool(t *testing.T) {
 	}
 }
 
+func TestOpenResolvesSymlinkedSpoolDirectory(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "base")
+	if err := os.MkdirAll(filepath.Join(base, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(base, "subdir"), link); err != nil {
+		t.Fatal(err)
+	}
+	spool := link + "/../open"
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
+	stubOpenIdentifier(t, "symlink1")
+
+	previousSleep := openSleep
+	openSleep = func(time.Duration) {
+		resolvedSpool := filepath.Join(base, "open")
+		if _, err := os.Stat(filepath.Join(resolvedSpool, "symlink1.request")); err != nil {
+			t.Fatalf("request not written to resolved spool: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(resolvedSpool, "symlink1.response"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+	}
+	t.Cleanup(func() { openSleep = previousSleep })
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	if code != openExitOK || stdout != "" || stderr != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestOpenFailsWhenSpoolCannotBeResolved(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	previousEval := openEvalSymlinks
+	openEvalSymlinks = func(string) (string, error) { return "", errors.New("resolve failed") }
+	t.Cleanup(func() { openEvalSymlinks = previousEval })
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	want := "xdg-open: cannot create " + spool + "; open this yourself: https://example.com\n"
+	if code != openExitNoLauncher || stdout != "" || stderr != want {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
 func TestOpenMapsHostVerdicts(t *testing.T) {
 	const target = "https://example.com/?a=1&b=2"
 	tests := []struct {
@@ -221,6 +268,32 @@ func TestOpenPollsUntilTheResponseArrives(t *testing.T) {
 	}
 }
 
+func TestOpenReadsResponsePublishedDuringFinalPollSleep(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	if err := os.MkdirAll(spool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
+	stubOpenIdentifier(t, "finalsleep1")
+
+	previousSleep := openSleep
+	openSleep = func(time.Duration) {
+		if err := os.WriteFile(filepath.Join(spool, "finalsleep1.response"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatalf("write response: %v", err)
+		}
+	}
+	t.Cleanup(func() { openSleep = previousSleep })
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	if code != openExitOK || stdout != "" || stderr != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(spool, "finalsleep1.response")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("response file was not removed: %v", err)
+	}
+}
+
 func TestOpenIgnoresNonRegularResponseFile(t *testing.T) {
 	spool := filepath.Join(t.TempDir(), "open")
 	responseDirectory := filepath.Join(spool, "dir1.response")
@@ -281,6 +354,9 @@ func TestOpenRequestWriteFailuresExitWithoutDiagnostic(t *testing.T) {
 			code, stdout, stderr := runOpenForTest(t, "https://example.com")
 			if code != openExitNoLauncher || stdout != "" || stderr != "" {
 				t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(spool, ".fail1.tmp")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("temporary request file was left behind: %v", err)
 			}
 		})
 	}
@@ -377,9 +453,15 @@ func TestOpenEnvironmentDefaults(t *testing.T) {
 	if got := openTimeoutTenths(); got != 12 {
 		t.Errorf("timeout env = %d, want 12", got)
 	}
-	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", " 12")
-	if got := openTimeoutTenths(); got != 12 {
-		t.Errorf("leading-space timeout env = %d, want 12", got)
+	for _, raw := range []string{" 12", "12 ", "\t12\n"} {
+		t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", raw)
+		if got := openTimeoutTenths(); got != 12 {
+			t.Errorf("whitespace timeout env %q = %d, want 12", raw, got)
+		}
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "   ")
+	if got := openTimeoutTenths(); got != 0 {
+		t.Errorf("whitespace-only timeout env = %d, want 0", got)
 	}
 	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "not-a-number")
 	if got := openTimeoutTenths(); got != 0 {
