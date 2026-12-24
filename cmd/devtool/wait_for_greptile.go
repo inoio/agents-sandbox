@@ -157,7 +157,7 @@ func validateWaitForGreptileRawArgs(
 		Record:       false,
 	}
 	if raw.prText == "" {
-		return empty, prReviewParseError, "expected a pull request number"
+		return empty, prReviewParseError, expectedPullRequestNumber
 	}
 	if !isPositiveWholeNumber(raw.prText) {
 		return empty, prReviewParseError, "expected a pull request number: " + raw.prText
