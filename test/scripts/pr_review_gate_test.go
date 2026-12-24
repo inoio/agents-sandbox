@@ -1494,6 +1494,7 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 		"PR_REVIEW_GATE_VIEW_MOVES":    "",
 		"PR_REVIEW_STATE_FAKE_GH":      "1",
 		"PR_REVIEW_STATE_DIR":          h.dataDir,
+		"DEVTOOL":                      devtoolBinary(h.t),
 		"GH_ARGV":                      h.argvPath,
 		"PATH":                         pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
 	}
