@@ -121,7 +121,8 @@ independent of your image. See [Runner Image]({% link runner-image.md %}) for th
 must provide `/bin/sh` unconditionally, a `sh` on `PATH` for the volume scripts, a POSIX login shell for the `dev` user
 (the launcher runs that shell for attach and volume-edit sessions), `tar` for home-volume creation and migration, the
 docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. The build checks its runtime
-prerequisites, so a missing one fails early with its name.
+prerequisites, so a missing one fails early with its name. The `xdg-open` shim is the compiled `agents-sandbox-guest`
+helper, so opening links adds no guest coreutils requirement.
 
 ## Precedence
 

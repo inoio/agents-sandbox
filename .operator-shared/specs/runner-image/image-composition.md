@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk` verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk` verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -141,7 +141,8 @@ Resulting cache behaviour:
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The static `agents-sandbox-guest` helper lives at
-  `/opt/agents-sandbox/bin/agents-sandbox-guest` but is invoked by absolute path, not through `PATH`. The buildx and
+  `/opt/agents-sandbox/bin/agents-sandbox-guest` and the launcher invokes it by absolute path; the host-opener shim names
+  under `/usr/local/bin` symlink to it, so agents reach its `open` verb through those names. The buildx and
   optional Compose plugin binaries are the exception to the `/opt/agents-sandbox/bin` location: they live at stable
   paths under
   `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
@@ -165,12 +166,11 @@ Resulting cache behaviour:
   final-stage files are `/etc/profile.d/agents-sandbox-path.sh` (mode 644), **`/usr/local/bin/msb-trust`** (mode 755:
   the executable bit travels in the context entry rather than a `chmod` `RUN`), and its license at
   **`/usr/share/licenses/msb-trust/LICENSE`** (mode 644), which Apache-2.0 section 4(a) requires to travel with the
-  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)), and the in-VM **`/usr/local/bin/xdg-open`** opener
-  shim (mode 755, from `hostOpenerShimAsset`/`hostOpenerShimScript()`), installed by `hostOpenerBlock()` with the
-  `x-www-browser`/`sensible-browser` aliases and `BROWSER=xdg-open` set (#273; see
-  [agent-link-opening.md](../../guides/agent-link-opening.md)). The embedded **`guestcmd/*.go`** production sources
+  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)). The embedded **`guestcmd/*.go`** production sources
   (mode 644) are copied into the `agents-sandbox-guest` stage (`COPY guestcmd /src/guestcmd`), not the final runner
-  stage.
+  stage. The host-opener shim names are not build-context files: `hostOpenerBlock()` in the final stage creates
+  **`/usr/local/bin/xdg-open`**, `x-www-browser`, and `sensible-browser` as symlinks to the installed guest helper and
+  sets `BROWSER=xdg-open` (#273; see [agent-link-opening.md](../../guides/agent-link-opening.md)).
 - `ImageSpec.InstallCommand` is responsible for landing the agent in that prefix: npm agents (pi) use
   `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; every other agent copies the binary produced by its
   upstream installer to `/opt/agents-sandbox/bin` (opencode2 copies the native installer's binary to
@@ -193,7 +193,9 @@ bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only 
 unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's flag usage on stderr; bad flags exit
 `2` with the flag error, the verb's flag usage, and `invalid request` on stderr; malformed requests exit `2` with only
 `invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
-diagnostic or flag usage (no verbose logging or request/response dumps).
+diagnostic or flag usage (no verbose logging or request/response dumps). The `open` verb and the shim-name invocation
+are the exception to the generic helper usage/exit contract: they preserve the xdg-open shim's own public contract
+described below.
 
 **Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
 keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
@@ -217,9 +219,26 @@ legacy fallback: `pressure.DiskProbeCommand` invokes the `disk` verb by absolute
 image's best-effort probe fails and disk-pressure offers stay off until the image is rebuilt.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
-`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`); a
-boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or checked in. It
-ships the `http`, `sse`, and `disk` verbs.
+`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`, `disk.go`,
+`open.go`); a boundary test fails if it gains a repo or third-party import. No prebuilt helper binary is generated or
+checked in. It ships the `http`, `sse`, `disk`, and `open` verbs.
+
+**`open` verb and the `xdg-open` shim.** Invoking the helper under `xdg-open`, `x-www-browser`, or `sensible-browser`
+dispatches to `open`, and `agents-sandbox-guest open` exposes the same behavior explicitly. It preserves the historical
+shim's public contract with xdg-open exit codes: one URL argument; `--version` prints `<name> (agents-sandbox host
+opener shim)` and exits 0; `--help`/`--manual` prints `usage: <name> URL (opens URL on the host through
+agents-sandbox)` to stderr and exits 1; wrong arity or a target over `MaxTargetBytes` (8192) exits 1; no launcher
+answer exits 3; a refused or failed open exits 4. The spool defaults to
+`/home/dev/.local/state/agents-sandbox/open` (the host watcher's `opener.SpoolRelativePath`), overridable through
+`AGENTS_SANDBOX_OPEN_SPOOL`; `AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS` defaults to 80 tenths of a second. The helper
+implements the spool protocol itself with the standard library: create the spool directory, generate a 12-byte random
+hex request id, write `<target>\n` to `.<id>.tmp` and rename it to `<id>.request`, poll every 100 ms for the regular
+file `<id>.response`, remove the response, and remove a timed-out request. Verdicts map exactly: `ok` exits 0; a
+`refused...` first line prints the host's reason after `refused` plus one separator character and exits 4; any other
+verdict (including an unterminated line, matching the shell read) reports an unexpected host answer and exits 4. The
+helper uses no shell or guest coreutils (`mkdir`, `mv`, `rm`, `od`, `tr`, `wc`, `sleep`). The host watcher and its
+spool protocol are unchanged, so a pre-helper image's `/bin/sh` shim works with a new launcher and the compiled `open`
+verb works with an old launcher; a pre-helper retained image keeps its script shim until rebuilt.
 
 **HTTP client policy and error hygiene.** Both verbs use no environment proxy (`Proxy: nil`), never follow redirects
 (`CheckRedirect` returns `http.ErrUseLastResponse`), never add automatic `Accept-Encoding`/gzip decompression
