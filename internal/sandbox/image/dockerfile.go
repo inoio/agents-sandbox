@@ -674,9 +674,10 @@ func agentToolTreeCopy(a agent.Agent) string {
 }
 
 // guestHelperCopyBlock installs the static guest helper from its build stage
-// under a root-owned hierarchy. The absolute path keeps a base-provided command
-// from shadowing it, and the location stays outside the agent-owned tool tree
-// so the dev user cannot replace a binary the launcher runs as root.
+// under the root-owned libexec directory of the tool tree. The absolute path
+// keeps a base-provided command from shadowing it, and the libexec directory
+// stays outside the dev-owned tool bins so the dev user cannot replace a binary
+// the launcher runs as root.
 func guestHelperCopyBlock() string {
 	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s\n", guestStageAlias, guest.HelperPath)
 }
@@ -700,11 +701,11 @@ func guestHelperAncestorDirectories() []string {
 	return ancestors
 }
 
-// guestHelperAncestorBlock enforces the root-only ancestor chain the helper
-// runs under after the user body has had its chance to alter it. It uses the
-// helper's own chown/chmod verbs so a custom base without coreutils can still
-// be normalized, and rejects a symlinked or non-directory ancestor rather than
-// following it.
+// guestHelperAncestorBlock enforces the root-owned, dev-unwritable ancestor
+// chain the helper runs under after the user body has had its chance to alter
+// it, while ensuring dev can traverse it. It uses the helper's own chown/chmod
+// verbs so a custom base without coreutils can still be normalized, and rejects
+// a symlinked or non-directory ancestor rather than following it.
 func guestHelperAncestorBlock() string {
 	directories := strings.Join(guestHelperAncestorDirectories(), " ")
 	return fmt.Sprintf(`USER root
@@ -716,10 +717,12 @@ RUN set -e; for d in %s; do \
       { echo "error: guest helper %s must be a regular file" >&2; exit 1; }; \
     %s chown 0:0 %s %s; \
     %s chmod go-w %s; \
+    %s chmod a+x %s; \
     %s chmod 0755 %s
 `, directories,
 		guest.HelperPath, guest.HelperPath, guest.HelperPath,
 		guest.HelperPath, directories, guest.HelperPath,
+		guest.HelperPath, directories,
 		guest.HelperPath, directories,
 		guest.HelperPath, guest.HelperPath)
 }

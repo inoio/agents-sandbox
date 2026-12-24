@@ -41,7 +41,7 @@ FROM <baseRoot> AS agents-sandbox-base         # managed: debian:trixie-slim + e
 FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
-  COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest
+  COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/libexec/agents-sandbox-guest
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
@@ -66,14 +66,14 @@ lineage; the runner still builds on `agents-sandbox-base` (the managed block or 
 `CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off`, writing the static binary to `/out/agents-sandbox-guest`; it
 generates a `go.mod` in place because the helper is a standalone stdlib-only module. The toolchain install is a separate
 `RUN` layer from the source `COPY`/compile, so a source edit re-runs only the compile step. The runner copies only that
-binary to `/usr/libexec/agents-sandbox/agents-sandbox-guest`, which the host launches by absolute path (never through a
+binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, which the host launches by absolute path (never through a
 shell or PATH), so the helper runs on any custom base without `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for the
-launcher's operations. After the user body and helper copy, the runner enforces the helper's root-only ancestor chain:
-`/usr`, `/usr/libexec`, and `/usr/libexec/agents-sandbox` must be real directories, and the block chowns them to
-`root:root` and clears their group/other write bits while preserving the rest of each mode (so restrictive custom-base
-directories stay restrictive) through the helper's own `chown`/`chmod` verbs, so a base without coreutils still works;
-a symlinked or non-directory ancestor fails the build. The helper leaf must be a regular file (not a symlink) and is set
-`root:root` `0755`. The helper's production `.go` sources are embedded as
+launcher's operations. After the user body and helper copy, the runner enforces the helper's root-owned, dev-unwritable
+ancestor chain: `/`, `/opt`, `/opt/agents-sandbox`, and `/opt/agents-sandbox/libexec` must be real directories, and the
+block chowns them to `root:root`, clears their group/other write bits, and adds execute bits for dev traversal while
+preserving the rest of each mode (so restrictive custom-base directories stay restrictive but traversable) through the
+helper's own `chown`/`chmod` verbs, so a base without coreutils still works; a symlinked or non-directory ancestor fails
+the build. The helper leaf must be a regular file (not a symlink) and is set `root:root` `0755`. The helper's production `.go` sources are embedded as
 build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
@@ -105,11 +105,12 @@ also copies the public certificate, though nothing installs or trusts it there. 
 preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
 at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) sets `ImageSpec.OwnsToolTree`; the
 runner then emits `COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`, handing the
-whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up `chown`: a chown that rewrites ownership
-on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice — the
-doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
+whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up recursive `chown`: a chown that rewrites
+ownership on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice
+— the doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
 invariant is that the agent tool tree appears **once** in the runner image: no step rewrites ownership on the tree after
-the copy.
+the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`
+to `root:root`, leaving the copied agent subtrees `dev`-owned.
 
 `--chown=dev:dev` names the group, so it must always resolve. `devUserBlock` guarantees it for every base by running
 `groupadd -f -g "$USER_GID" dev` before the `dev` user guard: a custom base that pre-creates `dev` without a `dev` user
@@ -148,7 +149,7 @@ Resulting cache behaviour:
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The static `agents-sandbox-guest` helper lives at
-  `/usr/libexec/agents-sandbox/agents-sandbox-guest` but is invoked by absolute path, not through `PATH`. The buildx and
+  `/opt/agents-sandbox/libexec/agents-sandbox-guest` but is invoked by absolute path, not through `PATH`. The buildx and
   optional Compose plugin binaries are the exception to the `/opt/agents-sandbox/bin` location: they live at stable
   paths under
   `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
@@ -193,7 +194,8 @@ Resulting cache behaviour:
 ## Guest helper contract
 
 The helper is the single guest-side command surface for the launcher. It is one multi-verb binary at
-`/usr/libexec/agents-sandbox/agents-sandbox-guest` (mode `0755`, root-owned under a root-only ancestor chain, no setuid/capabilities), invoked as
+`/opt/agents-sandbox/libexec/agents-sandbox-guest` (mode `0755`, root-owned under a root-owned, dev-unwritable,
+dev-traversable ancestor chain, no setuid/capabilities), invoked as
 `agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
 shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
 bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing or
@@ -202,8 +204,9 @@ unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's
 `invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
 diagnostic or flag usage (no verbose logging or request/response dumps).
 
-The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w> <path>...` (`go-w` clears the
-group/other write bits while preserving the remaining mode bits), `chown
+The filesystem verbs are direct argv with fixed diagnostics: `chmod <octal-mode|go-w|a+x> <path>...` (`go-w` clears the
+group/other write bits and `a+x` adds the owner/group/other execute bits, both preserving the remaining mode bits including
+setuid, setgid, and sticky), `chown
 [--recursive] <user:group> <path>...`, `mkdir <path>...` (parents included, existing directories tolerated), and `ln
 <target> <link>` (replacing an existing non-directory link or file; refusing a directory). Owner resolution accepts
 numeric ids up to `4294967294` or names whose looked-up ids are in that range (the all-ones `4294967295` is rejected).
@@ -217,10 +220,10 @@ the protected path, copied and ancestor-hardened before the Docker merge block's
 body for agent adoption and host-opener links) so a custom base needs no `chmod`, `chown`, `mkdir`, or `ln` for the
 runner's setup. The host-opener `xdg-open` shim still runs `mkdir -p` for its
 spool directory, and `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store. The installed helper lives
-outside the agent tool tree; for `OwnsToolTree` agents that tree is `dev`-owned, the rendered runner chowns every
-helper ancestor to `root:root` and clears its group/other write bits while preserving its read/execute restrictions
-after the user body, verifies the helper leaf is a regular file, and sets it `root:root` `0755`; the helper cannot be
-replaced by the runtime user.
+in the tool root's `libexec` directory, outside the agent-owned tool subtrees; the rendered runner chowns every helper
+ancestor (including `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`) to `root:root`, clears its group/other write
+bits, and adds execute bits for dev traversal while preserving its remaining mode bits after the user body, verifies the
+helper leaf is a regular file, and sets it `root:root` `0755`; the helper cannot be replaced by the runtime user.
 
 **Pre-helper retained images.** Only released images are supported as retained images; the helper has never shipped at
 an earlier path in a release, so an image built from an unreleased snapshot with the helper at
@@ -329,13 +332,15 @@ opencode2, notifications, host-opener callback replay, disk-pressure probes, hom
 preparation, or home-volume copies; `tar` (and the POSIX shell/shadow-utils base contract) is still required, and
 `mkdir` is still needed for link opening and Chrome NSS initialization. Integration coverage builds opencode2 on
 `FROM debian:trixie-slim` and runs the helper in the final image (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and
-verifies a dev-writable helper ancestor is normalized (`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the
+verifies a dev-writable helper ancestor is normalized and a restrictive ancestor stays traversable
+(`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the
 `msb`
 journeys rerun the opencode2 `worktree-session` and `notify` flows on a curl-less `debian:trixie-slim` fixture and
 assert no shell missing-curl diagnostic (`curl: command not found` or `curl: not found`) appears in the output. The
 `no-coreutils-custom-base` journey builds a docker-enabled `debian:trixie-slim` fixture with `chmod`, `chown`, `mkdir`,
-and `ln` removed and a dev-writable `/usr/libexec/agents-sandbox`, and checks the helper and its ancestor are root-owned
-`0755`, the helper prepared home mode/ownership, rootless-Docker directories/socket, and a migrated home volume.
+and `ln` removed and a dev-writable `/opt/agents-sandbox` and `/opt/agents-sandbox/libexec`, and checks the helper, its
+ancestor, and the tool root are root-owned `0755`, the helper prepared home mode/ownership, rootless-Docker
+directories/socket, and a migrated home volume.
 
 ## Node dependency
 

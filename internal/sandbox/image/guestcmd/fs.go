@@ -71,7 +71,7 @@ func invalidFSRequest(stderr io.Writer) int {
 }
 
 func runChmod(args []string, stderr io.Writer) int {
-	flags := newFSFlagSet("chmod", "<octal-mode|go-w> <path>...", stderr)
+	flags := newFSFlagSet("chmod", "<octal-mode|go-w|a+x> <path>...", stderr)
 	arguments, code, ok := parseFSFlags(flags, args, stderr)
 	if !ok {
 		return code
@@ -84,11 +84,16 @@ func runChmod(args []string, stderr io.Writer) int {
 		return invalidFSRequest(stderr)
 	}
 	var firstErr error
-	if arguments[0] == "go-w" {
+	switch arguments[0] {
+	case "go-w":
 		for _, path := range paths {
 			firstErr = keepFirstError(firstErr, clearGroupOtherWrite(path))
 		}
-	} else {
+	case "a+x":
+		for _, path := range paths {
+			firstErr = keepFirstError(firstErr, addAllExecute(path))
+		}
+	default:
 		mode, valid := parseFSMode(arguments[0])
 		if !valid {
 			return invalidFSRequest(stderr)
@@ -111,7 +116,18 @@ func clearGroupOtherWrite(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.Chmod(path, info.Mode().Perm()&^0o022)
+	return os.Chmod(path, info.Mode()&^0o022)
+}
+
+// addAllExecute adds the owner, group, and other execute bits while keeping the
+// path's remaining mode bits, so a restrictive ancestor stays traversable
+// without gaining write permission.
+func addAllExecute(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.Chmod(path, info.Mode()|0o111)
 }
 
 func parseFSMode(raw string) (os.FileMode, bool) {

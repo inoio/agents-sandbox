@@ -54,7 +54,7 @@ func SymlinkReplace(ctx context.Context, sb msb.SandboxExecutor, target, link st
 func Require(ctx context.Context, sb msb.SandboxExecutor) error {
 	exists, err := sb.FS().Exists(ctx, guest.HelperPath)
 	if err != nil {
-		return fmt.Errorf("%w: could not check %s: %w", ErrHelperMissing, guest.HelperPath, err)
+		return fmt.Errorf("could not check %s: %w", guest.HelperPath, err)
 	}
 	if !exists {
 		return helperMissingError()

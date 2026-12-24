@@ -46,22 +46,38 @@ func TestChmodAppliesModeToEveryPath(t *testing.T) {
 	}
 }
 
+const specialModeBits = os.ModeSetuid | os.ModeSetgid | os.ModeSticky
+
 func TestChmodGoWClearsGroupOtherWriteAndPreservesRestrictiveModes(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
-		name string
-		path string
-		set  os.FileMode
-		want os.FileMode
+		name        string
+		path        string
+		isDir       bool
+		set         os.FileMode
+		want        os.FileMode
+		wantSpecial os.FileMode
 	}{
 		{name: "restrictive", path: filepath.Join(dir, "restrictive"), set: 0o700, want: 0o700},
 		{name: "group traversal", path: filepath.Join(dir, "group-traversal"), set: 0o750, want: 0o750},
 		{name: "group write", path: filepath.Join(dir, "group-write"), set: 0o770, want: 0o750},
 		{name: "world writable", path: filepath.Join(dir, "world-writable"), set: 0o777, want: 0o755},
 		{name: "file write bits", path: filepath.Join(dir, "file"), set: 0o666, want: 0o644},
+		{
+			name: "setgid directory", path: filepath.Join(dir, "setgid"), isDir: true,
+			set: 0o775 | os.ModeSetgid, want: 0o755, wantSpecial: os.ModeSetgid,
+		},
+		{
+			name: "sticky directory", path: filepath.Join(dir, "sticky"), isDir: true,
+			set: 0o777 | os.ModeSticky, want: 0o755, wantSpecial: os.ModeSticky,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(tc.path, []byte("x"), tc.set); err != nil {
+			if tc.isDir {
+				if err := os.Mkdir(tc.path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(tc.path, []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(tc.path, tc.set); err != nil {
@@ -78,7 +94,88 @@ func TestChmodGoWClearsGroupOtherWriteAndPreservesRestrictiveModes(t *testing.T)
 			if got := info.Mode().Perm(); got != tc.want {
 				t.Errorf("mode = %04o, want %04o", got, tc.want)
 			}
+			if got := info.Mode() & specialModeBits; got != tc.wantSpecial {
+				t.Errorf("special bits = %v, want %v", got, tc.wantSpecial)
+			}
 		})
+	}
+}
+
+func TestChmodAddsAllExecutePreservingOtherBits(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name        string
+		path        string
+		isDir       bool
+		set         os.FileMode
+		want        os.FileMode
+		wantSpecial os.FileMode
+	}{
+		{name: "restrictive directory", path: filepath.Join(dir, "restrictive"), isDir: true, set: 0o700, want: 0o711},
+		{name: "group traversal directory", path: filepath.Join(dir, "group"), isDir: true, set: 0o750, want: 0o751},
+		{name: "file", path: filepath.Join(dir, "file"), set: 0o644, want: 0o755},
+		{
+			name: "special directory", path: filepath.Join(dir, "special"), isDir: true,
+			set: 0o700 | os.ModeSetgid | os.ModeSticky, want: 0o711,
+			wantSpecial: os.ModeSetgid | os.ModeSticky,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.isDir {
+				if err := os.Mkdir(tc.path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(tc.path, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(tc.path, tc.set); err != nil {
+				t.Fatal(err)
+			}
+			code, stdout, stderr := runFSForTest(t, "chmod", "a+x", tc.path)
+			if code != exitOK || stdout != "" || stderr != "" {
+				t.Fatalf("chmod a+x = (%d, %q, %q), want success with no output", code, stdout, stderr)
+			}
+			info, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != tc.want {
+				t.Errorf("mode = %04o, want %04o", got, tc.want)
+			}
+			if got := info.Mode() & specialModeBits; got != tc.wantSpecial {
+				t.Errorf("special bits = %v, want %v", got, tc.wantSpecial)
+			}
+		})
+	}
+}
+
+func TestChmodAddsAllExecuteContinuesAfterFailureAndSanitizesDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	if err := os.WriteFile(existing, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "secret-missing-name")
+
+	code, _, stderr := runFSForTest(t, "chmod", "a+x", missing, existing)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d", code, exitFailure)
+	}
+	if stderr != "chmod failed: not found\n" {
+		t.Errorf("stderr = %q, want sanitized not-found diagnostic", stderr)
+	}
+	if strings.Contains(stderr, missing) {
+		t.Errorf("stderr %q leaked the path", stderr)
+	}
+	info, err := os.Stat(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o711 {
+		t.Errorf("existing mode = %04o, want 0711 despite the earlier failure", got)
 	}
 }
 
@@ -123,12 +220,13 @@ func TestChmodRejectsMalformedRequests(t *testing.T) {
 	}
 	initialMode := initial.Mode().Perm()
 	for name, args := range map[string][]string{
-		"no arguments":   nil,
-		"mode only":      {"0755"},
-		"non-octal mode": {"0899", path},
-		"out of range":   {"1000", path},
-		"empty path":     {"0755", ""},
-		"negative mode":  {"-0755", path},
+		"no arguments":     nil,
+		"mode only":        {"0755"},
+		"non-octal mode":   {"0899", path},
+		"out of range":     {"1000", path},
+		"empty path":       {"0755", ""},
+		"negative mode":    {"-0755", path},
+		"unknown symbolic": {"u+w", path},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := runFSForTest(t, "chmod", args...)

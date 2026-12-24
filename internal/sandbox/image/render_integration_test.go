@@ -248,8 +248,9 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 }
 
 // TestRenderDockerfileNormalizesDevWritableHelperAncestor proves a custom base
-// whose Dockerfile body leaves the helper directory writable by dev is
-// normalized to the root-only ancestor chain before the image ships.
+// whose Dockerfile body leaves the helper ancestor writable by dev is
+// normalized to a root-owned, dev-unwritable chain, while a restrictive
+// ancestor stays restrictive but traversable by dev.
 func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
 	origGet := docker.Get
 	docker.Get = docker.RealClient
@@ -270,7 +271,8 @@ func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
 	t.Cleanup(func() { removeTestImage(tag) })
 	project := []byte(
 		"FROM debian:trixie-slim\n" +
-			"RUN mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox\n",
+			"RUN mkdir -p /opt/agents-sandbox/libexec && " +
+			"chmod 0777 /opt/agents-sandbox && chmod 0700 /opt/agents-sandbox/libexec\n",
 	)
 	buildDockerfileTag(
 		t, a,
@@ -278,17 +280,25 @@ func TestRenderDockerfileNormalizesDevWritableHelperAncestor(t *testing.T) {
 		version, false, tag,
 	)
 
-	for _, path := range []string{
-		"/usr/libexec/agents-sandbox",
-		guest.HelperPath,
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/opt/agents-sandbox", "755 root:root"},
+		{"/opt/agents-sandbox/libexec", "711 root:root"},
+		{guest.HelperPath, "755 root:root"},
 	} {
-		out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%a %U:%G", path).Output()
+		out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%a %U:%G", tc.path).Output()
 		if err != nil {
-			t.Fatalf("stat %s in built image: %v", path, err)
+			t.Fatalf("stat %s in built image: %v", tc.path, err)
 		}
-		if got := strings.TrimSpace(string(out)); got != "755 root:root" {
-			t.Errorf("%s = %q, want 755 root:root", path, got)
+		if got := strings.TrimSpace(string(out)); got != tc.want {
+			t.Errorf("%s = %q, want %s", tc.path, got, tc.want)
 		}
+	}
+	if out, err := exec.Command("docker", "run", "--rm", "--user", "dev", tag, "test", "-x", guest.HelperPath).
+		CombinedOutput(); err != nil {
+		t.Fatalf("%s is not traversable/executable by dev: %v\n%s", guest.HelperPath, err, out)
 	}
 }
 

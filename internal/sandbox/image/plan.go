@@ -249,8 +249,14 @@ func imageInfoFromInspection(
 		DockerfileID:         dockerfileID,
 		Env:                  env,
 		AgentVersion:         agentReleaseFromLabels(labels),
-		GuestHelperSupported: labels[guestHelperLabelKey] == guestHelperLabelValue,
+		GuestHelperSupported: guestHelperSupported(labels),
 	}
+}
+
+// guestHelperSupported reports whether the image labels mark the protected guest
+// helper with the filesystem verbs.
+func guestHelperSupported(labels map[string]string) bool {
+	return labels[guestHelperLabelKey] == guestHelperLabelValue
 }
 
 // cloneBuildOptions copies a plan's build options so later caller mutation

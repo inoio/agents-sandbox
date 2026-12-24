@@ -257,10 +257,14 @@ func TestRequireReportsInstalledAndMissingHelper(t *testing.T) {
 
 	t.Run("check error", func(t *testing.T) {
 		sandbox := newRecordingSandbox()
-		sandbox.FSValue_ = existsErrorFS{TestFS: msbtest.NewTestFS(nil), err: errors.New("exists boom")}
+		cause := errors.New("exists boom")
+		sandbox.FSValue_ = existsErrorFS{TestFS: msbtest.NewTestFS(nil), err: cause}
 		err := guesthelper.Require(context.Background(), sandbox)
-		if !errors.Is(err, guesthelper.ErrHelperMissing) {
-			t.Fatalf("Require error = %v, want helper-missing sentinel on probe failure", err)
+		if errors.Is(err, guesthelper.ErrHelperMissing) {
+			t.Fatalf("Require error = %v, want probe failure without helper-missing sentinel", err)
+		}
+		if !errors.Is(err, cause) {
+			t.Fatalf("Require error = %v, want wrapped probe failure %v", err, cause)
 		}
 	})
 }

@@ -305,8 +305,9 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
   replay), the post-session disk probe (`disk`, using `statfs`), and its direct-argv filesystem operations (mode and
   ownership changes, directory creation, and symlink replacement for home provisioning, rootless Docker preparation,
-  and home-volume copies). The runner copies the binary to `/usr/libexec/agents-sandbox/agents-sandbox-guest` and
-  enforces a root-owned, dev-unwritable ancestor chain after your Dockerfile body runs; the launcher invokes it by
+  and home-volume copies). The runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest` and
+  enforces a root-owned, dev-unwritable, dev-traversable ancestor chain after your Dockerfile body runs; the launcher
+  invokes it by
   absolute path, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or `ln` for those features. A VM
   retained from a released pre-helper image falls back to its legacy `curl` path for HTTP and SSE calls; its filesystem
   setup requires a rebuilt image, and its disk probe is absent, so disk-pressure detection degrades until the image is
@@ -650,7 +651,8 @@ Node, for the TUI/web product build) into `/opt/agents-sandbox/hermes-home`, so 
 own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree outside `/home/dev` — which the sandbox
 home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnsToolTree`:
 a `COPY --chown=dev:dev` emitted for agents that write into their own installation), because Hermes keeps its
-dependency ledger and bytecode markers there. The launcher the stage publishes is therefore a small shim: it keeps user state in
+dependency ledger and bytecode markers there; the helper-ancestor hardening later keeps `/opt/agents-sandbox` and
+`/opt/agents-sandbox/libexec` root-owned while the copied agent subtrees stay `dev`-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
 reinstalling its dependencies. All of them resolve their latest version for an unpinned build — codex, hermes,

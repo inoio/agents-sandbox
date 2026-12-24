@@ -858,7 +858,7 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 				"COPY guestcmd /src/guestcmd",
 				"CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off",
 				`/usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .`,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest " + guest.HelperPath,
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Errorf("rendered Dockerfile missing %q; got:\n%s", want, rendered)
@@ -874,7 +874,7 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 			}
 			if final := finalStage(t, rendered); !strings.Contains(
 				final,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest "+guest.HelperPath,
 			) {
 				t.Errorf("runner stage does not copy the guest helper binary; got:\n%s", final)
 			}
@@ -883,15 +883,16 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 }
 
 // TestRenderDockerfileSecuresGuestHelperAncestors pins that the runner enforces
-// the helper's root-only ancestor chain after the user body and before any
-// build step invokes the helper as root.
+// the helper's root-owned, dev-unwritable ancestor chain after the user body
+// and before any build step invokes the helper as root, while keeping it
+// traversable by dev.
 func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
-	bodyLine := "RUN chmod 0777 /usr/libexec/agents-sandbox"
+	bodyLine := "RUN chmod 0777 /opt/agents-sandbox /opt/agents-sandbox/libexec"
 	project := []byte("FROM debian:trixie-slim\n" + bodyLine + "\n")
 	final := finalStage(t, mustRender(t, a, project, dockerOff))
 
-	directories := "/ /usr /usr/libexec /usr/libexec/agents-sandbox"
+	directories := "/ /opt /opt/agents-sandbox /opt/agents-sandbox/libexec"
 	ancestorCheck := "RUN set -e; for d in " + directories + "; do"
 	bodyIndex := strings.Index(final, bodyLine)
 	copyIndex := strings.Index(
@@ -919,6 +920,7 @@ func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
 		`guest helper ` + guest.HelperPath + ` must be a regular file`,
 		guest.HelperPath + " chown 0:0 " + directories + " " + guest.HelperPath,
 		guest.HelperPath + " chmod go-w " + directories,
+		guest.HelperPath + " chmod a+x " + directories,
 		guest.HelperPath + " chmod 0755 " + guest.HelperPath,
 	} {
 		if !strings.Contains(final, want) {
@@ -1241,13 +1243,16 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 		t.Errorf("ownership must not be a separate chown layer; got:\n%s", final)
 	}
 	if strings.Contains(final, "/opt/agents-sandbox/bin/agents-sandbox-guest") {
-		t.Errorf("the dev-owned tool tree must not contain the root-run guest helper; got:\n%s", final)
+		t.Errorf("the dev-owned tool bin must not contain the root-run guest helper; got:\n%s", final)
 	}
-	if !strings.Contains(
-		final,
-		"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
-	) {
+	helperCopy := "COPY --from=agents-sandbox-guest /out/agents-sandbox-guest " + guest.HelperPath
+	helperCopyIdx := strings.Index(final, helperCopy)
+	if helperCopyIdx < 0 {
 		t.Errorf("hermes runner stage must install the helper under the root-owned path; got:\n%s", final)
+	}
+	protectionIdx := strings.Index(final, "guest helper ancestor $d must be a real directory")
+	if protectionIdx < 0 || protectionIdx < helperCopyIdx {
+		t.Errorf("helper ancestor protection must run after the helper copy; got:\n%s", final)
 	}
 	devIdx := strings.LastIndex(final, "USER dev")
 	if devIdx < 0 || copyIdx > devIdx {
@@ -1874,7 +1879,7 @@ func assertDockerMergeHelperProtection(t *testing.T, final string, initialProbeI
 	)
 	ancestorIdx := strings.Index(
 		final,
-		"RUN set -e; for d in / /usr /usr/libexec /usr/libexec/agents-sandbox; do",
+		"RUN set -e; for d in / /opt /opt/agents-sandbox /opt/agents-sandbox/libexec; do",
 	)
 	if helperCopyIdx < 0 || ancestorIdx < 0 {
 		t.Fatalf("final stage missing helper copy or ancestor protection; got:\n%s", final)

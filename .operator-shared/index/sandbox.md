@@ -59,7 +59,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `guest/` — Guest account identity and helper contract
 
-- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`; `helper.go` — `HelperPath` (`/usr/libexec/agents-sandbox/agents-sandbox-guest`), the `ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` constants, and the typed `HTTPRequest` (`Method`, `URL`, `Header`, `Body`, `Timeout`, `FailOnStatus`, `Include`); `helper_test.go`, `main_test.go` — unit tests.
+- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`; `helper.go` — `HelperPath` (`/opt/agents-sandbox/libexec/agents-sandbox-guest`), the `ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` constants, and the typed `HTTPRequest` (`Method`, `URL`, `Header`, `Body`, `Timeout`, `FailOnStatus`, `Include`); `helper_test.go`, `main_test.go` — unit tests.
 
 ### `guesthelper/` — Host client for the static guest helper
 

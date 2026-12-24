@@ -17,6 +17,11 @@ type ImagePreview struct {
 	Reasons               []string
 	NeedsBuild            bool
 	ResolveVersionAtBuild bool
+	// ImagePresent reports that the runner image tag exists locally.
+	ImagePresent bool
+	// GuestHelperSupported reports that the existing image carries the
+	// protected guest helper with the filesystem verbs.
+	GuestHelperSupported bool
 }
 
 // previewRunnerImage renders the plan + decision for a supplied Dockerfile and
@@ -28,7 +33,7 @@ func previewRunnerImage(
 	project := parseProjectDockerfile(projectDockerfile)
 	EmitDockerfileDiagnostics(ui, project.diagnostics(buildOpts.Docker))
 	agentVersion, identityVersion, _ := initialBuildVersions(buildOpts)
-	_, tag, needsBuild, reasons, _, err := planRunnerImage(
+	_, tag, needsBuild, reasons, inspected, err := planRunnerImage(
 		ctx, dclient, a, project, projectSlug, agentVersion, identityVersion, buildOpts,
 	)
 	if err != nil {
@@ -37,6 +42,8 @@ func previewRunnerImage(
 	return ImagePreview{
 		Tag: tag, NeedsBuild: needsBuild, Reasons: reasons,
 		AgentVersion: buildOpts.AgentVersion, ResolveVersionAtBuild: agentVersion == "",
+		ImagePresent:         inspected.Present,
+		GuestHelperSupported: inspected.Present && guestHelperSupported(inspected.Labels),
 	}, nil
 }
 

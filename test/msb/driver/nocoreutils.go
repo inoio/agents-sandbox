@@ -17,7 +17,8 @@ var NoCoreutilsProjectDockerfile = []byte(
 		"    apt-get install -y --no-install-recommends " +
 		"iptables procps xz-utils uidmap slirp4netns iproute2 tar && \\\n" +
 		"    rm -rf /var/lib/apt/lists/* && \\\n" +
-		"    mkdir -p /usr/libexec/agents-sandbox && chmod 0777 /usr/libexec/agents-sandbox && \\\n" +
+		"    mkdir -p /opt/agents-sandbox/libexec && " +
+		"chmod 0777 /opt/agents-sandbox /opt/agents-sandbox/libexec && \\\n" +
 		"    rm -f /usr/bin/chmod /usr/bin/chown /usr/bin/mkdir /usr/bin/ln " +
 		"/bin/chmod /bin/chown /bin/mkdir /bin/ln && \\\n" +
 		"    hash -r && \\\n" +

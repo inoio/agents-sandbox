@@ -100,7 +100,14 @@ func requiresGuestHelperRebuild(plan image.ImagePlan) bool {
 // a pre-helper image. Reusing it would fail helper-backed setup after starting
 // work, while silently overriding --no-rebuild would violate its contract.
 func rejectGuestHelperlessNoRebuild(plan image.ImagePlan, opts options.RunOptions) error {
-	if !opts.NoRebuild || !plan.HasCurrent || plan.Current.GuestHelperSupported {
+	return rejectPreHelperNoRebuild(plan.HasCurrent, plan.Current.GuestHelperSupported, opts.NoRebuild)
+}
+
+// rejectPreHelperNoRebuild is the shared compatibility rule for the real image
+// plan and the read-only preview: --no-rebuild refuses a present image without
+// the guest helper, while an absent or supported image passes.
+func rejectPreHelperNoRebuild(hasCurrent, guestHelperSupported, noRebuild bool) error {
+	if !noRebuild || !hasCurrent || guestHelperSupported {
 		return nil
 	}
 	return errors.New(
