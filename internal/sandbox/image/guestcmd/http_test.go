@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -390,12 +391,25 @@ func TestHTTPConnectFailureExits3WithoutLeakingURL(t *testing.T) {
 	}
 }
 
+func shortUnixSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	// A short /tmp directory keeps the socket path under the 103-byte Unix
+	// socket limit on macOS, where t.TempDir() is too long for this test name.
+	//nolint:usetesting // t.TempDir() is too long for the macOS Unix socket path limit
+	dir, err := os.MkdirTemp("/tmp", "agents-sandbox-http-")
+	if err != nil {
+		t.Fatalf("create short temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, name)
+}
+
 func startUnixSocketHTTPServer(
 	t *testing.T,
 	handler http.Handler,
 ) string {
 	t.Helper()
-	socketPath := filepath.Join(t.TempDir(), "server.sock")
+	socketPath := shortUnixSocketPath(t, "server.sock")
 	//testenv:allow creates the local Unix socket the HTTP client dials
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
@@ -432,7 +446,7 @@ func TestHTTPUnixSocketReachesUnixSocketServer(t *testing.T) {
 }
 
 func TestHTTPUnixSocketMissingSocketExits3WithoutLeakingPath(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "absent.sock")
+	socketPath := shortUnixSocketPath(t, "absent.sock")
 
 	code, stdout, stderr := runHTTPForTest(t, nil,
 		"--unix-socket", socketPath,

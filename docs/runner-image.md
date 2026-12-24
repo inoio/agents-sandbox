@@ -603,7 +603,7 @@ FROM ubuntu:24.04
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
 # base. Home provisioning, rootless Docker preparation, volume copies,
-# runner-image setup, and the launcher's Docker CLI probes use the bundled
+# runner-image setup, and the launcher's Docker API probes use the bundled
 # guest helper; the host-opener shim and msb-trust chrome still need mkdir
 # (see the custom-base requirements above).
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
