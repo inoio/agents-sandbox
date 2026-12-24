@@ -247,7 +247,7 @@ keep these contracts:
   `--timeout` (default 3600s). The default scope also waits for advisory checks to settle and names
   advisory failures on the success line; `--required` skips them. Exit 0 pass at the bound head, 1
   failure/head mismatch/timeout, 2 usage.
-- **`wait-for-greptile <PR> <SHA> [--body-file FILE] [--record] [--poll S]`**: polls issue comments for
+- **`wait-for-greptile <PR> <SHA> [TIMEOUT_SECONDS] [--body-file FILE] [--record] [--poll S]`**: polls issue comments for
   Greptile's bot summary whose footer names the full SHA, prints the adoption body (confidence score,
   reviewed commit, findings, marker removed), optionally writes it, and with `--record` calls
   `pr-review-record` in-process as a greptile record. Poll interval defaults to 20s
@@ -276,9 +276,10 @@ keep these contracts:
   `ENQUEUE_PR_ADMIT_POLLS`, `ENQUEUE_PR_SETTLE_SECONDS`, `ENQUEUE_PR_API_VERSION`; the in-process gate
   needs `DEVTOOL_REPO_ROOT`. Exit 0 landed/enqueued, 1 refusal/failure/timeout, 2 usage.
 - **Shared process contract**: child `gh`/`git`/classifier processes run through `internal/devtool/proc`
-  in their own process groups, with bounded deadlines and temp-file stdout/stderr capture; deadline or
-  `SIGTERM`/`SIGINT` cancellation exits 143/130 after TERM, a one-second grace, and KILL to the group.
-  The retired script-path override environment variables are not supported.
+  in their own process groups, with bounded deadlines and temp-file stdout/stderr capture. A deadline
+  expiry makes the command report its timeout result and exit 1; `SIGTERM`/`SIGINT` cancellation instead
+  exits 143/130 after TERM, a one-second grace, and KILL to the group. The retired script-path override
+  environment variables are not supported.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the
