@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
@@ -41,6 +42,8 @@ var (
 
 	coderabbitAllowance = coderabbit.Allowance
 	coderabbitRequest   = coderabbit.Request
+
+	waitForChecks = checks.Wait
 
 	workingDirectory = os.Getwd
 )
@@ -171,6 +174,7 @@ Subcommands:
   pr-review-resolve   Reply to and resolve a pull request review thread.
   coderabbit-allowance  Report whether this account's hourly CodeRabbit allowance is free or spent.
   request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
+  wait-for-checks       Wait for a pull request's checks to settle at one head.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -223,7 +227,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, coderabbit-allowance, request-coderabbit",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, coderabbit-allowance, request-coderabbit, wait-for-checks",
 		)
 		return 2
 	}
@@ -253,6 +257,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runCoderabbitAllowance(args[1:], stdout, stderr)
 	case "request-coderabbit":
 		return runRequestCoderabbit(args[1:], stdout, stderr)
+	case "wait-for-checks":
+		return runWaitForChecks(args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2

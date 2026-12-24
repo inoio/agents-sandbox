@@ -369,6 +369,7 @@ func TestMapTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{
@@ -387,6 +388,7 @@ func TestMapTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{
@@ -405,6 +407,7 @@ func TestMapTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{
