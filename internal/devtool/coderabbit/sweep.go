@@ -1,0 +1,746 @@
+package coderabbit
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
+)
+
+const (
+	sweepOpenLimit          = 1000
+	sweepInflightSeconds    = int64(3600)
+	sweepMaxChangedFiles    = 100
+	sweepReviewChurnLabel   = "review-churn"
+	sweepCodeRabbitLogin    = "coderabbitai[bot]"
+	sweepNothingNoCandidate = "request-coderabbit-review: nothing - no pull request needs a CodeRabbit review\n"
+)
+
+var (
+	sweepBotAuthorPattern  = regexp.MustCompile(`^(app/)?(dependabot|github-actions)(\[bot\])?$`)
+	sweepSpentUntilPattern = regexp.MustCompile(`.*spent until ([^ ]*).*`)
+)
+
+// RequestReviewOptions controls one request-coderabbit-review pass.
+type RequestReviewOptions struct {
+	Once         bool
+	DryRun       bool
+	List         bool
+	SettleWindow time.Duration
+}
+
+type sweepPullRequest struct {
+	Number       int        `json:"number"`
+	IsDraft      bool       `json:"isDraft"`
+	HeadRefOid   string     `json:"headRefOid"`
+	BaseRefName  string     `json:"baseRefName"`
+	Author       gh.User    `json:"author"`
+	Labels       []gh.Label `json:"labels"`
+	ChangedFiles int        `json:"changedFiles"`
+}
+
+type sweepCandidate struct {
+	number       int
+	head         string
+	ready        bool
+	changedFiles int
+	headEpoch    int64
+}
+
+type sweepCheck struct {
+	Typename string  `json:"__typename"`
+	Name     *string `json:"name"`
+	Context  *string `json:"context"`
+	Status   string  `json:"status"`
+	State    string  `json:"state"`
+}
+
+type sweepRun struct {
+	ctx           context.Context
+	options       RequestReviewOptions
+	deps          Deps
+	stdout        io.Writer
+	stderr        io.Writer
+	login         string
+	now           int64
+	settleSeconds int64
+	candidates    []sweepCandidate
+	eligible      []sweepCandidate
+}
+
+// RequestReview runs one request-coderabbit-review pass: wait for a free
+// allowance slot, select at most one eligible open pull request, and trigger
+// its review. It returns the command's documented exit status.
+func RequestReview(
+	ctx context.Context,
+	options RequestReviewOptions,
+	deps Deps,
+	stdout, stderr io.Writer,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deps = deps.withDefaults()
+	run := &sweepRun{
+		ctx:           ctx,
+		options:       options,
+		deps:          deps,
+		stdout:        stdout,
+		stderr:        stderr,
+		login:         "",
+		now:           0,
+		settleSeconds: int64(options.SettleWindow / time.Second),
+		candidates:    nil,
+		eligible:      nil,
+	}
+	return run.run()
+}
+
+func (r *sweepRun) run() int {
+	if code := r.readAccount(); code != 0 {
+		return code
+	}
+	if !r.options.List {
+		if free, code := r.waitForAllowance(); !free {
+			return code
+		}
+	}
+	if code := r.discoverCandidates(); code != 0 {
+		return code
+	}
+	r.now = r.deps.Clock.Now().Unix()
+	for index := range r.candidates {
+		if r.ctx.Err() != nil {
+			return 1
+		}
+		if eligible, code := r.evaluateCandidate(&r.candidates[index]); code != 0 {
+			return code
+		} else if eligible {
+			r.eligible = append(r.eligible, r.candidates[index])
+		}
+	}
+	if len(r.eligible) == 0 {
+		fmt.Fprint(r.stdout, sweepNothingNoCandidate)
+		return 0
+	}
+	r.sortEligible()
+	if r.options.List {
+		for _, candidate := range r.eligible {
+			if candidate.ready {
+				fmt.Fprintf(
+					r.stdout,
+					"request-coderabbit-review: PR #%d - would comment @coderabbitai review\n",
+					candidate.number,
+				)
+			} else {
+				fmt.Fprintf(
+					r.stdout,
+					"request-coderabbit-review: PR #%d - would label review-ready\n",
+					candidate.number,
+				)
+			}
+		}
+		return 0
+	}
+	return r.triggerSelected(r.eligible[0])
+}
+
+func (r *sweepRun) readAccount() int {
+	login, err := gh.AccountLogin(r.ctx, r.deps.GH)
+	if err != nil {
+		return r.fail("could not read the gh account: " + firstLine(commandErrorText(err)))
+	}
+	login = strings.TrimRight(login, "\r\n")
+	if login == "" {
+		return r.fail("the gh account login is empty")
+	}
+	r.login = login
+	return 0
+}
+
+type sweepAllowanceOutcome int
+
+const (
+	sweepAllowanceFree sweepAllowanceOutcome = iota
+	sweepAllowanceWait
+	sweepAllowanceStop
+)
+
+func (r *sweepRun) waitForAllowance() (bool, int) {
+	for {
+		if r.ctx.Err() != nil {
+			return false, 1
+		}
+		outcome, code := r.checkAllowance()
+		if code != 0 {
+			return false, code
+		}
+		switch outcome {
+		case sweepAllowanceFree:
+			return true, 0
+		case sweepAllowanceStop:
+			return false, 0
+		case sweepAllowanceWait:
+		}
+	}
+}
+
+func (r *sweepRun) checkAllowance() (sweepAllowanceOutcome, int) {
+	var allowanceOut, allowanceErr strings.Builder
+	_, status := Allowance(r.ctx, r.deps, &allowanceOut, &allowanceErr)
+	if r.ctx.Err() != nil {
+		return sweepAllowanceWait, 1
+	}
+	switch status {
+	case 0:
+		return sweepAllowanceFree, 0
+	case 3:
+		return r.spentAllowance(allowanceOut.String())
+	default:
+		reason := firstLine(allowanceErr.String())
+		if reason == "" {
+			reason = fmt.Sprintf("coderabbit allowance check failed (exit %d)", status)
+		}
+		return sweepAllowanceWait, r.fail(reason)
+	}
+}
+
+func (r *sweepRun) spentAllowance(output string) (sweepAllowanceOutcome, int) {
+	spentLine := firstLine(output)
+	if r.options.Once || r.options.DryRun {
+		fmt.Fprintf(r.stdout, "request-coderabbit-review: nothing - %s\n", spentLine)
+		return sweepAllowanceStop, 0
+	}
+	untilText, ok := parseSpentUntilText(spentLine)
+	if !ok {
+		return sweepAllowanceWait, r.fail("could not parse the CodeRabbit allowance reset time: " + spentLine)
+	}
+	until, err := time.Parse(time.RFC3339, untilText)
+	if err != nil {
+		return sweepAllowanceWait, r.fail("could not parse the CodeRabbit allowance reset time: " + err.Error())
+	}
+	untilEpoch := until.Unix()
+	now := r.deps.Clock.Now().Unix()
+	if untilEpoch > now {
+		fmt.Fprintf(
+			r.stdout,
+			"request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n",
+			untilText,
+		)
+		if sleepErr := r.deps.Sleeper.Sleep(
+			r.ctx,
+			time.Duration(untilEpoch-now)*time.Second,
+		); sleepErr != nil {
+			return sweepAllowanceWait, 1
+		}
+	}
+	return sweepAllowanceWait, 0
+}
+
+func parseSpentUntilText(line string) (string, bool) {
+	match := sweepSpentUntilPattern.FindStringSubmatch(line)
+	if len(match) < 2 || match[1] == "" {
+		return "", false
+	}
+	return match[1], true
+}
+
+func (r *sweepRun) discoverCandidates() int {
+	output, err := r.deps.GH.Run(
+		r.ctx,
+		"pr", "list", "--state", "open", "--limit", strconv.Itoa(sweepOpenLimit),
+		"--json", "number,isDraft,headRefOid,baseRefName,author,labels,changedFiles",
+	)
+	if err != nil {
+		return r.fail("could not list open pull requests: " + firstLine(commandErrorText(err)))
+	}
+	var pullRequests []sweepPullRequest
+	if decodeErr := json.Unmarshal([]byte(output), &pullRequests); decodeErr != nil {
+		return r.fail("could not parse the open pull request list: " + decodeErr.Error())
+	}
+	if len(pullRequests) >= sweepOpenLimit {
+		return r.fail("open pull requests reach the 1000-row discovery limit")
+	}
+	r.candidates = r.candidates[:0]
+	for _, pullRequest := range pullRequests {
+		if !r.isCandidate(pullRequest) {
+			continue
+		}
+		r.candidates = append(r.candidates, sweepCandidate{
+			number:       pullRequest.Number,
+			head:         pullRequest.HeadRefOid,
+			ready:        hasLabel(pullRequest.Labels, reviewReadyLabel),
+			changedFiles: pullRequest.ChangedFiles,
+			headEpoch:    0,
+		})
+	}
+	return 0
+}
+
+func (r *sweepRun) isCandidate(pullRequest sweepPullRequest) bool {
+	if pullRequest.IsDraft {
+		return false
+	}
+	author := pullRequest.Author.Login
+	if author != r.login || sweepBotAuthorPattern.MatchString(author) {
+		return false
+	}
+	if pullRequest.BaseRefName != "main" && !strings.HasPrefix(pullRequest.BaseRefName, "release/") {
+		return false
+	}
+	if hasLabel(pullRequest.Labels, sweepReviewChurnLabel) {
+		return false
+	}
+	return pullRequest.ChangedFiles <= sweepMaxChangedFiles
+}
+
+func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
+	headEpoch, code := r.readHeadCommitTime(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if r.now-headEpoch < r.settleSeconds {
+		return false, 0
+	}
+	candidate.headEpoch = headEpoch
+	reviewed, code := r.readReviewedAtHead(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if reviewed {
+		return false, 0
+	}
+	comments, code := r.readComments(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if summarizedAtHead(comments, candidate.head) {
+		return false, 0
+	}
+	pending, code := r.readPendingCheck(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if pending {
+		return false, 0
+	}
+	events, code := r.readEvents(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	recent, code := r.hasRecentTrigger(*candidate, headEpoch, comments, events)
+	if code != 0 {
+		return false, code
+	}
+	if recent {
+		return false, 0
+	}
+	hasCode, code := r.classifyChangedFiles(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	return hasCode, 0
+}
+
+func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
+	output, err := r.deps.GH.Run(
+		r.ctx,
+		"api",
+		fmt.Sprintf("repos/{owner}/{repo}/commits/%s", candidate.head),
+	)
+	if err != nil {
+		return 0, r.fail(fmt.Sprintf(
+			"could not read head commit %s of PR #%d: %s",
+			candidate.head,
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	var payload struct {
+		Commit struct {
+			Committer struct {
+				Date string `json:"date"`
+			} `json:"committer"`
+		} `json:"commit"`
+	}
+	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
+		return 0, r.fail(fmt.Sprintf(
+			"could not parse head commit %s of PR #%d: %s",
+			candidate.head,
+			candidate.number,
+			decodeErr.Error(),
+		))
+	}
+	date := payload.Commit.Committer.Date
+	if date == "" {
+		return 0, r.fail(fmt.Sprintf(
+			"head commit %s of PR #%d has no timestamp",
+			candidate.head,
+			candidate.number,
+		))
+	}
+	parsed, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		return 0, r.fail(fmt.Sprintf(
+			"could not parse head commit %s of PR #%d: %s",
+			candidate.head,
+			candidate.number,
+			err.Error(),
+		))
+	}
+	return parsed.Unix(), 0
+}
+
+func (r *sweepRun) readReviewedAtHead(candidate sweepCandidate) (bool, int) {
+	reviews, err := gh.APIPaginatedRaw[gh.Review](
+		r.ctx,
+		r.deps.GH,
+		fmt.Sprintf("repos/{owner}/{repo}/pulls/%d/reviews", candidate.number),
+	)
+	if err != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read reviews of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	for _, review := range reviews {
+		if review.User.Login != sweepCodeRabbitLogin || review.CommitID != candidate.head {
+			continue
+		}
+		if strings.TrimSpace(review.Body) != "" || review.State == "APPROVED" {
+			return true, 0
+		}
+	}
+	return false, 0
+}
+
+func (r *sweepRun) readComments(candidate sweepCandidate) ([]gh.IssueComment, int) {
+	comments, err := gh.APIPaginatedRaw[gh.IssueComment](
+		r.ctx,
+		r.deps.GH,
+		fmt.Sprintf("repos/{owner}/{repo}/issues/%d/comments", candidate.number),
+	)
+	if err != nil {
+		return nil, r.fail(fmt.Sprintf(
+			"could not read comments of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	return comments, 0
+}
+
+func summarizedAtHead(comments []gh.IssueComment, head string) bool {
+	for _, comment := range comments {
+		if comment.User.Login == sweepCodeRabbitLogin &&
+			prreview.CodeRabbitSummaryCommit(comment.Body) == head {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *sweepRun) readPendingCheck(candidate sweepCandidate) (bool, int) {
+	output, err := r.deps.GH.Run(
+		r.ctx,
+		"pr",
+		"view",
+		strconv.Itoa(candidate.number),
+		"--json",
+		"statusCheckRollup",
+	)
+	if err != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read checks of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	var payload struct {
+		StatusCheckRollup []sweepCheck `json:"statusCheckRollup"`
+	}
+	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not parse checks of PR #%d: %s",
+			candidate.number,
+			decodeErr.Error(),
+		))
+	}
+	for _, check := range payload.StatusCheckRollup {
+		if sweepCheckName(check) != "CodeRabbit" {
+			continue
+		}
+		switch check.Typename {
+		case "CheckRun":
+			if check.Status != "COMPLETED" {
+				return true, 0
+			}
+		case "StatusContext":
+			if check.State == "PENDING" || check.State == "EXPECTED" {
+				return true, 0
+			}
+		}
+	}
+	return false, 0
+}
+
+func (r *sweepRun) readEvents(candidate sweepCandidate) ([]gh.IssueEvent, int) {
+	events, err := gh.APIPaginatedRaw[gh.IssueEvent](
+		r.ctx,
+		r.deps.GH,
+		fmt.Sprintf("repos/{owner}/{repo}/issues/%d/events", candidate.number),
+	)
+	if err != nil {
+		return nil, r.fail(fmt.Sprintf(
+			"could not read events of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	return events, 0
+}
+
+func (r *sweepRun) hasRecentTrigger(
+	candidate sweepCandidate,
+	headEpoch int64,
+	comments []gh.IssueComment,
+	events []gh.IssueEvent,
+) (bool, int) {
+	after := max(headEpoch, r.now-sweepInflightSeconds)
+	for _, comment := range comments {
+		if comment.User.Login != r.login || !prreview.IsCodeRabbitTrigger(comment.Body) {
+			continue
+		}
+		at, err := parseTimestamp(comment.CreatedAt)
+		if err != nil {
+			return false, r.fail(fmt.Sprintf(
+				"could not inspect activity of PR #%d: %s",
+				candidate.number,
+				err.Error(),
+			))
+		}
+		if at.Unix() > after {
+			return true, 0
+		}
+	}
+	for _, event := range events {
+		if event.Event != "labeled" ||
+			event.Label.Name != reviewReadyLabel ||
+			event.Actor.Login != r.login {
+			continue
+		}
+		at, err := parseTimestamp(event.CreatedAt)
+		if err != nil {
+			return false, r.fail(fmt.Sprintf(
+				"could not inspect activity of PR #%d: %s",
+				candidate.number,
+				err.Error(),
+			))
+		}
+		if at.Unix() > after {
+			return true, 0
+		}
+	}
+	return false, 0
+}
+
+func (r *sweepRun) classifyChangedFiles(candidate sweepCandidate) (bool, int) {
+	files, err := gh.ChangedFiles(r.ctx, r.deps.GH, candidate.number)
+	if err != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read changed files of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	if len(files) < candidate.changedFiles {
+		return false, r.fail(fmt.Sprintf(
+			"GitHub listed %d of the changed files of PR #%d",
+			len(files),
+			candidate.number,
+		))
+	}
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Filename)
+		if file.PreviousFilename != "" {
+			paths = append(paths, file.PreviousFilename)
+		}
+	}
+	classifier := r.deps.Classifier
+	if classifier == nil {
+		classifier = func(ctx context.Context, paths []string) (bool, error) {
+			return prreview.ClassifyChanges(ctx, prreview.Deps{
+				GH:         nil,
+				Git:        nil,
+				Clock:      nil,
+				Sleeper:    nil,
+				RepoRoot:   r.deps.RepoRoot,
+				Classifier: nil,
+			}, paths)
+		}
+	}
+	hasCode, classifyErr := classifier(r.ctx, paths)
+	if classifyErr != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not classify PR #%d: %s",
+			candidate.number,
+			classifyErr.Error(),
+		))
+	}
+	return hasCode, 0
+}
+
+func (r *sweepRun) sortEligible() {
+	slices.SortFunc(r.eligible, func(left, right sweepCandidate) int {
+		if left.ready != right.ready {
+			if left.ready {
+				return -1
+			}
+			return 1
+		}
+		if left.headEpoch != right.headEpoch {
+			return cmp.Compare(left.headEpoch, right.headEpoch)
+		}
+		return cmp.Compare(left.number, right.number)
+	})
+}
+
+func (r *sweepRun) triggerSelected(selected sweepCandidate) int {
+	output, err := r.deps.GH.Run(
+		r.ctx,
+		"pr",
+		"view",
+		strconv.Itoa(selected.number),
+		"--json",
+		"headRefOid",
+	)
+	if err != nil {
+		return r.fail(fmt.Sprintf(
+			"could not re-read the head of PR #%d: %s",
+			selected.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	var payload struct {
+		HeadRefOid string `json:"headRefOid"`
+	}
+	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
+		return r.fail(fmt.Sprintf(
+			"could not parse the head of PR #%d: %s",
+			selected.number,
+			decodeErr.Error(),
+		))
+	}
+	if payload.HeadRefOid != selected.head {
+		fmt.Fprintf(
+			r.stdout,
+			"request-coderabbit-review: nothing - PR #%d head moved before trigger\n",
+			selected.number,
+		)
+		return 0
+	}
+	if selected.ready {
+		return r.commentOrPreview(selected)
+	}
+	return r.labelOrPreview(selected)
+}
+
+func (r *sweepRun) commentOrPreview(selected sweepCandidate) int {
+	if r.options.DryRun {
+		fmt.Fprintf(
+			r.stdout,
+			"request-coderabbit-review: PR #%d - would comment @coderabbitai review\n",
+			selected.number,
+		)
+		return 0
+	}
+	if _, err := r.deps.GH.Run(
+		r.ctx,
+		"pr",
+		"comment",
+		strconv.Itoa(selected.number),
+		"--body",
+		requestCommentBody,
+	); err != nil {
+		return r.fail(fmt.Sprintf(
+			"could not comment on PR #%d: %s",
+			selected.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	fmt.Fprintf(
+		r.stdout,
+		"request-coderabbit-review: PR #%d - commented @coderabbitai review\n",
+		selected.number,
+	)
+	return 0
+}
+
+func (r *sweepRun) labelOrPreview(selected sweepCandidate) int {
+	if r.options.DryRun {
+		fmt.Fprintf(
+			r.stdout,
+			"request-coderabbit-review: PR #%d - would label review-ready\n",
+			selected.number,
+		)
+		return 0
+	}
+	if _, err := r.deps.GH.Run(
+		r.ctx,
+		"pr",
+		"edit",
+		strconv.Itoa(selected.number),
+		"--add-label",
+		reviewReadyLabel,
+	); err != nil {
+		return r.fail(fmt.Sprintf(
+			"could not add review-ready to PR #%d: %s",
+			selected.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	fmt.Fprintf(
+		r.stdout,
+		"request-coderabbit-review: PR #%d - labelled review-ready\n",
+		selected.number,
+	)
+	return 0
+}
+
+func (r *sweepRun) fail(message string) int {
+	fmt.Fprintf(r.stderr, "request-coderabbit-review: %s\n", message)
+	return 1
+}
+
+func sweepCheckName(check sweepCheck) string {
+	if check.Name != nil {
+		return *check.Name
+	}
+	if check.Context != nil {
+		return *check.Context
+	}
+	return ""
+}
+
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return strings.TrimRight(line, "\r")
+}
+
+func commandErrorText(err error) string {
+	if detail := gh.Stderr(err); detail != "" {
+		return detail
+	}
+	return err.Error()
+}

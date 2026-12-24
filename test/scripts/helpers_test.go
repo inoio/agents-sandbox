@@ -46,10 +46,18 @@ func fakeGhHandler(args []string) (string, string, int) {
 		return stdout, stderr, status
 	}
 	// enqueue-pr's fake gh is specialized (a view payload indexed across calls, a
-	// checks retry, issue labels, a mutation exit knob); it activates only when
-	// its own tests set ENQUEUE_PR_FAKE_GH, so the open-backport-pr and
+	// checks retry, issue labels, a mutation exit knob) and delegates the
+	// in-process review gate's calls to the gate and state fakes; it activates
+	// only when its own tests set ENQUEUE_PR_FAKE_GH, so the open-backport-pr and
 	// backport-audit cases keep the shared behaviour untouched.
 	if handled, stdout, stderr, status := enqueuePrFakeGh(args); handled {
+		return stdout, stderr, status
+	}
+	// wait-for-review's fake gh serves the head, commit-time, and timeline reads
+	// before the gate and state fakes so the waiter's bounded reads can block and
+	// fail independently; it activates only when WAIT_FOR_REVIEW_FAKE_GH is set
+	// and lets the gate and state fakes serve the gate's other reads.
+	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
 		return stdout, stderr, status
 	}
 	// pr-review-gate's fake gh serves the reviews, owner, changed-file, and
@@ -63,11 +71,6 @@ func fakeGhHandler(args []string) (string, string, int) {
 	// pages plus the resolve mutations; it activates only when its own tests set
 	// PR_REVIEW_STATE_FAKE_GH.
 	if handled, stdout, stderr, status := prReviewStateFakeGh(args); handled {
-		return stdout, stderr, status
-	}
-	// wait-for-review's fake gh serves the head and issue-comment reads; it
-	// activates only when its own tests set WAIT_FOR_REVIEW_FAKE_GH.
-	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
 		return stdout, stderr, status
 	}
 	// wait-for-checks' fake gh serves the watched checks and the plain read that

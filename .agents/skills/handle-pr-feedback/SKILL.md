@@ -9,13 +9,13 @@ The goal is to handle CI checks and quality feedback on PRs and getting them mer
 
 ## Select the batch
 
-Start from the PRs the user named, or from the open PRs you own (`scripts/pr-review-state.sh --mine --attention`). Skip a PR carrying the `review-churn` label — it is parked for a human — unless the user names it; a named PR is handled under the user's instruction.
+Start from the PRs the user named, or from the open PRs you own (`scripts/devtool.sh pr-review-state --mine --attention`). Skip a PR carrying the `review-churn` label — it is parked for a human — unless the user names it; a named PR is handled under the user's instruction.
 
-Read every PR's state into a file, not a truncated table: `scripts/pr-review-state.sh <PR>...` prints a compact table and the path of a snapshot that pages `reviewThreads` to completion. Never dispatch from a partial thread list. Read each row's `BODY` cell and the snapshot's `review_body` too: a passing `GATE` does not mean CodeRabbit's review body had no findings or failed pre-merge checks (for example a Conventional Commits title check). `review_body.findings` and `review_body.failed_pre_merge_checks` name what to fix or acknowledge; `-` means no non-empty CodeRabbit review body or reviewed summary comment.
+Read every PR's state into a file, not a truncated table: `scripts/devtool.sh pr-review-state <PR>...` prints a compact table and the path of a snapshot that pages `reviewThreads` to completion. Never dispatch from a partial thread list. Read each row's `BODY` cell and the snapshot's `review_body` too: a passing `GATE` does not mean CodeRabbit's review body had no findings or failed pre-merge checks (for example a Conventional Commits title check). `review_body.findings` and `review_body.failed_pre_merge_checks` name what to fix or acknowledge; `-` means no non-empty CodeRabbit review body or reviewed summary comment.
 
-A non-trivial PR with no review at its current content is the first gap, and `scripts/pr-review-gate.sh <PR>` names the action that closes it. Mix hosted and non-hosted rounds per the guide's "Order and budget": request CodeRabbit with `scripts/request-coderabbit.sh <PR>` (add `--comment` when the label path is excluded or an explicit re-request is needed). It checks the PR has ≤100 changed files and a CodeRabbit hourly slot is free before it adds the `review-ready` label or comments, and refuses an oversized PR or when both slots are spent; a trivial PR needs no review and gets no request. When both slots are spent or the PR has more than 100 files, request Greptile if this PR has not used its once-per-batch Greptile round yet and no Greptile summary at the current head exists, and otherwise run a delegated round. A delegated record at the head covers an ordinary PR by itself; on a high-risk PR run delegated rounds to converge the fix, but the head you report ready still needs a hosted review (CodeRabbit, the one Greptile round if still available, or a human; if both hosted options are unavailable, report the PR blocked on a hosted review). Never idle waiting for CodeRabbit where a delegated round can cover the round. The request/round can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
+A non-trivial PR with no review at its current content is the first gap, and `scripts/devtool.sh pr-review-gate <PR>` names the action that closes it. Mix hosted and non-hosted rounds per the guide's "Order and budget": request CodeRabbit with `scripts/devtool.sh request-coderabbit <PR>` (add `--comment` when the label path is excluded or an explicit re-request is needed). It checks the PR has ≤100 changed files and a CodeRabbit hourly slot is free before it adds the `review-ready` label or comments, and refuses an oversized PR or when both slots are spent; a trivial PR needs no review and gets no request. When both slots are spent or the PR has more than 100 files, request Greptile if this PR has not used its once-per-batch Greptile round yet and no Greptile summary at the current head exists, and otherwise run a delegated round. A delegated record at the head covers an ordinary PR by itself; on a high-risk PR run delegated rounds to converge the fix, but the head you report ready still needs a hosted review (CodeRabbit, the one Greptile round if still available, or a human; if both hosted options are unavailable, report the PR blocked on a hosted review). Never idle waiting for CodeRabbit where a delegated round can cover the round. The request/round can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
 
-Wait for the checks to settle with `scripts/wait-for-checks.sh <PR> <HEAD_SHA>`: it polls `gh pr checks`, retrying transient API/transport failures with exponential backoff until `--timeout` instead of exhausting a fixed attempt cap, and binds the verdict to the pushed commit's SHA, refusing a lagging `headRefOid` and stopping if the head moves during the wait. Its verdict is scoped to required checks, so advisory failures and superseded/cancelled runs do not fail it; the default scope waits for advisory checks to settle and names any advisory failures on its success line. Pass `--required` while the 20-35 minute advisory mutation sweep runs so mergeability does not wait on it, and inspect the mutation sweep separately once the required checks are green. Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
+Wait for the checks to settle with `scripts/devtool.sh wait-for-checks <PR> <HEAD_SHA>`: it polls `gh pr checks`, retrying transient API/transport failures with exponential backoff until `--timeout` instead of exhausting a fixed attempt cap, and binds the verdict to the pushed commit's SHA, refusing a lagging `headRefOid` and stopping if the head moves during the wait. Its verdict is scoped to required checks, so advisory failures and superseded/cancelled runs do not fail it; the default scope waits for advisory checks to settle and names any advisory failures on its success line. Pass `--required` while the 20-35 minute advisory mutation sweep runs so mergeability does not wait on it, and inspect the mutation sweep separately once the required checks are green. Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
 
 After the checks settle, inspect the head's advisory quality feedback before reporting the round done; a required-check pass is not a clean advisory report:
 
@@ -51,9 +51,9 @@ After the checks settle, inspect the head's advisory quality feedback before rep
     echo "no mutation run at $sha"
   fi
   ```
-  If the comment or run is not for `HEAD_SHA` or the sweep is still pending, continue other work (including the `wait-for-checks.sh --required` mergeability wait) rather than holding on the advisory job, then inspect the sweep before reporting the round ready; a docs-only PR has no sweep. Triage every LIVED survivor per `specs/ci/mutation-testing.md` (strengthen the test, delete the redundant construct, or record a reason); do not run mutation tests locally.
+  If the comment or run is not for `HEAD_SHA` or the sweep is still pending, continue other work (including the `scripts/devtool.sh wait-for-checks --required` mergeability wait) rather than holding on the advisory job, then inspect the sweep before reporting the round ready; a docs-only PR has no sweep. Triage every LIVED survivor per `specs/ci/mutation-testing.md` (strengthen the test, delete the redundant construct, or record a reason); do not run mutation tests locally.
 
-Await a review round the same way with `scripts/wait-for-review.sh <PR> <sha>`, never a sleep loop: exit 0 means the gate reported a review of the content (`pass (...)`, or a `fail (unresolved-threads|hosted-review-required)`, whose clauses fire only after it found one), or that the PR passed trivially and needs no review, and the printed verdict and thread count are what remains to handle; only a failing verdict carries a `next:` line. The other exits are 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (a usage error, or three consecutive `review-read-failed`), 6 on a `Too many files!` skip for this round, and 1 on timeout. Await Greptile's in-place summary with `scripts/wait-for-greptile.sh <PR> <sha>` and adopt it with `--record` (or `--body-file` first), rather than waiting for a second comment.
+Await a review round the same way with `scripts/devtool.sh wait-for-review <PR> <sha>`, never a sleep loop: exit 0 means the gate reported a review of the content (`pass (...)`, or a `fail (unresolved-threads|hosted-review-required)`, whose clauses fire only after it found one), or that the PR passed trivially and needs no review, and the printed verdict and thread count are what remains to handle; only a failing verdict carries a `next:` line. The other exits are 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (a usage error, or three consecutive `review-read-failed`), 6 on a `Too many files!` skip for this round, and 1 on timeout. Await Greptile's in-place summary with `scripts/devtool.sh wait-for-greptile <PR> <sha>` and adopt it with `--record` (or `--body-file` first), rather than waiting for a second comment.
 
 Before briefing a fix for a red check, confirm the failure is not already fixed on the base or the PR head. Compare the failing file or path with `origin/main` and the PR head (`git log -S '<symbol>' origin/main -- <path>`, `git show origin/main:<path>`; fetch the PR head first, then `git show <pr-head-sha>:<path>`), and put the result in the subagent brief: either "the fix is absent" with the evidence, or "already fixed upstream, re-run/update the branch instead". For an upper member of a stack, read its own base with `gh pr view <n> --json baseRefName`, fetch that branch, and inspect its tip too: a fix that only the lower PR carries is in neither `origin/main` nor the upper PR's head. A red that reproduces only because the branch predates a merged fix otherwise invites a duplicate PR that has to be closed.
 
@@ -72,19 +72,19 @@ Run these in order before pushing a fix round:
 
 The sources, the request order, the records to post, and the freshness rule are in
 `.operator-shared/guides/ai-code-review.md`; a round is a hosted reviewer or the delegated review composed
-there. Post a delegated or Greptile record with `scripts/pr-review-record.sh <n> delegated|greptile <sha> --body-file
+there. Post a delegated or Greptile record with `scripts/devtool.sh pr-review-record <n> delegated|greptile <sha> --body-file
 <file>`: it adds the marker and refuses a stale head or a pending review. Request a
 round on a settled head, reply on each addressed thread with the fixing commit or test, and resolve it
-with `scripts/pr-review-resolve.sh <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, resolves
+with `scripts/devtool.sh pr-review-resolve <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, resolves
 the thread, submits the PENDING review that would otherwise hide the reply, and prints the thread's path with
-the last commit that touched it. To name that commit in the reply itself, run the same script with
+the last commit that touched it. To name that commit in the reply itself, run the same command with
 `--print-fixing-commit` first: it only reads the thread and prints the path and commit, so the reply file
 can quote them before `--reply-file` posts it. Check that commit's diff contains the fix before quoting
 it — a later unrelated change to the same file is also the last commit. Run both from the PR's own
 worktree, and do not post a reply with `gh api -f body=@file` — `-f` is a literal, so it posts the path itself.
 
 A fix or a simplification invalidates the standing review. Before asking to land a PR, run
-`scripts/pr-review-gate.sh <PR>`: it prints `pass`, or the failing clause and the action that closes it.
+`scripts/devtool.sh pr-review-gate <PR>`: it prints `pass`, or the failing clause and the action that closes it.
 Obtain what it names; a non-trivial PR is refused at enqueue without it.
 
 When a fresh finding contradicts one you already implemented, split it: a contradiction about *which
@@ -226,9 +226,9 @@ lower one alone.
 
 For each PR, all of these hold at the head you report:
 
-- `scripts/wait-for-checks.sh` reports its required checks passing, and every advisory `codecov/patch` finding and mutation LIVED survivor for that head is triaged as above.
+- `scripts/devtool.sh wait-for-checks` reports its required checks passing, and every advisory `codecov/patch` finding and mutation LIVED survivor for that head is triaged as above.
 - The snapshot has zero unresolved threads and no unread later reply (see above).
-- `scripts/pr-review-gate.sh <PR>` passes at that head; a high-risk PR has the hosted review its clause requires.
+- `scripts/devtool.sh pr-review-gate <PR>` passes at that head; a high-risk PR has the hosted review its clause requires.
 - The snapshot's `review_body` has no unaddressed finding or failed pre-merge check (for example the PR title must pass the Conventional Commits check); fix or explicitly explain each before reporting done. Check `review_body.at_head`: a body from an older head is stale after a push until the next CodeRabbit review, so verify its findings against the current head instead of assuming the latest body describes it.
 
 ## Batch report
@@ -237,9 +237,9 @@ Close the batch with one report, one row per PR: the review source at its head (
 
 ## Landing
 
-When the user explicitly authorizes landing the selected PRs, land with `scripts/enqueue-pr.sh <PR>` (or
+When the user explicitly authorizes landing the selected PRs, land with `scripts/devtool.sh enqueue-pr <PR>` (or
 `--stack <bottom> … <top>`); it waits for the required checks, and its preflights refuse a conflict, an
 observed `CHANGES_REQUESTED` review decision, and a non-trivial PR without a review at its content
-(`scripts/pr-review-gate.sh`). Required checks are scoped to the head commit, so retargeting a stacked
+(`scripts/devtool.sh pr-review-gate`). Required checks are scoped to the head commit, so retargeting a stacked
 upper PR keeps the results observed for that head; the merge queue re-runs them on the rebuilt merge commit
 and ejects only if that run fails, as for any PR.

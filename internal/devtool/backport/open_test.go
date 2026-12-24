@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
@@ -321,7 +322,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		stub.install()
 		gh := &ghRecorder{
 			view:      "m7",
-			createErr: &CommandError{Stderr: "gh: create denied\n", ExitCode: 4},
+			createErr: &gh.CommandError{Stderr: "gh: create denied\n", ExitCode: 4},
 		}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
@@ -339,7 +340,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		stub.outputs["rev-parse --git-dir"] = ".git\n"
 		stub.outputs["for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*"] = "refs/heads/release/0.1\n"
 		stub.install()
-		gh := &ghRecorder{viewErr: &CommandError{Stderr: "gh: auth failed\n", ExitCode: 4}}
+		gh := &ghRecorder{viewErr: &gh.CommandError{Stderr: "gh: auth failed\n", ExitCode: 4}}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)

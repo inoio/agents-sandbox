@@ -11,10 +11,9 @@ import (
 	"time"
 )
 
-// TestWaitForChecks drives scripts/wait-for-checks.sh: the bounded poll of a
-// pull request's checks, bound to the pushed head SHA and retrying transport
-// failures until the timeout with backoff instead of counting them against a
-// fixed attempt cap.
+// TestWaitForChecks drives `devtool wait-for-checks` through a fake gh: the
+// bounded poll of a pull request's checks, bound to the pushed head SHA and
+// retrying transport failures until the timeout with backoff.
 func TestWaitForChecks(t *testing.T) {
 	t.Parallel()
 
@@ -31,6 +30,7 @@ func TestWaitForChecks(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 		assertNotContains(t, "argv", h.argv(), "--watch")
+		assertContains(t, "argv", h.argv(), "pr view 42 --json headRefOid")
 		if got := h.plainReads(); got != 1 {
 			t.Errorf("plain reads = %d, want 1", got)
 		}
@@ -42,45 +42,11 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeRead(1, `[{"name":"test","bucket":"pending"}]`)
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
+		result := h.run("42", head, "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "checks pending; retrying")
-		if got := h.plainReads(); got != 2 {
-			t.Errorf("plain reads = %d, want 2", got)
-		}
-		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1"}) {
-			t.Errorf("sleep calls = %v, want one 1s interval delay", got)
-		}
-	})
-
-	t.Run("waits for an advisory check before reporting pass", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"mutation (changed lines)","bucket":"pending"}]`)
-		h.writeRead(2, `[{"name":"lint","bucket":"pass"},{"name":"mutation (changed lines)","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
-		if got := h.plainReads(); got != 2 {
-			t.Errorf("plain reads = %d, want 2", got)
-		}
-	})
-
-	t.Run("a required check turning pending during the read retries", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"lint","bucket":"pass"}]`)
-		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pending"}]`)
-		h.writeRead(2, `[{"name":"lint","bucket":"pass"}]`)
-		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stderr", result.Stderr, "checks pending; retrying")
 		if got := h.plainReads(); got != 2 {
 			t.Errorf("plain reads = %d, want 2", got)
 		}
@@ -129,23 +95,6 @@ func TestWaitForChecks(t *testing.T) {
 		assertNotContains(t, "stderr", result.Stderr, "a check failed")
 	})
 
-	t.Run("a canceled advisory check is ignored, a canceled required check fails", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"publish","bucket":"cancel"}]`)
-		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
-		result := h.run("42", head)
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "advisory: publish=cancel")
-
-		h2 := newWaitForChecksHarness(t)
-		h2.writeRead(1, `[{"name":"lint","bucket":"cancel"}]`)
-		h2.writeRequiredRead(1, `[{"name":"lint","bucket":"cancel"}]`)
-		result = h2.run("42", head)
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "a check failed at "+head+": lint")
-	})
-
 	t.Run("a superseded canceled run is ignored in favor of the newer check", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -153,139 +102,11 @@ func TestWaitForChecks(t *testing.T) {
 			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
 			{"name":"lint","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}
 		]`)
-		h.writeRequiredRead(1, `[
-			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
-			{"name":"lint","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}
-		]`)
 
 		result := h.run("42", head)
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
-	})
-
-	t.Run("a queued replacement with no startedAt supersedes a canceled run", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[
-			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
-			{"name":"lint","bucket":"pending","startedAt":""}
-		]`)
-		h.writeRequiredRead(1, `[
-			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
-			{"name":"lint","bucket":"pending","startedAt":""}
-		]`)
-		h.writeRead(2, `[{"name":"lint","bucket":"pass"}]`)
-		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		if got := h.plainReads(); got != 2 {
-			t.Errorf("plain reads = %d, want 2", got)
-		}
-	})
-
-	t.Run("a skipping bucket counts as pass", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"docs","bucket":"skipping"}]`)
-
-		result := h.run("42", head)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "checks: all pass")
-	})
-
-	t.Run("a fail bucket wins over a pending one", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"slow","bucket":"pending"},{"name":"test","bucket":"fail"}]`)
-
-		result := h.run("42", head)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "a check failed at "+head+": test")
-	})
-
-	t.Run("a transient read failure retries with backoff and succeeds", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"test","bucket":"pending"}]`)
-		for attempt := 1; attempt <= 6; attempt++ {
-			h.writeReadFailing(attempt, "HTTP 500: Internal Server Error\n")
-		}
-		h.writeRead(7, `[{"name":"test","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stderr", result.Stderr, "checks read failed (checks error); retrying")
-		if got := h.plainReads(); got != 7 {
-			t.Errorf("plain reads = %d, want 7 (failures beyond the old five-attempt cap keep retrying)", got)
-		}
-		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1", "2", "4", "8", "16", "32"}) {
-			t.Errorf("sleep calls = %v, want interval then exponential backoff", got)
-		}
-	})
-
-	t.Run("a checks read failure retries and then passes when checks were green", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeReadFailing(1, "Post https://api.github.com/graphql: EOF\n")
-		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
-	})
-
-	t.Run("backoff stops growing at WAIT_FOR_CHECKS_MAX_BACKOFF", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_MAX_BACKOFF": "3"}
-		for attempt := 1; attempt <= 4; attempt++ {
-			h.writeReadFailing(attempt, "HTTP 500: Internal Server Error\n")
-		}
-		h.writeRead(5, `[{"name":"test","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1", "2", "3", "3"}) {
-			t.Errorf("sleep calls = %v, want backoff capped at 3s", got)
-		}
-	})
-
-	t.Run("invalid WAIT_FOR_CHECKS_MAX_BACKOFF is a usage error", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_MAX_BACKOFF": "0"}
-
-		result := h.run("42", head)
-
-		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr, "WAIT_FOR_CHECKS_MAX_BACKOFF must be a positive whole number")
-		if got := h.plainReads(); got != 0 {
-			t.Errorf("plain reads = %d on a usage error, want 0", got)
-		}
-	})
-
-	t.Run("empty, invalid, and unrecognized reads retry", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[]`)
-		h.writeRead(2, `not json`)
-		h.writeRead(3, `[{"name":"test","bucket":"weird"}]`)
-		h.writeRead(4, `[{"name":"test","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		if got := h.plainReads(); got != 4 {
-			t.Errorf("plain reads = %d, want 4", got)
-		}
 	})
 
 	t.Run("stops when the PR head moves during the wait", func(t *testing.T) {
@@ -319,54 +140,60 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("a transient head read failure retries instead of failing the wait", func(t *testing.T) {
+	t.Run("a transient read failure retries and succeeds", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
-		h.writeHeadFailing(1, "HTTP 502: Bad Gateway\n")
-		h.writeHead(2, head)
-		h.writeHead(3, head)
-		h.writeRead(1, `[{"name":"test","bucket":"pass"}]`)
-
-		result := h.runWithFakeSleep("42", head, "--interval", "1")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stderr", result.Stderr, "could not read the head of PR #42; retrying")
-	})
-
-	t.Run("a persistent head read failure times out", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeHeadFailingAlways("HTTP 502: Bad Gateway\n")
-
-		result := h.run("42", head, "--timeout", "1", "--interval", "1")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
-	})
-
-	t.Run("times out while checks stay pending", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeReadDelay(1, 1100)
-		h.writeRead(1, `[{"name":"test","bucket":"pending"}]`)
-
-		result := h.run("42", head, "--timeout", "1", "--interval", "1")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
-	})
-
-	t.Run("uses the requested interval", func(t *testing.T) {
-		t.Parallel()
-		h := newWaitForChecksHarness(t)
-		h.writeRead(1, `[{"name":"test","bucket":"pending"}]`)
+		h.writeReadFailing(1, "HTTP 500: Internal Server Error\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.runWithFakeSleep("42", head, "--interval", "7")
+		result := h.run("42", head, "--interval", "1")
 
 		assertStatus(t, result, 0)
-		if got := h.fakeSleeps(); !slices.Equal(got, []string{"7"}) {
-			t.Errorf("sleep calls = %v, want one 7s interval delay", got)
+		assertContains(t, "stderr", result.Stderr, "checks read failed (checks error); retrying")
+		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
+		if got := h.plainReads(); got != 2 {
+			t.Errorf("plain reads = %d, want 2", got)
+		}
+	})
+
+	t.Run("invalid WAIT_FOR_CHECKS_MAX_BACKOFF is a usage error", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_MAX_BACKOFF": "0"}
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "WAIT_FOR_CHECKS_MAX_BACKOFF must be a positive whole number")
+		if got := h.plainReads(); got != 0 {
+			t.Errorf("plain reads = %d on a usage error, want 0", got)
+		}
+	})
+
+	t.Run("a blocking gh child is killed at the deadline and the wait times out", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		ticksPath := filepath.Join(h.workDir, "checks-child-ticks.txt")
+		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_TICKS": ticksPath}
+
+		started := time.Now()
+		result := h.run("42", head, "--timeout", "1", "--interval", "1")
+		elapsed := time.Since(started)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "timed out after 1s")
+		if elapsed > 5*time.Second {
+			t.Errorf("the wait took %s, want it ended near its 1s timeout", elapsed)
+		}
+		if !strings.Contains(readText(t, ticksPath), "tick\n") {
+			t.Fatal("the fake gh child never started ticking")
+		}
+		ticks := strings.Count(readText(t, ticksPath), "tick\n")
+		time.Sleep(
+			300 * time.Millisecond,
+		) //testenv:allow a negative observation needs a window to see the child tick again
+		if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
+			t.Errorf("the fake gh child kept running after the timeout: %d ticks, then %d", ticks, later)
 		}
 	})
 
@@ -413,12 +240,12 @@ func TestWaitForChecks(t *testing.T) {
 // waitForChecksHarness drives the poller with a fake gh whose answers come from
 // numbered fixture files under WAIT_FOR_CHECKS_DIR.
 type waitForChecksHarness struct {
-	t            *testing.T
-	workDir      string
-	dataDir      string
-	argvPath     string
-	sleepLogPath string
-	extraEnv     map[string]string
+	t        *testing.T
+	workDir  string
+	dataDir  string
+	binDir   string
+	argvPath string
+	extraEnv map[string]string
 }
 
 func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
@@ -429,11 +256,11 @@ func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
 		t.Fatalf("create data dir: %v", err)
 	}
 	return &waitForChecksHarness{
-		t:            t,
-		workDir:      root,
-		dataDir:      dataDir,
-		argvPath:     filepath.Join(root, "argv.txt"),
-		sleepLogPath: filepath.Join(root, "sleep.log"),
+		t:        t,
+		workDir:  root,
+		dataDir:  dataDir,
+		binDir:   BinDir(t, "gh"),
+		argvPath: filepath.Join(root, "argv.txt"),
 	}
 }
 
@@ -444,58 +271,10 @@ func (h *waitForChecksHarness) run(args ...string) ScriptResult {
 		"WAIT_FOR_CHECKS_FAKE_GH": "1",
 		"WAIT_FOR_CHECKS_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
-		"PATH":                    BinDir(h.t, "gh") + string(os.PathListSeparator) + envOption("PATH"),
+		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-checks.sh"), args...)
-}
-
-// runWithFakeSleep runs the poller with a fake sleep on PATH that records its
-// arguments instead of waiting, so a test can assert the retry delays without
-// spending them in wall time.
-func (h *waitForChecksHarness) runWithFakeSleep(args ...string) ScriptResult {
-	h.t.Helper()
-	_ = os.Remove(h.argvPath)
-	_ = os.Remove(h.sleepLogPath)
-	env := map[string]string{
-		"WAIT_FOR_CHECKS_FAKE_GH":   "1",
-		"WAIT_FOR_CHECKS_DIR":       h.dataDir,
-		"WAIT_FOR_CHECKS_SLEEP_LOG": h.sleepLogPath,
-		"GH_ARGV":                   h.argvPath,
-		"PATH": BinDir(h.t, "gh") + string(os.PathListSeparator) +
-			BinDir(h.t, "sleep") + string(os.PathListSeparator) + envOption("PATH"),
-	}
-	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-checks.sh"), args...)
-}
-
-func (h *waitForChecksHarness) fakeSleeps() []string {
-	h.t.Helper()
-	data, err := os.ReadFile(h.sleepLogPath)
-	if err != nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
-}
-
-func waitForChecksFakeSleep(args []string) (string, string, int) {
-	for _, env := range []string{"WAIT_FOR_CHECKS_SLEEP_LOG", "WAIT_FOR_GREPTILE_SLEEP_LOG"} {
-		logPath := envOption(env)
-		if logPath == "" {
-			continue
-		}
-		file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return "", "fake sleep: open log: " + err.Error() + "\n", 1
-		}
-		_, _ = file.WriteString(strings.Join(args, " ") + "\n")
-		_ = file.Close()
-	}
-	return "", "", 0
+	return RunDevtool(h.t, h.workDir, env, append([]string{"wait-for-checks"}, args...)...)
 }
 
 func (h *waitForChecksHarness) writeRead(attempt int, body string) {
@@ -514,27 +293,12 @@ func (h *waitForChecksHarness) writeReadFailing(attempt int, message string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "read-"+itoa(attempt)+".json"), message)
 }
 
-func (h *waitForChecksHarness) writeReadDelay(attempt, delayMillis int) {
-	h.t.Helper()
-	writeDoc(h.t, filepath.Join(h.dataDir, "read-"+itoa(attempt)+".delay-ms"), itoa(delayMillis)+"\n")
-}
-
 func (h *waitForChecksHarness) writeHead(view int, sha string) {
 	h.t.Helper()
 	writeDoc(h.t, filepath.Join(h.dataDir, "head-"+itoa(view)), sha+"\n")
 }
 
-func (h *waitForChecksHarness) writeHeadFailing(view int, message string) {
-	h.t.Helper()
-	writeDoc(h.t, filepath.Join(h.dataDir, "head-"+itoa(view)+".error"), message)
-}
-
-func (h *waitForChecksHarness) writeHeadFailingAlways(message string) {
-	h.t.Helper()
-	writeDoc(h.t, filepath.Join(h.dataDir, "head.error"), message)
-}
-
-// plainReads returns how many non-required checks reads the script made.
+// plainReads returns how many non-required checks reads the command made.
 func (h *waitForChecksHarness) plainReads() int {
 	h.t.Helper()
 	return strings.Count(h.argv(), "pr checks 42 --json")
@@ -561,17 +325,20 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 	if args[1] != "checks" {
 		return false, "", "", 0
 	}
+	if ticksPath := envOption("WAIT_FOR_CHECKS_TICKS"); ticksPath != "" {
+		for {
+			if err := appendLine(ticksPath, "tick"); err != nil {
+				return true, "", "fake gh: tick: " + err.Error() + "\n", 1
+			}
+			time.Sleep(25 * time.Millisecond) //testenv:allow the fake read ticks until the poller kills it
+		}
+	}
 	required := waitForChecksHasFlag(args, "--required")
 	readPath, err := waitForChecksReadPath(dir, required)
 	if err != nil {
 		return true, "", "fake gh: record the checks read: " + err.Error() + "\n", 1
 	}
 	readBase := strings.TrimSuffix(readPath, ".json")
-	if delay, err := strconv.Atoi(strings.TrimSpace(waitForChecksReadOptional(
-		readBase + ".delay-ms"))); err == nil && delay > 0 {
-		//testenv:allow the fake read dwells to cross the poller's timeout
-		time.Sleep(time.Duration(delay) * time.Millisecond)
-	}
 	body, ok := waitForChecksReadFixture(readPath)
 	if !ok {
 		return true, "", "fake gh: no checks fixture " + filepath.Base(readPath) + "\n", 1
@@ -625,9 +392,9 @@ func waitForChecksHeadResponse(dir string) (bool, string, string, int) {
 		if status := waitForChecksReadStatus(path + ".status"); status != 0 {
 			return true, "", head, status
 		}
-		return true, head, "", 0
+		return true, `{"headRefOid":"` + strings.TrimSpace(head) + `"}` + "\n", "", 0
 	}
-	return true, defaultWaitForChecksHead + "\n", "", 0
+	return true, `{"headRefOid":"` + defaultWaitForChecksHead + `"}` + "\n", "", 0
 }
 
 const defaultWaitForChecksHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

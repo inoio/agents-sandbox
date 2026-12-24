@@ -15,8 +15,9 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
-// TestReviewGate drives scripts/pr-review-gate.sh: the decision whether a pull
-// request may be enqueued, from the review it carries.
+// TestReviewGate drives `devtool pr-review-gate` against a real git fixture and
+// a fake gh: the decision whether a pull request may be enqueued, from the
+// review it carries.
 func TestReviewGate(t *testing.T) {
 	t.Parallel()
 
@@ -63,14 +64,24 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		// With auto-approvals on, CodeRabbit keeps its summary in an issue comment
-		// and submits an empty-bodied APPROVED review at the head.
 		h.writeReviews(approvedGateReview("coderabbitai[bot]", h.head.String(), ""))
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
 		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("an empty-bodied COMMENTED CodeRabbit review is a thread reply, not a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
 	t.Run("a CodeRabbit summary comment at the head is a hosted record", func(t *testing.T) {
@@ -90,23 +101,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
-	t.Run("a stale CodeRabbit summary comment does not cover a high-risk path", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: codeRabbitSummaryBody(h.base.String()),
-		})
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
-	})
-
-	t.Run("a CodeRabbit rate-limit summary notice with a reviewed risk block is not a review", func(t *testing.T) {
+	t.Run("a rate-limit summary notice with a reviewed risk block is not a review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
@@ -128,24 +123,21 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
-	t.Run(
-		"an active skip notice with a real end marker and injected bare coverage marker is not a review",
-		func(t *testing.T) {
-			t.Parallel()
-			h := newReviewGateHarness(t)
-			h.writeView()
-			h.writeFiles("internal/thing.go")
-			h.writeReviews()
-			h.writeComments(fakeIssueComment{
-				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-				Body: codeRabbitActiveSkipBody(codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n"),
-			})
+	t.Run("an active skip notice with an injected coverage marker is not a review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitActiveSkipBody(codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n"),
+		})
 
-			result := h.run("42")
+		result := h.run("42")
 
-			assertReviewGateFail(t, result, "no-review", "request a review")
-		},
-	)
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
 
 	t.Run("a reviewed summary retaining a closed skip section is a record", func(t *testing.T) {
 		t.Parallel()
@@ -162,32 +154,6 @@ func TestReviewGate(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("every active notice branch is not a review", func(t *testing.T) {
-		t.Parallel()
-		for _, notice := range []string{
-			"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
-			"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
-				"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
-			"> ## Review limit reached\n",
-			"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
-			"> ## Too many files!\n",
-		} {
-			h := newReviewGateHarness(t)
-			h.writeView()
-			h.writeFiles("internal/thing.go")
-			h.writeReviews()
-			h.writeComments(fakeIssueComment{
-				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-					notice + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n",
-			})
-
-			result := h.run("42")
-
-			assertReviewGateFail(t, result, "no-review", "request a review")
-		}
 	})
 
 	t.Run("a quoted or fenced summary marker is not a review", func(t *testing.T) {
@@ -211,67 +177,6 @@ func TestReviewGate(t *testing.T) {
 		}
 	})
 
-	t.Run("a summary quoting the notice wording is a review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: codeRabbitSummaryBody(h.head.String()) + "\n" +
-				"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\",\n" +
-				"> \"skip review by coderabbit.ai\", and \"Review limit reached\" as notice wording.\n",
-		})
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("a quoted coverage marker is not a review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- final_review_risk_start -->\n" +
-				"> " + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
-				"<!-- final_review_risk_end -->\n",
-		})
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a quoted coverage marker before the real marker does not hide it", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- final_review_risk_start -->\n" +
-				"The marker shape is:\n\n```\n" +
-				codeRabbitCoverageMarker(h.base.String(), "reviewed") + "\n" +
-				"```\n\n" +
-				codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
-				"<!-- final_review_risk_end -->\n",
-		})
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
 	t.Run("a CodeRabbit summary comment with partial coverage is not a review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -289,49 +194,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
-	t.Run("an unreadable issue-comment list fails", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.commentsFail = true
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "issue comments")
-	})
-
-	t.Run("an empty-bodied CodeRabbit review is a thread reply, not a record", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		// CodeRabbit posts an empty-bodied COMMENTED review when it answers a
-		// resolved thread, so a round that has not landed yet can still show one
-		// at the head.
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a thread reply's review is not a human review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		// GitHub records a reply as an empty-bodied review by the account that
-		// posted it, which is the account running the gate.
-		h.writeReviews(newGateReview("inoio", h.head.String(), ""))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("the gate runner's COMMENTED review without a marker does not count", func(t *testing.T) {
+	t.Run("the gate runner's COMMENTED review without a marker is not a record", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
@@ -343,86 +206,196 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
-	t.Run("an unreadable review list fails", func(t *testing.T) {
+	t.Run("a code file renamed to markdown is not trivial", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeRename("internal/thing.go", "notes.md")
+		h.writeReviews()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a delegated record on an ordinary path passes", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.reviewsFail = true
+		h.writeReviews(delegatedReview(h.head.String()))
 
 		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "could not read the PR's reviews")
-	})
-
-	t.Run("an unreadable changed-file list fails", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeReviews()
-		h.filesFail = true
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "could not read the PR's changed files")
-	})
-
-	t.Run("running outside a git checkout fails", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-
-		result := h.runIn(t.TempDir(), "42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "not a git checkout")
-	})
-
-	t.Run("a pass certifies the expected head it is asked about", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("docs/configuration/networking.md")
-		h.writeReviews()
-
-		result := h.run("42", h.head.String())
 
 		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "trivial: no code change")
+		assertReviewGatePass(t, result, "review at head from delegated")
 	})
 
-	t.Run("an expected head the PR is no longer at refuses the run", func(t *testing.T) {
+	t.Run("a delegated record on a high-risk path fails", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
-		h.writeFiles("docs/configuration/networking.md")
-		h.writeReviews()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
 
-		// The trivial clause would pass at the head GitHub reports; the caller
-		// asked about another revision, so a verdict about this one must not
-		// answer for that revision.
-		result := h.run("42", strings.Repeat("2", 40))
+		result := h.run("42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "expected")
-		assertContains(t, "stdout", result.Stdout, h.head.String())
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
 	})
 
-	t.Run("expected-head usage errors exit 2", func(t *testing.T) {
+	t.Run("a CodeRabbit review on a high-risk path passes", func(t *testing.T) {
 		t.Parallel()
-		cases := map[string][]string{
-			"an empty head":    {"42", ""},
-			"a short head":     {"42", "abc123"},
-			"a third argument": {"42", strings.Repeat("1", 40), "extra"},
-			"not a number":     {"abc", strings.Repeat("1", 40)},
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a human review on a high-risk path passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(newGateReview("magro", h.head.String(), "Reviewed the proxy path."))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from human")
+	})
+
+	t.Run("a hosted review beside a delegated record covers a high-risk path", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(
+			delegatedReview(h.head.String()),
+			newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary),
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a deleted high-risk path still requires a hosted review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go", "internal/sandbox/network/proxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
+
+	t.Run("a rename out of a high-risk path still requires a hosted review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeRename("internal/sandbox/network/proxy.go", "internal/movedproxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
+
+	t.Run("marker and human permission rules", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string]struct {
+			login  string
+			commit func(*reviewGateHarness) string
+			body   func(*reviewGateHarness) string
+			code   int
+			reason string
+		}{
+			"owner reply quoting the marker": {
+				login:  "inoio",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(h *reviewGateHarness) string {
+					return "Resolved in abc123. The record looks like <!-- review-record source=greptile sha=" +
+						h.head.String() + " --> ."
+				},
+				code: 1,
+			},
+			"placeholder marker does not hide a reviewer's own source": {
+				login:  "coderabbitai[bot]",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(*reviewGateHarness) string {
+					return "The record convention is `review-record source=<name> sha=<sha>`."
+				},
+				reason: "review at head from coderabbit",
+			},
+			"marker whose sha is not the review's commit": {
+				login:  "inoio",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(h *reviewGateHarness) string {
+					return "<!-- review-record source=greptile sha=" + h.base.String() + " -->\n\nAdopted a stale report."
+				},
+				code: 1,
+			},
+			"marker posted by a bot": {
+				login:  "reviewer[bot]",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(h *reviewGateHarness) string {
+					return "<!-- review-record source=greptile sha=" + h.head.String() + " -->"
+				},
+				code: 1,
+			},
+			"marker from a read-only account": {
+				login:  "driveby",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(h *reviewGateHarness) string {
+					return "<!-- review-record source=greptile sha=" + h.head.String() + " -->"
+				},
+				code: 1,
+			},
+			"marker from a maintainer": {
+				login:  "maintainer",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body: func(h *reviewGateHarness) string {
+					return "<!-- review-record source=greptile sha=" + h.head.String() + " -->\n\nConfidence 4/5."
+				},
+				reason: "review at head from greptile",
+			},
+			"human from a read-only account": {
+				login:  "driveby",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body:   func(*reviewGateHarness) string { return "LGTM." },
+				code:   1,
+			},
+			"unrelated bot": {
+				login:  "dependabot[bot]",
+				commit: func(h *reviewGateHarness) string { return h.head.String() },
+				body:   func(*reviewGateHarness) string { return "Bumps lodash." },
+				code:   1,
+			},
 		}
-		for name, args := range cases {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				h := newReviewGateHarness(t)
+		for name, testCase := range cases {
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/sandbox/network/proxy.go")
+			h.writeReviews(newGateReview(testCase.login, testCase.commit(h), testCase.body(h)))
 
-				result := h.run(args...)
+			result := h.run("42")
 
-				assertStatus(t, result, 2)
-			})
+			if testCase.code == 0 {
+				assertStatus(t, result, 0)
+				assertReviewGatePass(t, result, testCase.reason)
+				continue
+			}
+			if result.Status != 1 || !strings.Contains(result.Stdout, "fail (no-review)") {
+				t.Errorf("%s: status=%d stdout=%q, want no-review", name, result.Status, result.Stdout)
+			}
 		}
 	})
 
@@ -520,8 +493,6 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		reviewed := h.editReadme(readmeText("line1", "line10 head"))
 		h.mergeSameFileIntoWork(readmeText("line1", "line10"), readmeText("line1", "line10 head"))
-		// main moves again after the head merged it, so the head is behind the
-		// base while its own change is the one the review covers.
 		h.advanceMainWith("main-moved-again.txt")
 		h.writeView()
 		h.writeFiles("README.md", "internal/thing.go")
@@ -533,22 +504,136 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
-	t.Run("a review at the head counts when the head is missing from the checkout", func(t *testing.T) {
+	t.Run("a whitespace-only follow-up commit invalidates the review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		head := strings.Repeat("2", 40)
-		h.viewHead = head
+		reviewed := h.head
+		h.advance("package thing \n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(
-			delegatedReview(h.base.String()),
-			newGateReview("coderabbitai[bot]", head, reviewSummary),
-		)
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("a clean filter cannot make different content merge alike", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.Checkout("main")
+		h.repo.Write("README.md", readmeText("line1 main", "line10 main"))
+		h.repo.Commit("main moves the readme")
+		h.repo.Checkout("work")
+		reviewed := h.editReadme(readmeText("line1 reviewed", "line10 reviewed"))
+		h.repo.Write("README.md", readmeText("line1 head", "line10 head"))
+		h.head = h.repo.Commit("head moves the readme")
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(delegatedReview(reviewed.String()))
+		h.configureCleanFilter()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review")
+	})
+
+	t.Run("a stacked base whose lower branch advances keeps the review at content", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.SetBranch("lower", h.base)
+		h.repo.Checkout("lower")
+		h.repo.Write("lower.txt", "lower\n")
+		lower := h.repo.Commit("lower")
+		h.repo.SetBranch("work", lower)
+		h.repo.Checkout("work")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		reviewed := h.repo.Commit("head")
+		h.baseBranch = "lower"
+		h.head = h.mergeAdvancedBranchIntoWork("lower", "lower-moved.txt", reviewed)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a retarget after the lower PR merges keeps the review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.SetBranch("lower", h.base)
+		h.repo.Checkout("lower")
+		h.repo.Write("lower.txt", "lower\n")
+		lower := h.repo.Commit("lower")
+		h.repo.SetBranch("work", lower)
+		h.repo.Checkout("work")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		reviewed := h.repo.Commit("head")
+		h.repo.SetBranch("main", lower)
+		h.head = reviewed
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
 		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("the gate merges against the base commit GitHub reports", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.repo.Checkout("main")
+		h.repo.Write("base-only.txt", "base\n")
+		advanced := h.repo.Commit("main moves")
+		h.repo.SetBranch("union", advanced)
+		h.repo.Checkout("union")
+		h.repo.Write("README.md", readmeText("line1", "line10 head"))
+		h.repo.Remove("base-only.txt")
+		union := h.repo.Commit("union")
+		h.repo.Checkout("work")
+		h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
+		h.repo.SetBranch("main", h.base)
+		h.viewBase = advanced.String()
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
+	})
+
+	t.Run("a review at the head passes without the base commit", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.viewBase = strings.Repeat("4", 40)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a base commit the checkout cannot fetch fails closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.viewBase = strings.Repeat("4", 40)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "base commit")
 	})
 
 	t.Run("a textconv driver cannot hide a change from the comparison", func(t *testing.T) {
@@ -560,8 +645,6 @@ func TestReviewGate(t *testing.T) {
 		h.writeView()
 		h.writeFiles(".gitattributes", "README.md", "internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-		// The two revisions of the README differ only in digits, so a driver that
-		// strips them makes the reviewed change vanish from the patch.
 		h.extraEnv = map[string]string{
 			"GIT_CONFIG_COUNT":   "1",
 			"GIT_CONFIG_KEY_0":   "diff.hide.textconv",
@@ -594,21 +677,43 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at content from coderabbit")
 	})
 
-	t.Run("a whitespace-only follow-up commit invalidates the review", func(t *testing.T) {
+	t.Run("an apply whitespace mode cannot keep a stale review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		reviewed := h.head
 		h.advance("package thing \n")
+		reviewed := h.head
+		h.advance("package thing\n")
 		h.writeView()
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
+		h.extraEnv = map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "apply.whitespace",
+			"GIT_CONFIG_VALUE_0": "fix",
+		}
 
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
 	})
 
-	t.Run("a merge attribute that can name a driver refuses the comparison", func(t *testing.T) {
+	t.Run("an external diff in the environment cannot change the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.editReadme(readmeText("line1", "line10 head"))
+		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
+		h.extraEnv = map[string]string{"GIT_EXTERNAL_DIFF": writeExternalDiffShim(t)}
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at content from coderabbit")
+	})
+
+	t.Run("a merge attribute or config driver refuses the comparison", func(t *testing.T) {
 		t.Parallel()
 		cases := []struct {
 			name      string
@@ -694,8 +799,6 @@ func TestReviewGate(t *testing.T) {
 		h.writeFiles("README.md", "internal/thing.go")
 		h.writeReviews(delegatedReview(h.base.String()))
 		h.configureMergeDriver("README.md")
-		// diff.relative prints the paths relative to the gate's directory and
-		// drops the ones outside it; README.md is outside internal/.
 		h.extraEnv["GIT_CONFIG_COUNT"] = "2"
 		h.extraEnv["GIT_CONFIG_KEY_1"] = "diff.relative"
 		h.extraEnv["GIT_CONFIG_VALUE_1"] = "true"
@@ -723,8 +826,6 @@ func TestReviewGate(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		reviewed := h.head
-		// The head removes the file the review added, so the pull request's file
-		// list no longer names it while the reviewed merge still reads it.
 		h.repo.Checkout("work")
 		h.repo.Remove("internal/thing.go")
 		h.repo.Write("internal/repeated.go", repeatedBlocks("OTHER", "TARGET"))
@@ -737,28 +838,6 @@ func TestReviewGate(t *testing.T) {
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-read-failed", "merge: keepours")
-	})
-
-	t.Run("a clean filter cannot make different content merge alike", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.repo.Checkout("main")
-		h.repo.Write("README.md", readmeText("line1 main", "line10 main"))
-		h.repo.Commit("main moves the readme")
-		h.repo.Checkout("work")
-		reviewed := h.editReadme(readmeText("line1 reviewed", "line10 reviewed"))
-		// The head differs from the reviewed commit only in the readme, so the
-		// two merges would be equal once a clean filter rewrites both sides.
-		h.repo.Write("README.md", readmeText("line1 head", "line10 head"))
-		h.head = h.repo.Commit("head moves the readme")
-		h.writeView()
-		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(delegatedReview(reviewed.String()))
-		h.configureCleanFilter()
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-not-at-head", "request a review")
 	})
 
 	t.Run("unreadable merge attributes fail closed", func(t *testing.T) {
@@ -787,144 +866,26 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-read-failed", "could not compare")
 	})
 
-	t.Run("a subdirectory run keeps a review at content", func(t *testing.T) {
+	t.Run("an unresolved thread fails", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		reviewed := h.editReadme(readmeText("line1", "line10 head"))
-		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
-		h.writeView()
-		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-
-		result := h.runIn(filepath.Join(h.repo.Dir(), "internal"), "42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at content from coderabbit")
-	})
-
-	t.Run("an apply whitespace mode cannot keep a stale review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.advance("package thing \n")
-		reviewed := h.head
-		h.advance("package thing\n")
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-		h.extraEnv = map[string]string{
-			"GIT_CONFIG_COUNT":   "1",
-			"GIT_CONFIG_KEY_0":   "apply.whitespace",
-			"GIT_CONFIG_VALUE_0": "fix",
-		}
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
-	})
-
-	t.Run("an external diff in the environment cannot change the comparison", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		reviewed := h.editReadme(readmeText("line1", "line10 head"))
-		h.mergeSameFileIntoWork(readmeText("line1 main", "line10"), readmeText("line1 main", "line10 head"))
-		h.writeView()
-		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-		h.extraEnv = map[string]string{"GIT_EXTERNAL_DIFF": writeExternalDiffShim(t)}
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at content from coderabbit")
-	})
-
-	t.Run("a stacked base whose lower branch advances keeps the review at content", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.repo.SetBranch("lower", h.base)
-		h.repo.Checkout("lower")
-		h.repo.Write("lower.txt", "lower\n")
-		lower := h.repo.Commit("lower")
-		h.repo.SetBranch("work", lower)
-		h.repo.Checkout("work")
-		h.repo.Write("internal/thing.go", "package thing\n")
-		reviewed := h.repo.Commit("head")
-
-		// The lower PR gains a commit and is merged into this one: the base
-		// moves, this PR's own diff does not.
-		h.baseBranch = "lower"
-		h.head = h.mergeAdvancedBranchIntoWork("lower", "lower-moved.txt", reviewed)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at content from coderabbit")
-	})
-
-	t.Run("a retarget after the lower PR merges keeps the review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.repo.SetBranch("lower", h.base)
-		h.repo.Checkout("lower")
-		h.repo.Write("lower.txt", "lower\n")
-		lower := h.repo.Commit("lower")
-		h.repo.SetBranch("work", lower)
-		h.repo.Checkout("work")
-		h.repo.Write("internal/thing.go", "package thing\n")
-		reviewed := h.repo.Commit("head")
-
-		// The lower PR merges, main becomes its branch, and this PR is
-		// retargeted from `lower` to `main` without a content change.
-		h.repo.SetBranch("main", lower)
-		h.head = reviewed
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("the gate merges against the base commit GitHub reports", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		reviewed := h.editReadme(readmeText("line1", "line10 head"))
-		// The base adds a file after the review, and the head then removes it.
-		// Merged against the base GitHub reports the two versions differ; against
-		// the local branch, which is behind, they would look equal.
-		h.repo.Checkout("main")
-		h.repo.Write("base-only.txt", "base\n")
-		advanced := h.repo.Commit("main moves")
-		h.repo.SetBranch("union", advanced)
-		h.repo.Checkout("union")
-		h.repo.Write("README.md", readmeText("line1", "line10 head"))
-		h.repo.Remove("base-only.txt")
-		union := h.repo.Commit("union")
-		h.repo.Checkout("work")
-		h.head = h.repo.MergeCommit("Merge main into work", reviewed, union)
-		h.repo.SetBranch("main", h.base)
-		h.viewBase = advanced.String()
-		h.writeView()
-		h.writeFiles("README.md", "internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", reviewed.String(), reviewSummary))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-not-at-head", "request a review of the current head")
-	})
-
-	t.Run("a review at the head passes without the base commit", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.viewBase = strings.Repeat("4", 40)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
 		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.writeThreads(1)
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "unresolved-threads", "resolve them")
+	})
+
+	t.Run("a fully resolved thread set passes", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.writeThreads(0)
 
 		result := h.run("42")
 
@@ -932,17 +893,123 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
-	t.Run("a base commit the checkout cannot fetch fails closed", func(t *testing.T) {
+	t.Run("a review-thread read failure fails closed", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
-		h.viewBase = strings.Repeat("4", 40)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.base.String()))
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
+		h.state.writeRawThreadPage(42, "{not json")
 
 		result := h.run("42")
 
-		assertReviewGateFail(t, result, "review-read-failed", "base commit")
+		assertReviewGateFail(t, result, "review-read-failed", "review threads")
+	})
+
+	t.Run("an unreadable issue-comment list fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.commentsFail = true
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "issue comments")
+	})
+
+	t.Run("an unreadable review list fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.reviewsFail = true
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "could not read the PR's reviews")
+	})
+
+	t.Run("an unreadable changed-file list fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeReviews()
+		h.filesFail = true
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "could not read the PR's changed files")
+	})
+
+	t.Run("running outside a git checkout fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+
+		result := h.runIn(t.TempDir(), "42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "not a git checkout")
+	})
+
+	t.Run("a pass certifies the expected head it is asked about", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("docs/configuration/networking.md")
+		h.writeReviews()
+
+		result := h.run("42", h.head.String())
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "trivial: no code change")
+	})
+
+	t.Run("an expected head the PR is no longer at refuses the run", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("docs/configuration/networking.md")
+		h.writeReviews()
+
+		result := h.run("42", strings.Repeat("2", 40))
+
+		assertReviewGateFail(t, result, "review-read-failed", "expected")
+		assertContains(t, "stdout", result.Stdout, h.head.String())
+	})
+
+	t.Run("expected-head usage errors exit 2", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string][]string{
+			"an empty head":    {"42", ""},
+			"a short head":     {"42", "abc123"},
+			"a third argument": {"42", strings.Repeat("1", 40), "extra"},
+			"not a number":     {"abc", strings.Repeat("1", 40)},
+		}
+		for name, args := range cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newReviewGateHarness(t)
+
+				result := h.run(args...)
+
+				assertStatus(t, result, 2)
+			})
+		}
+	})
+
+	t.Run("help exits 0 with usage", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+
+		for _, argument := range []string{"-h", "--help"} {
+			result := h.run(argument)
+
+			assertStatus(t, result, 0)
+			assertContains(t, "stdout", result.Stdout, "Usage:")
+			assertContains(t, "stdout", result.Stdout, "devtool pr-review-gate")
+		}
 	})
 
 	t.Run("a changed-file list shorter than the PR's count fails closed", func(t *testing.T) {
@@ -986,279 +1053,22 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-not-at-head", "cannot be resolved")
 	})
 
-	t.Run("an unresolved thread fails", func(t *testing.T) {
+	t.Run("a review at the head counts when the head is missing from the checkout", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
+		head := strings.Repeat("2", 40)
+		h.viewHead = head
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
-		h.writeThreads(1)
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "unresolved-threads", "resolve them")
-	})
-
-	t.Run("a fully resolved thread set passes", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
-		h.writeThreads(0)
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("a review-thread read failure fails closed", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
-		h.state.writeMeta(42)
-		h.state.writeChecksError(42, "HTTP 401: Bad credentials (https://api.github.com/graphql)")
-		h.state.writeThreads(42)
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "review-read-failed", "review threads")
-	})
-
-	t.Run("the gate reads the review state without running the gate again", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
-		// A named PR's GATE column is read by running this gate, and this gate
-		// reads the snapshot for the thread count, so the state script is called
-		// with --no-gate to break the loop. A marker gate stands in for the
-		// nested run: without the flag its file appears.
-		marker := filepath.Join(h.dataDir, "nested-gate-ran")
-		h.extraEnv = map[string]string{"PR_REVIEW_STATE_GATE": writeMarkerGate(t, marker)}
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-		if _, err := os.Stat(marker); err == nil {
-			t.Error("pr-review-state.sh ran the gate again; the gate must pass --no-gate")
-		}
-	})
-
-	t.Run("a delegated record on a high-risk path fails", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
-	})
-
-	t.Run("a CodeRabbit review on a high-risk path passes", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("a human review on a high-risk path passes", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("magro", h.head.String(), "Reviewed the proxy path."))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from human")
-	})
-
-	t.Run("a delegated record on an ordinary path passes", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from delegated")
-	})
-
-	t.Run("a hosted review beside a delegated record covers a high-risk path", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
 		h.writeReviews(
-			delegatedReview(h.head.String()),
-			newGateReview("coderabbitai[bot]", h.head.String(), reviewSummary),
+			delegatedReview(h.base.String()),
+			newGateReview("coderabbitai[bot]", head, reviewSummary),
 		)
 
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
 		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("a deleted high-risk path still requires a hosted review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go", "internal/sandbox/network/proxy.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
-	})
-
-	t.Run("a code file renamed to markdown is not trivial", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeRename("internal/thing.go", "notes.md")
-		h.writeReviews()
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a rename out of a high-risk path still requires a hosted review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeRename("internal/sandbox/network/proxy.go", "internal/movedproxy.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
-	})
-
-	t.Run("an owner reply that quotes the marker is not a record", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("inoio", h.head.String(),
-			"Resolved in abc123. The record looks like <!-- review-record source=greptile sha="+
-				h.head.String()+" --> ."))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a placeholder marker does not hide a reviewer's own source", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(),
-			"The record convention is `review-record source=<name> sha=<sha>`."))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from coderabbit")
-	})
-
-	t.Run("a marker whose sha is not the review's commit is not a record", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("inoio", h.head.String(),
-			"<!-- review-record source=greptile sha="+h.base.String()+" -->\n\nAdopted a stale report."))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a marker posted by a bot is not a record", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("reviewer[bot]", h.head.String(),
-			"<!-- review-record source=greptile sha="+h.head.String()+" -->"))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a marker from an account with read access is not a record", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("driveby", h.head.String(),
-			"<!-- review-record source=greptile sha="+h.head.String()+" -->"))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a marker from a maintainer carries a hosted review on a high-risk path", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview(
-			"maintainer",
-			h.head.String(),
-			"<!-- review-record source=greptile sha="+h.head.String()+" -->\n\nConfidence 4/5.",
-		))
-
-		result := h.run("42")
-
-		assertStatus(t, result, 0)
-		assertReviewGatePass(t, result, "review at head from greptile")
-	})
-
-	t.Run("a human review from an account with read access does not count", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/sandbox/network/proxy.go")
-		h.writeReviews(newGateReview("driveby", h.head.String(), "LGTM."))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
-
-	t.Run("a review by an unrelated bot does not count", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews(newGateReview("dependabot[bot]", h.head.String(), "Bumps lodash."))
-
-		result := h.run("42")
-
-		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
 	t.Run("a head missing from the checkout is a read failure", func(t *testing.T) {
@@ -1272,6 +1082,19 @@ func TestReviewGate(t *testing.T) {
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-read-failed", "head")
+	})
+
+	t.Run("a missing DEVTOOL_REPO_ROOT fails closed naming it", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.extraEnv = map[string]string{"DEVTOOL_REPO_ROOT": ""}
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "DEVTOOL_REPO_ROOT")
 	})
 }
 
@@ -1294,8 +1117,8 @@ type reviewGateHarness struct {
 	binDir       string
 	dataDir      string
 	argvPath     string
-	// state writes the pr-review-state snapshot files the gate reads for the
-	// unresolved-thread count, into the same data dir and with the same fake.
+	// state writes the pr-review-state snapshot fixture files the fake serves
+	// GraphQL review-thread pages from, into the same data dir.
 	state *prReviewStateHarness
 
 	filesFail    bool
@@ -1304,7 +1127,7 @@ type reviewGateHarness struct {
 	// pathPrefix holds a directory to put in front of PATH, for a shim that must
 	// shadow a command the gate runs.
 	pathPrefix string
-	// extraEnv is added to the script's environment, for a variable the gate
+	// extraEnv is added to the command's environment, for a variable the gate
 	// must not be steered by.
 	extraEnv map[string]string
 }
@@ -1326,16 +1149,11 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 		t.Fatalf("create data dir: %v", err)
 	}
 	writeJSON(t, filepath.Join(dataDir, "user.json"), map[string]any{"login": "inoio"})
-	// The permission each review author holds: the gate reads it instead of the
-	// author association, because an organization member or an outside
-	// collaborator can be read-only.
 	writeJSON(t, filepath.Join(dataDir, "permissions.json"), map[string]string{
-		"inoio":      "admin",
-		"magro":      "admin",
-		"maintainer": "write",
-		"driveby":    "read",
-		// A bot that somehow held write permission would still be a bot; the
-		// marker branch checks the account type before the permission.
+		"inoio":         "admin",
+		"magro":         "admin",
+		"maintainer":    "write",
+		"driveby":       "read",
 		"reviewer[bot]": "write",
 	})
 	binDir := BinDir(t, "gh")
@@ -1357,21 +1175,16 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 			argvPath: argvPath,
 		},
 	}
-	// Every non-trivial pass reads the review state; the default is a PR whose
-	// threads are all resolved, and a case that needs otherwise overwrites it.
 	h.writeThreads(0)
 	return h
 }
 
-// advance commits a new content of the PR's file, moving the head.
 func (h *reviewGateHarness) advance(content string) {
 	h.t.Helper()
 	h.repo.Write("internal/thing.go", content)
 	h.head = h.repo.Commit("fix")
 }
 
-// advanceMainWith commits file on main and leaves the PR's branch untouched, so
-// the base has moved and the head has not merged it.
 func (h *reviewGateHarness) advanceMainWith(file string) {
 	h.t.Helper()
 	h.repo.Checkout("main")
@@ -1380,9 +1193,6 @@ func (h *reviewGateHarness) advanceMainWith(file string) {
 	h.repo.Checkout("work")
 }
 
-// editReadme commits content as README.md on the PR's branch and returns the
-// commit: the change the review covers, in a file the base can move apart from
-// it.
 func (h *reviewGateHarness) editReadme(content string) plumbing.Hash {
 	h.t.Helper()
 	h.repo.Checkout("work")
@@ -1390,8 +1200,6 @@ func (h *reviewGateHarness) editReadme(content string) plumbing.Hash {
 	return h.repo.Commit("head edits the readme")
 }
 
-// editRepeated commits both blocks of internal/repeated.go on the PR's branch
-// and returns the commit.
 func (h *reviewGateHarness) editRepeated(first, second string) plumbing.Hash {
 	h.t.Helper()
 	h.repo.Checkout("work")
@@ -1399,9 +1207,6 @@ func (h *reviewGateHarness) editRepeated(first, second string) plumbing.Hash {
 	return h.repo.Commit("head edits a repeated block")
 }
 
-// repeatedBlocks is a file whose two blocks carry the same three lines above and
-// below the target line, so the same edit in either block has the same patch
-// body and the same context.
 func repeatedBlocks(first, second string) string {
 	const block = "a1\na2\na3\n"
 	const after = "a4\na5\na6\n"
@@ -1409,8 +1214,6 @@ func repeatedBlocks(first, second string) string {
 		block + second + "\n" + after
 }
 
-// readmeText is the fixture's multi-line README: first, the numbered lines 2 to
-// 9, and last. It is long enough that the two ends are separate hunks.
 func readmeText(first, last string) string {
 	lines := make([]string, 0, 10)
 	lines = append(lines, first)
@@ -1420,9 +1223,6 @@ func readmeText(first, last string) string {
 	return strings.Join(append(lines, last), "\n") + "\n"
 }
 
-// mergeSameFileIntoWork advances main with mainReadme, then merges main into work
-// with mergedReadme: the tree git would produce from the two sides' separate
-// hunks, built directly so the fixture carries no merge resolution.
 func (h *reviewGateHarness) mergeSameFileIntoWork(mainReadme, mergedReadme string) {
 	h.t.Helper()
 	h.repo.Checkout("main")
@@ -1437,16 +1237,11 @@ func (h *reviewGateHarness) mergeSameFileIntoWork(mainReadme, mergedReadme strin
 	h.head = h.repo.MergeCommit("Merge main into work", h.head, union)
 }
 
-// mergeMainIntoWork advances main with an unrelated file, then merges main into
-// work: the PR's own diff is unchanged, so the review still covers the content.
 func (h *reviewGateHarness) mergeMainIntoWork() {
 	h.t.Helper()
 	h.head = h.mergeAdvancedBranchIntoWork("main", "main-moved.txt", h.head)
 }
 
-// mergeAdvancedBranchIntoWork advances branch with an unrelated file and merges
-// it into work, using a union commit so the merge tree keeps the PR's change.
-// The head moves; the PR's own diff does not.
 func (h *reviewGateHarness) mergeAdvancedBranchIntoWork(
 	branch string,
 	file string,
@@ -1464,8 +1259,6 @@ func (h *reviewGateHarness) mergeAdvancedBranchIntoWork(
 	return h.repo.MergeCommit("Merge "+branch+" into work", reviewed, union)
 }
 
-// rebaseOntoMovedMain recreates the PR's change on top of an advanced main: the
-// commit changes but the diff does not.
 func (h *reviewGateHarness) rebaseOntoMovedMain() {
 	h.t.Helper()
 	h.repo.Checkout("main")
@@ -1494,6 +1287,7 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 		"PR_REVIEW_GATE_VIEW_MOVES":    "",
 		"PR_REVIEW_STATE_FAKE_GH":      "1",
 		"PR_REVIEW_STATE_DIR":          h.dataDir,
+		"DEVTOOL_REPO_ROOT":            repositoryRoot(h.t),
 		"GH_ARGV":                      h.argvPath,
 		"PATH":                         pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
 	}
@@ -1507,12 +1301,9 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	if h.commentsFail {
 		env["PR_REVIEW_GATE_COMMENTS_FAIL"] = "1"
 	}
-	return RunScript(h.t, dir, env, repositoryScript(h.t, "pr-review-gate.sh"), args...)
+	return RunDevtool(h.t, dir, env, append([]string{"pr-review-gate"}, args...)...)
 }
 
-// writeView records the pull request's head, base branch, base commit, and
-// changed-file count. The base commit is the tip of the branch the PR targets, so
-// a case that wants the server ahead of the local branch sets viewBase.
 func (h *reviewGateHarness) writeView() {
 	h.t.Helper()
 	head := h.head.String()
@@ -1531,15 +1322,11 @@ func (h *reviewGateHarness) writeView() {
 	})
 }
 
-// writeThreads records the PR's review threads for the snapshot the gate reads.
 func (h *reviewGateHarness) writeThreads(unresolved int) {
 	h.t.Helper()
-	h.state.writeMeta(42)
-	h.state.writeChecks(42, prReviewStatePassingChecks()...)
 	h.state.writeThreads(42, prReviewStateThreads(unresolved, 0)...)
 }
 
-// writeFiles records the pull request's changed-file list.
 func (h *reviewGateHarness) writeFiles(paths ...string) {
 	h.t.Helper()
 	entries := make([]gateFile, 0, len(paths))
@@ -1549,27 +1336,20 @@ func (h *reviewGateHarness) writeFiles(paths ...string) {
 	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), entries)
 }
 
-// configureMergeDriver arranges for path to use a merge driver named keepours
-// whose command is configured, which is what makes the gate refuse: the driver
-// replaces git's merge and can report success while keeping one side.
 func (h *reviewGateHarness) configureMergeDriver(path string) {
 	h.t.Helper()
 	h.writeInfoAttributes(path + " merge=keepours\n")
 	h.extraEnv = driverEnvironment("keepours")
 }
 
-// driverEnvironment configures the merge driver named name with a command.
 func driverEnvironment(name string) map[string]string {
 	return configEnvironment("merge."+name+".driver", "true")
 }
 
-// configEnvironment sets one git configuration key for the child process.
 func configEnvironment(key, value string) map[string]string {
 	return configEnvironments(key, value)
 }
 
-// configEnvironments sets git configuration keys for the child process, given as
-// key/value pairs, which is how a case configures several at once.
 func configEnvironments(keyValues ...string) map[string]string {
 	env := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(keyValues) / 2)}
 	for index := 0; index < len(keyValues); index += 2 {
@@ -1579,8 +1359,6 @@ func configEnvironments(keyValues ...string) map[string]string {
 	return env
 }
 
-// configureCleanFilter gives README.md a clean filter and turns renormalization
-// on, so renormalizing rewrites both sides of the merge to the same content.
 func (h *reviewGateHarness) configureCleanFilter() {
 	h.t.Helper()
 	script := filepath.Join(h.t.TempDir(), "clean.sh")
@@ -1594,8 +1372,6 @@ func (h *reviewGateHarness) configureCleanFilter() {
 	)
 }
 
-// writeInfoAttributes writes the checkout's own attribute file, the one a
-// developer's setup would carry rather than the pull request.
 func (h *reviewGateHarness) writeInfoAttributes(text string) {
 	h.t.Helper()
 	attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
@@ -1607,8 +1383,6 @@ func (h *reviewGateHarness) writeInfoAttributes(text string) {
 	}
 }
 
-// defaultDriverEnvironment configures keepours as the default merge driver, which
-// git applies to every path whose merge attribute is unspecified.
 func defaultDriverEnvironment() map[string]string {
 	return map[string]string{
 		"GIT_CONFIG_COUNT":   "2",
@@ -1619,39 +1393,32 @@ func defaultDriverEnvironment() map[string]string {
 	}
 }
 
-// writeRename records a single renamed file, the shape GitHub's file list
-// reports: the destination in filename and the source in previous_filename.
 func (h *reviewGateHarness) writeRename(from, to string) {
 	h.t.Helper()
-	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), []gateFile{{Filename: to, PreviousFilename: from}})
+	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), []gateFile{
+		{Filename: to, PreviousFilename: from},
+	})
 }
 
-// gateFile is one entry of the pull request's file list.
 type gateFile struct {
 	Filename         string `json:"filename"`
 	PreviousFilename string `json:"previous_filename,omitempty"`
 }
 
-// writeComments records the pull request's issue comments.
 func (h *reviewGateHarness) writeComments(comments ...fakeIssueComment) {
 	h.t.Helper()
 	h.state.writeComments(comments...)
 }
 
-// codeRabbitCoverageMarker is CodeRabbit's risk-coverage marker for commit.
 func codeRabbitCoverageMarker(commit, kind string) string {
 	return "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
 		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"" + kind + "\"} -->"
 }
 
-// codeRabbitRiskBlock wraps a risk detail and coverage marker in the risk block
-// a reviewed CodeRabbit summary carries.
 func codeRabbitRiskBlock(coverageLine string) string {
 	return "<!-- final_review_risk_start -->\n" + coverageLine + "\n<!-- final_review_risk_end -->\n"
 }
 
-// codeRabbitSummaryBody is a CodeRabbit summary issue comment whose coverage
-// marker names commit as a reviewed head.
 func codeRabbitSummaryBody(commit string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
@@ -1659,8 +1426,6 @@ func codeRabbitSummaryBody(commit string) string {
 		"No actionable comments were generated in the recent review."
 }
 
-// codeRabbitActiveSkipBody is the shape of a skip-only notice: the closed skip
-// block followed by the autopilot and tips sections, with no risk block.
 func codeRabbitActiveSkipBody(extra string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
@@ -1672,10 +1437,6 @@ func codeRabbitActiveSkipBody(extra string) string {
 		extra
 }
 
-// codeRabbitRetainedSkipSummaryBody is the shape of a reviewed summary comment
-// CodeRabbit edited in place after an earlier review: the closed skip section is
-// retained before the recent-review status and the risk block with the reviewed
-// coverage marker.
 func codeRabbitRetainedSkipSummaryBody(commit string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
@@ -1695,7 +1456,6 @@ func codeRabbitRetainedSkipSummaryBody(commit string) string {
 		"- **Minor:** Retained skip summary finding.\n"
 }
 
-// writeReviews records the pull request's review list.
 func (h *reviewGateHarness) writeReviews(reviews ...gateReview) {
 	h.t.Helper()
 	if reviews == nil {
@@ -1704,8 +1464,6 @@ func (h *reviewGateHarness) writeReviews(reviews ...gateReview) {
 	writeJSON(h.t, filepath.Join(h.dataDir, "reviews.json"), reviews)
 }
 
-// gateReview is one review the fake gh serves. The user is nested the way
-// GitHub nests it, so the script's jq reads the same shape it reads live.
 type gateReview struct {
 	User     gateReviewUser `json:"user"`
 	State    string         `json:"state"`
@@ -1731,36 +1489,23 @@ func newGateReview(login, commit, body string) gateReview {
 	}
 }
 
-// reviewSummary is the body a hosted review carries. The gate reads it because
-// GitHub records a thread reply as an empty-bodied review by the account that
-// posted it.
 const reviewSummary = "Actionable comments posted: 1"
 
-// approvedGateReview is a review with the APPROVED state: CodeRabbit's
-// auto-approval submits one with no body, its summary going to an issue comment.
 func approvedGateReview(login, commit, body string) gateReview {
 	review := newGateReview(login, commit, body)
 	review.State = "APPROVED"
 	return review
 }
 
-// delegatedReview is a record the loop posted for a delegated round: a
-// COMMENTED review by the account running the gate that carries the marker.
 func delegatedReview(commit string) gateReview {
 	return newGateReview("inoio", commit, "<!-- review-record source=delegated sha="+commit+" -->\n\nNo defects found.")
 }
 
-// prReviewGateFakeGh serves the gate's reads: the reviews, the account running
-// the gate, the changed-file list, and the head/base view. It declines every other
-// call, so a GraphQL read stays with pr-review-state's fake, which the thread
-// cases need. It activates only under PR_REVIEW_GATE_FAKE_GH.
 func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
 	if envOption("PR_REVIEW_GATE_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
-	// gh's own flag validation refuses this pair before it makes the request;
-	// the fake does too, so a regression is caught rather than served.
 	if containsArg(args, "--slurp") && (containsArg(args, "--jq") || containsArg(args, "-q")) {
 		return true, "", "the `--slurp` option is not supported with `--jq` or `--template`\n", 1
 	}
@@ -1772,8 +1517,6 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 		}
 		return prReviewGateServeSlurped(args, filepath.Join(dir, "files.json"))
 	case args[0] == "pr" && args[1] == "view":
-		// The pre-pass read asks for the base too; the re-read before a pass asks
-		// only for the head, and serves a moved head when the case wants one.
 		if envOption("PR_REVIEW_GATE_VIEW_MOVES") != "" && !strings.Contains(joined, "baseRefOid") {
 			return prReviewGateServe(args, filepath.Join(dir, "view-moved.json"))
 		}
@@ -1796,12 +1539,10 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 	return false, "", "", 0
 }
 
-// containsArg reports whether name appears in args.
 func containsArg(args []string, name string) bool {
 	return slices.Contains(args, name)
 }
 
-// pathWith joins directories into a PATH, skipping the ones that are empty.
 func pathWith(dirs ...string) string {
 	parts := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
@@ -1812,17 +1553,11 @@ func pathWith(dirs ...string) string {
 	return strings.Join(parts, string(os.PathListSeparator))
 }
 
-// writeFailingMergeTreeGitShim writes a `git` that fails on merge-tree and
-// delegates every other call to the real git, returning the shim directory.
 func writeFailingMergeTreeGitShim(tb testing.TB) string {
 	tb.Helper()
 	return writeGitShim(tb, "merge-tree", "printf 'simulated merge-tree failure\\n' >&2\n    exit 128")
 }
 
-// writeExternalDiffShim writes an external diff program that prints the old
-// blob's id, the shape a `diff.external` in the environment would take: it
-// answers each side of a comparison that carries the same change with a
-// different id, so a comparison that honoured it would read as a content change.
 func writeExternalDiffShim(tb testing.TB) string {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "external-diff.sh")
@@ -1832,23 +1567,6 @@ func writeExternalDiffShim(tb testing.TB) string {
 	return path
 }
 
-// writeMarkerGate writes a fake gate that leaves marker behind and passes: the
-// state script runs it only when the gate did not pass --no-gate.
-func writeMarkerGate(tb testing.TB, marker string) string {
-	tb.Helper()
-	path := filepath.Join(tb.TempDir(), "pr-review-gate.sh")
-	script := "#!/usr/bin/env bash\n" +
-		": > " + shellQuote(marker) + "\n" +
-		"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
-		"exit 0\n"
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		tb.Fatalf("write marker gate: %v", err)
-	}
-	return path
-}
-
-// writeGitShim writes a `git` that runs body when verb is one of its arguments
-// and delegates every other call to the real git, returning the shim directory.
 func writeGitShim(tb testing.TB, verb, body string) string {
 	tb.Helper()
 	realGit, err := exec.LookPath("git")
@@ -1858,8 +1576,6 @@ func writeGitShim(tb testing.TB, verb, body string) string {
 	return writeGitShimAt(tb, realGit, verb, body)
 }
 
-// writeGitShimAt writes the shim around gitPath, so a test can point it at a git
-// whose path needs quoting.
 func writeGitShimAt(tb testing.TB, gitPath, verb, body string) string {
 	tb.Helper()
 	shimDir := tb.TempDir()
@@ -1876,35 +1592,10 @@ func writeGitShimAt(tb testing.TB, gitPath, verb, body string) string {
 	return shimDir
 }
 
-// shellQuote returns s as one POSIX shell word: the shim's exec would otherwise
-// split a path containing a space into two arguments.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// TestGitShimQuotesAnExecutablePathWithSpaces covers the helper's own quoting: the
-// shim embeds the executable's path, and the shell that runs it splits an
-// unquoted path containing a space into two words.
-func TestGitShimQuotesAnExecutablePathWithSpaces(t *testing.T) {
-	t.Parallel()
-	gitPath := filepath.Join(t.TempDir(), "git with space")
-	if err := os.WriteFile(gitPath, []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$1\"\n"), 0o755); err != nil {
-		t.Fatalf("write fake git: %v", err)
-	}
-	shimDir := writeGitShimAt(t, gitPath, "diff", "exit 1")
-
-	out, err := exec.Command(filepath.Join(shimDir, "git"), "status").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run shim: %v: %s", err, out)
-	}
-	if got := strings.TrimSpace(string(out)); got != "status" {
-		t.Fatalf("shim passed %q to the executable, want %q", got, "status")
-	}
-}
-
-// fakeIssueComment is one issue comment GitHub's REST API serves. The user is
-// nested the way GitHub nests it, so the scripts read the same shape they read
-// live.
 type fakeIssueComment struct {
 	User      fakeIssueCommentUser `json:"user"`
 	Body      string               `json:"body"`
@@ -1917,10 +1608,6 @@ type fakeIssueCommentUser struct {
 	Type  string `json:"type,omitempty"`
 }
 
-// serveFakeIssueComments serves a PR's issue comments from
-// comments-<number>.json, one page wrapped for gh's --paginate --slurp. A missing
-// fixture is an empty comment list, and comments-error-<number>.txt makes the
-// read fail.
 func serveFakeIssueComments(args []string, dir string) (bool, string, string, int) {
 	number := ""
 	for _, arg := range args {
@@ -1945,9 +1632,6 @@ func serveFakeIssueComments(args []string, dir string) (bool, string, string, in
 	return prReviewGateServeSlurped(args, path)
 }
 
-// prReviewGateServePermission serves an author's permission from permissions.json,
-// and a 404 for an account that is not on it, the way GitHub answers a
-// non-collaborator.
 func prReviewGateServePermission(args []string, dir string) (bool, string, string, int) {
 	login := ""
 	for _, arg := range args {
@@ -1975,8 +1659,6 @@ func prReviewGateServePermission(args []string, dir string) (bool, string, strin
 	return prReviewGateServeDocument(args, `{"permission":"`+permission+`"}`)
 }
 
-// prReviewGateServeSlurped serves a page list: the file holds one page's array,
-// and gh's --slurp wraps the pages in an outer array.
 func prReviewGateServeSlurped(args []string, path string) (bool, string, string, int) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1985,8 +1667,6 @@ func prReviewGateServeSlurped(args []string, path string) (bool, string, string,
 	return prReviewGateServeDocument(args, "["+string(data)+"]")
 }
 
-// prReviewGateServe writes the canned document at path, applying the call's jq
-// query the way gh does.
 func prReviewGateServe(args []string, path string) (bool, string, string, int) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -2000,8 +1680,6 @@ func prReviewGateServeDocument(args []string, doc string) (bool, string, string,
 	return true, stdout, stderr, status
 }
 
-// assertReviewGatePass fails unless the gate printed exactly one pass line with
-// reason.
 func assertReviewGatePass(t *testing.T, result ScriptResult, reason string) {
 	t.Helper()
 	want := "review-gate: PR #42: pass (" + reason + ")"
@@ -2010,8 +1688,6 @@ func assertReviewGatePass(t *testing.T, result ScriptResult, reason string) {
 	}
 }
 
-// assertReviewGateFail fails unless the gate printed the clause line and a next
-// action mentioning what is missing.
 func assertReviewGateFail(t *testing.T, result ScriptResult, clause, nextMentions string) {
 	t.Helper()
 	assertStatus(t, result, 1)

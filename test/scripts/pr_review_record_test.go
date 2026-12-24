@@ -16,7 +16,7 @@ const (
 	prReviewRecordSubmitCommand = "gh api --method POST repos/{owner}/{repo}/pulls/42/reviews/123/events -f event=COMMENT"
 )
 
-// TestPrReviewRecord drives scripts/pr-review-record.sh through a fake gh: the
+// TestPrReviewRecord drives `devtool pr-review-record` through a fake gh: the
 // head and pending-review reads, the posted body, and their order are recorded.
 func TestPrReviewRecord(t *testing.T) {
 	t.Parallel()
@@ -36,8 +36,8 @@ func TestPrReviewRecord(t *testing.T) {
 			t.Errorf("posted body = %q, want %q", got, want)
 		}
 		calls := h.calls()
-		head := prReviewResolveCallIndex(calls, "pr view 42 --json headRefOid --jq .headRefOid")
-		login := prReviewResolveCallIndex(calls, "api user --jq .login")
+		head := prReviewResolveCallIndex(calls, "pr view 42 --json headRefOid")
+		login := prReviewResolveCallIndex(calls, "api user")
 		reviews := prReviewResolveCallIndex(calls, "api repos/{owner}/{repo}/pulls/42/reviews --paginate --slurp")
 		post := prReviewResolveCallIndex(calls, "pr review 42 --comment --body-file ")
 		if head < 0 || login < 0 || reviews < 0 || post < 0 {
@@ -196,11 +196,11 @@ func TestPrReviewRecord(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "Usage:")
-		assertContains(t, "stdout", result.Stdout, "pr-review-record.sh <PR> <SOURCE> <SHA> --body-file <FILE>")
+		assertContains(t, "stdout", result.Stdout, "devtool pr-review-record <PR> <SOURCE> <SHA> --body-file <FILE>")
 	})
 }
 
-// prReviewRecordHarness drives the record script with a fake gh whose answers
+// prReviewRecordHarness drives the record command with a fake gh whose answers
 // come from files under PR_REVIEW_RECORD_DIR.
 type prReviewRecordHarness struct {
 	t        *testing.T
@@ -233,12 +233,12 @@ func newPrReviewRecordHarness(t *testing.T) *prReviewRecordHarness {
 func (h *prReviewRecordHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	return RunScript(h.t, h.workDir, map[string]string{
+	return RunDevtool(h.t, h.workDir, map[string]string{
 		"PR_REVIEW_RECORD_FAKE_GH": "1",
 		"PR_REVIEW_RECORD_DIR":     h.dataDir,
 		"GH_ARGV":                  h.argvPath,
 		"PATH":                     h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}, repositoryScript(h.t, "pr-review-record.sh"), args...)
+	}, append([]string{"pr-review-record"}, args...)...)
 }
 
 func (h *prReviewRecordHarness) dataFile(name string) string {
@@ -251,7 +251,7 @@ func (h *prReviewRecordHarness) writeHead(sha string) {
 	writeJSON(h.t, h.dataFile("head.json"), map[string]any{"headRefOid": sha})
 }
 
-// writeLogin records the account running the script.
+// writeLogin records the account running the command.
 func (h *prReviewRecordHarness) writeLogin(login string) {
 	h.t.Helper()
 	writeJSON(h.t, h.dataFile("user.json"), map[string]any{"login": login})
@@ -297,14 +297,14 @@ func (h *prReviewRecordHarness) calls() []string {
 }
 
 // postedBody returns the body the fake received through --body-file, or "" when
-// the script never posted.
+// the command never posted.
 func (h *prReviewRecordHarness) postedBody() string {
 	return readText(h.t, h.dataFile("posted-body"))
 }
 
-// prReviewRecordFakeGh serves the record script: the head and account reads, the
-// slurped review list, and the review post whose body is copied for inspection.
-// It activates only under PR_REVIEW_RECORD_FAKE_GH.
+// prReviewRecordFakeGh serves the record command: the head and account reads,
+// the slurped review list, and the review post whose body is copied for
+// inspection. It activates only under PR_REVIEW_RECORD_FAKE_GH.
 func prReviewRecordFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
 	if envOption("PR_REVIEW_RECORD_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
@@ -342,8 +342,8 @@ func prReviewRecordServeSlurped(args []string, path string) (bool, string, strin
 	return true, stdout, stderr, status
 }
 
-// prReviewRecordPost records the body file the script passed and fails when the
-// case wrote a post error.
+// prReviewRecordPost records the body file the command passed and fails when
+// the case wrote a post error.
 func prReviewRecordPost(args []string, dir string) (bool, string, string, int) {
 	bodyPath := ""
 	for index := 0; index+1 < len(args); index++ {

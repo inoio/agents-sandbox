@@ -1,17 +1,25 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
@@ -32,6 +40,20 @@ var (
 	backportAudit = backport.RunAudit
 	backportOpen  = backport.RunOpen
 	nowEpoch      = func() int64 { return time.Now().Unix() }
+
+	prReviewState   = prreview.State
+	prReviewRecord  = prreview.Record
+	prReviewResolve = prreview.Resolve
+	prReviewGate    = prreview.Gate
+
+	coderabbitAllowance     = coderabbit.Allowance
+	coderabbitRequest       = coderabbit.Request
+	requestCoderabbitReview = coderabbit.RequestReview
+
+	waitForChecks   = checks.Wait
+	waitForReview   = prreview.WaitReview
+	waitForGreptile = prreview.WaitGreptile
+	enqueuePR       = enqueue.Run
 
 	workingDirectory = os.Getwd
 )
@@ -157,6 +179,17 @@ Subcommands:
   release-branch      Print the highest release branch as "major minor ref name".
   backport-audit      Report merged needs-backport PRs missing from the newest release line.
   open-backport-pr    Port a merged PR onto the newest release line and open its backport PR.
+  pr-review-state     Snapshot a pull request's review state to a table and JSON file.
+  pr-review-record    Post a review record marker at the current head.
+  pr-review-resolve   Reply to and resolve a pull request review thread.
+  pr-review-gate      Decide whether a pull request may enter the merge queue.
+  coderabbit-allowance      Report whether this account's hourly CodeRabbit allowance is free or spent.
+  request-coderabbit        Request a CodeRabbit review after the file and allowance preflights.
+  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
+  wait-for-checks           Wait for a pull request's checks to settle at one head.
+  wait-for-review           Wait, bounded, for a review at one head.
+  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
+  enqueue-pr                Enqueue a pull request or stack into the merge queue.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -201,15 +234,66 @@ could not be renamed and pushed, or another gh/git failure propagates its stderr
 and exit status.
 `
 
+var cancellationAwareCommands = map[string]struct{}{
+	"pr-review-state":           {},
+	"pr-review-record":          {},
+	"pr-review-resolve":         {},
+	"pr-review-gate":            {},
+	"coderabbit-allowance":      {},
+	"request-coderabbit":        {},
+	"request-coderabbit-review": {},
+	"wait-for-checks":           {},
+	"wait-for-review":           {},
+	"wait-for-greptile":         {},
+	"enqueue-pr":                {},
+}
+
+func commandHonorsCancellation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	_, known := cancellationAwareCommands[args[0]]
+	return known
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	if !commandHonorsCancellation(os.Args[1:]) {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
+	var received atomic.Int64
+	go func() {
+		receivedSignal := <-signals
+		if number, ok := receivedSignal.(syscall.Signal); ok {
+			received.Store(int64(number))
+		}
+		cancel()
+	}()
+	status := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
+	signal.Stop(signals)
+	cancel()
+	if number := received.Load(); number != 0 {
+		os.Exit(int(number) + 128)
+	}
+	os.Exit(status)
 }
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	return runContext(context.Background(), args, stdout, stderr, getenv)
+}
+
+func runContext(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr",
 		)
 		return 2
 	}
@@ -229,6 +313,28 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runBackportAudit(args[1:], stdout, stderr, getenv)
 	case "open-backport-pr":
 		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
+	case "pr-review-state":
+		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
+	case "pr-review-record":
+		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
+	case "pr-review-resolve":
+		return runPrReviewResolve(ctx, args[1:], stdout, stderr)
+	case "pr-review-gate":
+		return runPrReviewGate(ctx, args[1:], stdout, stderr, getenv)
+	case "coderabbit-allowance":
+		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit":
+		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit-review":
+		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-checks":
+		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-review":
+		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-greptile":
+		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
+	case "enqueue-pr":
+		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
