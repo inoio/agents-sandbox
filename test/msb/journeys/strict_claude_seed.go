@@ -143,10 +143,8 @@ func StepAssertHookOffer() Step {
 // hook has to come before the list of the hooks that can run, and the runnable
 // one after it.
 func hookOfferProblem(prompt string) error {
-	left, runnable, found := strings.Cut(prompt, "These can run there:")
-	if !found {
-		return errors.New("the hook offer lists no hook that can run")
-	}
+	// Without the heading nothing follows it, so the last check reports it.
+	left, runnable, _ := strings.Cut(prompt, "These can run there:")
 	if !strings.Contains(left, "These cannot run in the sandbox") || !strings.Contains(left, claudeSeedHostCommand) {
 		return fmt.Errorf("the hook offer does not list %q as left out", claudeSeedHostCommand)
 	}

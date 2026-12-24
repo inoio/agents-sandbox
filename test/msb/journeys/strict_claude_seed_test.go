@@ -2,6 +2,7 @@ package journeys
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -106,9 +107,25 @@ func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 		"both runnable":        "These can run there:\n  " + claudeSeedHostCommand + "\n  " + claudeSeedHookCommand,
 		"host hook unnamed":    "These cannot run in the sandbox and are left out:\n" + runnable,
 		"runnable not offered": leftOut + "These can run there:\nImport these hooks?",
+		"no left-out heading":  claudeSeedHostCommand + "\n" + runnable,
+		"no question":          leftOut + "These can run there:\n  " + claudeSeedHookCommand,
 	} {
 		if err := hookOfferProblem(prompt); err == nil {
 			t.Errorf("%s: no problem reported for %q", name, prompt)
 		}
+	}
+}
+
+func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
+	harness := Harness{Learn: &LearnFacts{HostConfig: func(string) map[string]string {
+		return map[string]string{claudeSeedSettingsRelPath: "{"}
+	}}}
+
+	files, err := claudeSeedHostConfig(&Context{Harness: harness})
+	if err == nil || !strings.Contains(err.Error(), claudeSeedSettingsRelPath) {
+		t.Errorf("files = %v, err = %v, want an error naming the file", files, err)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Errorf("err = %v, want the decoder's error preserved", err)
 	}
 }
