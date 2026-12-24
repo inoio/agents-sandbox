@@ -36,7 +36,7 @@ func stepOwnProject(label string, docker bool) Step {
 	return Step{Name: name, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
 		tag, err := c.buildProjectImage(project, docker)
-		if docker && !c.RootReused && tag != "" {
+		if !c.RootReused && tag != "" {
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{tag}) })
 		}
 		if err != nil {
