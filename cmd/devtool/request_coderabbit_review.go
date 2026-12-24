@@ -1,0 +1,126 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+)
+
+const requestCoderabbitReviewHelp = `devtool request-coderabbit-review - use a free CodeRabbit allowance slot for one head.
+
+Runs one pass over the open pull requests. It asks coderabbit-allowance whether
+this account has a free slot in its hourly CodeRabbit allowance; when both slots
+are spent, the default mode idles until the reported reset time (re-checking the
+allowance after sleeping) and then runs its pass. --once returns immediately
+with a nothing line when both slots are spent, which is the mode for cron or a
+systemd timer. It then selects at most one open pull request that lacks a
+CodeRabbit review at its exact head commit and triggers it:
+
+  - an unlabelled pull request gets the review-ready label, so the label path in
+    .coderabbit.yaml keeps its base-branch and author filters;
+  - an already-labelled pull request gets a @coderabbitai review comment, the
+    explicit re-request after a push.
+
+Candidates are filtered like .coderabbit.yaml: drafts, pull requests not
+authored by the gh account, dependabot and github-actions authors (app/ or
+[bot] login), bases outside main or release/*, review-churn PRs, more than 100
+changed files, trivial changes (ci/classify-changes.sh code=false), heads
+quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
+default 900), a pending CodeRabbit check, and a trigger from this account newer
+than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
+head when its review body is non-empty or its state is APPROVED, or its summary
+comment carries a standalone summarize marker and, inside its risk block, a
+standalone final_review_risk_coverage marker line naming the head as reviewed,
+without an active rate-limit or skip notice.
+
+Selection prefers labelled candidates, then the oldest head commit, then the
+lowest PR number. --list prints every eligible pull request in that order, one
+would-label or would-comment line each, without checking the allowance or
+writing. The head is re-read before writing; a push in between prints a nothing
+line and exits 0. --dry-run prints the chosen action without writing and does
+not wait out a spent allowance. Each pass triggers at most one pull request, so
+when both slots are free a later pass uses the second.
+
+Usage:
+  devtool request-coderabbit-review [--once] [--dry-run] [--list]
+
+Options:
+  --once     Return immediately with a nothing line when both slots are spent.
+  --dry-run  Preview the chosen action without writing or waiting out an allowance.
+  --list     Print every eligible pull request in selection order without
+             checking the allowance or writing.
+  -h, --help Show this help.
+
+Environment:
+  REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS  Settle window in non-negative whole
+                                            seconds (default: 900).
+  DEVTOOL_REPO_ROOT                         Checkout holding the trusted
+                                            ci/classify-changes.sh classifier.
+
+Exit status: 0 when a trigger was written, dry-run printed, or nothing was
+needed; 1 on a read/write/allowance failure; 2 on a usage error.
+`
+
+func runRequestCoderabbitReview(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
+	options, outcome, message := parseRequestCoderabbitReviewArgs(args, getenv)
+	switch outcome {
+	case prReviewParseHelp:
+		fmt.Fprint(stdout, requestCoderabbitReviewHelp)
+		return 0
+	case prReviewParseError:
+		fmt.Fprintf(stderr, "request-coderabbit-review: %s\n", message)
+		fmt.Fprint(stderr, requestCoderabbitReviewHelp)
+		return 2
+	case prReviewParseOK:
+	}
+	deps := coderabbit.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
+	return requestCoderabbitReview(ctx, options, deps, stdout, stderr)
+}
+
+func parseRequestCoderabbitReviewArgs(
+	args []string,
+	getenv func(string) string,
+) (coderabbit.RequestReviewOptions, prReviewParseOutcome, string) {
+	empty := coderabbit.RequestReviewOptions{
+		Once:         false,
+		DryRun:       false,
+		List:         false,
+		SettleWindow: 0,
+	}
+	if len(args) > 0 && (args[0] == helpShort || args[0] == helpLong) {
+		return empty, prReviewParseHelp, ""
+	}
+	options := empty
+	for _, argument := range args {
+		switch argument {
+		case "--once":
+			options.Once = true
+		case "--dry-run":
+			options.DryRun = true
+		case "--list":
+			options.List = true
+		default:
+			return empty, prReviewParseError, "unexpected argument: " + argument
+		}
+	}
+	settleText := "900"
+	if raw := getenv("REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS"); raw != "" {
+		settleText = raw
+	}
+	settleSeconds, ok := parseWholeSecondsAllowZero(settleText)
+	if !ok {
+		return empty, prReviewParseError,
+			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS must be a non-negative integer: " + settleText
+	}
+	options.SettleWindow = time.Duration(settleSeconds) * time.Second
+	return options, prReviewParseOK, ""
+}

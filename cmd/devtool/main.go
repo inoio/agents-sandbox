@@ -44,11 +44,13 @@ var (
 	prReviewResolve = prreview.Resolve
 	prReviewGate    = prreview.Gate
 
-	coderabbitAllowance = coderabbit.Allowance
-	coderabbitRequest   = coderabbit.Request
+	coderabbitAllowance     = coderabbit.Allowance
+	coderabbitRequest       = coderabbit.Request
+	requestCoderabbitReview = coderabbit.RequestReview
 
-	waitForChecks = checks.Wait
-	waitForReview = prreview.WaitReview
+	waitForChecks   = checks.Wait
+	waitForReview   = prreview.WaitReview
+	waitForGreptile = prreview.WaitGreptile
 
 	workingDirectory = os.Getwd
 )
@@ -178,10 +180,12 @@ Subcommands:
   pr-review-record    Post a review record marker at the current head.
   pr-review-resolve   Reply to and resolve a pull request review thread.
   pr-review-gate      Decide whether a pull request may enter the merge queue.
-  coderabbit-allowance  Report whether this account's hourly CodeRabbit allowance is free or spent.
-  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
-  wait-for-checks       Wait for a pull request's checks to settle at one head.
-  wait-for-review       Wait, bounded, for a review at one head.
+  coderabbit-allowance      Report whether this account's hourly CodeRabbit allowance is free or spent.
+  request-coderabbit        Request a CodeRabbit review after the file and allowance preflights.
+  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
+  wait-for-checks           Wait for a pull request's checks to settle at one head.
+  wait-for-review           Wait, bounded, for a review at one head.
+  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -227,16 +231,18 @@ and exit status.
 `
 
 var cancellationAwareCommands = map[string]struct{}{
-	"backport-audit":       {},
-	"open-backport-pr":     {},
-	"pr-review-state":      {},
-	"pr-review-record":     {},
-	"pr-review-resolve":    {},
-	"pr-review-gate":       {},
-	"coderabbit-allowance": {},
-	"request-coderabbit":   {},
-	"wait-for-checks":      {},
-	"wait-for-review":      {},
+	"backport-audit":            {},
+	"open-backport-pr":          {},
+	"pr-review-state":           {},
+	"pr-review-record":          {},
+	"pr-review-resolve":         {},
+	"pr-review-gate":            {},
+	"coderabbit-allowance":      {},
+	"request-coderabbit":        {},
+	"request-coderabbit-review": {},
+	"wait-for-checks":           {},
+	"wait-for-review":           {},
+	"wait-for-greptile":         {},
 }
 
 func commandHonorsCancellation(args []string) bool {
@@ -320,7 +326,7 @@ func runContext(
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, wait-for-checks, wait-for-review",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile",
 		)
 		return 2
 	}
@@ -352,10 +358,14 @@ func runContext(
 		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
 	case "request-coderabbit":
 		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit-review":
+		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
 	case "wait-for-checks":
 		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
 	case "wait-for-review":
 		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-greptile":
+		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
