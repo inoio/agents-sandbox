@@ -227,7 +227,29 @@ could not be renamed and pushed, or another gh/git failure propagates its stderr
 and exit status.
 `
 
+var cancellationAwareCommands = map[string]struct{}{
+	"pr-review-state":      {},
+	"pr-review-record":     {},
+	"pr-review-resolve":    {},
+	"pr-review-gate":       {},
+	"coderabbit-allowance": {},
+	"request-coderabbit":   {},
+	"wait-for-checks":      {},
+	"wait-for-review":      {},
+}
+
+func commandHonorsCancellation(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	_, known := cancellationAwareCommands[args[0]]
+	return known
+}
+
 func main() {
+	if !commandHonorsCancellation(os.Args[1:]) {
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
@@ -282,19 +304,19 @@ func runContext(
 	case "open-backport-pr":
 		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
 	case "pr-review-state":
-		return runPrReviewState(args[1:], stdout, stderr)
+		return runPrReviewState(ctx, args[1:], stdout, stderr)
 	case "pr-review-record":
-		return runPrReviewRecord(args[1:], stdout, stderr)
+		return runPrReviewRecord(ctx, args[1:], stdout, stderr)
 	case "pr-review-resolve":
-		return runPrReviewResolve(args[1:], stdout, stderr)
+		return runPrReviewResolve(ctx, args[1:], stdout, stderr)
 	case "pr-review-gate":
-		return runPrReviewGate(args[1:], stdout, stderr, getenv)
+		return runPrReviewGate(ctx, args[1:], stdout, stderr, getenv)
 	case "coderabbit-allowance":
-		return runCoderabbitAllowance(args[1:], stdout, stderr)
+		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
 	case "request-coderabbit":
-		return runRequestCoderabbit(args[1:], stdout, stderr)
+		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
 	case "wait-for-checks":
-		return runWaitForChecks(args[1:], stdout, stderr, getenv)
+		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
 	case "wait-for-review":
 		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
 	default:

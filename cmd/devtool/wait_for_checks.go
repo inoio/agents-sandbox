@@ -64,7 +64,12 @@ type waitForChecksArgs struct {
 	IntervalSeconds int64
 }
 
-func runWaitForChecks(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runWaitForChecks(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	parsed, outcome, message := parseWaitForChecksArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -100,7 +105,7 @@ func runWaitForChecks(args []string, stdout, stderr io.Writer, getenv func(strin
 		MaxBackoff:   time.Duration(maxBackoffSeconds) * time.Second,
 	}
 	return waitForChecks(
-		context.Background(),
+		ctx,
 		options,
 		gh.Default(),
 		poll.Real{},

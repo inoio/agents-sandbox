@@ -33,7 +33,7 @@ Exit status: 0 posted, 1 when a read fails, the head moved, a PENDING review is
 in the way, or the post fails, 2 on a usage error.
 `
 
-func runPrReviewRecord(args []string, stdout, stderr io.Writer) int {
+func runPrReviewRecord(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	options, outcome, message := parsePrReviewRecordArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -44,7 +44,7 @@ func runPrReviewRecord(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case prReviewParseOK:
 	}
-	return prReviewRecord(context.Background(), options, prreview.DefaultDeps(), stdout, stderr)
+	return prReviewRecord(ctx, options, prreview.DefaultDeps(), stdout, stderr)
 }
 
 func parsePrReviewRecordArgs(args []string) (prreview.RecordOptions, prReviewParseOutcome, string) {

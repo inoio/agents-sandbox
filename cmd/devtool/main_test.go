@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,12 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	"github.com/inoio/agents-sandbox/internal/devtool/checks"
+	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
@@ -1536,4 +1542,175 @@ func TestRunOpenBackportPR(t *testing.T) {
 			t.Fatalf("status = %d, want 3", status)
 		}
 	})
+}
+
+func TestCommandHonorsCancellation(t *testing.T) {
+	for _, command := range []string{
+		"pr-review-state",
+		"pr-review-record",
+		"pr-review-resolve",
+		"pr-review-gate",
+		"coderabbit-allowance",
+		"request-coderabbit",
+		"wait-for-checks",
+		"wait-for-review",
+	} {
+		if !commandHonorsCancellation([]string{command}) {
+			t.Errorf("%s does not honor cancellation", command)
+		}
+	}
+	for _, args := range [][]string{
+		nil,
+		{""},
+		{"--help"},
+		{"changed-files"},
+		{"changed-packages"},
+		{"changed-targets"},
+		{"release-branch"},
+		{"backport-audit"},
+		{"open-backport-pr"},
+		{"unknown"},
+	} {
+		if commandHonorsCancellation(args) {
+			t.Errorf("args %v unexpectedly honor cancellation", args)
+		}
+	}
+}
+
+func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	type contextKey struct{}
+	cases := []struct {
+		name    string
+		args    []string
+		install func(*testing.T, func(context.Context))
+	}{
+		{
+			name: "pr-review-state",
+			args: []string{"pr-review-state", "12"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewState, func(
+					ctx context.Context,
+					_ prreview.StateOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-record",
+			args: []string{"pr-review-record", "42", "delegated", head, "--body-file", "body.md"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewRecord, func(
+					ctx context.Context,
+					_ prreview.RecordOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-resolve",
+			args: []string{"pr-review-resolve", "42", "PRRT_1", "--reply", "fixed"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewResolve, func(
+					ctx context.Context,
+					_ prreview.ResolveOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "pr-review-gate",
+			args: []string{"pr-review-gate", "42"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &prReviewGate, func(
+					ctx context.Context,
+					_ prreview.GateOptions,
+					_ prreview.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "coderabbit-allowance",
+			args: []string{"coderabbit-allowance"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &coderabbitAllowance, func(
+					ctx context.Context,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) (coderabbit.AllowanceResult, int) {
+					record(ctx)
+					var result coderabbit.AllowanceResult
+					return result, 0
+				})
+			},
+		},
+		{
+			name: "request-coderabbit",
+			args: []string{"request-coderabbit", "42"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &coderabbitRequest, func(
+					ctx context.Context,
+					_ coderabbit.RequestOptions,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "wait-for-checks",
+			args: []string{"wait-for-checks", "42", head},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &waitForChecks, func(
+					ctx context.Context,
+					_ checks.Options,
+					_ gh.Runner,
+					_ poll.Clock,
+					_ poll.Sleeper,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sentinel := context.WithValue(context.Background(), contextKey{}, testCase.name)
+			called := false
+			testCase.install(t, func(ctx context.Context) {
+				called = true
+				if got := ctx.Value(contextKey{}); got != testCase.name {
+					t.Errorf("context marker = %v, want %s", got, testCase.name)
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			status := runContext(sentinel, testCase.args, &stdout, &stderr, envMap())
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+			}
+			if !called {
+				t.Fatal("command seam was not called")
+			}
+		})
+	}
 }

@@ -48,7 +48,7 @@ const (
 	prReviewParseError
 )
 
-func runPrReviewState(args []string, stdout, stderr io.Writer) int {
+func runPrReviewState(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	options, outcome, message := parsePrReviewStateArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -62,7 +62,7 @@ func runPrReviewState(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case prReviewParseOK:
 	}
-	return prReviewState(context.Background(), options, prreview.DefaultDeps(), stdout, stderr)
+	return prReviewState(ctx, options, prreview.DefaultDeps(), stdout, stderr)
 }
 
 type prReviewStateSeen struct {

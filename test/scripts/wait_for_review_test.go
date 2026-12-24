@@ -365,6 +365,7 @@ func TestWaitForReview(t *testing.T) {
 
 			cmd, stdoutPath, stderrPath := h.start("42", h.head.String(), "600")
 			waitForReviewFirstTick(t, cmd, ticksPath)
+			//testenv:allow the case signals the devtool process group it started
 			if err := syscall.Kill(-cmd.Process.Pid, testCase.signal); err != nil {
 				t.Fatalf("signal the waiter's group: %v", err)
 			}
@@ -693,7 +694,9 @@ func killWaitForReviewFakeChild(t *testing.T, ticksPath string) {
 	if err != nil || pid <= 0 {
 		return
 	}
+	//testenv:allow cleanup ends a fake child the test started
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	//testenv:allow cleanup ends a fake child the test started
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
@@ -713,6 +716,7 @@ func waitForReviewFirstTick(t *testing.T, cmd *exec.Cmd, ticksPath string) {
 	giveUp := time.Now().Add(waitForReviewEndsWithin)
 	for !strings.Contains(readTextNoTest(ticksPath), "tick\n") {
 		if time.Now().After(giveUp) {
+			//testenv:allow the case ends the group it started
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			t.Fatal("the fake gh child never started ticking")
 		}
@@ -743,6 +747,7 @@ func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) 
 	case err := <-exited:
 		return waitForReviewReportedStatus(t, err)
 	case <-time.After(within):
+		//testenv:allow the case ends the group it started
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		t.Fatal("the signaled waiter did not exit")
 		return 0
