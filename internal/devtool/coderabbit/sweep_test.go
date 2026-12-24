@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,9 +25,10 @@ func (c *sweepFakeClock) Now() time.Time { return c.now }
 func (c *sweepFakeClock) advance(delay time.Duration) { c.now = c.now.Add(delay) }
 
 type sweepFakeSleeper struct {
-	clock  *sweepFakeClock
-	delays []time.Duration
-	block  bool
+	clock   *sweepFakeClock
+	delays  []time.Duration
+	block   bool
+	entered chan struct{}
 }
 
 func (s *sweepFakeSleeper) Sleep(ctx context.Context, delay time.Duration) error {
@@ -34,6 +36,12 @@ func (s *sweepFakeSleeper) Sleep(ctx context.Context, delay time.Duration) error
 		return err
 	}
 	if s.block {
+		if s.entered != nil {
+			select {
+			case s.entered <- struct{}{}:
+			default:
+			}
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -59,6 +67,7 @@ type sweepFakeError struct {
 }
 
 type sweepFake struct {
+	mu                sync.Mutex
 	login             string
 	prs               []sweepFakePR
 	commits           map[string]time.Time
@@ -78,6 +87,7 @@ type sweepFake struct {
 
 func newSweepFake() *sweepFake {
 	return &sweepFake{
+		mu:                sync.Mutex{},
 		login:             "me",
 		prs:               nil,
 		commits:           map[string]time.Time{},
@@ -109,7 +119,9 @@ func marshalSweepSlice[T any](items []T) (string, error) {
 
 func (f *sweepFake) Run(ctx context.Context, args ...string) (string, error) {
 	joined := strings.Join(args, " ")
+	f.mu.Lock()
 	f.calls = append(f.calls, joined)
+	f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -129,6 +141,12 @@ func (f *sweepFake) Run(ctx context.Context, args ...string) (string, error) {
 	default:
 		return "", fmt.Errorf("unexpected gh call: %s", joined)
 	}
+}
+
+func (f *sweepFake) recordedCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
 }
 
 func (f *sweepFake) handlePR(args []string) (string, error) {
@@ -366,7 +384,7 @@ func (h *sweepHarness) setAllowanceSpent(older, newer time.Time) {
 
 func (h *sweepHarness) writes() []string {
 	var writes []string
-	for _, call := range h.fake.calls {
+	for _, call := range h.fake.recordedCalls() {
 		if strings.HasPrefix(call, "pr edit ") || strings.HasPrefix(call, "pr comment ") {
 			writes = append(writes, call)
 		}
@@ -446,9 +464,10 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 			t.Errorf("stdout = %q, want the nothing line", h.stdout.String())
 		}
 		h.assertNoWrites()
-		for _, call := range h.fake.calls {
+		calls := h.fake.recordedCalls()
+		for _, call := range calls {
 			if strings.HasPrefix(call, "pr list") {
-				t.Errorf("calls = %v, --once must not list PRs after a spent allowance", h.fake.calls)
+				t.Errorf("calls = %v, --once must not list PRs after a spent allowance", calls)
 			}
 		}
 	})
@@ -520,7 +539,9 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 
 	t.Run("cancellation during the allowance wait exits 1", func(t *testing.T) {
 		h := newSweepHarness(t)
+		entered := make(chan struct{}, 1)
 		h.sleeper.block = true
+		h.sleeper.entered = entered
 		h.setAllowanceSpent(sweepNow.Add(-20*time.Minute), sweepNow.Add(-10*time.Minute))
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan int, 1)
@@ -539,9 +560,10 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 				&h.stderr,
 			)
 		}()
-		deadline := time.Now().Add(time.Second)
-		for len(h.fake.calls) == 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("RequestReview did not reach the blocking sleeper")
 		}
 		cancel()
 		select {
@@ -551,6 +573,9 @@ func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			t.Fatal("RequestReview did not return after cancellation")
+		}
+		if h.stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want no failure diagnostic on cancellation", h.stderr.String())
 		}
 	})
 }
