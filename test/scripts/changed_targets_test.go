@@ -126,6 +126,7 @@ func TestChangedTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{
@@ -145,6 +146,7 @@ func TestChangedTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{
@@ -164,6 +166,7 @@ func TestChangedTargets(t *testing.T) {
 				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
 			},
 		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
@@ -267,12 +270,6 @@ func TestChangedTargets(t *testing.T) {
 			"test/scripts/wait_for_review_test.go",
 			"# x",
 			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-review-test"},
-		},
-		{
-			"modified wait-for-checks script",
-			"scripts/wait-for-checks.sh",
-			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-checks-test"},
 		},
 		{
 			"modified request-coderabbit Go harness",

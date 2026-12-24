@@ -204,6 +204,7 @@ const (
 	requestCoderabbitTest       = "request-coderabbit-test"
 	requestCoderabbitReviewTest = "request-coderabbit-review-test"
 	waitForReviewTest           = "wait-for-review-test"
+	waitForChecksTest           = "wait-for-checks-test"
 	coveragePatchTest           = "coverage-patch-test"
 )
 
@@ -260,8 +261,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/wait_for_review_test.go":           {waitForReviewTest},
 	"scripts/wait-for-greptile.sh":                   {"wait-for-greptile-test"},
 	"test/scripts/wait_for_greptile_test.go":         {"wait-for-greptile-test"},
-	"scripts/wait-for-checks.sh":                     {"wait-for-checks-test"},
-	"test/scripts/wait_for_checks_test.go":           {"wait-for-checks-test"},
+	"test/scripts/wait_for_checks_test.go":           {waitForChecksTest},
 	"scripts/coverage-patch.sh":                      {coveragePatchTest},
 	"test/scripts/coverage_patch_test.go":            {coveragePatchTest},
 	".codecov.yml":                                   {coveragePatchTest},
@@ -292,6 +292,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"open-backport-pr-test",
 			prReviewStateTest,
 			requestCoderabbitTest,
+			waitForChecksTest,
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):
