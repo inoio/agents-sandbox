@@ -74,33 +74,35 @@ func relay(goos string, cfg Config, channels []Backend, content string) error {
 }
 
 func notificationFor(goos string, sent spooled) (Notification, error) {
-	notification := Notification{
-		SessionID: "", Trigger: TriggerDone, EventID: "", DoneReasons: nil, Title: "", Body: "",
-	}
 	switch sent.Event {
 	case "done":
-		notification.Title, notification.DoneReasons = doneTitle(sent.Subagents, sent.Commands)
-		notification.Body = doneBody
+		return doneNotification(sent.Subagents, sent.Commands), nil
 	case "input":
-		notification.Trigger, notification.Title, notification.Body = TriggerInput, inputTitle, inputBody
+		return inputNotification(), nil
 	case "error":
-		notification.Trigger, notification.Title, notification.Body = TriggerError, errorTitle, errorBody
+		return errorNotification(), nil
 	case "":
-		title := printable(strings.ReplaceAll(sent.Title, "\n", " "), relayedTitleRunes)
-		if title == "" {
-			// gomutants:disable-next-line RETURN_ZERO reason="the caller drops the notification when there is an error"
-			return notification, errNotANotification
-		}
-		body := printable(sent.Body, relayedBodyRunes)
-		if goos != "darwin" {
-			body = markupEscaper.Replace(body)
-		}
-		notification.Title, notification.Body = messagePrefix+title, body
+		return ownNotification(goos, sent)
 	default:
 		// gomutants:disable-next-line RETURN_ZERO reason="the caller drops the notification when there is an error"
-		return notification, errNotANotification
+		return Notification{}, errNotANotification
 	}
-	return notification, nil
+}
+
+// ownNotification is what a process in the VM worded itself.
+func ownNotification(goos string, sent spooled) (Notification, error) {
+	title := printable(strings.ReplaceAll(sent.Title, "\n", " "), relayedTitleRunes)
+	if title == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="the caller drops the notification when there is an error"
+		return Notification{}, errNotANotification
+	}
+	body := printable(sent.Body, relayedBodyRunes)
+	if goos != "darwin" {
+		body = markupEscaper.Replace(body)
+	}
+	return Notification{
+		SessionID: "", Trigger: TriggerDone, EventID: "", DoneReasons: nil, Title: messagePrefix + title, Body: body,
+	}, nil
 }
 
 // printable keeps the graphic characters and line breaks of text, up to limit.
