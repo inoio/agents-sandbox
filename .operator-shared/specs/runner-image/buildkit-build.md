@@ -19,8 +19,8 @@ source-backed engine compatibility matrix is `../../guides/buildkit-engine-compa
   docker runtime, OrbStack, Rancher Desktop in moby mode, Lima's docker template) advertises this.
 - `build.BuilderV1` (`"1"`) or empty -> the classic path, unchanged. podman's compat `/ping` advertises `"1"`.
 
-Selection is **engine-gated only**. A BuildKit build failure is returned as-is; the launcher never retries with the
-classic builder. A silent downgrade would hide a real failure and, on the cache surface below, silently stop
+Selection is **engine-gated only**. A BuildKit build failure is returned as-is (bar the cache-blob retry under
+[Build cache](#build-cache)); the launcher never retries with the classic builder. A silent downgrade would hide a real failure and, on the cache surface below, silently stop
 exporting the cache. The ping is advisory (moby documents `Builder-Version` as a recommendation), so the contract is
 "the daemon says BuildKit, so we ask for BuildKit" — not a capability probe.
 
@@ -53,6 +53,11 @@ The BuildKit path accepts cache **import** and **export** entries (`client.Cache
 optimization only:
 
 - A cache miss never changes the produced image and never fails the build.
+- A solve with an import configured whose error text names a failed blob copy (`failed to copy: httpReadSeeker`;
+  observed when the registry session lapsed during a long uncached step) runs once more on the same builder without
+  the import, keeping the export, and announces the retry with the first error. The match is on the text, so a
+  non-cache blob failure retries too and fails again. Any other failure, a failure with no import, or a cancelled
+  context surfaces after one solve.
 - Import and export are configured separately: the read-only `integration` job restores an existing cache on a PR, a
   `workflow_dispatch`, or a release-branch push without publishing one; the main-push writer job both **imports** the
   previous chain and re-exports only the layers the build changed, so a main push is an incremental export rather than a
