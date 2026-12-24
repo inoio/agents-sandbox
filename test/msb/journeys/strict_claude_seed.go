@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,9 +24,46 @@ const (
 	claudeSeedKeyHost   = "api.anthropic.com"
 )
 
-// claudeSeedHostConfig is the host settings the claude-code adapter declares.
+// The hooks of the strict-seed journey's host settings: one that can run in the
+// sandbox and leaves a file in the project, and one that needs the host desktop.
+const (
+	claudeSeedHookFile    = "journeys-hook.txt"
+	claudeSeedHookContent = "imported-hook-ran"
+	claudeSeedHookCommand = "printf " + claudeSeedHookContent + " > " + guestWorkspace + "/" + claudeSeedHookFile
+	claudeSeedHostCommand = "osascript -e beep"
+)
+
+// The file the later session's turn writes, which triggers the imported hook.
+const (
+	claudeSeedTurnFile    = "journeys-hook-turn.txt"
+	claudeSeedTurnContent = "written by the turn that runs the hook"
+	claudeSeedTurnPrompt  = "journeys strict seed turn"
+)
+
+// hookOfferClosing ends the seed's hook question, so once it shows the whole
+// question has arrived.
+const hookOfferClosing = "[y/N]"
+
+// claudeSeedHostConfig is the host settings the claude-code adapter declares,
+// with the journey's two hooks added.
 func claudeSeedHostConfig(c *Context) (map[string]string, error) {
-	return c.Harness.Learn.HostConfig(""), nil
+	files := c.Harness.Learn.HostConfig("")
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(files[claudeSeedSettingsRelPath]), &settings); err != nil {
+		return nil, fmt.Errorf("decode the adapter's %s: %w", claudeSeedSettingsRelPath, err)
+	}
+	hook := func(matcher, command string) []any {
+		return []any{map[string]any{
+			"matcher": matcher,
+			"hooks":   []any{map[string]any{"type": "command", "command": command}},
+		}}
+	}
+	settings["hooks"] = map[string]any{
+		"PostToolUse":  hook("Write", claudeSeedHookCommand),
+		"Notification": hook("", claudeSeedHostCommand),
+	}
+	files[claudeSeedSettingsRelPath] = mustJSON(settings)
+	return files, nil
 }
 
 // strictClaudeSeedJourney drives the strict config transfer's claude-code seed
@@ -34,7 +72,10 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // holds a model and a literal key. The managed settings.json keeps the model and
 // holds the key only as the ${ANTHROPIC_API_KEY} placeholder, env.secret.yaml
 // scopes the key to the Anthropic host and the x-api-key header, and the VM
-// holds a value other than the key.
+// holds a value other than the key. The settings also define two hooks (#1374):
+// the seed offers the one that can run in the sandbox and leaves out the one
+// that needs the host desktop. A later session against the stub shows that
+// claude-code runs the imported hook without asking.
 var strictClaudeSeedJourney = Journey{
 	Name:      "strict-claude-seed",
 	Harnesses: []string{claudeCodeAgentName},
@@ -52,6 +93,8 @@ var strictClaudeSeedJourney = Journey{
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		Then(StepAssertHookOffer()),
+		When(StepAcceptHookOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepAssertClaudeAsksToApproveTheKey()),
 		When(StepApproveClaudeKey()),
@@ -60,7 +103,65 @@ var strictClaudeSeedJourney = Journey{
 		And(StepAssertVMKeyIsThePlaceholder()),
 		When(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
+		And(StepStopVM()),
+		And(StepConfigureLauncherEnv()),
+		And(StepClearProjectFixture(claudeSeedHookFile)),
+		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
+		When(StepLaunch("run")),
+		// The adapter's home seed rewrites claude-code's state on each run, so
+		// it asks about the key again.
+		Then(StepAssertClaudeAsksToApproveTheKey()),
+		When(StepApproveClaudeKey()),
+		Then(StepWaitReady()),
+		When(StepSendPrompt(claudeSeedTurnPrompt)),
+		Then(StepAssertStubServed()),
+		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedTurnContent)),
+		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
+		When(StepQuitToExit()),
 	},
+}
+
+// StepAssertHookOffer waits for the seed's hook question and checks that it
+// names the hook that can run as importable and the other one as left out.
+func StepAssertHookOffer() Step {
+	return AsCheck(Step{Name: "the seed offers only the hook that can run in the sandbox", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(hookOfferClosing, scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("the hook offer was not asked: %w", err)
+		}
+		if err := hookOfferProblem(driver.StripANSI(ses.Output())); err != nil {
+			return fmt.Errorf("%w:\n%s", err, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// hookOfferProblem reports what the hook question gets wrong: the left-out
+// hook has to come before the list of the hooks that can run, and the runnable
+// one after it.
+func hookOfferProblem(prompt string) error {
+	// Without the heading nothing follows it, so the last check reports it.
+	left, runnable, _ := strings.Cut(prompt, "These can run there:")
+	if !strings.Contains(left, "These cannot run in the sandbox") || !strings.Contains(left, claudeSeedHostCommand) {
+		return fmt.Errorf("the hook offer does not list %q as left out", claudeSeedHostCommand)
+	}
+	if !strings.Contains(runnable, claudeSeedHookCommand) || !strings.Contains(runnable, "Import these hooks?") {
+		return fmt.Errorf("the hook offer does not ask about %q", claudeSeedHookCommand)
+	}
+	return nil
+}
+
+// StepAcceptHookOffer answers the hook question with yes.
+func StepAcceptHookOffer() Step {
+	return Step{Name: "the user imports the hooks", Run: func(c *Context) error {
+		if _, err := session(c); err != nil {
+			return err
+		}
+		return writeLine(c, "y")
+	}}
 }
 
 // StepAssertClaudeSeedScope asserts the per-slug scope the seed wrote: the

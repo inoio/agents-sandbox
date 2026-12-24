@@ -110,6 +110,10 @@ type SeedOptions struct {
 	// an otherwise importable file, and reports whether the user accepted. nil
 	// is non-interactive: nothing is left out.
 	OmitEntries func(OmitOffer) bool
+	// SelectHooks offers to import the hooks that can run in the sandbox and
+	// leave out the rest, and reports whether the user accepted; accepting also
+	// authorizes the hooks path. nil is non-interactive: hooks are not split.
+	SelectHooks func(HookOffer) bool
 	// CreateSecrets offers to create the secrets the config's {env:NAME}
 	// references lack, each filled from the host environment variable of that
 	// name, and reports whether the user accepted. nil is non-interactive: no
@@ -134,6 +138,16 @@ type OmitOffer struct {
 type OmittedEntry struct {
 	Location []string
 	Reason   string
+}
+
+// HookOffer asks the user to import the hooks of a host file that can run in
+// the sandbox. Runnable may be empty: accepting then imports the file without
+// its hooks. Each hook's Shown is safe to print.
+type HookOffer struct {
+	Agent    string
+	HostPath string
+	Runnable []transfer.Hook
+	Blocked  []transfer.Hook
 }
 
 // SecretOffer asks the user to create secrets the host config references by
@@ -177,6 +191,10 @@ type declarations struct {
 	// omitted names them with their rendered locations.
 	omit    map[string][]transfer.OmitEntry
 	omitted []omittedEntry
+	// hooks are the fingerprints of the hooks tables the user agreed to import
+	// without what cannot run, per host file; leftOutHooks names those.
+	hooks        map[string]string
+	leftOutHooks []transfer.Hook
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
@@ -210,6 +228,10 @@ func (run seedRun) offerLaterDeclarations(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) {
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
+	if opts.SelectHooks != nil {
+		run.offerHooks(collected, policy, members, opts)
+	}
+	run.hooks = collected.hooks
 	if opts.OmitEntries != nil {
 		collected.omit, collected.omitted = run.offerOmissions(policy, members, declared, opts)
 		run.omit = collected.omit
@@ -258,6 +280,77 @@ func (run seedRun) offerDeclarations(
 			collected.patterns = append(collected.patterns, compiled)
 		}
 	}
+}
+
+// offerHooks offers, per member whose hooks no saved pattern authorizes, to
+// import the ones that can run in the sandbox. The offer is made only when the
+// file would then import, so a user never consents to hooks a later refusal
+// makes useless.
+func (run seedRun) offerHooks(
+	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
+) {
+	collected.hooks = map[string]string{}
+	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
+	patterns := slices.Concat(opts.Patterns, collected.patterns)
+	for _, member := range members {
+		run.offerMemberHooks(collected, policy, members, member, patterns, declared, opts)
+	}
+}
+
+func (run seedRun) offerMemberHooks(
+	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, member seedCandidate,
+	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations, opts SeedOptions,
+) {
+	base := run.transferMember(policy, members, member, patterns, declared)
+	review, ok := transfer.ReviewHooks(base.result.Original)
+	if !ok {
+		return
+	}
+	// The write-back needs the saved pattern only for hooks that are installed.
+	var raw []string
+	var accepted []keypattern.Pattern
+	if len(review.Runnable) > 0 {
+		// The literal is a valid pattern.
+		compiled, _ := keypattern.Compile(hooksPattern)
+		raw, accepted = []string{hooksPattern}, []keypattern.Pattern{compiled}
+	}
+	hooks := map[string]string{member.hostPath: review.Fingerprint}
+	if !run.importableWithHooks(*collected, policy, members, hooks, raw, opts) {
+		return
+	}
+	offer := HookOffer{
+		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
+	}
+	if !opts.SelectHooks(offer) {
+		return
+	}
+	collected.hooks[member.hostPath] = review.Fingerprint
+	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
+	collected.raw = append(collected.raw, raw...)
+	collected.patterns = append(collected.patterns, accepted...)
+}
+
+// hooksPattern authorizes the hooks table.
+const hooksPattern = "hooks.**"
+
+// underHooks reports whether path lies in the hooks table.
+func underHooks(path []string) bool { return slices.Index(path, "hooks") == 0 }
+
+// importableWithHooks dry-runs the unit as a user who accepts the hook
+// selection and every later offer would get it.
+func (run seedRun) importableWithHooks(
+	collected declarations, policy transfer.TransferPolicy, members []seedCandidate, hooks map[string]string,
+	raw []string, opts SeedOptions,
+) bool {
+	var decl declarations
+	decl.created, decl.hooks, decl.raw = collected.created, hooks, raw
+	for _, pattern := range raw {
+		compiled, _ := keypattern.Compile(pattern)
+		decl.patterns = append(decl.patterns, compiled)
+	}
+	run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
+	unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
+	return len(unit.refusals) == 0
 }
 
 // offerMissingSecrets offers to create the secrets the members' {env:NAME}
@@ -352,7 +445,8 @@ func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admi
 // acceptEveryLaterOffer answers the omission and declare offers the way a user
 // who accepts all of them would, and makes no secret offer.
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
-	opts.CreateSecrets = nil
+	// No policy offers both secrets and hooks, so a dry run selects none.
+	opts.CreateSecrets, opts.SelectHooks = nil, nil
 	if opts.OmitEntries != nil {
 		opts.OmitEntries = func(OmitOffer) bool { return true }
 	}
@@ -657,6 +751,10 @@ func (run seedRun) refusingEntries(
 	}
 	unnamed := 0
 	for _, path := range transfer.OmittableEntries(policy, base.result.Original) {
+		// Selected hooks stay, and their pruned table has no fingerprint of the host's.
+		if run.hooks[member.hostPath] != "" && underHooks(path) {
+			continue
+		}
 		entry := transfer.OmitEntry{Path: path, Fingerprint: transfer.EntryFingerprint(base.result.Original, path)}
 		trial := run
 		trial.omit = map[string][]transfer.OmitEntry{member.hostPath: {entry}}
@@ -747,7 +845,7 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.omit = decl.omit
+	run.omit, run.hooks = decl.omit, decl.hooks
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
@@ -863,6 +961,7 @@ func (run seedRun) walkSeedUnit(
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			request.Omit = run.omit[members[readable[position]].hostPath]
+			request.PruneHooks = run.hooks[members[readable[position]].hostPath]
 		},
 	})
 	for position, walked := range walk.Members {

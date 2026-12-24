@@ -219,6 +219,9 @@ Scenario: strict-claude-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the seed offers only the hook that can run in the sandbox
+  When the user imports the hooks
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -230,6 +233,22 @@ Scenario: strict-claude-seed
   And the VM's key variable is the placeholder, not the key
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
+  And the user stops the project VM
+  And the launcher is configured with the harness's stub settings
+  And the project holds no journeys-hook.txt left by a previous run
+  And the stub answers the next turn by writing "journeys-hook-turn.txt"
+  When the user runs `agents-sandbox run`
+  # check
+  Then claude-code asks whether to use the seeded key
+  When the user lets claude-code use the key
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys strict seed turn"
+  Then the stub provider served the turn
+  # check
+  And "journeys-hook-turn.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-hook.txt" is in the project on the host, owned by the host user
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## strict-claude-subscription-seed

@@ -2,8 +2,12 @@ package journeys
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // The seed fixtures are the host files the journeys put under the home, so each
@@ -62,5 +66,66 @@ func TestClaudeKeyApprovalIsTheEnvRouteDialog(t *testing.T) {
 	approval := claudeKeyApproval()
 	if approval.Marker == "" || len(approval.SelectKeys) == 0 || len(approval.ConfirmKeys) == 0 {
 		t.Errorf("approval = %+v, want the marker and both key sequences", approval)
+	}
+}
+
+// The journey's offer check means something only when the seeded settings hold
+// both hooks on the events claude-code runs them for.
+func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
+	files, err := claudeSeedHostConfig(&Context{Harness: Harnesses[claudeCodeAgentName]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(files[claudeSeedSettingsRelPath])
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, data, len(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, ok := transfer.ReviewHooks(document)
+	if !ok {
+		t.Fatalf("no hooks to review in %s", files[claudeSeedSettingsRelPath])
+	}
+	if len(review.Runnable) != 1 || review.Runnable[0].Shown != claudeSeedHookCommand {
+		t.Errorf("runnable = %+v, want only %q", review.Runnable, claudeSeedHookCommand)
+	}
+	if len(review.Blocked) != 1 || review.Blocked[0].Shown != claudeSeedHostCommand {
+		t.Errorf("blocked = %+v, want only %q", review.Blocked, claudeSeedHostCommand)
+	}
+}
+
+func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
+	const (
+		leftOut  = "These cannot run in the sandbox and are left out:\n  " + claudeSeedHostCommand + "\n"
+		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\nImport these hooks?"
+	)
+	if err := hookOfferProblem(leftOut + runnable); err != nil {
+		t.Errorf("complete offer: %v", err)
+	}
+	for name, prompt := range map[string]string{
+		"nothing runnable":     leftOut + "Import the rest of the file without them?",
+		"nothing left out":     runnable,
+		"both runnable":        "These can run there:\n  " + claudeSeedHostCommand + "\n  " + claudeSeedHookCommand,
+		"host hook unnamed":    "These cannot run in the sandbox and are left out:\n" + runnable,
+		"runnable not offered": leftOut + "These can run there:\nImport these hooks?",
+		"no left-out heading":  claudeSeedHostCommand + "\n" + runnable,
+		"no question":          leftOut + "These can run there:\n  " + claudeSeedHookCommand,
+	} {
+		if err := hookOfferProblem(prompt); err == nil {
+			t.Errorf("%s: no problem reported for %q", name, prompt)
+		}
+	}
+}
+
+func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
+	harness := Harness{Learn: &LearnFacts{HostConfig: func(string) map[string]string {
+		return map[string]string{claudeSeedSettingsRelPath: "{"}
+	}}}
+
+	files, err := claudeSeedHostConfig(&Context{Harness: harness})
+	if err == nil || !strings.Contains(err.Error(), claudeSeedSettingsRelPath) {
+		t.Errorf("files = %v, err = %v, want an error naming the file", files, err)
+	}
+	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+		t.Errorf("err = %v, want the decoder's error preserved", err)
 	}
 }

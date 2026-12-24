@@ -81,11 +81,17 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		reopenSetup:   f.reopenSetup,
 		setupSnippets: nil,
 		omit:          nil,
+		hooks:         nil,
 		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
 	if strict {
+		// Consent to hooks covers what one import showed, so a saved pattern,
+		// which only lets the write-back hold them, never imports them again.
+		opts.Patterns = slices.DeleteFunc(slices.Clone(opts.Patterns), func(pattern keypattern.Pattern) bool {
+			return underHooks(pattern.Path())
+		})
 		// The offers prompt, so they run before the lock; the seed revalidates
 		// what they accepted under it.
 		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
@@ -132,7 +138,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil, CreatedSecrets: nil,
+		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil, LeftOutHooks: nil, CreatedSecrets: nil,
 		InstructionFiles: instructions.copied, InstructionDir: targetDir,
 	}
 	return result, skips.err()
@@ -158,6 +164,7 @@ func (run seedRun) seedStrict(
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var omittedEntries [][]string
+	var leftOutHooks []transfer.Hook
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -200,6 +207,7 @@ func (run seedRun) seedStrict(
 		} else {
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
+			leftOutHooks = decl.leftOutHooks
 			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
@@ -209,7 +217,7 @@ func (run seedRun) seedStrict(
 	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
 	result := SeedResult{
 		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries, CreatedSecrets: created,
-		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
+		LeftOutHooks: leftOutHooks, InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
 	}
 	return result, skips.err()
 }
@@ -381,7 +389,9 @@ type seedRun struct {
 	reopenSetup   bool
 	setupSnippets []string
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
-	omit      map[string][]transfer.OmitEntry
+	omit map[string][]transfer.OmitEntry
+	// hooks are the fingerprints of the hooks tables this walk prunes, per host file.
+	hooks     map[string]string
 	lookupEnv func(name string) (string, bool)
 }
 
@@ -406,6 +416,9 @@ type SeedResult struct {
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string
+	// LeftOutHooks are the hooks the import left out because they cannot run in
+	// the sandbox, as the user accepted.
+	LeftOutHooks []transfer.Hook
 	// CreatedSecrets names the secrets the seed created from host environment
 	// variables the user accepted.
 	CreatedSecrets   []string

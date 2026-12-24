@@ -33,6 +33,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/upgrade"
@@ -183,6 +184,9 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
 			strings.Join(location, "."))
 	}
+	for _, hook := range seeded.LeftOutHooks {
+		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
+	}
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
 	}
@@ -204,7 +208,7 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, CreateSecrets: nil, LookupEnv: nil,
+		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, SelectHooks: nil, CreateSecrets: nil, LookupEnv: nil,
 		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
@@ -213,6 +217,9 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		}
 		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
 			return leaveOutEntries(ui, offer)
+		}
+		options.SelectHooks = func(offer firstrun.HookOffer) bool {
+			return selectRunnableHooks(ui, offer)
 		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
 			return createReferencedSecrets(ui, offer)
@@ -233,6 +240,42 @@ func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 		"Import the rest without them? They stay in your host config and are not copied.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
+}
+
+// selectRunnableHooks asks, in one confirmation prompt, whether to import the
+// hooks that can run in the sandbox. It names every hook, so consent covers the
+// commands shown and nothing else.
+func selectRunnableHooks(ui termio.Confirmer, offer firstrun.HookOffer) bool {
+	lines := []string{fmt.Sprintf("`%s` defines hooks for %s.", offer.HostPath, offer.Agent)}
+	if len(offer.Blocked) > 0 {
+		lines = append(lines, "These cannot run in the sandbox and are left out:")
+		guards := false
+		for _, hook := range offer.Blocked {
+			lines = append(lines, "  "+hookLine(hook)+" ("+hook.Reason+")")
+			guards = guards || hook.Event == "PreToolUse" || hook.Event == "PermissionRequest"
+		}
+		if guards {
+			lines = append(lines, "A check before a tool call that you rely on is then not active in the sandbox.")
+		}
+	}
+	question := "Import the rest of the file without them? They stay in your host config."
+	if len(offer.Runnable) > 0 {
+		lines = append(lines, "These can run there:")
+		for _, hook := range offer.Runnable {
+			lines = append(lines, "  "+hookLine(hook))
+		}
+		question = "Import these hooks? The agent runs them in the sandbox without asking."
+	}
+	accepted, err := ui.Confirm(strings.Join(append(lines, question), "\n"), false)
+	return err == nil && accepted
+}
+
+func hookLine(hook transfer.Hook) string {
+	event := hook.Event
+	if hook.Matcher != "" {
+		event += " [" + hook.Matcher + "]"
+	}
+	return event + ": " + hook.Shown
 }
 
 // createReferencedSecrets asks, in one confirmation prompt, whether to create
