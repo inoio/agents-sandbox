@@ -1665,16 +1665,6 @@ func TestBuildInvalidInvocationPrintsNoExperimentalNotice(t *testing.T) {
 			agent: "does-not-exist",
 		},
 		{
-			name:  "experimental agent with notify it does not support",
-			agent: "pi",
-			configure: func(t *testing.T, cmd *cobra.Command) {
-				t.Helper()
-				if err := cmd.Flags().Set(FlagNotify, "on"); err != nil {
-					t.Fatalf("set notify: %v", err)
-				}
-			},
-		},
-		{
 			name:  "experimental agent with an invalid network profile",
 			agent: "pi",
 			configure: func(t *testing.T, cmd *cobra.Command) {
@@ -1980,48 +1970,36 @@ func TestBuildNotifyInvalidValue(t *testing.T) {
 	}
 }
 
-func TestBuildNotifyRejectedForInteractiveAgent(t *testing.T) {
-	ui := &termiotest.Mock{}
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "pi"); err != nil {
-		t.Fatalf("set agent: %v", err)
-	}
-	if err := cmd.Flags().Set(FlagNotify, "on"); err != nil {
-		t.Fatalf("set notify: %v", err)
-	}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
-	if _, err := Build(r.Config(), cmd, ui); err == nil {
-		t.Fatal("expected error: --notify is not supported by interactive agent pi")
-	}
-}
-
-func TestBuildNotifyConfigOnlyWarnsForInteractiveAgent(t *testing.T) {
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{Notify: viperconfig.NotifyConfig{
-		Desktop: true,
-		Audio:   notify.AudioOff,
-		OnInput: true, OnDone: true, OnError: true,
-	}})
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "pi"); err != nil {
-		t.Fatalf("set agent: %v", err)
-	}
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	if opts.Notify.Active() {
-		t.Errorf("notify should be disabled for interactive agent, got %+v", opts.Notify)
-	}
-	found := false
-	for _, w := range ui.WarnCalls {
-		if strings.Contains(w, "notifications not supported") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected a warning about unsupported notifications, got %v", ui.WarnCalls)
+// An agent without a daemon keeps its channels for notify-send in the sandbox,
+// however they were turned on.
+func TestBuildKeepsNotifyChannelsForAgentWithoutDaemon(t *testing.T) {
+	config := viperconfig.Config{Notify: viperconfig.NotifyConfig{Desktop: true, Audio: notify.AudioOff}}
+	for name, testCase := range map[string]struct {
+		config viperconfig.Config
+		flag   string
+	}{"flag": {viperconfig.Config{}, "on"}, "config": {config, ""}} {
+		t.Run(name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+			cmd := newRunCommand()
+			if err := cmd.Flags().Set(FlagAgent, "pi"); err != nil {
+				t.Fatalf("set agent: %v", err)
+			}
+			if testCase.flag != "" {
+				if err := cmd.Flags().Set(FlagNotify, testCase.flag); err != nil {
+					t.Fatalf("set notify: %v", err)
+				}
+			}
+			opts, err := Build(viperconfig.NewResolverWithConfig(testCase.config).Config(), cmd, ui)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if !opts.Notify.Desktop {
+				t.Errorf("notify = %+v, want the desktop channel on", opts.Notify)
+			}
+			if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+				t.Errorf("info calls = %v, want the limit explained", ui.InfoCalls)
+			}
+		})
 	}
 }
 
@@ -2498,8 +2476,9 @@ func TestBuildEmptyAgentFlagIgnored(t *testing.T) {
 	}
 }
 
-// The notify env override is rejected for an agent without a daemon.
-func TestBuildNotifyEnvRejectedForInteractiveAgent(t *testing.T) {
+// The notify env override turns the channels on for an agent without a daemon
+// too.
+func TestBuildNotifyEnvAcceptedForAgentWithoutDaemon(t *testing.T) {
 	t.Setenv(notifyEnvVar, "audio")
 	cmd := newRunCommand()
 	if err := cmd.Flags().Set(FlagAgent, "pi"); err != nil {
@@ -2507,8 +2486,9 @@ func TestBuildNotifyEnvRejectedForInteractiveAgent(t *testing.T) {
 	}
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
 
-	if _, err := Build(r.Config(), cmd, &termiotest.Mock{}); err == nil {
-		t.Fatal("expected error for the notify env override on an interactive agent")
+	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err != nil || opts.Notify.Audio != notify.AudioSystem {
+		t.Fatalf("notify = %+v, %v; want the audio channel on", opts.Notify, err)
 	}
 }
 
@@ -3039,4 +3019,33 @@ func TestResolveDockerSettingBothExplicitOff(t *testing.T) {
 		ComposeExplicit: true,
 		ComposeSource:   "flag",
 	})
+}
+
+// The limit of an agent without session events is only worth saying when a
+// channel is on for one.
+func TestBuildExplainsNotifyLimitOnlyWhereItApplies(t *testing.T) {
+	for name, testCase := range map[string]struct{ agent, flag string }{
+		"agent with a daemon": {"opencode2", "on"},
+		"no channel":          {"pi", "off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+			cmd := newRunCommand()
+			if err := cmd.Flags().Set(FlagAgent, testCase.agent); err != nil {
+				t.Fatalf("set agent: %v", err)
+			}
+			if err := cmd.Flags().Set(FlagNotify, testCase.flag); err != nil {
+				t.Fatalf("set notify: %v", err)
+			}
+			var r *viperconfig.Resolver
+
+			if _, err := Build(r.Config(), cmd, ui); err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+				t.Errorf("info calls = %v", ui.InfoCalls)
+			}
+		})
+	}
 }

@@ -19,7 +19,7 @@ func desktopNotifyArgs(goos string, notification DesktopNotification) []string {
 		return []string{"-e", "display notification " + appleQuoted(notification.Body) +
 			" with title " + appleQuoted(notification.Title)}
 	}
-	return []string{notification.Title, notification.Body}
+	return []string{"--", notification.Title, notification.Body}
 }
 
 // appleQuoted is s as an AppleScript string literal; it mirrors the launcher's

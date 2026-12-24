@@ -18,13 +18,14 @@ const unanalysable = "the command cannot be analysed"
 // rsync do, so they are not listed.
 var available = strings.Fields(`
 	: [ break cd continue echo exit export false local printf pwd read return set shift test true unset
-	basename cat column cp curl cut date dig dirname file git grep head jq ls mkdir mv nc openssl pgrep
+	basename cat column cp curl cut date dig dirname file git grep head jq ls mkdir mv nc notify-send
+	openssl pgrep
 	pkill ps realpath rg rm sleep sort sponge tail tee touch tr tree uniq uuidgen wc wget yq
 `)
 
 // hostDesktop are programs that act on the host's desktop.
 var hostDesktop = strings.Fields(`
-	afplay notify-send open osascript paplay pbcopy pbpaste powershell powershell.exe say terminal-notifier xdg-open
+	afplay open osascript paplay pbcopy pbpaste powershell powershell.exe say terminal-notifier xdg-open
 `)
 
 // runsOtherCode are programs whose behaviour lives in a file or an argument the

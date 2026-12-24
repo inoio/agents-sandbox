@@ -99,7 +99,7 @@
 
 - `specs/agents/`
   - Description: Agent-profile contracts: `hermes-agent.md`, `notify.md`, `opencode2.md`.
-  - Read If: Changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthRequest`); the notify decode seam; an opencode2 session or dead daemon.
+  - Read If: Changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthRequest`); the notify decode seam or `notify-send` forwarding; an opencode2 session or dead daemon.
 
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 

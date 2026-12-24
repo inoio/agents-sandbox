@@ -3,6 +3,7 @@ package journeys
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,8 +86,13 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 	if !ok {
 		t.Fatalf("no hooks to review in %s", files[claudeSeedSettingsRelPath])
 	}
-	if len(review.Runnable) != 1 || review.Runnable[0].Shown != claudeSeedHookCommand {
-		t.Errorf("runnable = %+v, want only %q", review.Runnable, claudeSeedHookCommand)
+	var runnable []string
+	for _, hook := range review.Runnable {
+		runnable = append(runnable, hook.Shown)
+	}
+	slices.Sort(runnable)
+	if want := []string{claudeSeedNotifyCommand, claudeSeedHookCommand}; !slices.Equal(runnable, want) {
+		t.Errorf("runnable = %q, want %q", runnable, want)
 	}
 	if len(review.Blocked) != 1 || review.Blocked[0].Shown != claudeSeedHostCommand {
 		t.Errorf("blocked = %+v, want only %q", review.Blocked, claudeSeedHostCommand)

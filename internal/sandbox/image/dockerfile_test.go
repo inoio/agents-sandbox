@@ -618,6 +618,7 @@ func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
 	target := guest.HelperPath
 	for _, want := range []string{
 		"RUN " + guest.HelperPath + " ln " + target + " /usr/local/bin/xdg-open",
+		guest.HelperPath + " ln " + target + " /usr/local/bin/notify-send",
 		target + " ln " + target + " /usr/local/bin/x-www-browser",
 		target + " ln " + target + " /usr/local/bin/sensible-browser",
 		`ENV BROWSER="xdg-open"`,

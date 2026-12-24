@@ -25,6 +25,9 @@ func runProgram(program string, args []string, stdin io.Reader, stdout, stderr i
 	if isHostOpenerShimName(program) {
 		return runOpen(program, args, stdout, stderr)
 	}
+	if program == notifySendName {
+		return runNotifySend(args, stdout, stderr)
+	}
 	if len(args) == 0 {
 		printUsage(stderr)
 		return exitUsage

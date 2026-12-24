@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. The `opencode2` agent exposes a session event stream; every other agent does not, so the notify
-config is ignored for them.
+audio notifications. Only the `opencode2` agent exposes a session event stream, so only it raises these alerts itself.
+Every agent can notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -51,6 +51,21 @@ Alerts use a fixed `agents-sandbox:` title and the body `in session '<title>'` w
 A done with pending work appends its reasons, e.g. `agents-sandbox: agent done (2 subagents, 1 command running)`.
 When the title is unknown, the body falls back to `The agent is waiting for your input.`, `The agent finished.`, or
 `The session reported an error.`.
+
+## notify-send in the sandbox
+
+`notify-send "Summary" "Body"` inside the sandbox shows a notification on your host, so a hook or script written for
+Linux works unchanged, also on a macOS host:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send 'Claude Code' 'done'"}]}]}}
+```
+
+It uses the channels you turned on (`notify.desktop`, `notify.audio` or `--notify`); with none on, nothing is shown.
+The trigger toggles do not apply. The title is prefixed with `agents-sandbox:`, so you can tell it came from the
+sandbox. Options such as `--urgency` or `--icon` are accepted and ignored, long texts are cut, and more than 20
+notifications a minute are dropped. `notify-send` in the sandbox succeeds whether or not anything is shown, and a notification sent while no
+`run` or `shell` is attached is lost.
 
 When multiple clients (`run` instances) are attached to the same project VM,
 notifications are delivered at most once per agent session: the first client

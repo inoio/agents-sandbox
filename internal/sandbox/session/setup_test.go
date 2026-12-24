@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/opener"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -57,9 +58,17 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 	}
 	t.Cleanup(func() { resolveHomeVolumePath, watchHostOpener = origResolve, origWatch })
 
+	origNotifications := watchHostNotifications
+	watchHostNotifications = func(ctx context.Context, _ string, _ opener.Handler) (opener.Report, error) {
+		<-ctx.Done()
+		events = append(events, "host-notifier-stop")
+		return opener.Report{}, nil
+	}
+	t.Cleanup(func() { watchHostNotifications = origNotifications })
+
 	setup, done, err := setupCommand(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{OpenLinks: true}),
+		resolvedRunOptions(t, options.RunOptions{OpenLinks: true, Notify: notify.Config{Desktop: true}}),
 		options.ModeRun,
 		&termiotest.Mock{},
 		false,
@@ -79,7 +88,7 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 		t.Fatalf("setupCommand = (%v, done=%v), want a setup", setup, done)
 	}
 	setup.Close()
-	want := []string{"host-opener-stop", "notify-stop", "session-cleanup", "learn-close"}
+	want := []string{"host-notifier-stop", "host-opener-stop", "notify-stop", "session-cleanup", "learn-close"}
 	if !slices.Equal(events, want) {
 		t.Errorf("teardown order = %v, want %v", events, want)
 	}

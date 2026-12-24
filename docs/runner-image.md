@@ -342,6 +342,9 @@ installed at `/usr/share/licenses/msb-trust/LICENSE`. See
 [Secrets]({% link configuration/secrets.md %}#trusting-the-ca-in-applications) for which applications already work, and
 the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 
+The runner links `/usr/local/bin/notify-send` to the compiled guest helper too, which forwards a
+[notification]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) to the host.
+
 The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to the compiled guest helper at
 `/opt/agents-sandbox/libexec/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
 runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no

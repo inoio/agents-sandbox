@@ -237,7 +237,8 @@ Scenario: strict-claude-seed
   And the launcher is configured with the harness's stub settings
   And the project holds no journeys-hook.txt left by a previous run
   And the stub answers the next turn by writing "journeys-hook-turn.txt"
-  When the user runs `agents-sandbox run`
+  And the host's desktop notifier is a recorder (hook)
+  When the user runs `agents-sandbox run --notify desktop`
   # check
   Then claude-code asks whether to use the seeded key
   When the user lets claude-code use the key
@@ -248,6 +249,8 @@ Scenario: strict-claude-seed
   And "journeys-hook-turn.txt" is in the project on the host, owned by the host user
   # check
   And "journeys-hook.txt" is in the project on the host, owned by the host user
+  # check
+  And the hook notifier shows "agents-sandbox: journeys-hook"
   When the user quits the harness and the launcher exits 0
 ```
 
