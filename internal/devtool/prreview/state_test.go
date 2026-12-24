@@ -1037,7 +1037,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 					return "", &gh.CommandError{Stderr: "HTTP 401: Bad credentials", ExitCode: 1}
 				}
 			},
-			1, "could not read its metadata",
+			1, "could not read its metadata: HTTP 401: Bad credentials",
 		},
 		{
 			"missing reviews start cursor",
@@ -1064,7 +1064,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 				}
 				fake.olderError = &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
 			},
-			1, "could not read its older reviews",
+			1, "could not read its older reviews: HTTP 500",
 		},
 		{
 			"comments read failure",
@@ -1113,7 +1113,7 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 					return "", &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
 				}
 			},
-			1, "could not read its review threads",
+			1, "could not read its review threads: HTTP 500",
 		},
 		{
 			"threads invalid JSON",
@@ -1280,10 +1280,92 @@ func TestStateDiscovery(t *testing.T) {
 		code, _, stderr, _, _, _ := runStateForTest(t, fake, StateOptions{
 			Attention: false, NoGate: false, Mine: true, Search: "", PullRequests: nil,
 		})
-		if code != 1 || !strings.Contains(stderr, "gh pr list --author @me failed") {
+		if code != 1 || !strings.Contains(stderr, "gh pr list --author @me failed: HTTP 500") {
 			t.Fatalf("status = %d, stderr = %q, want gh pr list failure", code, stderr)
 		}
 	})
+}
+
+func TestStatePropagatesGHStderr(t *testing.T) {
+	const (
+		firstLine   = "HTTP 502: Bad Gateway"
+		laterLine   = "gh: second diagnostic line"
+		multiStderr = firstLine + "\n" + laterLine + "\n"
+	)
+	cases := []struct {
+		name      string
+		options   StateOptions
+		setup     func(*fakeStateGH)
+		wantError string
+	}{
+		{
+			name:    "discovery pr list",
+			options: StateOptions{Attention: false, NoGate: true, Mine: true, Search: "", PullRequests: nil},
+			setup: func(fake *fakeStateGH) {
+				fake.list = func([]string) (string, error) {
+					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				}
+			},
+			wantError: "gh pr list --author @me failed: " + firstLine,
+		},
+		{
+			name: "pull metadata",
+			options: StateOptions{
+				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+			},
+			setup: func(fake *fakeStateGH) {
+				fake.meta = func(int) (string, error) {
+					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				}
+			},
+			wantError: "could not read its metadata: " + firstLine,
+		},
+		{
+			name: "older review page",
+			options: StateOptions{
+				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+			},
+			setup: func(fake *fakeStateGH) {
+				fake.meta = func(pr int) (string, error) {
+					return unitMetaJSON(pr, func(pull map[string]any) {
+						pull["reviews"].(map[string]any)["pageInfo"] = map[string]any{
+							"hasPreviousPage": true, "startCursor": "cursor-old",
+						}
+					}), nil
+				}
+				fake.olderError = &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+			},
+			wantError: "could not read its older reviews: " + firstLine,
+		},
+		{
+			name: "review threads",
+			options: StateOptions{
+				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+			},
+			setup: func(fake *fakeStateGH) {
+				fake.threads = func(int, string) (string, error) {
+					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				}
+			},
+			wantError: "could not read its review threads: " + firstLine,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeStateGH()
+			tc.setup(fake)
+			code, _, stderr, _, _, _ := runStateForTest(t, fake, tc.options)
+			if code != 1 {
+				t.Fatalf("status = %d, want 1; stderr: %s", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.wantError) {
+				t.Errorf("stderr = %q, want %q", stderr, tc.wantError)
+			}
+			if !strings.Contains(stderr, laterLine) {
+				t.Errorf("stderr = %q, want the full gh stderr preserved", stderr)
+			}
+		})
+	}
 }
 
 func TestMergeStateFor(t *testing.T) {

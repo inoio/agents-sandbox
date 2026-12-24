@@ -51,6 +51,9 @@ func TestRunPrReviewGateHelp(t *testing.T) {
 			"Usage:",
 			"devtool pr-review-gate <PR> [<EXPECTED_HEAD>]",
 			"review-gate: PR #",
+			"writes nothing to GitHub",
+			"does not change the working tree",
+			"preflight, not a merge-queue guarantee",
 			"DEVTOOL_REPO_ROOT",
 			"Exit status",
 		} {

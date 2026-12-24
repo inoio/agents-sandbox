@@ -35,9 +35,9 @@ numbers. Discovered numbers are sorted and deduplicated; a discovery that
 reaches the list limit is refused rather than truncated.
 
 Exit status: 0 on success, 1 when a read fails or a page is malformed or
-incomplete, a discovery hits its limit, or the gate errors; 2 on a usage error
-(including mixing numbers with a discovery flag, --search without a query, and
-a discovery that resolves no PR).
+incomplete, or a discovery hits its limit; 2 on a usage error (including mixing
+numbers with a discovery flag, --search without a query, and a discovery that
+resolves no PR).
 `
 
 type prReviewParseOutcome int
