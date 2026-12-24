@@ -195,6 +195,8 @@ type declarations struct {
 	// without what cannot run, per host file; leftOutHooks names those.
 	hooks        map[string]string
 	leftOutHooks []transfer.Hook
+	// scripts are those the accepted hooks call.
+	scripts []string
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
@@ -302,7 +304,7 @@ func (run seedRun) offerMemberHooks(
 	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations, opts SeedOptions,
 ) {
 	base := run.transferMember(policy, members, member, patterns, declared)
-	review, ok := transfer.ReviewHooks(base.result.Original)
+	review, ok := transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
 	if !ok {
 		return
 	}
@@ -326,6 +328,11 @@ func (run seedRun) offerMemberHooks(
 	}
 	collected.hooks[member.hostPath] = review.Fingerprint
 	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
+	for _, hook := range review.Runnable {
+		if hook.Script != "" {
+			collected.scripts = append(collected.scripts, hook.Script)
+		}
+	}
 	collected.raw = append(collected.raw, raw...)
 	collected.patterns = append(collected.patterns, accepted...)
 }
@@ -958,6 +965,7 @@ func (run seedRun) walkSeedUnit(
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
 			OmitNames: omittedNames(run.omit), PruneHooks: "",
+			HookScripts: run.hookScripts.check,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			request.Omit = run.omit[members[readable[position]].hostPath]

@@ -28,7 +28,7 @@ func TestReviewHooksSplitsHandlersByWhetherTheyCanRun(t *testing.T) {
 			{"type":"http","url":"https://example.com"},
 			{"type":"command","command":"printf","args":["%s","a b"]}]}]}}`)
 
-	review, ok := ReviewHooks(document)
+	review, ok := ReviewHooks(document, nil)
 
 	require.True(t, ok)
 	require.Equal(t, []Hook{
@@ -55,7 +55,7 @@ func TestReviewHooksNeverShowsWhatLooksLikeASecretOrCannotBeRead(t *testing.T) {
 		"PGPASSWORD=hunter2 echo x",
 	} {
 		review, ok := ReviewHooks(hooksDocument(t,
-			`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`))
+			`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"`+command+`"}]}]}}`), nil)
 
 		require.True(t, ok, command)
 		require.Empty(t, review.Runnable, command)
@@ -70,7 +70,7 @@ func TestReviewHooksLeavesAnUnexpectedShapeAlone(t *testing.T) {
 		`{"hooks":{"Stop":[{"hooks":[1]}]}}`, `{"hooks":{"Stop":[{"matcher":"x"}]}}`,
 		`{"hooks":{"a b":[{"hooks":[{"type":"command","command":"echo"}]}]}}`,
 	} {
-		_, ok := ReviewHooks(hooksDocument(t, content))
+		_, ok := ReviewHooks(hooksDocument(t, content), nil)
 
 		require.False(t, ok, content)
 	}
@@ -82,7 +82,7 @@ func TestPruneHooksKeepsOnlyWhatCanRun(t *testing.T) {
 		"Notification":[{"hooks":[{"type":"command","command":"osascript -e 1"}]}],
 		"Stop":[{"hooks":[{"type":"command","command":"echo done"},{"type":"command","command":"say done"}]}]}}`)
 
-	pruneHooks(document)
+	pruneHooks(document, nil)
 
 	encoded, err := configdecode.Encode(document)
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestPruneHooksDropsTheTableWhenNothingCanRun(t *testing.T) {
 	document := hooksDocument(t,
 		`{"model":"sonnet","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`)
 
-	pruneHooks(document)
+	pruneHooks(document, nil)
 
 	encoded, err := configdecode.Encode(document)
 	require.NoError(t, err)
@@ -112,14 +112,14 @@ func TestReviewHooksImportsNothingThePromptCannotShow(t *testing.T) {
 		`{"type":"command","command":"echo","statusMessage":"ok"}`,
 		`{"type":"prompt","prompt":"ok","model":"x"}`,
 	} {
-		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`))
+		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`), nil)
 
 		require.True(t, ok, handler)
 		require.Empty(t, review.Runnable, handler)
 	}
 	for _, group := range []string{`"evil":"x",`, `"matcher":["x"],`} {
 		_, ok := ReviewHooks(hooksDocument(t,
-			`{"hooks":{"Stop":[{`+group+`"hooks":[{"type":"command","command":"echo"}]}]}}`))
+			`{"hooks":{"Stop":[{`+group+`"hooks":[{"type":"command","command":"echo"}]}]}}`), nil)
 
 		require.False(t, ok, group)
 	}
@@ -127,7 +127,7 @@ func TestReviewHooksImportsNothingThePromptCannotShow(t *testing.T) {
 
 func reviewStopHandler(t *testing.T, handler string) Hook {
 	t.Helper()
-	review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`))
+	review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`), nil)
 	require.True(t, ok, handler)
 	hooks := slices.Concat(review.Runnable, review.Blocked)
 	require.Len(t, hooks, 1, handler)
@@ -174,7 +174,7 @@ func TestReviewHooksBlocksARunnableHandlerUnderAMatcherItCannotShow(t *testing.T
 		"say x": "say drives the host desktop",
 	} {
 		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"matcher":"`+strings.Repeat("m", 201)+
-			`","hooks":[{"type":"command","command":"`+command+`"}]}]}}`))
+			`","hooks":[{"type":"command","command":"`+command+`"}]}]}}`), nil)
 
 		require.True(t, ok)
 		require.Empty(t, review.Runnable)
@@ -203,15 +203,15 @@ func TestReviewHooksRefusesTheWholeTableForOneUnknownPart(t *testing.T) {
 	} {
 		document := hooksDocument(t, `{"hooks":`+table+`}`)
 
-		_, ok := ReviewHooks(document)
+		_, ok := ReviewHooks(document, nil)
 		require.False(t, ok, table)
 
-		pruneHooks(document)
+		pruneHooks(document, nil)
 		encoded, err := configdecode.Encode(document)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"hooks":`+table+`}`, string(encoded), "an unknown shape is left as it is")
 	}
-	_, ok := ReviewHooks(nil)
+	_, ok := ReviewHooks(nil, nil)
 	require.False(t, ok)
 }
 
@@ -273,11 +273,11 @@ func TestPruneHooksRemovesEveryBlockedHandler(t *testing.T) {
 		`{"hooks":[{"type":"http","url":"https://LEFTOUT.example.com"}]}`,
 	} {
 		document := hooksDocument(t, `{"hooks":{"Stop":[`+group+`]}}`)
-		review, ok := ReviewHooks(document)
+		review, ok := ReviewHooks(document, nil)
 		require.True(t, ok, group)
 		require.Empty(t, review.Runnable, group)
 
-		pruneHooks(document)
+		pruneHooks(document, nil)
 
 		encoded, err := configdecode.Encode(document)
 		require.NoError(t, err)
@@ -325,4 +325,53 @@ func TestReviewHooksLeavesOutAHandlerTheImportRefuses(t *testing.T) {
 		require.Equal(t, reason == "holds a credential", hook.Shown == "not shown", handler)
 	}
 	require.Empty(t, reviewStopHandler(t, `{"type":"command","command":"echo","timeout":5}`).Reason)
+}
+
+func TestReviewHooksLetsTheLoaderDecideAScriptCall(t *testing.T) {
+	document := hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+
+		`{"type":"command","command":"~/.claude/hooks/ok.sh"},`+
+		`{"type":"command","command":"bash ~/.claude/hooks/gone.sh"}]}]}}`)
+	asked := map[string]bool{}
+	scripts := func(path string, direct bool) string {
+		asked[path] = direct
+		if path == "gone.sh" {
+			return "the script is missing"
+		}
+		return ""
+	}
+
+	review, ok := ReviewHooks(document, scripts)
+	pruneHooks(document, scripts)
+	left, _ := ReviewHooks(document, scripts)
+
+	if !ok || len(review.Runnable) != 1 || review.Runnable[0].Script != "ok.sh" ||
+		len(review.Blocked) != 1 || review.Blocked[0].Reason != "the script is missing" {
+		t.Errorf("review = %+v, %v", review, ok)
+	}
+	if !asked["ok.sh"] || asked["gone.sh"] || len(left.Runnable) != 1 || len(left.Blocked) != 0 {
+		t.Errorf("asked = %v, left = %+v", asked, left)
+	}
+}
+
+func TestReviewHooksAsksTheLoaderOnlyAboutScriptCalls(t *testing.T) {
+	script := hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.claude/hooks/x.sh"}]}]}}`)
+	plain := hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`)
+
+	without, _ := ReviewHooks(script, nil)
+	with, _ := ReviewHooks(plain, func(string, bool) string { return "asked" })
+
+	require.Len(t, without.Blocked, 1, "without a loader no script travels")
+	require.Len(t, with.Runnable, 1)
+}
+
+func TestScriptLeaksSecretCoversWhatACommandMayNotShow(t *testing.T) {
+	for content, want := range map[string]bool{
+		"#!/bin/sh\necho done\n":                                  false,
+		"curl https://hooks.slack" + ".com/services/T0/B0/abc\n":  true,
+		"export TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz\n": true,
+		"echo ghp_0123456789abcdefghijklmnopqrstuvwxyz\n":         true,
+		"PASSWORD=hunter2\n":                                      true,
+	} {
+		require.Equal(t, want, ScriptLeaksSecret([]byte(content)), content)
+	}
 }

@@ -5,10 +5,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
@@ -206,4 +209,87 @@ func TestStrictSeedKeepsTheOfferBesideAHandlerTheImportRefuses(t *testing.T) {
 	managed := managedClaudeSettings(t, slugDir)
 	require.Contains(t, managed, "echo finished")
 	require.NotContains(t, managed, "ntfy")
+}
+
+const scriptHooks = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+	`{"type":"command","command":"~/.claude/hooks/done.sh"},` +
+	`{"type":"command","command":"bash $HOME/.claude/hooks/gone.sh"}]}]}}`
+
+func TestStrictSeedImportsAHookWithItsScript(t *testing.T) {
+	var offers []HookOffer
+	slugDir, _, err := claudeCodeStrictSeedIn(t, scriptHooks,
+		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\necho done\n", ".claude/hooks/unused.sh": "x\n"},
+		SeedOptions{SelectHooks: func(offer HookOffer) bool { offers = append(offers, offer); return true }})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Blocked, 1)
+	require.Contains(t, offers[0].Blocked[0].Reason, "missing")
+	require.Contains(t, managedClaudeSettings(t, slugDir), "~/.claude/hooks/done.sh")
+	script, err := os.ReadFile(filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+	require.NoError(t, err)
+	require.Equal(t, "#!/bin/sh\necho done\n", string(script))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "unused.sh"))
+}
+
+func TestStrictSeedCopiesNoScriptWhenTheHooksAreDeclined(t *testing.T) {
+	slugDir, _, _ := claudeCodeStrictSeedIn(t, scriptHooks,
+		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\n"},
+		SeedOptions{SelectHooks: func(HookOffer) bool { return false }})
+
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+}
+
+func TestStrictSeedCopiesNoScriptWhenTheUnitIsRefused(t *testing.T) {
+	// The second entry needs a declaration the user declines.
+	settings := `{"enabledPlugins":{"x":true},` + strings.TrimPrefix(scriptHooks, "{")
+
+	slugDir, _, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\n"},
+		SeedOptions{
+			SelectHooks: func(HookOffer) bool { return true },
+			Declare:     func(DeclareOffer) ([]string, bool) { return nil, false },
+		})
+
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+}
+
+func TestStrictSeedLeavesAHookOutWhoseScriptTheScopeHoldsDifferently(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	managed := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "hooks", "done.sh")
+	require.NoError(t, os.MkdirAll(filepath.Dir(managed), 0o700))
+	require.NoError(t, os.WriteFile(managed, []byte("mine\n"), 0o600))
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", scriptHooks)
+	writeHostFile(t, hostHome, ".claude/hooks/done.sh", "#!/bin/sh\n")
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	var offers []HookOffer
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		SelectHooks: func(offer HookOffer) bool { offers = append(offers, offer); return true },
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Empty(t, offers[0].Runnable)
+	require.Contains(t, offers[0].Blocked[0].Reason, "already holds a different")
+	kept, err := os.ReadFile(managed)
+	require.NoError(t, err)
+	require.Equal(t, "mine\n", string(kept))
+}
+
+func TestStrictSeedReportsAScriptThatAppearedWhileItAsked(t *testing.T) {
+	_, _, err := claudeCodeStrictSeedIn(t, scriptHooks,
+		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\n"},
+		SeedOptions{SelectHooks: func(HookOffer) bool {
+			managed := filepath.Join(configpaths.Get().UserSlugConfigDir("widget-abc"), "claude", "hooks", "done.sh")
+			require.NoError(t, os.MkdirAll(filepath.Dir(managed), 0o700))
+			require.NoError(t, os.WriteFile(managed, []byte("mine\n"), 0o600))
+			return true
+		}})
+
+	require.ErrorContains(t, err, "its hook runs what is there")
 }

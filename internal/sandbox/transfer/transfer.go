@@ -270,6 +270,8 @@ type TransferRequest struct {
 	// the walk, and a table that changed since refuses the file.
 	//exhaustruct:optional
 	PruneHooks string
+	// HookScripts decides the scripts the pruned hooks may call, as the review did.
+	HookScripts HookScripts
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -447,7 +449,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}) {
 		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks
 		if !changed {
-			pruneHooks(document)
+			pruneHooks(document, req.HookScripts)
 		}
 	}
 	if changed {

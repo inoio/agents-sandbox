@@ -261,8 +261,14 @@ func selectRunnableHooks(ui termio.Confirmer, offer firstrun.HookOffer) bool {
 	question := "Import the rest of the file without them? They stay in your host config."
 	if len(offer.Runnable) > 0 {
 		lines = append(lines, "These can run there:")
+		scripts := false
 		for _, hook := range offer.Runnable {
 			lines = append(lines, "  "+hookLine(hook))
+			scripts = scripts || hook.Script != ""
+		}
+		if scripts {
+			lines = append(lines, "The scripts they call are copied from ~/.claude/hooks/. "+
+				"Their content is not shown, and what they call is not checked.")
 		}
 		question = "Import these hooks? The agent runs them in the sandbox without asking."
 	}
