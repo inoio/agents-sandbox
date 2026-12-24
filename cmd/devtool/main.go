@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/backport"
@@ -45,6 +49,7 @@ var (
 	coderabbitRequest   = coderabbit.Request
 
 	waitForChecks = checks.Wait
+	waitForReview = prreview.WaitReview
 
 	workingDirectory = os.Getwd
 )
@@ -177,6 +182,7 @@ Subcommands:
   coderabbit-allowance  Report whether this account's hourly CodeRabbit allowance is free or spent.
   request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
   wait-for-checks       Wait for a pull request's checks to settle at one head.
+  wait-for-review       Wait, bounded, for a review at one head.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -222,14 +228,40 @@ and exit status.
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
+	var received atomic.Int64
+	go func() {
+		receivedSignal := <-signals
+		if number, ok := receivedSignal.(syscall.Signal); ok {
+			received.Store(int64(number))
+		}
+		cancel()
+	}()
+	status := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
+	signal.Stop(signals)
+	cancel()
+	if number := received.Load(); number != 0 {
+		os.Exit(int(number) + 128)
+	}
+	os.Exit(status)
 }
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	return runContext(context.Background(), args, stdout, stderr, getenv)
+}
+
+func runContext(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, wait-for-checks",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, wait-for-checks, wait-for-review",
 		)
 		return 2
 	}
@@ -263,6 +295,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runRequestCoderabbit(args[1:], stdout, stderr)
 	case "wait-for-checks":
 		return runWaitForChecks(args[1:], stdout, stderr, getenv)
+	case "wait-for-review":
+		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
