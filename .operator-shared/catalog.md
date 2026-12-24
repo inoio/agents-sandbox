@@ -57,7 +57,7 @@
   - Description: Dev-VM CLI tools, `GOCACHE` placement, the pinned microsandbox runtime-source checkout, Operator preamble pinning, skill shadowing, the msb suite path, CA trust, and standing environment limits.
   - Read If: Choosing a CLI tool; reading the microsandbox Rust runtime rather than the Go SDK; running `make test-msb`; inspecting docs in a container; a loaded skill that looks short (user-level shadowing); an SSH, CI, Docker-auth, catalog-ancestor, or mutation-OOM limit.
 - `guides/github-workflow.md`
-  - Description: Working on GitHub here: issues, triage labels, PR landing through the merge queue, stacks, bot PRs, and changelog fragments.
+  - Description: Working on GitHub here: issues, triage labels, commit curation before landing, PR landing through the merge queue, stacks, bot PRs, and changelog fragments.
   - Read If: Creating/reading/labeling issues; opening or merging a PR; a bot PR with no checks; naming a changelog fragment.
 - `guides/go-version-support.md`
   - Description: The module's minimum Go version, why it cannot be lower, and the evidence.
