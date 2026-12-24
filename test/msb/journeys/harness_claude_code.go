@@ -11,6 +11,14 @@ import (
 // claudeCodeAgentName is claude-code's registered agent name.
 const claudeCodeAgentName = "claude-code"
 
+// The host settings.json the strict-seed journey seeds: a model name and a
+// literal key, synthetic and recognisable so a leak check can search for it.
+const (
+	claudeSeedSettingsRelPath = ".claude/settings.json"
+	claudeSeedModelName       = "claude-journeys-model"
+	claudeSeedKeyValue        = "sk-ant-journeysSyntheticKeyNeverReal0123456789"
+)
+
 // claudeCodeHarness points claude-code at the stub through its environment: the
 // Messages endpoint, a bearer token (an auth token skips the custom-API-key
 // approval an ANTHROPIC_API_KEY asks for), the stub's main and small models, and
@@ -58,6 +66,24 @@ var claudeCodeHarness = Harness{
 		LoginCommand: func(name string) string { return "claude mcp login " + shellQuote(name) },
 		// claude-code sends OAuth credentials only over TLS (loopback exempt).
 		TLS: true,
+	},
+	Learn: &LearnFacts{
+		// The strict seed reaches settings.json through its reviewed policy: the
+		// model stays and the literal key becomes the ${ANTHROPIC_API_KEY}
+		// placeholder of a secret scoped to the Anthropic host.
+		HostConfig: func(string) map[string]string {
+			return map[string]string{claudeSeedSettingsRelPath: `{
+  "model": "` + claudeSeedModelName + `",
+  "env": {"ANTHROPIC_API_KEY": "` + claudeSeedKeyValue + `"}
+}
+`}
+		},
+		HostLoginStore: map[string]string{
+			claudeSubscriptionLoginStoreRelPath: claudeSubscriptionLoginStore,
+		},
+		CredentialEnvVar:             "ANTHROPIC_API_KEY",
+		ManagedConfigKeys:            []string{claudeSeedModelName},
+		ManagedConfigHoldsCredential: true,
 	},
 	Drive: Driving{
 		LaunchArgs: []string{"--permission-mode", "acceptEdits"},
