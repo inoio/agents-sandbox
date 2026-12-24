@@ -271,13 +271,6 @@ func (h *requestCoderabbitHarness) argv() string {
 	return readText(h.t, h.argvPath)
 }
 
-func writeExecutable(tb testing.TB, path, content string) {
-	tb.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		tb.Fatalf("write %s: %v", path, err)
-	}
-}
-
 // requestCoderabbitFakeGh serves the PR metadata read, the label/comment post,
 // and the in-process allowance reads for request-coderabbit. It activates only
 // under its own env marker.

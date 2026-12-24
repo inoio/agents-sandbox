@@ -27,7 +27,6 @@ func TestMain(m *testing.M) {
 	Register("pr-review-gate", fakeReviewGateHandler)
 	Register("asb", surfaceSweepAsbHandler)
 	Register("docker", surfaceSweepDockerHandler)
-	Register("sleep", waitForChecksFakeSleep)
 	Register("faketool", func(args []string) (string, string, int) {
 		return "out:" + strings.Join(args, ","), "err\n", 3
 	})

@@ -427,24 +427,6 @@ func waitForChecksHasFlag(args []string, flag string) bool {
 	return slices.Contains(args, flag)
 }
 
-// waitForChecksFakeSleep records the sleep delays wait-for-greptile's shell
-// harness asks for; the wait-for-checks Go command no longer uses a fake sleep.
-func waitForChecksFakeSleep(args []string) (string, string, int) {
-	for _, env := range []string{"WAIT_FOR_CHECKS_SLEEP_LOG", "WAIT_FOR_GREPTILE_SLEEP_LOG"} {
-		logPath := envOption(env)
-		if logPath == "" {
-			continue
-		}
-		file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return "", "fake sleep: open log: " + err.Error() + "\n", 1
-		}
-		_, _ = file.WriteString(strings.Join(args, " ") + "\n")
-		_ = file.Close()
-	}
-	return "", "", 0
-}
-
 func waitForChecksBumpCount(path string) (int, error) {
 	count := waitForChecksCount(path) + 1
 	if err := os.WriteFile(path, []byte(itoa(count)+"\n"), 0o600); err != nil {
