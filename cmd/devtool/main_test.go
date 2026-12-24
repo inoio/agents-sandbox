@@ -177,7 +177,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, wait-for-checks, wait-for-review\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1552,8 +1552,10 @@ func TestCommandHonorsCancellation(t *testing.T) {
 		"pr-review-gate",
 		"coderabbit-allowance",
 		"request-coderabbit",
+		"request-coderabbit-review",
 		"wait-for-checks",
 		"wait-for-review",
+		"wait-for-greptile",
 	} {
 		if !commandHonorsCancellation([]string{command}) {
 			t.Errorf("%s does not honor cancellation", command)
@@ -1676,6 +1678,21 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 			},
 		},
 		{
+			name: "request-coderabbit-review",
+			args: []string{"request-coderabbit-review", "--once"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &requestCoderabbitReview, func(
+					ctx context.Context,
+					_ coderabbit.RequestReviewOptions,
+					_ coderabbit.Deps,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
 			name: "wait-for-checks",
 			args: []string{"wait-for-checks", "42", head},
 			install: func(t *testing.T, record func(context.Context)) {
@@ -1685,6 +1702,22 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 					_ gh.Runner,
 					_ poll.Clock,
 					_ poll.Sleeper,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "wait-for-greptile",
+			args: []string{"wait-for-greptile", "42", head},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &waitForGreptile, func(
+					ctx context.Context,
+					_ prreview.WaitGreptileOptions,
+					_ prreview.RecordEvaluator,
+					_ prreview.Deps,
 					_, _ io.Writer,
 				) int {
 					record(ctx)
