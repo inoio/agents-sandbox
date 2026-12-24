@@ -356,6 +356,7 @@ func TestBuildInvalidNotifyFlag(t *testing.T) {
 // --notify is accepted for an agent that reports no session events: its
 // channels carry what notify-send in the sandbox sends.
 func TestBuildNotifyFlagForAgentWithoutDaemon(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
 	ui := &termiotest.Mock{}
 	cmd := buildRunCmd(ui)
 	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {

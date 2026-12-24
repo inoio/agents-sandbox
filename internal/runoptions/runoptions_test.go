@@ -1973,6 +1973,7 @@ func TestBuildNotifyInvalidValue(t *testing.T) {
 // An agent without a daemon keeps its channels for notify-send in the sandbox,
 // however they were turned on.
 func TestBuildKeepsNotifyChannelsForAgentWithoutDaemon(t *testing.T) {
+	isolateLauncherEnv(t)
 	config := viperconfig.Config{Notify: viperconfig.NotifyConfig{Desktop: true, Audio: notify.AudioOff}}
 	for name, testCase := range map[string]struct {
 		config viperconfig.Config
@@ -3024,6 +3025,7 @@ func TestResolveDockerSettingBothExplicitOff(t *testing.T) {
 // The limit of an agent without session events is only worth saying when a
 // channel is on for one.
 func TestBuildExplainsNotifyLimitOnlyWhereItApplies(t *testing.T) {
+	isolateLauncherEnv(t)
 	for name, testCase := range map[string]struct{ agent, flag string }{
 		"agent with a daemon": {"opencode2", "on"},
 		"no channel":          {"pi", "off"},

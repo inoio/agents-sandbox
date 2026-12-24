@@ -23,6 +23,8 @@ const (
 const (
 	maxRequestsInFlight = 8 // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="a concurrency bound, not a contract; the burst test uses the constant"
 	maxOpensPerMinute   = 20
+	// drainRounds covers more requests than maxOpensPerMinute lets through.
+	drainRounds = 3 // gomutants:disable INTEGER_INCREMENT reason="one spare round is unobservable"
 )
 
 // Response lines understood by the shim.
@@ -80,11 +82,21 @@ func (w *Watcher) Watch(ctx context.Context) (Report, error) {
 			// A silent sender does not wait, so what it spooled just before
 			// the end is still served; a link is not opened that late.
 			if w.Silent {
-				w.poll(ctx, spoolDirectory)
+				w.drain(ctx, spoolDirectory)
 			}
 			w.serving.Wait()
 			return w.report, nil
 		}
+	}
+}
+
+// drain serves what is pending when a silent watcher ends, also beyond the
+// requests that can be in flight at once. The rounds are bounded, so a guest
+// that keeps spooling cannot hold the session.
+func (w *Watcher) drain(ctx context.Context, spoolDirectory *spool) {
+	for range drainRounds {
+		w.poll(ctx, spoolDirectory)
+		w.serving.Wait()
 	}
 }
 

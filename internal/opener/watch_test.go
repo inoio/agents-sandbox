@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -871,5 +873,40 @@ func TestSilentWatcherServesWhatArrivedJustBeforeTheEnd(t *testing.T) {
 	}
 	if len(handled) != 1 || <-handled != "last" {
 		t.Error("the request spooled just before the end was not served")
+	}
+}
+
+func TestSilentWatcherDrainsMoreThanFitInFlightAtTheEnd(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const pending = maxOpensPerMinute
+	for index := range pending {
+		name := filepath.Join(directory, strconv.Itoa(index)+".request")
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var handled atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		Handle: func(context.Context, string) error {
+			handled.Add(1)
+			return nil
+		},
+	}
+
+	if _, err := watcher.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if handled.Load() != pending {
+		t.Errorf("handled %d of %d", handled.Load(), pending)
 	}
 }

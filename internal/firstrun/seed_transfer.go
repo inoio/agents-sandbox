@@ -957,7 +957,7 @@ func (run seedRun) walkSeedUnit(
 			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
-			OmitNames: omittedNames(run.omit),
+			OmitNames: omittedNames(run.omit), PruneHooks: "",
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			request.Omit = run.omit[members[readable[position]].hostPath]

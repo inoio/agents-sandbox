@@ -62,10 +62,11 @@ Linux works unchanged, also on a macOS host:
 ```
 
 It uses the channels you turned on (`notify.desktop`, `notify.audio` or `--notify`); with none on, nothing is shown.
-The trigger toggles do not apply. The title is prefixed with `agents-sandbox:`, so you can tell it came from the
-sandbox. Options such as `--urgency` or `--icon` are accepted and ignored, long texts are cut, and more than 20
-notifications a minute are dropped. `notify-send` in the sandbox succeeds whether or not anything is shown, and a notification sent while no
-`run` or `shell` is attached is lost.
+The trigger toggles do not apply. The title is prefixed with `agents-sandbox:`. Any process in the sandbox can send
+one with any text, so treat it like the output of the sandbox, not as a statement of agents-sandbox. Options such as
+`--urgency` or `--icon` are accepted and ignored, long texts are cut, and each attached `run` or `shell` drops more than
+20 notifications a minute. `notify-send` in the sandbox succeeds whether or not anything is shown. A notification sent
+while no `run` or `shell` is attached is lost, unless one attaches within 15 seconds.
 
 When multiple clients (`run` instances) are attached to the same project VM,
 notifications are delivered at most once per agent session: the first client

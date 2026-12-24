@@ -128,7 +128,7 @@ The second source of notifications is independent of the event stream and works 
 linked as `/usr/local/bin/notify-send`, spools `{"title","body"}` to `.local/state/agents-sandbox/notify` in the home
 volume (the transport and hardening of the link opener, `guides/agent-link-opening.md`) and exits 0 without waiting, so a
 hook never stalls or fails on it. The launcher serves the spool only while a channel is on, unanswered, at the opener's
-rate bound. The text is guest-controlled: the host drops control characters, bounds it, escapes markup and backslashes on Linux (`notify-send` expands the latter), prefixes
+rate bound. The text is guest-controlled: the host drops control characters, bounds it, escapes markup and backslashes in the body on Linux (`notify-send` expands the latter there), prefixes
 the title with `agents-sandbox:` and passes `--` before it. Triggers and cross-client dedup do not apply; with several
 attached launchers, the atomic claim lets one show it. What is spooled right before the session ends is served once more on stop, and a host notifier or player is killed
 after 10 s so it cannot hold the session. There is no `osascript` counterpart: it takes arbitrary
