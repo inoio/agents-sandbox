@@ -1,6 +1,7 @@
 package backport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -79,7 +80,7 @@ func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int
 		return status
 	}
 	body := PullRequestBody(subjects, pullRequest, options.TrackerIssue)
-	url, err := runGH(
+	url, err := ghRunner.Run(context.Background(),
 		"pr", "create", "--base", releaseName, "--head", backportBranch,
 		"--title", PullRequestTitle(pullRequest, line), "--body", body,
 	)
@@ -112,7 +113,7 @@ func resolveOpenRelease(options OpenOptions, stderr io.Writer) (string, int) {
 }
 
 func resolveMergeOID(pullRequest int, stderr io.Writer) (string, int) {
-	output, err := runGH(
+	output, err := ghRunner.Run(context.Background(),
 		"pr", "view", strconv.Itoa(pullRequest),
 		"--json", "mergeCommit", "-q", ".mergeCommit.oid",
 	)

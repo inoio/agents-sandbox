@@ -1,6 +1,7 @@
 package backport
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
@@ -154,7 +156,7 @@ func expectedPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 
 func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 	limit := strconv.Itoa(options.PageLimit)
-	issuesOutput, err := runGH(
+	issuesOutput, err := ghRunner.Run(context.Background(),
 		"issue", "list", "--state", "all", "--label", options.Label,
 		"--json", "number,closedByPullRequestsReferences", "--limit", limit,
 	)
@@ -177,7 +179,7 @@ func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int
 	referenced := slices.Sorted(maps.Keys(issueNumbers))
 	var issueLabeled []auditPull
 	for _, number := range referenced {
-		output, viewErr := runGH(
+		output, viewErr := ghRunner.Run(context.Background(),
 			"pr", "view", strconv.Itoa(number),
 			"--json", "number,title,url,mergedAt,mergeCommit,state",
 		)
@@ -196,7 +198,7 @@ func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int
 }
 
 func pullList(stderr io.Writer, source string, pageLimit int, args ...string) ([]auditPull, int) {
-	output, err := runGH(args...)
+	output, err := ghRunner.Run(context.Background(), args...)
 	if err != nil {
 		return nil, writeGHFailure(stderr, err)
 	}
@@ -316,10 +318,10 @@ func openAnnotation(pull auditPull, backports []auditPull) string {
 }
 
 func writeGHFailure(stderr io.Writer, err error) int {
-	if text := stderrOf(err); text != "" {
+	if text := gh.Stderr(err); text != "" {
 		_, _ = io.WriteString(stderr, text)
 	}
-	return exitStatusOf(err)
+	return gh.ExitStatus(err)
 }
 
 func writeGitFailure(stderr io.Writer, err error) {

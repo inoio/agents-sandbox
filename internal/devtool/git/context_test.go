@@ -1,0 +1,332 @@
+package git
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+type fakeContextRunner struct {
+	run   func(repo string, args []string) (string, error)
+	input func(repo, input string, args []string) (string, error)
+}
+
+func (r fakeContextRunner) Run(_ context.Context, repo string, args ...string) (string, error) {
+	if r.run == nil {
+		panic("unexpected Run call")
+	}
+	return r.run(repo, args)
+}
+
+func (r fakeContextRunner) RunInput(_ context.Context, repo, input string, args ...string) (string, error) {
+	if r.input == nil {
+		panic("unexpected RunInput call")
+	}
+	return r.input(repo, input, args)
+}
+
+func TestCommitExistsContext(t *testing.T) {
+	t.Run("present", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			want := []string{"cat-file", "-e", "abc123^{commit}"}
+			if repo != "repo" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "", nil
+		}}
+		if !CommitExistsContext(context.Background(), runner, "repo", "abc123") {
+			t.Fatal("CommitExistsContext = false, want true")
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{Stderr: "fatal: missing", ExitCode: 128}
+		}}
+		if CommitExistsContext(context.Background(), runner, "repo", "abc123") {
+			t.Fatal("CommitExistsContext = true, want false")
+		}
+	})
+}
+
+func TestFetchCommit(t *testing.T) {
+	t.Run("fetch by sha", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			want := []string{"fetch", "--quiet", "origin", "abc123"}
+			if repo != "repo" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "", nil
+		}}
+		if err := FetchCommit(context.Background(), runner, "repo", "abc123"); err != nil {
+			t.Fatalf("FetchCommit: %v", err)
+		}
+	})
+
+	t.Run("error propagates", func(t *testing.T) {
+		wantErr := &CommandError{Stderr: "fatal: fetch failed", ExitCode: 128}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if err := FetchCommit(context.Background(), runner, "repo", "abc123"); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestIsInsideWorkTree(t *testing.T) {
+	t.Run("true output", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			if repo != "repo" || !reflect.DeepEqual(args, []string{"rev-parse", "--is-inside-work-tree"}) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "true", nil
+		}}
+		if !IsInsideWorkTree(context.Background(), runner, "repo") {
+			t.Fatal("IsInsideWorkTree = false, want true")
+		}
+	})
+
+	t.Run("false output", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "false", nil }}
+		if IsInsideWorkTree(context.Background(), runner, "repo") {
+			t.Fatal("IsInsideWorkTree = true for false output, want false")
+		}
+	})
+
+	t.Run("error", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", errors.New("not a work tree")
+		}}
+		if IsInsideWorkTree(context.Background(), runner, "repo") {
+			t.Fatal("IsInsideWorkTree = true on error, want false")
+		}
+	})
+}
+
+func TestToplevel(t *testing.T) {
+	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+		if repo != "repo" || !reflect.DeepEqual(args, []string{"rev-parse", "--show-toplevel"}) {
+			t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+		}
+		return "/work/tree", nil
+	}}
+	got, err := Toplevel(context.Background(), runner, "repo")
+	if err != nil || got != "/work/tree" {
+		t.Fatalf("Toplevel = %q, %v", got, err)
+	}
+}
+
+func TestDiffNames(t *testing.T) {
+	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+		want := []string{"diff", "--no-relative", "--no-renames", "--no-ext-diff", "--name-only", "from", "to"}
+		if repo != "repo" || !reflect.DeepEqual(args, want) {
+			t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+		}
+		return "a.go\n\nb.go\n", nil
+	}}
+	got, err := DiffNames(context.Background(), runner, "repo", "from", "to")
+	if err != nil {
+		t.Fatalf("DiffNames: %v", err)
+	}
+	if !reflect.DeepEqual(got, []string{"a.go", "b.go"}) {
+		t.Fatalf("DiffNames = %v, want a.go b.go", got)
+	}
+}
+
+func TestMergeTree(t *testing.T) {
+	t.Run("clean merge", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			want := []string{"-c", "merge.renormalize=false", "merge-tree", "--write-tree", "base", "commit"}
+			if repo != "repo" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "tree123\n", nil
+		}}
+		result, err := MergeTree(context.Background(), runner, "repo", "base", "commit")
+		if err != nil {
+			t.Fatalf("MergeTree: %v", err)
+		}
+		if result.Tree != "tree123" || result.Conflict {
+			t.Fatalf("MergeTree = %+v, want clean tree123", result)
+		}
+	})
+
+	t.Run("conflict", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{Stderr: "conflict", ExitCode: 1}
+		}}
+		result, err := MergeTree(context.Background(), runner, "repo", "base", "commit")
+		if err != nil {
+			t.Fatalf("MergeTree conflict: %v", err)
+		}
+		if !result.Conflict {
+			t.Fatalf("MergeTree = %+v, want conflict", result)
+		}
+	})
+
+	t.Run("other errors propagate", func(t *testing.T) {
+		wantErr := &CommandError{Stderr: "fatal: bad object", ExitCode: 128}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if _, err := MergeTree(context.Background(), runner, "repo", "base", "commit"); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestCheckAttrMerge(t *testing.T) {
+	t.Run("passes paths on stdin", func(t *testing.T) {
+		runner := fakeContextRunner{input: func(repo, input string, args []string) (string, error) {
+			want := []string{"check-attr", "merge", "--stdin"}
+			if repo != "repo" || input != "a.go\nb.go\n" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q input=%q args=%v", repo, input, args)
+			}
+			return "a.go: merge: unset", nil
+		}}
+		got, err := CheckAttrMerge(context.Background(), runner, "repo", []string{"a.go", "b.go"})
+		if err != nil || got != "a.go: merge: unset" {
+			t.Fatalf("CheckAttrMerge = %q, %v", got, err)
+		}
+	})
+
+	t.Run("empty path list sends empty stdin", func(t *testing.T) {
+		runner := fakeContextRunner{input: func(_, input string, _ []string) (string, error) {
+			if input != "" {
+				t.Fatalf("input = %q, want empty", input)
+			}
+			return "", nil
+		}}
+		if _, err := CheckAttrMerge(context.Background(), runner, "repo", nil); err != nil {
+			t.Fatalf("CheckAttrMerge: %v", err)
+		}
+	})
+}
+
+func TestConfigGet(t *testing.T) {
+	t.Run("set", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+			if repo != "repo" || !reflect.DeepEqual(args, []string{"config", "--get", "merge.driver"}) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "driver", nil
+		}}
+		value, found, err := ConfigGet(context.Background(), runner, "repo", "merge.driver")
+		if err != nil || !found || value != "driver" {
+			t.Fatalf("ConfigGet = %q, %t, %v", value, found, err)
+		}
+	})
+
+	t.Run("unset exit one", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", &CommandError{ExitCode: 1}
+		}}
+		value, found, err := ConfigGet(context.Background(), runner, "repo", "merge.driver")
+		if err != nil || found || value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want unset", value, found, err)
+		}
+	})
+
+	t.Run("other errors propagate", func(t *testing.T) {
+		wantErr := &CommandError{Stderr: "fatal: bad config", ExitCode: 128}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if _, _, err := ConfigGet(context.Background(), runner, "repo", "merge.driver"); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestLastCommitTouching(t *testing.T) {
+	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+		want := []string{"log", "-1", "--format=%h %s", "--", ":(top,literal)dir/file.go"}
+		if repo != "repo" || !reflect.DeepEqual(args, want) {
+			t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+		}
+		return "abc123 fix file", nil
+	}}
+	got, err := LastCommitTouching(context.Background(), runner, "repo", "dir/file.go")
+	if err != nil || got != "abc123 fix file" {
+		t.Fatalf("LastCommitTouching = %q, %v", got, err)
+	}
+}
+
+func TestDefaultContextRunner(t *testing.T) {
+	t.Run("runs git with repo and trims output", func(t *testing.T) {
+		dir := writeFakeGit(t, "printf '%s\\n' \"$*\"\n")
+		t.Setenv("PATH", dir)
+		got, err := DefaultRunner().Run(context.Background(), "repo", "rev-parse", "--show-toplevel")
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got != "-C repo rev-parse --show-toplevel" {
+			t.Fatalf("Run = %q", got)
+		}
+	})
+
+	t.Run("package helpers delegate to the production runner", func(t *testing.T) {
+		dir := writeFakeGit(t, "printf '%s\\n' \"$*\"\n")
+		t.Setenv("PATH", dir)
+		got, err := RunContext(context.Background(), "repo", "status", "--short")
+		if err != nil {
+			t.Fatalf("RunContext: %v", err)
+		}
+		if got != "-C repo status --short" {
+			t.Fatalf("RunContext = %q", got)
+		}
+		inputGot, err := RunInputContext(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
+		if err != nil {
+			t.Fatalf("RunInputContext: %v", err)
+		}
+		if inputGot != "-C repo check-attr merge --stdin" {
+			t.Fatalf("RunInputContext = %q", inputGot)
+		}
+	})
+
+	t.Run("passes stdin", func(t *testing.T) {
+		dir := writeFakeGit(t, "IFS= read -r line || true\nprintf 'got:%s\\n' \"$line\"\n")
+		t.Setenv("PATH", dir)
+		got, err := DefaultRunner().RunInput(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
+		if err != nil {
+			t.Fatalf("RunInput: %v", err)
+		}
+		if got != "got:input" {
+			t.Fatalf("RunInput = %q", got)
+		}
+		got, err = RunInputContext(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
+		if err != nil {
+			t.Fatalf("RunInputContext: %v", err)
+		}
+		if got != "got:input" {
+			t.Fatalf("RunInputContext = %q", got)
+		}
+	})
+
+	t.Run("wraps failure with stderr and status", func(t *testing.T) {
+		dir := writeFakeGit(t, "printf 'fatal: bad\\n' >&2\nexit 5\n")
+		t.Setenv("PATH", dir)
+		_, err := DefaultRunner().Run(context.Background(), "repo", "status")
+		commandErr, ok := errors.AsType[*CommandError](err)
+		if !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+		if commandErr.Stderr != "fatal: bad\n" || commandErr.ExitCode != 5 {
+			t.Fatalf("CommandError = %+v", commandErr)
+		}
+		if got := Stderr(err); got != "fatal: bad\n" {
+			t.Fatalf("Stderr = %q", got)
+		}
+		if got := ExitStatus(err); got != 5 {
+			t.Fatalf("ExitStatus = %d, want 5", got)
+		}
+	})
+}
+
+func writeFakeGit(t *testing.T, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "git")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o750); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	return dir
+}

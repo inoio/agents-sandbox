@@ -2,6 +2,7 @@ package backport
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,14 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
 func stubGH(t *testing.T, handler func(args []string) (string, error)) {
 	t.Helper()
-	previous := runGH
-	runGH = func(args ...string) (string, error) { return handler(args) }
-	t.Cleanup(func() { runGH = previous })
+	previous := ghRunner
+	ghRunner = gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		return handler(args)
+	})
+	t.Cleanup(func() { ghRunner = previous })
 }
 
 func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
@@ -131,7 +135,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 				return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
 			}
 			if strings.HasPrefix(call, "issue list ") {
-				return "", &CommandError{Stderr: "issue list failed\n", ExitCode: 4}
+				return "", &gh.CommandError{Stderr: "issue list failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
@@ -175,7 +179,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 			case strings.HasPrefix(call, "issue list "):
 				return `[{"number":5,"closedByPullRequestsReferences":[7]}]`, nil
 			case strings.HasPrefix(call, "pr view 7 "):
-				return "", &CommandError{Stderr: "pr view failed\n", ExitCode: 4}
+				return "", &gh.CommandError{Stderr: "pr view failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
@@ -519,7 +523,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 	})
 
 	t.Run("gh failure propagates status and stderr", func(t *testing.T) {
-		wantErr := &CommandError{Stderr: "gh: rate limited\n", ExitCode: 4}
+		wantErr := &gh.CommandError{Stderr: "gh: rate limited\n", ExitCode: 4}
 		stubGH(t, func([]string) (string, error) { return "", wantErr })
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
@@ -837,7 +841,7 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 
 func TestPullListReturnsGHFailureStatus(t *testing.T) {
 	stubGH(t, func([]string) (string, error) {
-		return "", &CommandError{Stderr: "gh failed\n", ExitCode: 4}
+		return "", &gh.CommandError{Stderr: "gh failed\n", ExitCode: 4}
 	})
 	var stderr bytes.Buffer
 	pulls, status := pullList(&stderr, "source", 10, "pr", "list")
