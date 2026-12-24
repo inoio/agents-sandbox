@@ -46,8 +46,9 @@ func fakeGhHandler(args []string) (string, string, int) {
 		return stdout, stderr, status
 	}
 	// enqueue-pr's fake gh is specialized (a view payload indexed across calls, a
-	// checks retry, issue labels, a mutation exit knob); it activates only when
-	// its own tests set ENQUEUE_PR_FAKE_GH, so the open-backport-pr and
+	// checks retry, issue labels, a mutation exit knob) and delegates the
+	// in-process review gate's calls to the gate and state fakes; it activates
+	// only when its own tests set ENQUEUE_PR_FAKE_GH, so the open-backport-pr and
 	// backport-audit cases keep the shared behaviour untouched.
 	if handled, stdout, stderr, status := enqueuePrFakeGh(args); handled {
 		return stdout, stderr, status

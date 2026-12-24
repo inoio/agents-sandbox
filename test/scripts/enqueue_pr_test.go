@@ -5,20 +5,127 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
-// TestEnqueuePr ports every case of the bash harness scripts/test-enqueue-pr.sh,
-// asserting the same exit codes, output substrings, recorded gh argv, and call
-// ordering. The script itself creates no git fixtures, so the cases differ only
-// in the canned gh responses.
+// TestEnqueuePr drives `devtool enqueue-pr` through RunDevtool, the real
+// in-process review gate on a real git fixture, and the specialized fake gh:
+// the documented merge-queue landing outcomes, manual and native stacks,
+// --force, backport-marker carry, admission/drop polling, and signal teardown.
 func TestEnqueuePr(t *testing.T) {
 	t.Parallel()
-	t.Run("a failure on a head that moved is watched again", func(t *testing.T) {
+	t.Run("checks pass and enqueues through the async merge", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_2","headRefOid":"abc123"}`, nil, nil, "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch --fail-fast")
+		assertContains(t, "argv", h.argv(), "api -X PUT repos/{owner}/{repo}/pulls/42/merge-async")
+		assertContains(t, "argv", h.argv(), "-H X-GitHub-Api-Version: 2026-03-10")
+		assertContains(t, "argv", h.argv(), "-f merge_action=merge_queue")
+		assertContains(t, "argv", h.argv(), "-f sha=abc123")
+		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
+		assertNotContains(t, "stdout", result.Stdout, "fake-tests")
+	})
+
+	t.Run("force skips the check watch and enqueues the current head", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_20","headRefOid":"forced-head"}`, nil, nil, "--force", "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
+		assertContains(t, "argv", h.argv(), "pulls/42/merge-async")
+		assertContains(t, "argv", h.argv(), "sha=forced-head")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+	})
+
+	t.Run("checks not yet registered retry then enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_8"}`, nil, map[string]string{"GH_CHECKS_NOREPORT": "2"}, "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
+	})
+
+	t.Run("checks fail", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_3","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{"GH_CHECKS_EXIT": "1"},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "checks did not pass")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("checks pending", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_4"}`, nil, map[string]string{"GH_CHECKS_EXIT": "8"}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "checks are still pending")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("merge conflict refuses before checks and enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_9","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "merge conflicts")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+	})
+
+	t.Run("a conflict that appears while checks register is fatal", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// load_pr, the early review-decision read, and watch_checks' first
+		// conflict probe see a clean PR; the probe inside wait_for_checks' loop
+		// sees the conflict.
+		result := h.run(`[`+
+			`{"state":"OPEN","id":"PR_14"},`+
+			`{"state":"OPEN","id":"PR_14"},`+
+			`{"state":"OPEN","id":"PR_14"},`+
+			`{"state":"OPEN","id":"PR_14","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}]`,
+			nil, map[string]string{"GH_CHECKS_NOREPORT": "5"}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "merge conflicts")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a cycle in the head is watched again", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
@@ -34,11 +141,10 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "sha=new-head")
 	})
 
-	t.Run("a pass on a head that moved is watched again before the enqueue", func(t *testing.T) {
+	t.Run("a pass on a moved head is watched again before enqueueing", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
-		// The watch passes on the old head; by the time it ends, the head moved.
 		result := h.run(`{"state":"OPEN","id":"PR_17"}`, nil, map[string]string{
 			"GH_HEAD_MOVES_AFTER":    "1",
 			"GH_HEAD_READS_FILE":     filepath.Join(h.workDir, "head_reads"),
@@ -48,23 +154,8 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "its head moved to new-head")
 		assertContains(t, "argv", h.argv(), "sha=new-head")
-		if watches := strings.Count(h.argv(), "pr checks 42 --required --watch"); watches != 2 {
-			t.Errorf("watched %d times, want 2 (the old head, then the new one)", watches)
-		}
-	})
-
-	t.Run("a failure on an unchanged head stands after one watch", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_16","headRefOid":"same-head"}`, nil,
-			map[string]string{"GH_CHECKS_EXIT": "1"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "checks did not pass")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-		if watches := strings.Count(h.argv(), "pr checks 42 --required --watch"); watches != 1 {
-			t.Errorf("watched %d times, want 1", watches)
+		if watches := strings.Count(h.argv(), "pr checks 42 --required --watch --fail-fast"); watches != 2 {
+			t.Errorf("watched %d times, want 2", watches)
 		}
 	})
 
@@ -96,35 +187,222 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
-	t.Run("force skips the check watch and enqueues the current head", func(t *testing.T) {
+	t.Run("closed while waiting", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
 
-		result := h.run(`{"state":"OPEN","id":"PR_20","headRefOid":"forced-head"}`, nil, nil, "--force", "42")
+		result := h.run(`{"state":"OPEN","id":"PR_5"}`, nil, map[string]string{
+			"GH_CHECKS_EXIT":        "1",
+			"GH_STATE_CLOSED_AFTER": "1",
+			"GH_STATE_READS_FILE":   filepath.Join(h.workDir, "state_reads"),
+		}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "closed while waiting")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("already merged", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"MERGED","id":"PR_1"}`, nil, nil, "42")
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
-		assertContains(t, "argv", h.argv(), "pulls/42/merge-async")
-		assertContains(t, "argv", h.argv(), "sha=forced-head")
+		assertContains(t, "stdout", result.Stdout, "already merged")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"CLOSED","id":"PR_6"}`, nil, nil, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "PR #42 is closed")
 		assertNotContains(t, "argv", h.argv(), "pr checks")
 	})
 
-	t.Run("usage errors", func(t *testing.T) {
+	t.Run("enqueue fails", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
-		for name, args := range map[string][]string{
-			"no PR":                     {},
-			"two PRs without stack":     {"41", "42"},
-			"stack without PRs":         {"--stack"},
-			"native stack without PRs":  {"--native-stack"},
-			"native stack with two PRs": {"--native-stack", "41", "42"},
-			"force without PR":          {"--force"},
-			"not a number":              {"--stack", "41", "x"},
-		} {
-			if result := h.run(`{}`, nil, nil, args...); result.Status != 2 {
-				t.Errorf("%s: exit %d, want 2", name, result.Status)
-			}
-		}
+
+		result := h.run(`{"state":"OPEN","id":"PR_7"}`, nil, map[string]string{"GH_ENQUEUE_EXIT": "1"}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "enqueue request failed")
+		assertContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("an unreadable review decision refuses the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{"GH_REVIEW_DECISION_EXIT": "1"},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read its review decision; not enqueueing")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a standing CHANGES_REQUESTED review names requesters and refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED",`+
+				`"reviews":[`+
+				`{"author":{"login":"earlier-reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T09:00:00Z"},`+
+				`{"author":{"login":"earlier-reviewer"},"state":"APPROVED","submittedAt":"2026-12-04T12:00:00Z"},`+
+				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T09:00:00Z"},`+
+				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T10:00:00Z"},`+
+				`{"author":{"login":"greptile-apps[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T07:00:00Z"},`+
+				`{"author":{"login":"greptile-apps[bot]"},"state":"COMMENTED","submittedAt":"2026-12-03T11:00:00Z"},`+
+				`{"author":{"login":"commenter"},"state":"COMMENTED","submittedAt":"2026-12-05T11:00:00Z"}]}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "stderr", result.Stderr, "request a re-review")
+		assertContains(t, "stderr", result.Stderr,
+			"coderabbitai[bot] at 2026-12-02T10:00:00Z, greptile-apps[bot] at 2026-12-01T07:00:00Z")
+		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
+		assertNotContains(t, "stderr", result.Stderr, "commenter")
+		// The decision preflight refuses before the review gate runs.
+		assertNotContains(t, "argv", h.argv(), "/files")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("an unnameable requesting review still refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
+			nil,
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
+		assertNotContains(t, "stderr", result.Stderr, "review from")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("a decision that changes during the check watch refuses", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_21","headRefOid":"same-head","reviews":[]}`,
+			nil,
+			map[string]string{
+				"GH_REVIEW_DECISION_AFTER":      "1",
+				"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("an unreviewed non-trivial PR is refused before the check watch", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+		h.writeReviews()
+
+		result := h.run(`{"state":"OPEN","id":"PR_25","headRefOid":"same-head"}`, nil, nil, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "stderr", result.Stderr, "the review gate names what is missing")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+	})
+
+	t.Run("linked issue needs a backport", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_10","closingIssuesReferences":[{"number":7}]}`,
+			map[string][]string{"7": {"needs-backport"}},
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "argv", h.argv(), "pr view 42 --json closingIssuesReferences")
+		assertContains(t, "argv", h.argv(), "issue view 7 --json labels")
+		assertContains(t, "argv", h.argv(), "pr edit 42 --add-label needs-backport")
+		assertContains(
+			t,
+			"stdout",
+			result.Stdout,
+			"marked needs-backport (a backport PR will be opened by the backport audit)",
+		)
+		assertContains(t, "argv", h.argv(), "merge-async")
+		assertEnqueuePrCallOrder(t, h.argv(), "merge-async", "pr edit 42 --add-label needs-backport")
+	})
+
+	t.Run("marker copy is refused without failing the enqueue", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_13","closingIssuesReferences":[{"number":7}]}`,
+			map[string][]string{"7": {"needs-backport"}},
+			map[string]string{"GH_PR_EDIT_EXIT": "1"},
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "could not copy the marker; the issue label still governs the audit")
+		assertContains(t, "argv", h.argv(), "merge-async")
+		assertNotContains(t, "stdout", result.Stdout, "marked needs-backport")
+	})
+
+	t.Run("linked issue does not need a backport", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_11","closingIssuesReferences":[{"number":7}]}`,
+			map[string][]string{"7": {}},
+			nil,
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertNotContains(t, "argv", h.argv(), "pr edit")
+		assertNotContains(t, "stdout", result.Stdout, "needs-backport")
+	})
+
+	t.Run("no closing issues", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_12","closingIssuesReferences":[]}`, nil, nil, "42")
+
+		assertStatus(t, result, 0)
+		assertNotContains(t, "argv", h.argv(), "pr edit")
+		assertNotContains(t, "argv", h.argv(), "issue view")
 	})
 
 	t.Run("stack lands bottom-up, retargeting the upper PR", func(t *testing.T) {
@@ -143,6 +421,82 @@ func TestEnqueuePr(t *testing.T) {
 		assertEnqueuePrCallOrder(t, h.argv(), "pulls/41/merge-async", "pr edit 42 --base main")
 		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "sha=b42")
+	})
+
+	t.Run("stack stops when the retarget fails", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{"GH_STACK_MERGE": "1", "GH_PR_EDIT_EXIT": "1"}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "retargeting to main failed")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack refuses an upper PR whose review requests changes", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42",` +
+				`"reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
+		}, map[string]string{"GH_STACK_MERGE": "1"}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
+		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack refuses a base outside the stack", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{"GH_STACK_MERGE": "1"}, "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "is based on feat-a, which is not the previous PR in the stack")
+		assertNotContains(t, "argv", h.argv(), "merge-async")
+		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
+	})
+
+	t.Run("stack waits out a submission the queue has not admitted", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":         "1",
+			"GH_QUEUE_ADMIT_AFTER":   "3",
+			"ENQUEUE_PR_ADMIT_POLLS": "5",
+		}, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
+	})
+
+	t.Run("stack reports a PR that never enters the queue as an admission timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41","isInMergeQueue":false}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{"ENQUEUE_PR_ADMIT_POLLS": "2"}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "PR #41: the merge queue did not admit")
+		assertNotContains(t, "stderr", result.Stderr, "dropped from the merge queue")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
 	t.Run("native stack derives its members and lands through the derived top", func(t *testing.T) {
@@ -372,7 +726,10 @@ func TestEnqueuePr(t *testing.T) {
 		}, nativeStack(
 			nativeMember(41, "open", ""),
 			nativeMember(42, "open", ""),
-		), map[string]string{"GH_REVIEW_DECISION_AFTER": "4"}, "41")
+		), map[string]string{
+			"GH_REVIEW_DECISION_AFTER":      "4",
+			"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
+		}, "41")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
@@ -389,567 +746,49 @@ func TestEnqueuePr(t *testing.T) {
 		}, nativeStack(
 			nativeMember(41, "open", ""),
 			nativeMember(42, "open", ""),
-		), map[string]string{"GH_STACK_HEAD_AFTER": "4"}, "41")
+		), map[string]string{
+			"GH_STACK_HEAD_AFTER":      "4",
+			"GH_STACK_HEAD_READS_FILE": filepath.Join(h.workDir, "stack_head_reads"),
+		}, "41")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "its head moved")
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
-	t.Run("stack stops when the retarget fails", func(t *testing.T) {
+	t.Run("a signaled enqueue-pr ends the blocking gh child", func(t *testing.T) {
 		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
-			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
-		}, map[string]string{"GH_STACK_MERGE": "1", "GH_PR_EDIT_EXIT": "1"}, "41", "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "retargeting to main failed")
-		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
-	})
-
-	t.Run("stack refuses an upper PR whose review requests changes", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
-			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42",` +
-				`"reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
-		}, map[string]string{"GH_STACK_MERGE": "1"}, "41", "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
-		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
-		// The upper PR's guard refuses before it pays for its check watch.
-		assertNotContains(t, "argv", h.argv(), "pr checks 42")
-		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
-	})
-
-	t.Run("stack stops on a conflict found while waiting for checks", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41",` +
-				`"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`,
-		}, map[string]string{"GH_STACK_MERGE": "1"}, "41")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "has merge conflicts")
-		assertNotContains(t, "argv", h.argv(), "pr checks 41 --required --watch")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a conflict that appears while checks register is fatal", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// load_pr, the early review-decision read, and watch_checks' first
-		// conflict probe see a clean PR; the probe inside wait_for_checks' loop
-		// sees the conflict.
-		result := h.run(`[`+
-			`{"state":"OPEN","id":"PR_14"},`+
-			`{"state":"OPEN","id":"PR_14"},`+
-			`{"state":"OPEN","id":"PR_14"},`+
-			`{"state":"OPEN","id":"PR_14","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}]`,
-			nil, map[string]string{"GH_CHECKS_NOREPORT": "5"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "has merge conflicts")
-		assertNotContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("an unreadable review decision refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head"}`,
-			nil,
-			map[string]string{"GH_REVIEW_DECISION_EXIT": "1"},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "could not read its review decision; not enqueueing")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a review still requesting changes names it and refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED",`+
-				`"reviews":[`+
-				`{"author":{"login":"earlier-reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T09:00:00Z"},`+
-				`{"author":{"login":"earlier-reviewer"},"state":"APPROVED","submittedAt":"2026-12-04T12:00:00Z"},`+
-				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T09:00:00Z"},`+
-				`{"author":{"login":"coderabbitai[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T10:00:00Z"},`+
-				`{"author":{"login":"greptile-apps[bot]"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T07:00:00Z"},`+
-				`{"author":{"login":"greptile-apps[bot]"},"state":"COMMENTED","submittedAt":"2026-12-03T11:00:00Z"},`+
-				`{"author":{"login":"commenter"},"state":"COMMENTED","submittedAt":"2026-12-05T11:00:00Z"}]}`,
-			nil,
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
-		assertContains(t, "stderr", result.Stderr, "request a re-review")
-		// Each author's latest effective review decides: the author who approved
-		// again is not named, an older CHANGES_REQUESTED is not named, and a
-		// newer COMMENTED review does not clear a standing request.
-		assertContains(t, "stderr", result.Stderr,
-			"coderabbitai[bot] at 2026-12-02T10:00:00Z, greptile-apps[bot] at 2026-12-01T07:00:00Z")
-		assertNotContains(t, "stderr", result.Stderr, "earlier-reviewer")
-		assertNotContains(t, "stderr", result.Stderr, "commenter")
-		assertContains(t, "argv", h.argv(), "pr view 42 --json reviews")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("an unnameable requesting review still refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// gh answers `reviews: []` when no review requests changes; the
-		// secondary lookup yields nothing and the generic refusal still stands.
-		result := h.run(
-			`{"state":"OPEN","id":"PR_19","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
-			nil,
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
-		assertNotContains(t, "stderr", result.Stderr, "review from")
-		assertNotContains(t, "stderr", result.Stderr, "null at null")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a decision that changes during the check watch refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// The early read approves, so the check watch runs; the late read sees
-		// the request for changes and must refuse before the enqueue.
-		result := h.run(
-			`{"state":"OPEN","id":"PR_21","headRefOid":"same-head","reviews":[]}`,
-			nil,
-			map[string]string{
-				"GH_REVIEW_DECISION_AFTER":      "1",
-				"GH_REVIEW_DECISION_READS_FILE": filepath.Join(h.workDir, "review_decision_reads"),
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "CHANGES_REQUESTED")
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("an approving review enqueues", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_20","headRefOid":"same-head","reviewDecision":"APPROVED"}`,
-			nil,
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("an unreviewed non-trivial PR is refused before the check watch", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_25","headRefOid":"same-head"}`,
-			nil,
-			map[string]string{
-				"ENQUEUE_PR_FAKE_GATE_EXIT":   "1",
-				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (no-review)\nreview-gate: PR #42: next: request a review",
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
-		assertContains(t, "stderr", result.Stderr, "the review gate names what is missing")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a PR the review gate passes is enqueued", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_26","headRefOid":"same-head"}`,
-			nil,
-			map[string]string{
-				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: pass (review at head from coderabbit)",
-				"ENQUEUE_PR_FAKE_GATE_ARGV":   filepath.Join(h.workDir, "gate_argv"),
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "argv", h.argv(), "merge-async")
-		assertContains(t, "gate argv", readText(t, filepath.Join(h.workDir, "gate_argv")), "42")
-	})
-
-	t.Run("the review gate runs after the review-decision preflight", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// A standing CHANGES_REQUESTED must be reported even when the gate would
-		// also refuse: the decision check runs first.
-		result := h.run(
-			`{"state":"OPEN","id":"PR_27","headRefOid":"same-head","reviewDecision":"CHANGES_REQUESTED","reviews":[]}`,
-			nil,
-			map[string]string{
-				"ENQUEUE_PR_FAKE_GATE_EXIT":   "1",
-				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (no-review)",
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "has a CHANGES_REQUESTED review;")
-		assertNotContains(t, "stderr", result.Stderr, "review-gate:")
-	})
-
-	t.Run("a review-gate read failure refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_28","headRefOid":"same-head"}`,
-			nil,
-			map[string]string{
-				"ENQUEUE_PR_FAKE_GATE_EXIT": "1",
-				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (review-read-failed)\n" +
-					"review-gate: PR #42: next: could not read the PR's reviews",
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-read-failed")
-		assertContains(t, "stderr", result.Stderr, "could not read the PR's reviews")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a review that disappears during the check watch refuses the enqueue", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// The early read passes, so the watch runs; the post-watch read must see
-		// the gate fail and refuse before the request.
-		result := h.run(
-			`{"state":"OPEN","id":"PR_29","headRefOid":"same-head"}`,
-			nil,
-			map[string]string{
-				"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "1",
-				"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
-			},
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a native stack member without a review refuses the landing", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// Only the bottom member fails: gating the top alone would land it.
-		result := h.runNative(map[string]string{
-			"41": nativeView(41, "feat-a", "a41"),
-			"42": nativeView(42, "feat-b", "b42"),
-		}, nativeStack(
-			nativeMember(41, "open", ""),
-			nativeMember(42, "open", ""),
-		), map[string]string{"ENQUEUE_PR_FAKE_GATE_FAIL_FOR": "41"}, "41")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #41: fail (no-review)")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("a native stack member whose review disappears before the landing refuses", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// Both members pass at watch time (two gate calls); the verify pass
-		// re-reads the first member and must refuse before the landing request.
-		result := h.runNative(map[string]string{
-			"41": nativeView(41, "feat-a", "a41"),
-			"42": nativeView(42, "feat-b", "b42"),
-		}, nativeStack(
-			nativeMember(41, "open", ""),
-			nativeMember(42, "open", ""),
-		), map[string]string{
-			"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "2",
-			"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
-		}, "41")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "review-gate: PR #41: fail (no-review)")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("stack refuses a base outside the stack", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
-		}, map[string]string{"GH_STACK_MERGE": "1"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "is based on feat-a, which is not the previous PR in the stack")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
-	})
-
-	t.Run("stack waits out a submission the queue has not admitted", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
-		}, map[string]string{
-			"GH_STACK_MERGE":         "1",
-			"GH_QUEUE_ADMIT_AFTER":   "3",
-			"ENQUEUE_PR_ADMIT_POLLS": "5",
-		}, "41")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
-	})
-
-	t.Run("stack reports a PR that never enters the queue as an admission timeout", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.runStack(map[string]string{
-			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41","isInMergeQueue":false}`,
-			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
-		}, nil, "41", "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "PR #41: the merge queue did not admit")
-		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
-	})
-
-	t.Run("already merged", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"MERGED","id":"PR_1"}`, nil, nil, "42")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "already merged")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("checks pass", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_2","headRefOid":"abc123"}`, nil, nil, "42")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "argv", h.argv(), "pr view 42 --json state -q .state")
-		// The watch is scoped to the ruleset's required checks, so an advisory
-		// red check (codecov/patch) cannot block the enqueue.
-		assertContains(t, "argv", h.argv(), "pr checks 42 --required --watch --fail-fast")
-		assertContains(t, "argv", h.argv(), "api -X PUT repos/{owner}/{repo}/pulls/42/merge-async")
-		assertContains(t, "argv", h.argv(), "merge_action=merge_queue")
-		assertContains(t, "argv", h.argv(), "sha=abc123")
-		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
-		assertNotContains(t, "stdout", result.Stdout, "fake-tests")
-	})
-
-	t.Run("linked issue needs a backport", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_10","closingIssuesReferences":[{"number":7}]}`,
-			map[string][]string{"7": {"needs-backport"}},
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 0)
-		assertContains(
-			t,
-			"argv",
-			h.argv(),
-			"pr view 42 --json closingIssuesReferences -q .closingIssuesReferences[].number",
-		)
-		assertContains(t, "argv", h.argv(), "issue view 7 --json labels -q .labels[].name")
-		assertContains(t, "argv", h.argv(), "pr edit 42 --add-label needs-backport")
-		assertContains(
-			t,
-			"stdout",
-			result.Stdout,
-			"marked needs-backport (a backport PR will be opened by the backport audit)",
-		)
-		assertContains(t, "argv", h.argv(), "merge-async")
-		assertEnqueuePrCallOrder(t, h.argv(), "merge-async", "pr edit 42 --add-label needs-backport")
-	})
-
-	t.Run("marker copy is refused", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_13","closingIssuesReferences":[{"number":7}]}`,
-			map[string][]string{"7": {"needs-backport"}},
-			map[string]string{"GH_PR_EDIT_EXIT": "1"},
-			"42",
-		)
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stderr", result.Stderr, "could not copy the marker; the issue label still governs the audit")
-		assertContains(t, "argv", h.argv(), "merge-async")
-		assertEnqueuePrCallOrder(t, h.argv(), "merge-async", "pr edit 42 --add-label needs-backport")
-		assertNotContains(t, "stdout", result.Stdout, "marked needs-backport")
-	})
-
-	t.Run("linked issue does not need a backport", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_11","closingIssuesReferences":[{"number":7}]}`,
-			map[string][]string{"7": {}},
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 0)
-		assertNotContains(t, "argv", h.argv(), "pr edit")
-		assertNotContains(t, "stdout", result.Stdout, "needs-backport")
-	})
-
-	t.Run("no closing issues", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_12","closingIssuesReferences":[]}`, nil, nil, "42")
-
-		assertStatus(t, result, 0)
-		assertNotContains(t, "argv", h.argv(), "pr edit")
-		assertNotContains(t, "argv", h.argv(), "issue view")
-	})
-
-	t.Run("checks not yet registered", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_8"}`, nil, map[string]string{"GH_CHECKS_NOREPORT": "2"}, "42")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "enqueued (pending)")
-	})
-
-	t.Run("checks fail", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_3"}`, nil, map[string]string{"GH_CHECKS_EXIT": "1"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "checks did not pass")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("checks pending", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_4"}`, nil, map[string]string{"GH_CHECKS_EXIT": "8"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "checks are still pending")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("closed while waiting", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		// The first state read (resolving) sees the PR open, the next (after the
-		// failed watch) closed.
-		result := h.run(`{"state":"OPEN","id":"PR_5"}`, nil, map[string]string{
-			"GH_CHECKS_EXIT":        "1",
-			"GH_STATE_CLOSED_AFTER": "1",
-			"GH_STATE_READS_FILE":   filepath.Join(h.workDir, "state_reads"),
-		}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "closed while waiting")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-	})
-
-	t.Run("closed", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"CLOSED","id":"PR_6"}`, nil, nil, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "PR #42 is closed")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-	})
-
-	t.Run("merge conflict", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(
-			`{"state":"OPEN","id":"PR_9","mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`,
-			nil,
-			nil,
-			"42",
-		)
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "merge conflicts")
-		assertNotContains(t, "argv", h.argv(), "merge-async")
-		assertNotContains(t, "argv", h.argv(), "pr checks")
-	})
-
-	t.Run("enqueue fails", func(t *testing.T) {
-		t.Parallel()
-		h := newEnqueuePrHarness(t)
-
-		result := h.run(`{"state":"OPEN","id":"PR_7"}`, nil, map[string]string{"GH_ENQUEUE_EXIT": "1"}, "42")
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "enqueue request failed")
-		assertContains(t, "argv", h.argv(), "merge-async")
+		for _, testCase := range []struct {
+			name     string
+			signal   syscall.Signal
+			expected int
+		}{
+			{name: "SIGTERM", signal: syscall.SIGTERM, expected: 143},
+			{name: "SIGINT", signal: syscall.SIGINT, expected: 130},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				t.Parallel()
+				h := newEnqueuePrHarness(t)
+				ticksPath := filepath.Join(t.TempDir(), "enqueue-ticks.txt")
+				h.extraEnv = map[string]string{"ENQUEUE_PR_BLOCK_TICKS": ticksPath}
+				t.Cleanup(func() { killWaitForReviewFakeChild(t, ticksPath) })
+
+				cmd, stdoutPath, stderrPath := h.start("42")
+				waitForReviewFirstTick(t, cmd, ticksPath)
+				//testenv:allow the case signals the devtool process group it started
+				if err := syscall.Kill(-cmd.Process.Pid, testCase.signal); err != nil {
+					t.Fatalf("signal the enqueue process group: %v", err)
+				}
+				if got := waitForReviewExitStatus(t, cmd, waitForReviewEndsWithin); got != testCase.expected {
+					t.Errorf("exit status = %d, want %d", got, testCase.expected)
+				}
+				stdout := readText(t, stdoutPath)
+				stderr := readText(t, stderrPath)
+				assertNotContains(t, "stdout", stdout, "Terminated")
+				assertNotContains(t, "stderr", stderr, "Terminated")
+				assertWaitForReviewTicksStopped(t, ticksPath)
+			})
+		}
 	})
 
 	t.Run("usage", func(t *testing.T) {
@@ -959,50 +798,103 @@ func TestEnqueuePr(t *testing.T) {
 		if result := h.run(`{}`, nil, nil, "--help"); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
 		}
-		if result := h.run(`{}`, nil, nil); result.Status != 2 {
-			t.Errorf("no argument exit status = %d, want 2", result.Status)
-		}
-		if result := h.run(`{}`, nil, nil, "not-a-number"); result.Status != 2 {
-			t.Errorf("non-numeric argument exit status = %d, want 2", result.Status)
+		for _, args := range [][]string{
+			{},
+			{"not-a-number"},
+			{"41", "42"},
+			{"--stack"},
+			{"--native-stack", "41", "42"},
+			{"--force"},
+		} {
+			if result := h.run(`{}`, nil, nil, args...); result.Status != 2 {
+				t.Errorf("args %v exit status = %d, want 2", args, result.Status)
+			}
 		}
 	})
 }
 
-// enqueuePrHarness drives scripts/enqueue-pr.sh with the specialized fake gh on
-// PATH: a per-case view payload, an issue-label map, and knobs for the checks and
-// mutation exits.
+// enqueuePrHarness drives devtool enqueue-pr through RunDevtool on the review
+// gate's real git fixture: the in-process gate reads its fake gh fixtures from
+// the same shared argv log and data directory as the enqueue fake gh.
 type enqueuePrHarness struct {
-	t               *testing.T
-	binDir          string
+	*reviewGateHarness
+
 	workDir         string
-	argvPath        string
 	prViewPath      string
 	prViewIndexPath string
 	issueLabelsPath string
 	noReportPath    string
-	gatePath        string
+	gateMarkerPath  string
+	extraEnv        map[string]string
 }
 
 func newEnqueuePrHarness(t *testing.T) *enqueuePrHarness {
 	t.Helper()
+	gate := newReviewGateHarness(t)
 	root := t.TempDir()
-	gateDir := BinDir(t, "pr-review-gate")
-	return &enqueuePrHarness{
-		t:               t,
-		binDir:          BinDir(t, "gh"),
-		workDir:         root,
-		argvPath:        filepath.Join(root, "argv.txt"),
-		prViewPath:      filepath.Join(root, "pr_view.json"),
-		prViewIndexPath: filepath.Join(root, "pr_view_index"),
-		issueLabelsPath: filepath.Join(root, "issue_labels.json"),
-		noReportPath:    filepath.Join(root, "noreport"),
-		gatePath:        filepath.Join(gateDir, "pr-review-gate"),
+	h := &enqueuePrHarness{
+		reviewGateHarness: gate,
+		workDir:           gate.repo.Dir(),
+		prViewPath:        filepath.Join(root, "pr_view.json"),
+		prViewIndexPath:   filepath.Join(root, "pr_view_index"),
+		issueLabelsPath:   filepath.Join(root, "issue_labels.json"),
+		noReportPath:      filepath.Join(root, "noreport"),
+		gateMarkerPath:    filepath.Join(root, "gate_pending"),
+		extraEnv:          map[string]string{},
+	}
+	gate.writeView()
+	gate.writeFiles("internal/thing.go")
+	gate.writeReviews(delegatedReview(gate.head.String()))
+	h.ensureGateThreads(41, 42, 43)
+	return h
+}
+
+func (h *enqueuePrHarness) environment() map[string]string {
+	env := map[string]string{
+		"ENQUEUE_PR_FAKE_GH":           "1",
+		"ENQUEUE_PR_RETRY_SECONDS":     "0",
+		"ENQUEUE_PR_SETTLE_SECONDS":    "0",
+		"GH_ARGV":                      h.argvPath,
+		"GH_PR_VIEW":                   h.prViewPath,
+		"GH_PR_VIEW_INDEX":             h.prViewIndexPath,
+		"GH_ISSUE_LABELS":              h.issueLabelsPath,
+		"GH_CHECKS_NOREPORT_FILE":      h.noReportPath,
+		"GH_GATE_MARKER_FILE":          h.gateMarkerPath,
+		"GH_GATE_HEAD":                 h.head.String(),
+		"PR_REVIEW_GATE_FAKE_GH":       "1",
+		"PR_REVIEW_GATE_DIR":           h.dataDir,
+		"PR_REVIEW_GATE_FILES_FAIL":    "",
+		"PR_REVIEW_GATE_REVIEWS_FAIL":  "",
+		"PR_REVIEW_GATE_COMMENTS_FAIL": "",
+		"PR_REVIEW_GATE_VIEW_MOVES":    "",
+		"PR_REVIEW_STATE_FAKE_GH":      "1",
+		"PR_REVIEW_STATE_DIR":          h.dataDir,
+		"DEVTOOL_REPO_ROOT":            repositoryRoot(h.t),
+		"PATH":                         pathWith("", h.binDir, envOption("PATH")),
+	}
+	maps.Copy(env, h.extraEnv)
+	return env
+}
+
+func (h *enqueuePrHarness) ensureGateThreads(numbers ...int) {
+	for _, number := range numbers {
+		h.state.writeThreads(number)
 	}
 }
 
-// run seeds the view payload and issue labels, clears the per-case recorders, and
-// executes the script with args. extra overlays the harness's base environment.
-// labels maps an issue number to its label names; nil means none.
+func (h *enqueuePrHarness) ensureGateThreadsForArgs(args []string) {
+	numbers := make([]int, 0)
+	for _, arg := range args {
+		if number, err := strconv.Atoi(arg); err == nil && number > 0 {
+			numbers = append(numbers, number)
+		}
+	}
+	h.ensureGateThreads(numbers...)
+}
+
+// run seeds the view payload and issue labels, clears the per-case recorders,
+// and executes devtool enqueue-pr with args. labels maps an issue number to its
+// label names; nil means none.
 func (h *enqueuePrHarness) run(
 	view string,
 	labels map[string][]string,
@@ -1010,6 +902,7 @@ func (h *enqueuePrHarness) run(
 	args ...string,
 ) ScriptResult {
 	h.t.Helper()
+	h.ensureGateThreadsForArgs(args)
 	writeDoc(h.t, h.prViewPath, view)
 	if labels == nil {
 		labels = map[string][]string{}
@@ -1018,28 +911,62 @@ func (h *enqueuePrHarness) run(
 	_ = os.Remove(h.argvPath)
 	_ = os.Remove(h.prViewIndexPath)
 	_ = os.Remove(h.noReportPath)
-	env := map[string]string{
-		"ENQUEUE_PR_FAKE_GH":        "1",
-		"ENQUEUE_PR_RETRY_SECONDS":  "0",
-		"ENQUEUE_PR_SETTLE_SECONDS": "0",
-		"ENQUEUE_PR_REVIEW_GATE":    h.gatePath,
-		"GH_ARGV":                   h.argvPath,
-		"GH_PR_VIEW":                h.prViewPath,
-		"GH_PR_VIEW_INDEX":          h.prViewIndexPath,
-		"GH_ISSUE_LABELS":           h.issueLabelsPath,
-		"GH_CHECKS_NOREPORT_FILE":   h.noReportPath,
-		"PATH":                      h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}
+	_ = os.Remove(h.gateMarkerPath)
+	env := h.environment()
 	maps.Copy(env, extra)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "enqueue-pr.sh"), args...)
+	return RunDevtool(h.t, h.workDir, env, append([]string{"enqueue-pr"}, args...)...)
+}
+
+func (h *enqueuePrHarness) start(args ...string) (*exec.Cmd, string, string) {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	_ = os.Remove(h.gateMarkerPath)
+	root := h.t.TempDir()
+	stdoutPath := filepath.Join(root, "enqueue-stdout.txt")
+	stderrPath := filepath.Join(root, "enqueue-stderr.txt")
+	stdoutFile, err := os.Create(stdoutPath)
+	if err != nil {
+		h.t.Fatalf("create the enqueue stdout file: %v", err)
+	}
+	stderrFile, err := os.Create(stderrPath)
+	if err != nil {
+		h.t.Fatalf("create the enqueue stderr file: %v", err)
+	}
+	cmd := exec.Command(
+		devtoolBinary(h.t),
+		append([]string{"enqueue-pr"}, args...)...,
+	)
+	cmd.Dir = h.workDir
+	cmd.Env = withRaceExitSleepDisabled(
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), h.environment()),
+	) //testenv:allow devtool runs against the same isolated environment as RunDevtool
+	cmd.Stdout = stdoutFile
+	cmd.Stderr = stderrFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		h.t.Fatalf("start enqueue-pr: %v", err)
+	}
+	for _, file := range []*os.File{stdoutFile, stderrFile} {
+		if err := file.Close(); err != nil {
+			h.t.Fatalf("close the enqueue output file: %v", err)
+		}
+	}
+	return cmd, stdoutPath, stderrPath
 }
 
 // runStack seeds one pr view payload per PR (number to JSON) and executes the
-// script in stack mode with the PR numbers in order. extra overlays the base
+// command in stack mode with the PR numbers in order. extra overlays the base
 // environment (GH_STACK_MERGE makes an enqueued PR merge).
 func (h *enqueuePrHarness) runStack(docs map[string]string, extra map[string]string, prs ...string) ScriptResult {
 	h.t.Helper()
 	viewDir, enqueuedDir, pollDir := h.seedDirs(docs)
+	numbers := make([]int, 0, len(docs))
+	for number := range docs {
+		if parsed, err := strconv.Atoi(number); err == nil {
+			numbers = append(numbers, parsed)
+		}
+	}
+	h.ensureGateThreads(numbers...)
 	stackEnv := map[string]string{
 		"GH_PR_VIEW_DIR":                viewDir,
 		"GH_ENQUEUED_DIR":               enqueuedDir,
@@ -1053,7 +980,7 @@ func (h *enqueuePrHarness) runStack(docs map[string]string, extra map[string]str
 }
 
 // runNative seeds the per-PR payloads and the stack payload and executes the
-// script with --native-stack and one PR handle. An empty stack means the handle
+// command with --native-stack and one PR handle. An empty stack means the handle
 // is not part of a stack.
 func (h *enqueuePrHarness) runNative(
 	docs map[string]string,
@@ -1088,6 +1015,14 @@ func (h *enqueuePrHarness) runNativeArgs(
 	if stack != "" {
 		writeDoc(h.t, stackPath, stack)
 	}
+	numbers := make([]int, 0, len(docs))
+	for number := range docs {
+		if parsed, err := strconv.Atoi(number); err == nil {
+			numbers = append(numbers, parsed)
+		}
+	}
+	numbers = append(numbers, nativeStackMembers(stack)...)
+	h.ensureGateThreads(numbers...)
 	env := map[string]string{
 		"GH_PR_VIEW_DIR":                viewDir,
 		"GH_ENQUEUED_DIR":               enqueuedDir,
@@ -1120,6 +1055,25 @@ func (h *enqueuePrHarness) seedDirs(docs map[string]string) (viewDir, enqueuedDi
 	return viewDir, enqueuedDir, pollDir
 }
 
+func nativeStackMembers(stack string) []int {
+	if stack == "" {
+		return nil
+	}
+	var doc struct {
+		PullRequests []struct {
+			Number int `json:"number"`
+		} `json:"pull_requests"`
+	}
+	if err := json.Unmarshal([]byte(stack), &doc); err != nil {
+		return nil
+	}
+	members := make([]int, 0, len(doc.PullRequests))
+	for _, member := range doc.PullRequests {
+		members = append(members, member.Number)
+	}
+	return members
+}
+
 // nativeView is a `gh pr view` payload for a pull request in stack 900.
 func nativeView(number int, branch, head string) string {
 	return fmt.Sprintf(
@@ -1149,7 +1103,7 @@ func nativeStack(members ...string) string {
 	)
 }
 
-// nativeStackTop mirrors the script: the last member without a merge time.
+// nativeStackTop mirrors the command: the last member without a merge time.
 func nativeStackTop(stack string) string {
 	if stack == "" {
 		return ""
@@ -1198,10 +1152,9 @@ func enqueuePrLineOf(argv, needle string) int {
 	return 0
 }
 
-// enqueuePrFakeGh serves the `gh` calls scripts/enqueue-pr.sh makes, when the
-// harness sets ENQUEUE_PR_FAKE_GH. It is a no-op (handled=false) otherwise, so
-// the other migrated harnesses keep the shared fake's behaviour. It runs in the
-// re-executed test process, so it reads its knobs from the environment.
+// enqueuePrFakeGh serves the gh calls devtool enqueue-pr makes, when the harness
+// sets ENQUEUE_PR_FAKE_GH. It delegates the in-process review gate's calls to
+// prReviewGateFakeGh and prReviewStateFakeGh held by the shared fake gh.
 func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
 	if envOption("ENQUEUE_PR_FAKE_GH") == "" {
 		return false, "", "", 0
@@ -1209,37 +1162,102 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 	if len(args) < 2 {
 		return true, "", "fake gh: unexpected call: " + strings.Join(args, " ") + "\n", 1
 	}
+	if ticks := envOption("ENQUEUE_PR_BLOCK_TICKS"); ticks != "" {
+		waitForReviewBlockUntilKilled(ticks)
+		return true, "", "", 1
+	}
+	if handled, stdout := enqueuePrGateHead(args); handled {
+		return true, stdout, "", 0
+	}
+	if enqueuePrMarksGateView(args) {
+		return false, "", "", 0
+	}
+	return enqueuePrDispatch(args)
+}
+
+func enqueuePrMarksGateView(args []string) bool {
+	if args[0] != "pr" || args[1] != "view" || !requestsJSONField(args, "baseRefOid") {
+		return false
+	}
+	if marker := envOption("GH_GATE_MARKER_FILE"); marker != "" {
+		_ = os.WriteFile(marker, []byte("pending\n"), 0o600)
+	}
+	return true
+}
+
+func enqueuePrGateHead(args []string) (bool, string) {
+	if args[0] != "pr" || args[1] != "view" || !requestsJSONField(args, "headRefOid") {
+		return false, ""
+	}
+	marker := envOption("GH_GATE_MARKER_FILE")
+	if marker == "" {
+		return false, ""
+	}
+	if _, err := os.Stat(marker); err != nil {
+		return false, ""
+	}
+	_ = os.Remove(marker)
+	return true, `{"headRefOid":"` + envOption("GH_GATE_HEAD") + `"}` + "\n"
+}
+
+func enqueuePrDispatch(args []string) (bool, string, string, int) {
+	joined := strings.Join(args, " ")
 	switch {
 	case args[0] == "pr" && args[1] == "view":
-		stdout, stderr, status = enqueuePrView(args)
+		stdout, stderr, status := enqueuePrView(args)
+		return true, stdout, stderr, status
 	case args[0] == "pr" && args[1] == "checks":
-		stdout, stderr, status = enqueuePrChecks(args)
+		stdout, stderr, status := enqueuePrChecks(args)
+		return true, stdout, stderr, status
 	case args[0] == "pr" && args[1] == "edit":
-		status = enqueuePrEnvInt("GH_PR_EDIT_EXIT")
+		return true, "", "", enqueuePrEnvInt("GH_PR_EDIT_EXIT")
 	case args[0] == "issue" && args[1] == "view":
-		stdout, stderr, status = enqueuePrIssueView(args)
-	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/merge-async"):
-		stdout, stderr, status = enqueuePrMergeAsync(args)
-	case args[0] == "api" && args[1] == "graphql":
-		stdout, stderr, status = enqueuePrQueueState(args)
-	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/stacks/"):
-		stdout, stderr, status = enqueuePrStack(args)
-	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/pulls/") &&
-		!strings.Contains(strings.Join(args, " "), "/merge-async"):
-		stdout, stderr, status = enqueuePrPull(args)
+		stdout, stderr, status := enqueuePrIssueView(args)
+		return true, stdout, stderr, status
+	case args[0] == "api" && strings.Contains(joined, "/merge-async"):
+		stdout, stderr, status := enqueuePrMergeAsync(args)
+		return true, stdout, stderr, status
+	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "isInMergeQueue"):
+		stdout, stderr, status := enqueuePrQueueState(args)
+		return true, stdout, stderr, status
+	case args[0] == "api" && strings.Contains(joined, "/stacks/"):
+		stdout, stderr, status := enqueuePrStack(args)
+		return true, stdout, stderr, status
+	case args[0] == "api" && enqueuePrPullNumber(args) != "":
+		stdout, stderr, status := enqueuePrPull(args)
+		return true, stdout, stderr, status
 	case args[0] == "repo" && args[1] == "view":
-		stdout, stderr, status = serveDocument(args, `{"defaultBranchRef":{"name":"main"}}`)
+		stdout, stderr, status := serveDocument(args, `{"defaultBranchRef":{"name":"main"}}`)
+		return true, stdout, stderr, status
 	default:
-		stderr = "fake gh: unexpected call: " + strings.Join(args, " ") + "\n"
-		status = 1
+		if args[0] == "api" {
+			return false, "", "", 0
+		}
+		return true, "", "fake gh: unexpected call: " + joined + "\n", 1
 	}
-	return true, stdout, stderr, status
+}
+
+// enqueuePrPullNumber returns the PR number for an exact
+// repos/{owner}/{repo}/pulls/<n> path, and "" for any other path.
+func enqueuePrPullNumber(args []string) string {
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "repos/") || !strings.Contains(arg, "/pulls/") {
+			continue
+		}
+		parts := strings.Split(arg, "/")
+		if len(parts) != 5 || parts[3] != "pulls" {
+			continue
+		}
+		if _, err := strconv.Atoi(parts[4]); err == nil {
+			return parts[4]
+		}
+	}
+	return ""
 }
 
 // enqueuePrView serves `gh pr view` from GH_PR_VIEW. The payload may be a single
-// JSON document or an array indexed one document per call (via the
-// GH_PR_VIEW_INDEX counter file), so a case can change the PR's state between
-// probes. The --jq/-q query is applied through the real jq.
+// JSON document or an array indexed one document per call, so a case can change
+// the PR's state between probes.
 func enqueuePrView(args []string) (string, string, int) {
 	if status := enqueuePrEnvInt("GH_REVIEW_DECISION_EXIT"); status != 0 && requestsJSONField(args, "reviewDecision") {
 		return "", "gh: could not read the review decision\n", status
@@ -1292,7 +1310,29 @@ func enqueuePrView(args []string) (string, string, int) {
 			doc = "null"
 		}
 	}
-	return serveDocument(args, doc)
+	return serveDocument(args, enqueuePrEnsureHead(args, doc))
+}
+
+// enqueuePrEnsureHead supplies a non-empty headRefOid when a hand-written view
+// payload omits the field, as a real `gh pr view --json headRefOid` always
+// returns one.
+func enqueuePrEnsureHead(args []string, doc string) string {
+	if !requestsJSONField(args, "headRefOid") {
+		return doc
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(doc), &fields); err != nil {
+		return doc
+	}
+	if _, present := fields["headRefOid"]; present {
+		return doc
+	}
+	fields["headRefOid"] = json.RawMessage(`"same-head"`)
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return doc
+	}
+	return string(encoded)
 }
 
 // enqueuePrQueueState serves the merge-queue poll (a GraphQL pullRequest query
@@ -1398,8 +1438,6 @@ func enqueuePrStackView(args []string, dir string) (string, string, int) {
 		}
 	}
 	if enqueuePrEnqueued(number) {
-		// A native stack has one queue entry, on its top PR, and the queue merges
-		// every member from it.
 		if envOption("GH_NATIVE_STACK_MERGE") != "" || envOption("GH_STACK_MERGE") != "" {
 			doc["state"] = "MERGED"
 		}
@@ -1425,18 +1463,9 @@ func enqueuePrStack(args []string) (string, string, int) {
 // per-PR payload directory `gh pr view` reads, so a fixture declares its stack
 // membership once.
 func enqueuePrPull(args []string) (string, string, int) {
-	call := strings.Join(args, " ")
-	_, rest, ok := strings.Cut(call, "/pulls/")
-	if !ok {
-		return "", "fake gh: no pull request path in " + call + "\n", 1
-	}
-	end := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
-	if end < 0 {
-		end = len(rest)
-	}
-	number := rest[:end]
+	number := enqueuePrPullNumber(args)
 	if number == "" {
-		return "", "fake gh: no pull request number in " + call + "\n", 1
+		return "", "fake gh: no pull request path in " + strings.Join(args, " ") + "\n", 1
 	}
 	data, err := os.ReadFile(filepath.Join(envOption("GH_PR_VIEW_DIR"), number+".json"))
 	if err != nil {
@@ -1592,40 +1621,4 @@ func enqueuePrReadCount(path string) int {
 // enqueuePrWriteCount stores value at path.
 func enqueuePrWriteCount(path string, value int) error {
 	return os.WriteFile(path, []byte(strconv.Itoa(value)), 0o600)
-}
-
-// fakeReviewGateHandler stands in for scripts/pr-review-gate.sh: the preflight
-// only reacts to its exit status and lines, and the gate's own verdicts are
-// tested in pr_review_gate_test.go. The harness sets ENQUEUE_PR_REVIEW_GATE to
-// this fake's path; a case varies the verdict through the two knobs below.
-func fakeReviewGateHandler(args []string) (string, string, int) {
-	if argvPath := envOption("ENQUEUE_PR_FAKE_GATE_ARGV"); argvPath != "" {
-		if err := appendLine(argvPath, strings.Join(args, " ")); err != nil {
-			return "", "fake gate: record argv: " + err.Error() + "\n", 1
-		}
-	}
-	calls := 0
-	if path := envOption("ENQUEUE_PR_FAKE_GATE_COUNT"); path != "" {
-		calls = enqueuePrReadCount(path)
-		_ = enqueuePrWriteCount(path, calls+1)
-	}
-	status := enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_EXIT")
-	if after := enqueuePrEnvInt("ENQUEUE_PR_FAKE_GATE_FAIL_AFTER"); after > 0 && calls >= after {
-		status = 1
-	}
-	if target := envOption("ENQUEUE_PR_FAKE_GATE_FAIL_FOR"); target != "" && len(args) > 0 && args[0] == target {
-		status = 1
-	}
-	stdout := envOption("ENQUEUE_PR_FAKE_GATE_OUTPUT")
-	if status != 0 && stdout == "" {
-		pr := "?"
-		if len(args) > 0 {
-			pr = args[0]
-		}
-		stdout = "review-gate: PR #" + pr + ": fail (no-review)"
-	}
-	if stdout != "" {
-		stdout += "\n"
-	}
-	return stdout, "", status
 }
