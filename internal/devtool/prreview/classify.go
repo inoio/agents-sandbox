@@ -27,7 +27,11 @@ func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, erro
 		return false, fmt.Errorf("could not create a changed-files list: %w", err)
 	}
 	defer os.Remove(file.Name())
-	if _, writeErr := file.WriteString(strings.Join(paths, "\n")); writeErr != nil {
+	content := strings.Join(paths, "\n")
+	if content != "" {
+		content += "\n"
+	}
+	if _, writeErr := file.WriteString(content); writeErr != nil {
 		return false, fmt.Errorf("could not write a changed-files list: %w", errors.Join(writeErr, file.Close()))
 	}
 	if closeErr := file.Close(); closeErr != nil {

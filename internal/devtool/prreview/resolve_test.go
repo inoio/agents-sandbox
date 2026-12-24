@@ -107,11 +107,12 @@ func runResolveForTest(
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	code := Resolve(context.Background(), options, Deps{
-		GH:       ghFake.runner(),
-		Git:      gitFake,
-		Clock:    fixedStateClock(),
-		Sleeper:  nil,
-		RepoRoot: "",
+		GH:         ghFake.runner(),
+		Git:        gitFake,
+		Clock:      fixedStateClock(),
+		Sleeper:    nil,
+		RepoRoot:   "",
+		Classifier: nil,
 	}, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }

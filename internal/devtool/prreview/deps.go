@@ -1,6 +1,7 @@
 package prreview
 
 import (
+	"context"
 	"os"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -8,23 +9,29 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
+// Classifier reports whether a changed-file list contains code. It is the
+// injection point for the repository's ci/classify-changes.sh classifier.
+type Classifier func(ctx context.Context, paths []string) (bool, error)
+
 // Deps bundles the external seams PR-review commands use.
 type Deps struct {
-	GH       gh.Runner
-	Git      git.Runner
-	Clock    poll.Clock
-	Sleeper  poll.Sleeper
-	RepoRoot string
+	GH         gh.Runner
+	Git        git.Runner
+	Clock      poll.Clock
+	Sleeper    poll.Sleeper
+	RepoRoot   string
+	Classifier Classifier
 }
 
 // DefaultDeps returns production seams.
 func DefaultDeps() Deps {
 	return Deps{
-		GH:       gh.Default(),
-		Git:      git.DefaultRunner(),
-		Clock:    poll.Real{},
-		Sleeper:  poll.Real{},
-		RepoRoot: os.Getenv("DEVTOOL_REPO_ROOT"),
+		GH:         gh.Default(),
+		Git:        git.DefaultRunner(),
+		Clock:      poll.Real{},
+		Sleeper:    poll.Real{},
+		RepoRoot:   os.Getenv("DEVTOOL_REPO_ROOT"),
+		Classifier: nil,
 	}
 }
 
