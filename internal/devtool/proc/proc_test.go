@@ -164,7 +164,13 @@ func helperCommand(t *testing.T) []string {
 }
 
 func helperEnv(mode string, extra ...string) []string {
-	return append([]string{"PROC_HELPER_MODE=" + mode}, extra...)
+	env := []string{"PROC_HELPER_MODE=" + mode}
+	if coverDir, ok := os.LookupEnv(
+		"GOCOVERDIR",
+	); ok { //testenv:allow forwards the coverage directory into the explicit helper environment
+		env = append(env, "GOCOVERDIR="+coverDir)
+	}
+	return append(env, extra...)
 }
 
 func readReadyFIFO(t *testing.T, path string) int {
