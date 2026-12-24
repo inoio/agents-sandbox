@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -209,29 +208,4 @@ func inspectJob(ctx context.Context, job msb.Job) *msb.JobInfo {
 		return nil
 	}
 	return info
-}
-
-// probeHealthy runs a health command inside the sandbox as the default user and
-// reports whether it succeeded. When it fails it returns a diagnostic detail
-// (the shell error, exit code, or output) so a readiness timeout is
-// diagnosable instead of opaque.
-func probeHealthy(ctx context.Context, sb msb.Sandbox, command string) (bool, string) {
-	out, err := sb.Shell(ctx, command, msb.ExecRequest{User: guest.DefaultUser})
-	if err != nil {
-		return false, fmt.Sprintf("probe failed: %v", err)
-	}
-	if out == nil {
-		return false, "probe returned no result"
-	}
-	if !out.Success() {
-		body := strings.TrimSpace(out.Stderr())
-		if body == "" {
-			body = strings.TrimSpace(out.Stdout())
-		}
-		if body == "" {
-			body = "(no output)"
-		}
-		return false, fmt.Sprintf("probe exit %d: %s", out.ExitCode(), body)
-	}
-	return true, ""
 }

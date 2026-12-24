@@ -2,9 +2,12 @@ package session
 
 import (
 	"context"
-	"strings"
+	"encoding/json"
+	"net/http"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -24,15 +27,44 @@ func reapOnLastClient(ctx context.Context, k state.Key, sb msb.Sandbox, ui termi
 	}
 }
 
-// runningContainersProbeCmd lists the IDs of running containers, one per line.
-// It is the probe for warnRunningContainers.
-const runningContainersProbeCmd = "docker ps -q"
+// runningContainersURL is the Docker API endpoint listing running containers.
+// The host name is only the Host header; the helper dials the Unix socket, never
+// the network.
+const runningContainersURL = "http://localhost/containers/json?all=false"
 
 // containerProbeTimeout bounds the best-effort container probe. The probe runs
 // on the last-client detach, where the triggering context is often already
 // canceled (serve-only exits by canceling it), so the probe needs its own
 // deadline rather than the caller's.
 const containerProbeTimeout = 5 * time.Second
+
+// runningContainersRequest is the Docker API request the reaper makes through
+// the guest helper.
+func runningContainersRequest() guest.HTTPRequest {
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          runningContainersURL,
+		Header:       nil,
+		Body:         nil,
+		Timeout:      containerProbeTimeout,
+		FailOnStatus: true,
+		Include:      false,
+		UnixSocket:   guest.DockerSocketPath,
+	}
+}
+
+// parseRunningContainers counts the containers in a Docker /containers/json
+// response. A response that is not a JSON array of container summaries is
+// reported as unparseable so the probe stays silent.
+func parseRunningContainers(body []byte) (int, bool) {
+	var containers []struct {
+		ID string `json:"Id"`
+	}
+	if err := json.Unmarshal(body, &containers); err != nil {
+		return 0, false
+	}
+	return len(containers), true
+}
 
 // warnRunningContainers warns that the sandbox's idle stop will also stop any
 // containers the user left running, so their fate is not a surprise.
@@ -41,34 +73,30 @@ const containerProbeTimeout = 5 * time.Second
 // project Dockerfile can enable docker in the image (a final-stage marker or a
 // managed docker base) without any config, so the config value cannot decide
 // whether the VM can hold containers. The probe self-guards instead — a VM
-// without docker answers the command with a failure, and a docker API error is
-// equally silent, so either contributes nothing.
+// without docker answers the Docker API request with a connection failure, and
+// a Docker API error is equally silent, so either contributes nothing.
 //
 // The probe derives its own short-lived context from ctx instead of using ctx
 // directly: on the serve-only exit path ctx is already canceled by the time the
-// reaper runs, and the SDK aborts Shell on a canceled context, which would
+// reaper runs, and the SDK aborts Exec on a canceled context, which would
 // silently suppress the warning. WithoutCancel keeps ctx's values but drops its
 // cancellation, and the timeout bounds the probe.
-func warnRunningContainers(ctx context.Context, sb msb.SandboxExecutor, ui termio.Logger) {
+func warnRunningContainers(ctx context.Context, sb msb.Sandbox, ui termio.Logger) {
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerProbeTimeout)
 	defer cancel()
-	out, err := sb.Shell(probeCtx, runningContainersProbeCmd, msb.ExecRequest{})
-	if err != nil || out == nil || !out.Success() {
+	body, err := guesthelper.Do(probeCtx, sb, runningContainersRequest())
+	if err != nil {
 		return
 	}
-	running := 0
-	for line := range strings.SplitSeq(out.Stdout(), "\n") {
-		if strings.TrimSpace(line) != "" {
-			running++
-		}
+	running, ok := parseRunningContainers(body)
+	if !ok || running == 0 {
+		return
 	}
-	if running > 0 {
-		ui.Warnf(
-			"%d running container(s) will be stopped when the sandbox idles; "+
-				"restart them with 'docker start' after the next connect",
-			running,
-		)
-	}
+	ui.Warnf(
+		"%d running container(s) will be stopped when the sandbox idles; "+
+			"restart them with 'docker start' after the next connect",
+		running,
+	)
 }
 
 // keepVMAlive is the session keeper: it touches the VM at the shared keeper

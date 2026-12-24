@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 
 const (
 	dockerdBinaryCheckCmd = "command -v dockerd >/dev/null 2>&1"
-	dockerdReadyCmd       = "docker info"
 
 	// dockerdBinary is the engine executable whose presence enables Docker in
 	// the VM.
@@ -38,7 +38,16 @@ const (
 	dockerdDataRoot = "/var/lib/agents-sandbox/docker"
 	// dockerdDefaultSocket is where clients look when DOCKER_HOST is unset; it
 	// links to the rootless socket so they need no configuration.
-	dockerdDefaultSocket = "/var/run/docker.sock"
+	dockerdDefaultSocket = guest.DockerSocketPath
+
+	// dockerdReadyURL is the Docker API readiness endpoint queried over the
+	// default Unix socket. The host name is only the Host header; the helper
+	// dials the socket, never the network.
+	dockerdReadyURL = "http://localhost/_ping"
+	// dockerdReadyProbeTimeout bounds one readiness API request so an
+	// unresponsive daemon makes the next poll instead of stalling the whole
+	// readiness window.
+	dockerdReadyProbeTimeout = 2 * time.Second
 
 	// dockerdTunCheckCmd verifies the rootless engine's networking device before
 	// the helper prepares its directories and default socket. It needs no device
@@ -241,7 +250,7 @@ func StartDockerdIfPresent(
 	err := ensureDetachedService(ctx, sb, ui, detachedService{
 		helper: dockerdHelper(),
 		probe: func(probeCtx context.Context) (bool, string) {
-			return probeHealthy(probeCtx, sb, dockerdReadyCmd)
+			return probeDockerdReady(probeCtx, sb)
 		},
 		onUnhealthy: func(detail string) {
 			ui.Verbosef("dockerd not ready: %s", detail)
@@ -275,6 +284,31 @@ func StartDockerdIfPresent(
 		cleanupNote:        "dockerd residue cleanup failed (continuing): %v",
 	})
 	return true, err
+}
+
+// dockerdReadyRequest is the Docker API readiness probe: GET /_ping over the
+// default Docker Unix socket, with any non-2xx response treated as unhealthy.
+func dockerdReadyRequest() guest.HTTPRequest {
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          dockerdReadyURL,
+		Header:       nil,
+		Body:         nil,
+		Timeout:      dockerdReadyProbeTimeout,
+		FailOnStatus: true,
+		Include:      false,
+		UnixSocket:   dockerdDefaultSocket,
+	}
+}
+
+// probeDockerdReady reports whether the Docker API answers its readiness
+// endpoint. A missing socket or unresponsive daemon is unhealthy with a
+// diagnostic detail, never a fatal error.
+func probeDockerdReady(ctx context.Context, sb msb.Sandbox) (bool, string) {
+	if _, err := guesthelper.Do(ctx, sb, dockerdReadyRequest()); err != nil {
+		return false, fmt.Sprintf("dockerd readiness probe failed: %v", err)
+	}
+	return true, ""
 }
 
 // cleanDockerdResidue is a test seam for the best-effort cleanup before a

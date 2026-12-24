@@ -53,6 +53,7 @@ func guestFetcher(sb msb.Sandbox) opener.GuestFetcher {
 			Timeout:      110 * time.Second,
 			FailOnStatus: false,
 			Include:      true,
+			UnixSocket:   "",
 		}
 		return guesthelper.Do(ctx, sb, request)
 	}

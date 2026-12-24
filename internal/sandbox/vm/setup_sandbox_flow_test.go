@@ -2291,13 +2291,19 @@ type bootEventSandbox struct {
 func (s bootEventSandbox) Shell(
 	ctx context.Context, command string, req msb.ExecRequest,
 ) (msb.ShellResult, error) {
-	switch command {
-	case dockerdBinaryCheckCmd:
+	if command == dockerdBinaryCheckCmd {
 		*s.events = append(*s.events, "dockerd-check")
-	case "docker info":
-		*s.events = append(*s.events, "docker-ready-probe")
 	}
 	return s.MockSandbox.Shell(ctx, command, req)
+}
+
+func (s bootEventSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && slices.Contains(args, "http://localhost/_ping") {
+		*s.events = append(*s.events, "docker-ready-probe")
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 // TestSetUpSandboxRunsHookPhasesInBootOrder pins the boot pipeline insertion
@@ -2322,7 +2328,6 @@ func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
 			FSValue_: newSetupTestFS(nil),
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(true, 0, "", "", nil),
-				"docker info":         msbtest.NewTestResult(true, 0, "", "", nil),
 			},
 			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
 				switch command {

@@ -36,6 +36,7 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	method := flags.String("method", http.MethodGet, "HTTP method")
 	timeout := flags.Duration("timeout", 0, "request timeout")
+	unixSocket := flags.String("unix-socket", "", "connect over this Unix socket instead of TCP")
 	bodyStdin := flags.Bool("body-stdin", false, "read request body from stdin")
 	failOnStatus := flags.Bool("fail-on-status", false, "treat non-2xx response status as failure")
 	include := flags.Bool("include", false, "write complete HTTP/1.1 response")
@@ -78,7 +79,7 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := requestContext(*timeout)
 	defer cancel()
 
-	response, err := newHTTPClient().Do(request.WithContext(ctx))
+	response, err := newHTTPClient(*unixSocket).Do(request.WithContext(ctx))
 	if err != nil {
 		return reportRequestError(stderr, err)
 	}
@@ -375,12 +376,19 @@ func newGuestRequest(
 	return request, nil
 }
 
-func newHTTPClient() *http.Client {
+func newHTTPClient(unixSocket string) *http.Client {
+	transport := &http.Transport{
+		Proxy:              nil,
+		DisableCompression: true,
+	}
+	if unixSocket != "" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", unixSocket)
+		}
+	}
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy:              nil,
-			DisableCompression: true,
-		},
+		Transport: transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

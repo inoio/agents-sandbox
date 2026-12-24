@@ -13,6 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 const dockerTestRunID = "0123456789abcdef0123456789abcdef"
@@ -444,15 +449,73 @@ func TestDockerInSandboxJourneyIsRegisteredForOpencode2(t *testing.T) {
 	if _, ok := Exemptions[dockerInSandboxJourney.Name]; !ok {
 		t.Errorf("%q has no exemptions for the other registered harnesses", dockerInSandboxJourney.Name)
 	}
+	if len(dockerInSandboxJourney.ProjectDockerfile) == 0 {
+		t.Fatal("docker journey does not shadow the guest docker CLI")
+	}
 	steps := make([]string, 0, len(dockerInSandboxJourney.Steps))
 	for _, step := range dockerInSandboxJourney.Steps {
 		steps = append(steps, step.Name)
 	}
 	joined := strings.Join(steps, "\n")
-	for _, want := range []string{"Docker-enabled project", "--docker", "fresh Docker run ID", "Docker image ran"} {
+	for _, want := range []string{
+		"Docker-enabled project", "--docker", "fresh Docker run ID", "Docker image ran",
+		"never ran the guest docker CLI",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("journey steps do not contain %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestStepAssertDockerCLINotProbed(t *testing.T) {
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Project: project}
+	if err := StepAssertDockerCLINotProbed().Run(ctx); err != nil {
+		t.Fatalf("absent probe log: %v", err)
+	}
+
+	logPath := filepath.Join(project, dockerCLIProbeLogFile)
+	if err := os.WriteFile(logPath, []byte("info\nps -q\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepAssertDockerCLINotProbed().Run(ctx); err == nil ||
+		!strings.Contains(err.Error(), "info\nps -q") {
+		t.Fatalf("probe log error = %v, want the recorded CLI calls", err)
+	}
+}
+
+func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing.T) {
+	dockerfile := string(dockerProbeShadowProjectDockerfile)
+	for _, want := range []string{
+		"FROM agents-sandbox/runner-base-docker:latest",
+		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue,
+		"if [ \"$*\" = \"info\" ] || [ \"$*\" = \"ps -q\" ]",
+		"> /usr/local/bin/docker",
+	} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("shadow Dockerfile lacks %q:\n%s", want, dockerfile)
+		}
+	}
+
+	profile, ok := agent.Lookup(opencode2AgentName)
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	rendered, err := image.RenderDockerfile(
+		profile,
+		"1.2.3",
+		dockerProbeShadowProjectDockerfile,
+		options.DockerSetting{},
+	)
+	if err != nil {
+		t.Fatalf("render the shadow Dockerfile: %v", err)
+	}
+	out := string(rendered)
+	if strings.Contains(out, "FROM agents-sandbox/runner-base") {
+		t.Errorf("rendered Dockerfile builds on the managed reference:\n%s", out)
+	}
+	if !strings.Contains(out, "> /usr/local/bin/docker") {
+		t.Errorf("rendered Dockerfile lost the docker shim:\n%s", out)
 	}
 }
 

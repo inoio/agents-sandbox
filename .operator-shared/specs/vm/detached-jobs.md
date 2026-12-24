@@ -19,10 +19,12 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   whose own capability check is `has_msb_jobs`; an unsupported native bundle surfaces its `unsupported_feature` error,
   and the launcher trusts the pinned SDK plus the force-reinstalled private runtime rather than probing for or
   degrading to a shell path.
-- **Readiness is health-probe based**, not `Job.Wait`: `docker info` for dockerd, the agent health endpoint for the
-  daemon. Each poll iteration consults `Job.Inspect` and fails fast (structured failure naming the exit code) when the
-  process has exited (`JobInfo.ExitCode != nil`). On timeout it embeds a `Job.Logs` tail (`tail=100`, as the runtime
-  interprets the unit) and the last health-probe detail instead of a logfile read.
+- **Readiness is health-probe based**, not `Job.Wait`: `GET /_ping` over the default Docker Unix socket for dockerd
+  (through the guest helper's `http` verb, 2xx healthy, 2 s per-probe timeout, missing socket/daemon unhealthy), and
+  the agent health endpoint for the daemon. Each poll iteration consults `Job.Inspect` and fails fast (structured
+  failure naming the exit code) when the process has exited (`JobInfo.ExitCode != nil`). On timeout it embeds a
+  `Job.Logs` tail (`tail=100`, as the runtime interprets the unit) and the last health-probe detail instead of a
+  logfile read.
 - **No live log streaming.** `JobLogQuery.Follow` is deliberately unused; verbose behaviour is unchanged (the daemon's
   per-poll detail is still logged) and job logs are read only on failure/timeout.
 - **Idempotency is health-probe based, with a direct-binary identity.** A healthy dockerd/daemon is left running; before
@@ -73,9 +75,10 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   its legacy marker), so a rootful engine is killed. Before each launch, as root,
   `prepareRootlessDockerd` fails with a `--rebuild` hint when the image has `dockerd` but no `dockerd-rootless.sh`
   (never a rootful fallback), then fails when `/dev/net/tun` is missing, creates the `dev`-owned runtime directory (`0700`) and data root `/var/lib/agents-sandbox/docker`, and links
-  `/var/run/docker.sock` to the rootless socket, so clients and the `docker info`/`docker ps -q` probes need no
-  `DOCKER_HOST`. It leaves the device modes to the runtime's guest agent, which sets `/dev/net/tun` and `/dev/fuse` to
-  `0666` on every boot. See `adr/0002-rootless-docker-engine.md`.
+  `/var/run/docker.sock` to the rootless socket, so clients and the launcher's Docker API probes need no
+  `DOCKER_HOST`. The probes go through the bundled guest helper's `http --unix-socket /var/run/docker.sock`, never
+  the guest `docker` CLI. It leaves the device modes to the runtime's guest agent, which sets `/dev/net/tun` and
+  `/dev/fuse` to `0666` on every boot. See `adr/0002-rootless-docker-engine.md`.
 - **Engine teardown keeps residue cleanup.** Killing the engine job tears down rootlesskit and dockerd, but a
   `containerd` or `slirp4netns` helper and the runtime directory's sockets, pid files, and state may survive. Before a
   restart the launcher kills those two by scanning `/proc` with the shell's `kill` builtin (no `pkill`), then empties the
@@ -96,10 +99,11 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   an HTTP error status; the readiness loop, timeout, and verbose diagnostics are unchanged. Serve-only binds
   `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder reaches the guest.
 - **Guest tools.** The daemon agents declare no in-VM runtime tools on current images: health, directory-load, worktree,
-  and notify requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are no longer daemon
-  runtime prerequisites, since the job owns start/stop. On a retained pre-upgrade VM (including `--no-rebuild` images)
-  whose image predates the helper, `guesthelper` falls back to the legacy direct-argv `curl` path (curl was verified in
-  every pre-helper runner image), so the health pre-check keeps a healthy daemon running instead of killing it.
+  notify, and Docker API probe requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are
+  no longer daemon runtime prerequisites, since the job owns start/stop. On a retained pre-upgrade VM (including
+  `--no-rebuild` images) whose image predates the helper, `guesthelper` falls back to the legacy direct-argv `curl`
+  path (curl was verified in every pre-helper runner image), including `--unix-socket` for the Docker probes, so the
+  health pre-check keeps a healthy daemon running instead of killing it.
 - `restartDaemons` backs the in-place daemon restart for config changes and live env updates (`finishInPlaceRestart`),
   forcing a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is healthy because the change
   must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was already running when the
@@ -121,13 +125,14 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
 - **The idle stop also stops running containers.** A container the user left running under `--docker` is stopped with the
   VM; its definition survives in the guest's Docker state, so `docker start` resumes it after the next connect. This is
   the accepted cost of the idle fix, not a keepalive. The launcher makes it non-surprising by warning on the last-client
-  detach when `docker ps -q` lists containers. The probe runs on every last-client detach rather than being gated on the
-  resolved docker option: a project Dockerfile can enable docker in the image (a final-stage marker or a managed docker
-  base, `specs/runner-image/image-composition.md`) with no config, so the config value cannot decide whether the VM can hold
-  containers. It self-guards instead — a VM without docker fails the command, and a docker API error is equally silent,
-  so both contribute nothing; only a held sandbox is skipped. The probe uses its own short-lived context rather than the
-  caller's: on the serve-only exit path the caller's context is already canceled, and the SDK aborts `Shell` on a canceled
-  context, which would silently drop the warning.
+  detach when `GET /containers/json?all=false` over the Docker Unix socket lists containers; the reaper counts the JSON
+  array through the guest helper and never runs `docker ps`. The probe runs on every last-client detach rather than
+  being gated on the resolved docker option: a project Dockerfile can enable docker in the image (a final-stage marker
+  or a managed docker base, `specs/runner-image/image-composition.md`) with no config, so the config value cannot
+  decide whether the VM can hold containers. It self-guards instead — a VM without docker fails the socket request,
+  and a docker API or JSON error is equally silent, so either contributes nothing; only a held sandbox is skipped. The
+  probe uses its own short-lived context rather than the caller's: on the serve-only exit path the caller's context is
+  already canceled, and the SDK aborts `Exec` on a canceled context, which would silently drop the warning.
 - **The keeper holds the VM with `Touch`.** `keepVMAlive` (the directory-load wait, and `runServeOnly`) no
   longer starts a silent `sleep` exec session on the assumption that `active_exec_sessions > 0` suppresses the idle
   timer — the aggregate v0.7.11 changed. It uses the shared keeper in `internal/sandbox/keepalive`, which calls the
