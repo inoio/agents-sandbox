@@ -52,6 +52,13 @@ func fakeGhHandler(args []string) (string, string, int) {
 	if handled, stdout, stderr, status := enqueuePrFakeGh(args); handled {
 		return stdout, stderr, status
 	}
+	// wait-for-review's fake gh serves the head, commit-time, and timeline reads
+	// before the gate and state fakes so the waiter's bounded reads can block and
+	// fail independently; it activates only when WAIT_FOR_REVIEW_FAKE_GH is set
+	// and lets the gate and state fakes serve the gate's other reads.
+	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// pr-review-gate's fake gh serves the reviews, owner, changed-file, and
 	// head/base reads; it activates only when its own tests set
 	// PR_REVIEW_GATE_FAKE_GH, and declines the GraphQL reads pr-review-state's
@@ -63,11 +70,6 @@ func fakeGhHandler(args []string) (string, string, int) {
 	// pages plus the resolve mutations; it activates only when its own tests set
 	// PR_REVIEW_STATE_FAKE_GH.
 	if handled, stdout, stderr, status := prReviewStateFakeGh(args); handled {
-		return stdout, stderr, status
-	}
-	// wait-for-review's fake gh serves the head and issue-comment reads; it
-	// activates only when its own tests set WAIT_FOR_REVIEW_FAKE_GH.
-	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
 		return stdout, stderr, status
 	}
 	// wait-for-checks' fake gh serves the watched checks and the plain read that
