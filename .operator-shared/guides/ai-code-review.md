@@ -127,7 +127,7 @@ and does not count against `scripts/devtool.sh coderabbit-allowance`'s account),
 */10 * * * * cd /path/to/agents-sandbox && scripts/devtool.sh request-coderabbit-review --once
 ```
 
-Without `--once` the same script can run as a single background process that sleeps through a spent
+Without `--once` the same command can run as a single background process that sleeps through a spent
 window and fires when it opens.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
@@ -241,7 +241,7 @@ review-gate: PR #<n>: next: <action>
 Exit status is `0` pass, `1` fail, `2` usage. The optional `<sha>` is the revision the caller read:
 with it, a pass certifies that revision, and a head the gate reads that differs is refused as
 `review-read-failed`, so a caller never pairs its own read with a verdict about another push. The
-enqueue preflight omits it and takes the head the gate reads. The script writes nothing to GitHub and
+enqueue preflight omits it and takes the head the gate reads. The command writes nothing to GitHub and
 does not change the working tree; it may fetch the reviewed commit or the base branch into the local
 object database.
 

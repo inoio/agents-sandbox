@@ -43,7 +43,7 @@ The `maintain` skill's state machine maps onto these actual repo labels:
     done-ness by patch-id presence or by a merged backport PR that references the fix. The issue is
      the marker's **durable home**: `scripts/devtool.sh enqueue-pr`
     also copies it onto the PR at enqueue, but only one of the three documented merge paths runs that
-    script, so the audit reads **both** the merged PRs carrying the label and the merged PRs that
+    command, so the audit reads **both** the merged PRs carrying the label and the merged PRs that
     close a labeled issue (see [Pull requests](#pull-requests)).
 
   An issue may carry both markers: they are independent axes (an upstream-blocked fix that also needs a
@@ -208,7 +208,7 @@ gh api graphql -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){me
 Land it with `scripts/devtool.sh enqueue-pr --native-stack <PR>` — any member of the stack; the command reads
 `pulls/<PR>.stack` and `stacks/<n>`, so membership and order come from GitHub rather than from the
 caller. A native stack has no per-PR queue entry — the landing is requested through its top pending
-member, and that request pins only the top head — so the script carries the guarantees a plain PR gets
+member, and that request pins only the top head — so the command carries the guarantees a plain PR gets
 to every pending member:
 
 - It watches each pending member's required checks from the bottom up and stops on the first failure.
@@ -235,7 +235,7 @@ gh pr edit <bottom> --base main
 ```
 
 Then land the PRs bottom-up as a manual stack with `scripts/devtool.sh enqueue-pr --stack <bottom> … <top>`.
-The script refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
+The command refuses the bottom PR when it is based on a merged branch that is not `main` — its base is
 neither `main` nor the previous PR's head — so retarget it before running the command. A stack left
 intact lands with `--native-stack` instead, and GitHub rebases the remaining PRs onto the trunk as each
 one merges. (Deleting the stack's base branch also makes GitHub retarget the stack to the default
