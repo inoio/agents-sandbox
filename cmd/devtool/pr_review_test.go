@@ -134,7 +134,6 @@ func TestRunPrReviewState(t *testing.T) {
 }
 
 func TestRunPrReviewStateUsageErrors(t *testing.T) {
-	t.Parallel()
 	cases := map[string][]string{
 		"no arguments":         {},
 		"bad number":           {"zero"},
@@ -151,7 +150,6 @@ func TestRunPrReviewStateUsageErrors(t *testing.T) {
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			var capture stateCapture
 			stubState(t, &capture)
 			var stdout, stderr bytes.Buffer
