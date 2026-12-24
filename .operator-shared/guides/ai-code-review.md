@@ -1,6 +1,6 @@
 ---
 description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, the reviewer-round mechanics, and the rules for reviewing a behaviour flip.'
-read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round; scheduling or tuning scripts/request-coderabbit-review.sh; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/devtool.sh pr-review-gate; changing the reviewer setup or requesting a round; scheduling or tuning scripts/devtool.sh request-coderabbit-review; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
 ---
 
 # AI code review
@@ -8,7 +8,7 @@ read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR r
 Two hosted AI reviewers run on this repo, and the delegated reviewer covers the rounds: CodeRabbit and
 Greptile (hosted), and the maintainer-run delegated review - a `reviewer-senior` round at the head plus one
 Spec-completeness pass for a fix round, or the `correctness-review` skill for a whole-branch review. Reviews
-are advisory in substance - they comment, they do not approve - and `scripts/pr-review-gate.sh` makes one
+are advisory in substance - they comment, they do not approve - and `scripts/devtool.sh pr-review-gate` makes one
 required in fact before a non-trivial pull request enters the merge queue.
 
 ## Sources
@@ -56,9 +56,9 @@ role; use `reviewer-senior`.
   for CodeRabbit.
 - **Hosted rounds are budgeted.** This repository's tier allows two CodeRabbit reviews per developer per
   hour, counted from the request, so a third request inside the hour only earns a rate-limit notice.
-  Before requesting, run `scripts/request-coderabbit.sh <PR>`: it reads the PR's changed-file count and
+  Before requesting, run `scripts/devtool.sh request-coderabbit <PR>`: it reads the PR's changed-file count and
   refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
-  `scripts/coderabbit-allowance.sh` (which counts this account's CodeRabbit triggers of the last hour on
+  `scripts/devtool.sh coderabbit-allowance` (which counts this account's CodeRabbit triggers of the last hour on
   any PR and reports `free` when fewer than two stand, or `spent until <time>` naming the trigger whose
   expiry opens the next slot, exit 3), and only when both pass posts the request.
   On a non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback it
@@ -72,7 +72,7 @@ role; use `reviewer-senior`.
   limited by coderabbit.ai", "Next included review available in N minutes" - or a `Too many files!` skip,
   request Greptile or run a delegated round instead of waiting out the window; adopt Greptile's summary
   when it lands. CodeRabbit posts either notice by editing its summary in place, so a comment counts from
-  its latest update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited
+  its latest update, not from when it first appeared, and `scripts/devtool.sh wait-for-review` fails a rate-limited
   round (exit 4) or a too-many-files skip (exit 6) instead of timing it out. That waiter returns 0 as soon
   as the gate reports a review at the head - a `pass (...)`, or a
   `fail (unresolved-threads|hosted-review-required)` whose clause follows a found review - and also when
@@ -96,12 +96,12 @@ role; use `reviewer-senior`.
   instead of spinning.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
 - **One trigger path per decision.** The loop requests reviews and posts records; subagents neither request
-  nor record. `scripts/request-coderabbit-review.sh` is the scheduled top-up below.
+  nor record. `scripts/devtool.sh request-coderabbit-review` is the scheduled top-up below.
 
 ### Automated top-up
 
-`scripts/request-coderabbit-review.sh` fills a free CodeRabbit hourly slot with one review on a PR that
-has none at its head. It asks `scripts/coderabbit-allowance.sh` first: when both slots are spent, the default
+`scripts/devtool.sh request-coderabbit-review` fills a free CodeRabbit hourly slot with one review on a PR that
+has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
@@ -118,14 +118,13 @@ head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping 
 comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
 every eligible PR in selection order without checking the allowance or writing.
-`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
-and allowance script.
+`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` tunes the settle window.
 
 Run it from cron as the maintainer's `gh` login (a GitHub Actions token triggers as `github-actions[bot]`
-and does not count against `coderabbit-allowance.sh`'s account), for example:
+and does not count against `scripts/devtool.sh coderabbit-allowance`'s account), for example:
 
 ```cron
-*/10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
+*/10 * * * * cd /path/to/agents-sandbox && scripts/devtool.sh request-coderabbit-review --once
 ```
 
 Without `--once` the same script can run as a single background process that sleeps through a spent
@@ -155,14 +154,14 @@ accepted source:
   until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its
   summary in an issue comment and submits an empty-bodied `APPROVED` review at the head, which is why the
   approval counts.
-- **Greptile** - wait for and adopt the summary with `scripts/wait-for-greptile.sh <n> <sha> [--record]`
+- **Greptile** - wait for and adopt the summary with `scripts/devtool.sh wait-for-greptile <n> <sha> [--record]`
   (or `--body-file <file>` to capture its body first): Greptile edits its existing
   `<!-- greptile_summary -->` comment in place, so the waiter matches the footer's full 40-character
   reviewed commit, prints the confidence score and findings, and builds the adoption body. `--record`
-  posts it through `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which adds the
+  posts it through `scripts/devtool.sh pr-review-record <n> greptile <sha> --body-file <file>`, which adds the
   `<!-- review-record source=greptile sha=<sha> -->` marker and refuses a stale head or a pending review.
 - **Delegated** - post the aggregated report with
-  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>`, immediately after the round,
+  `scripts/devtool.sh pr-review-record <n> delegated <sha> --body-file <file>`, immediately after the round,
   with the head unchanged. The helper adds the `<!-- review-record source=delegated sha=<sha> -->`
   marker and refuses a stale head or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands.
@@ -228,7 +227,7 @@ assuming equality.
 ## The gate
 
 ```console
-scripts/pr-review-gate.sh <n> [<sha>]
+scripts/devtool.sh pr-review-gate <n> [<sha>]
 ```
 
 It prints one verdict line and, on a failure, the next action:
@@ -248,7 +247,7 @@ object database.
 
 A pull request may be enqueued when all of these hold:
 
-1. no standing `CHANGES_REQUESTED` review decision - `scripts/enqueue-pr.sh` checks this itself, for
+1. no standing `CHANGES_REQUESTED` review decision - `scripts/devtool.sh enqueue-pr` checks this itself, for
    trivial PRs too;
 2. it is trivial, or it carries a review at content from an accepted source;
 3. it is trivial, or every review thread on it is resolved;
@@ -262,7 +261,7 @@ definition the CI `changes` gate uses. There is no second definition of "not cod
 form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the
 list changes.
 
-`scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and, unless `--force` skips
+`scripts/devtool.sh enqueue-pr` calls the gate after its review-decision preflight and, unless `--force` skips
 the check watch, again after it, and refuses on a non-zero exit with the gate's lines. Both are
 preflights, not queue guarantees:
 a state change after the read is not covered. A required status check is the documented next step if the
@@ -301,7 +300,7 @@ posted as the delegated record. Otherwise the gate asks for a review of the push
 
 Rounds inside `handle-pr-feedback` follow the hosted/delegated mix above. The gate decides whether the
 PR has enough: a delegated record at content is enough for an ordinary PR, while a high-risk PR also
-needs a hosted review at content; `enqueue-pr.sh` refuses the rest.
+needs a hosted review at content; `scripts/devtool.sh enqueue-pr` refuses the rest.
 
 ## Review rounds
 
@@ -333,7 +332,7 @@ request. Reply on each addressed thread with the commit or test that closes it a
 next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
 one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
 `CHANGES_REQUESTED` can now only come from a human reviewer or another bot, and is cleared by an explicit
-approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
+approving review or a dismissal from someone authorized to dismiss it. `scripts/devtool.sh enqueue-pr` refuses an
 observed `CHANGES_REQUESTED`.
 
 **Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts,
@@ -341,7 +340,7 @@ including when the summary lands only as a generated issue comment with a `final
 and no review object carries it. The per-check rows it lists under its pre-merge checks (`Check skipped - ...`)
 are single checks, not the review: a skipped one is not a finding and does not mean the round failed. A
 failed pre-merge check in the review body or a reviewed summary comment's rendered failed-checks table (for
-example the Conventional Commits title check) is a real finding: `scripts/pr-review-state.sh` parses the
+example the Conventional Commits title check) is a real finding: `scripts/devtool.sh pr-review-state` parses the
 latest non-empty CodeRabbit review body or reviewed summary comment into `review_body.findings` and
 `review_body.failed_pre_merge_checks` and marks the row `--attention`, even when the gate passes. A review
 object's prompt block supplies its findings and failed checks, falling back to rendered failed-checks table
@@ -365,9 +364,9 @@ gh api --method PUT repos/inoio/agents-sandbox/pulls/<pr>/reviews/<review-id>/di
 Greptile and human reviewers answer a re-request with a decision, so request theirs again after the
 fixes.
 
-`scripts/pr-review-state.sh` snapshots the same state to a file for a briefing. Its `checks` array is the
+`scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing. Its `checks` array is the
 full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
-`pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
+`pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/devtool.sh enqueue-pr`'s
 `gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
 latest non-empty CodeRabbit review body or reviewed summary issue comment with parsed `findings`,
 `failed_pre_merge_checks`, and `at_head` (whether the review is for the snapshot head; a push leaves the older
@@ -377,7 +376,7 @@ the table's
 `BODY` column summarizes them, and `--attention` flags a PR whose body has either even when `GATE` passes.
 Read them before reporting a round done. Required-check settlement does not cover the advisory
 `codecov/patch` result or the mutation sweep; inspect both for the head as `handle-pr-feedback` describes.
-Wait for mergeability with `scripts/wait-for-checks.sh <n> <sha> --required` while the 20-35 minute advisory
+Wait for mergeability with `scripts/devtool.sh wait-for-checks <n> <sha> --required` while the 20-35 minute advisory
 mutation sweep runs, then inspect the sweep separately; do not hold mergeability on that advisory job.
 `--mine --attention` selects the open PRs that need action, and `--search` takes any `gh pr list --search`
 query; a discovery that reaches the list limit is refused rather than truncated.
@@ -385,7 +384,7 @@ query; a discovery that reaches the list limit is refused rather than truncated.
 The table's two review columns answer different questions, and reading one for the other is how a briefing
 contradicts the gate. `DECISION` is GitHub's `reviewDecision`: on this repo it is `NONE` even when the gate
 passes, because CodeRabbit is advisory and no approval rule applies, and `--attention` treats that `NONE` as
-no signal rather than as "not approved". `GATE` is what `scripts/pr-review-gate.sh` says - the clause that
+no signal rather than as "not approved". `GATE` is what `scripts/devtool.sh pr-review-gate` says - the clause that
 decides whether the PR may be enqueued - printed as `pass(<reason>)`, `fail(<clause>)`, or `error` when the
 gate printed no verdict; `--attention` flags a `fail` or an `error`, because a gate that could not decide
 says nothing about the PR. The gate is asked about the row's own head and, when a push moves that head
@@ -434,7 +433,7 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
   request (the label add or the request comment), not from the report: the notice's "next available"
   countdown follows the trigger, so schedule the next round from when the review was asked for.
   Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
-- **Files per PR review:** this repository's observed limit is 100 changed files; `request-coderabbit.sh`
+- **Files per PR review:** this repository's observed limit is 100 changed files; `scripts/devtool.sh request-coderabbit`
   enforces ≤100 before posting a request. The plan's published range is 100-300, varying with project
   community and popularity; reviews over 500 selected files are skipped.
 - **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.

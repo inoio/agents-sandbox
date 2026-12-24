@@ -225,7 +225,7 @@ release that ships the feature restores it to `changelog.d/` first (see `changel
 `main` merges through a queue and repo auto-merge is disabled, so `gh pr merge` is refused. Enqueue
 the PR with the `enqueuePullRequest` GraphQL mutation once its required checks have passed (the
 mutation fails until they do), or have the maintainer click "Merge when ready". The queue re-runs the
-required checks on the combined tree before it merges. `scripts/enqueue-pr.sh` wraps that wait-and-enqueue.
+required checks on the combined tree before it merges. `scripts/devtool.sh enqueue-pr` wraps that wait-and-enqueue.
 
 A `release/<major>.<minor>` PR has no queue: merge it directly with `gh pr merge <n> --merge` once its
 required checks pass. A required check the changeset makes inert reports **skipped** — its conclusion is
