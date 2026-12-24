@@ -95,11 +95,6 @@ func IsCodeRabbitAuthor(login string) bool {
 	return coderabbitAuthorPattern.MatchString(login)
 }
 
-// IsGreptileSummary reports whether body is a Greptile summary comment.
-func IsGreptileSummary(body string) bool {
-	return greptileMarkerPattern.MatchString(body)
-}
-
 // GreptileSummaryFor reports whether body is Greptile's summary for sha.
 func GreptileSummaryFor(body, sha string) bool {
 	if !greptileMarkerPattern.MatchString(body) {

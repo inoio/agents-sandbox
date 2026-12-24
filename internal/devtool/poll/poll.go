@@ -51,12 +51,16 @@ type RealSleeper = Real
 type ClockFunc func() time.Time
 
 // Now implements Clock.
+//
+//deadcode:ignore reason="test clock adapter used by command test packages"
 func (f ClockFunc) Now() time.Time { return f() }
 
 // SleeperFunc adapts a function to Sleeper.
 type SleeperFunc func(context.Context, time.Duration) error
 
 // Sleep implements Sleeper.
+//
+//deadcode:ignore reason="test sleeper adapter used by command test packages"
 func (f SleeperFunc) Sleep(ctx context.Context, delay time.Duration) error { return f(ctx, delay) }
 
 // Deadline is a single budget measured from its creation.
@@ -77,9 +81,6 @@ func NewDeadline(clock Clock, timeout time.Duration) Deadline {
 // Elapsed returns time spent since the deadline started.
 func (d Deadline) Elapsed() time.Duration { return d.clock.Now().Sub(d.start) }
 
-// Timeout returns the configured budget.
-func (d Deadline) Timeout() time.Duration { return d.timeout }
-
 // Remaining returns time left, clamped to zero.
 func (d Deadline) Remaining() time.Duration {
 	if d.timeout <= 0 {
@@ -97,18 +98,6 @@ func (d Deadline) Remaining() time.Duration {
 
 // Expired reports whether the budget is spent.
 func (d Deadline) Expired() bool { return d.Elapsed() >= d.timeout }
-
-// Clamp clamps delay to the time left, never below zero.
-func (d Deadline) Clamp(delay time.Duration) time.Duration {
-	if delay <= 0 {
-		return 0
-	}
-	remaining := d.Remaining()
-	if delay > remaining {
-		return remaining
-	}
-	return delay
-}
 
 // ChildBudget returns the time left with a one-second floor.
 func (d Deadline) ChildBudget() time.Duration {

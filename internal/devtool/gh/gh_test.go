@@ -448,7 +448,11 @@ func TestIssueCollectionsDecode(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0].Filename != "a.go" || files[0].PreviousFilename != "b.go" {
 		t.Fatalf("ChangedFiles = %+v, %v", files, err)
 	}
-	events, err := IssueEvents(context.Background(), runner, 7)
+	events, err := APIPaginatedRaw[IssueEvent](
+		context.Background(),
+		runner,
+		"repos/{owner}/{repo}/issues/7/events",
+	)
 	if err != nil || len(events) != 1 || events[0].Event != "labeled" ||
 		events[0].Label.Name != "review-ready" || events[0].Actor.Login != "alice" ||
 		events[0].Issue.HTMLURL != "https://example/7" || events[0].Issue.PullRequest == nil {
