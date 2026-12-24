@@ -31,7 +31,7 @@ Exit status: 0 on success, 1 when a read fails, the thread belongs elsewhere,
 a mutation fails, or the owning review cannot be submitted, 2 on a usage error.
 `
 
-func runPrReviewResolve(args []string, stdout, stderr io.Writer) int {
+func runPrReviewResolve(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	options, outcome, message := parsePrReviewResolveArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -42,7 +42,7 @@ func runPrReviewResolve(args []string, stdout, stderr io.Writer) int {
 		return 2
 	case prReviewParseOK:
 	}
-	return prReviewResolve(context.Background(), options, prreview.DefaultDeps(), stdout, stderr)
+	return prReviewResolve(ctx, options, prreview.DefaultDeps(), stdout, stderr)
 }
 
 func parsePrReviewResolveArgs(args []string) (prreview.ResolveOptions, prReviewParseOutcome, string) {

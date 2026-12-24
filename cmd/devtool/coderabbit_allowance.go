@@ -33,7 +33,7 @@ Exit status: 0 when a slot is free, 3 when both are spent, 1 when a read
 fails, 2 on a usage error.
 `
 
-func runCoderabbitAllowance(args []string, stdout, stderr io.Writer) int {
+func runCoderabbitAllowance(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, argument := range args {
 		switch argument {
 		case helpShort, helpLong:
@@ -45,6 +45,6 @@ func runCoderabbitAllowance(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	_, status := coderabbitAllowance(context.Background(), coderabbit.DefaultDeps(), stdout, stderr)
+	_, status := coderabbitAllowance(ctx, coderabbit.DefaultDeps(), stdout, stderr)
 	return status
 }

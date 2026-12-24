@@ -81,7 +81,12 @@ Environment:
 Exit status: 0 pass, 1 fail (including a read failure), 2 on a usage error.
 `
 
-func runPrReviewGate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runPrReviewGate(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	options, outcome, message := parsePrReviewGateArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -95,7 +100,7 @@ func runPrReviewGate(args []string, stdout, stderr io.Writer, getenv func(string
 	}
 	deps := prreview.DefaultDeps()
 	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
-	return prReviewGate(context.Background(), options, deps, stdout, stderr)
+	return prReviewGate(ctx, options, deps, stdout, stderr)
 }
 
 func parsePrReviewGateArgs(args []string) (prreview.GateOptions, prReviewParseOutcome, string) {

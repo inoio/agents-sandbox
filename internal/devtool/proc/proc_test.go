@@ -82,6 +82,7 @@ func TestProcHelper(t *testing.T) {
 		_, _ = io.WriteString(os.Stderr, "boom\n")
 		os.Exit(7)
 	case "signal":
+		//testenv:allow the helper kills itself to exercise signaled-child reporting
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		os.Exit(1)
 	case "ignore-term":
@@ -97,6 +98,7 @@ func TestProcHelper(t *testing.T) {
 		if err := file.Close(); err != nil {
 			os.Exit(2)
 		}
+		//testenv:allow the helper blocks until the parent kills its process group
 		time.Sleep(24 * time.Hour)
 		os.Exit(0)
 	case "term-marker":
@@ -404,6 +406,7 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Run did not return after the grace period expired")
 		}
+		//testenv:allow probes whether the canceled helper still exists
 		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			t.Fatalf("term-ignoring child %d still exists after cancellation: %v", pid, err)
 		}
