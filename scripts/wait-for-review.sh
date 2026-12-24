@@ -4,7 +4,7 @@
 #
 # Usage: wait-for-review.sh <PR_NUMBER> <HEAD_SHA> [TIMEOUT_SECONDS]
 #
-# The feedback loop needs one event: `scripts/pr-review-gate.sh <PR> <HEAD_SHA>`
+# The feedback loop needs one event: `scripts/devtool.sh pr-review-gate <PR> <HEAD_SHA>`
 # reporting a review at the head it asked about. The gate is given that head, not
 # just the PR, so its verdict cannot describe a push this wait never read. Polling
 # it behind `sleep` cannot tell a round that is still running from a head that
@@ -77,14 +77,18 @@
 # consecutive `review-read-failed` verdicts. A poll whose gate reports a review
 # resets that count, because those verdicts are not consecutive read failures.
 #
-# The gate is WAIT_FOR_REVIEW_GATE (default: the sibling pr-review-gate.sh),
+# The gate is WAIT_FOR_REVIEW_GATE (default: scripts/devtool.sh pr-review-gate),
 # overridable so a test drives verdicts without a GitHub read or a checkout. It
 # writes nothing to GitHub; this script only reads.
 
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-gate_script="${WAIT_FOR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
+if [[ -n "${WAIT_FOR_REVIEW_GATE:-}" ]]; then
+  gate_command=("$WAIT_FOR_REVIEW_GATE")
+else
+  gate_command=("$script_dir/devtool.sh" pr-review-gate)
+fi
 poll_seconds="${WAIT_FOR_REVIEW_POLL_SECONDS:-20}"
 default_timeout=900
 # Reads of the head before a review is reported, the reads of the head commit's
@@ -365,7 +369,7 @@ while :; do
     refuse_moved_head "$current"
   fi
   status=0
-  last_verdict="$(run_bounded "$gate_script" "$pr" "$sha" 2>&1)" || status=$?
+  last_verdict="$(run_bounded "${gate_command[@]}" "$pr" "$sha" 2>&1)" || status=$?
   if [[ "$status" -eq 2 ]]; then
     printf 'wait-for-review: PR #%s: the gate exited 2 (a usage error); waiting cannot fix it:\n%s\n' \
       "$pr" "$last_verdict"
