@@ -223,6 +223,18 @@ func TestChangedTargets(t *testing.T) {
 			},
 		},
 		{
+			"modified pr-review-state flow Go harness",
+			"test/scripts/pr_review_state_flow_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
+		},
+		{
+			"modified pr-review-state fixtures Go harness",
+			"test/scripts/pr_review_state_fixtures_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
+		},
+		{
 			"modified pr-review-resolve Go harness",
 			"test/scripts/pr_review_resolve_test.go",
 			"# x",

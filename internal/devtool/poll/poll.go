@@ -41,12 +41,6 @@ func (Real) Sleep(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-// RealClock aliases Real for callers that name the clock role.
-type RealClock = Real
-
-// RealSleeper aliases Real for callers that name the sleeper role.
-type RealSleeper = Real
-
 // ClockFunc adapts a function to Clock.
 type ClockFunc func() time.Time
 

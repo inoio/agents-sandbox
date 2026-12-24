@@ -412,6 +412,12 @@ func TestSummaryTriggerAndGreptileHelpers(t *testing.T) {
 	if IsCodeRabbitTrigger("`@coderabbitai review`") {
 		t.Error("IsCodeRabbitTrigger = true inside inline code, want false")
 	}
+	if !IsCodeRabbitTrigger("```\nmake check\n   ```\n@coderabbitai review") {
+		t.Error("IsCodeRabbitTrigger = false after an indented closing fence, want true")
+	}
+	if IsCodeRabbitTrigger("```\nmake check\n    ```\n@coderabbitai review") {
+		t.Error("IsCodeRabbitTrigger = true after a four-space-indented line, want false")
+	}
 
 	body := "<!-- greptile_summary -->\nConfidence Score: 4/5\nLast reviewed commit: " + unitHead + "\nFinding."
 	if !GreptileSummaryFor(body, unitHead) || GreptileSummaryFor(body, unitOlder) {

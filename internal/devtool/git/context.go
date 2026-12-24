@@ -93,6 +93,9 @@ type MergeTreeResult struct {
 func MergeTree(ctx context.Context, runner Runner, repo, base, commit string) (MergeTreeResult, error) {
 	output, err := runner.Run(ctx, repo, "-c", "merge.renormalize=false", "merge-tree", "--write-tree", base, commit)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return MergeTreeResult{}, ctxErr
+		}
 		if commandErr, ok := errors.AsType[*CommandError](err); ok && commandErr.ExitCode == 1 {
 			return MergeTreeResult{Tree: "", Conflict: true}, nil
 		}
@@ -116,6 +119,9 @@ func CheckAttrMerge(ctx context.Context, runner Runner, repo string, paths []str
 func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string, bool, error) {
 	value, err := runner.Run(ctx, repo, "config", "--get", setting)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
+		}
 		if commandErr, ok := errors.AsType[*CommandError](err); ok && commandErr.ExitCode == 1 {
 			return "", false, nil
 		}

@@ -71,7 +71,7 @@ func OutsideCode(body string) string {
 	for line := range strings.SplitSeq(body, "\n") {
 		switch {
 		case fence != "":
-			if strings.HasPrefix(line, fence) && strings.TrimSpace(strings.TrimPrefix(line, fence)) == "" {
+			if closesCodeFence(line, fence) {
 				fence = ""
 			}
 		case fenceOpenPattern.MatchString(line):
@@ -82,6 +82,18 @@ func OutsideCode(body string) string {
 		}
 	}
 	return inlineCodePattern.ReplaceAllString(strings.Join(kept, "\n"), "")
+}
+
+// closesCodeFence reports whether line closes a fence, allowing up to three
+// leading spaces as markdown does.
+func closesCodeFence(line, fence string) bool {
+	for range 3 {
+		if !strings.HasPrefix(line, " ") {
+			break
+		}
+		line = line[1:]
+	}
+	return strings.HasPrefix(line, fence)
 }
 
 // IsCodeRabbitTrigger reports whether body requests a CodeRabbit review outside

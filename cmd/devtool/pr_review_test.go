@@ -14,6 +14,7 @@ import (
 
 type stateCapture struct {
 	options prreview.StateOptions
+	deps    prreview.Deps
 	called  bool
 	status  int
 }
@@ -23,11 +24,12 @@ func stubState(t *testing.T, capture *stateCapture) {
 	stub(t, &prReviewState, func(
 		_ context.Context,
 		options prreview.StateOptions,
-		_ prreview.Deps,
+		deps prreview.Deps,
 		stdout, stderr io.Writer,
 	) int {
 		capture.called = true
 		capture.options = options
+		capture.deps = deps
 		_, _ = io.WriteString(stdout, "state-out\n")
 		_, _ = io.WriteString(stderr, "state-err\n")
 		return capture.status
@@ -89,6 +91,24 @@ func TestRunPrReviewState(t *testing.T) {
 		}
 		if stderr.String() != "state-err\n" {
 			t.Errorf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("passes repo root from injected environment", func(t *testing.T) {
+		var capture stateCapture
+		stubState(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"pr-review-state", "42"},
+			&stdout,
+			&stderr,
+			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr %s", status, stderr.String())
+		}
+		if capture.deps.RepoRoot != "/trusted/checkout" {
+			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
 		}
 	})
 

@@ -48,7 +48,12 @@ const (
 	prReviewParseError
 )
 
-func runPrReviewState(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runPrReviewState(
+	ctx context.Context,
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+) int {
 	options, outcome, message := parsePrReviewStateArgs(args)
 	switch outcome {
 	case prReviewParseHelp:
@@ -62,7 +67,9 @@ func runPrReviewState(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 2
 	case prReviewParseOK:
 	}
-	return prReviewState(ctx, options, prreview.DefaultDeps(), stdout, stderr)
+	deps := prreview.DefaultDeps()
+	deps.RepoRoot = getenv("DEVTOOL_REPO_ROOT")
+	return prReviewState(ctx, options, deps, stdout, stderr)
 }
 
 type prReviewStateSeen struct {
