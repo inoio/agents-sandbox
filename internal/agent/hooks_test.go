@@ -12,7 +12,7 @@ import (
 )
 
 func TestAgentsReportingThroughHooks(t *testing.T) {
-	reporting := []string{"claude-code", "codex", "grok-build", "mistral-vibe", "qwen-code"}
+	reporting := []string{"claude-code", "codex", "grok-build", "kimi-code", "mistral-vibe", "qwen-code"}
 	for _, name := range agent.Names() {
 		profile, _ := agent.Lookup(name)
 		if _, ok := agent.AsHookReporter(profile); ok != slices.Contains(reporting, name) {

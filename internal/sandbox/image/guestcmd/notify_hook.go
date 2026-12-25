@@ -62,11 +62,12 @@ func runNotifyHook(args []string, stdin io.Reader) int {
 
 // isUnseen reports whether event is one the user sees nothing of in the agent.
 func (input hookInput) isUnseen(event string) bool {
-	isSubagent := input.AgentID != "" || input.SubagentType != ""
+	// kimi-code names its main agent too.
+	isSubagent := input.AgentID != "" && input.AgentID != "main" || input.SubagentType != ""
 	switch event {
 	case eventInput:
-		// A subagent's question tool is refused, so no question appears. Its
-		// permission request does ask the user.
+		// codex and grok-build refuse a subagent's question tool, so no question
+		// appears. A subagent's permission request does ask the user.
 		return isSubagent && input.Event == eventPreToolUse
 	case eventDone:
 		// grok-build runs its Stop hooks once more when a session closes, with

@@ -40,6 +40,16 @@ func TestNotifyHookReportsTheEvent(t *testing.T) {
 				`{"type":"shell","status":"running"}]}`,
 			map[string]any{"event": "done", "subagents": 1.0, "commands": 1.0},
 		},
+		"kimi-code main agent done": {
+			[]string{"done"},
+			`{"hook_event_name":"Stop","agent_id":"main"}`,
+			map[string]any{"event": "done", "subagents": 0.0, "commands": 0.0},
+		},
+		"kimi-code main agent question": {
+			[]string{"input"},
+			`{"hook_event_name":"PreToolUse","agent_id":"main"}`,
+			map[string]any{"event": "input"},
+		},
 		"unreadable input": {
 			[]string{"done"},
 			"not json",

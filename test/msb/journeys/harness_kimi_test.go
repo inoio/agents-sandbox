@@ -43,7 +43,7 @@ func TestKimiCoreSessionUsesTheStubAndResumesWithoutAskingForEdits(t *testing.T)
 		model.Provider != stubProviderID || model.Model != stubProviderModel || model.MaxContextSize <= 0 {
 		t.Fatal("the selected Kimi model does not reach the stub")
 	}
-	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--auto"}) ||
+	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--yolo"}) ||
 		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
 		t.Fatal("the adapter does not allow edits or continue the last session")
 	}

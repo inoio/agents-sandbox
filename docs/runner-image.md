@@ -350,6 +350,7 @@ Some images also carry hooks that report the events behind
 | `claude-code` | `/etc/claude-code/managed-settings.d/50-agents-sandbox.json` |
 | `codex` | `/etc/codex/config.toml` |
 | `grok-build` | `/etc/grok/requirements.toml` |
+| `kimi-code` | `/etc/kimi/code/config.d/50-agents-sandbox.toml` |
 | `mistral-vibe` | `/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml` |
 | `qwen-code` | `/opt/agents-sandbox/qwen-code/system-settings.json` |
 

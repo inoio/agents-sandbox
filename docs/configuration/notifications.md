@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. `opencode2`, `claude-code`, `codex`, `grok-build`, `mistral-vibe` and `qwen-code` raise these alerts. Every
-agent can also notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
+audio notifications. `opencode2`, `claude-code`, `codex`, `grok-build`, `kimi-code`, `mistral-vibe` and `qwen-code` raise these
+alerts. Every agent can also notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -103,6 +103,24 @@ is shown once, by one of the attached clients that has a channel on. An interrup
 
 - A `Stop` hook of yours that makes `grok-build` continue gives a done alert each time it stops.
 - A `grok -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
+### kimi-code
+
+The runner image carries hooks in kimi's managed configuration,
+`/etc/kimi/code/config.d/50-agents-sandbox.toml`, that report a finished turn, a failed turn, and a request for your
+input (an approval or a question). They run beside your own hooks, and besides a channel nothing needs to be configured.
+A VM that predates the hooks reports nothing until it is recreated from a rebuilt image. You need `kimi-code` 2.9.0 or
+newer: older versions do not read that directory.
+
+An alert names no session, and a done alert does not count work that is still running. Each alert is shown once, by one
+of the attached clients that has a channel on. An interrupted turn raises no alert.
+
+- With `--auto` or in a `kimi -p` run, a question raises the input alert although `kimi-code` refuses it without asking
+  you: the hook runs before that.
+- A question that a subagent asks raises no alert. Its approvals do.
+- A `Stop` hook of yours that makes `kimi-code` continue gives a done alert each time it stops.
+- A `kimi -p` started inside the sandbox, by a script or by the agent, reports like your session does.
 - With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
 ### mistral-vibe

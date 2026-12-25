@@ -23,9 +23,11 @@ const (
 // the clients' shared done dedup cannot hide a notification the second one
 // shows, and the second client's turn shows nothing.
 var notifyJourney = Journey{
-	Name:      "notify",
-	Harnesses: []string{opencode2AgentName, claudeCodeAgentName, grokAgentName, mistralVibeAgentName, qwenAgentName},
-	Network:   hostNetwork,
+	Name: "notify",
+	Harnesses: []string{
+		opencode2AgentName, claudeCodeAgentName, grokAgentName, kimiAgentName, mistralVibeAgentName, qwenAgentName,
+	},
+	Network: hostNetwork,
 	Steps: notifySteps("notify",
 		When(StepScriptTurnFailure()),
 		And(StepSendPrompt(notifyErrorPrompt)),

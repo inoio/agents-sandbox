@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the notify event watcher on opencode2 - the agent owns the harness JSON via `EventStreamSpec.Parse`/`SessionListSpec`, `notify` keeps only SSE framing; a session''s own state is live from busy to settle, a subagent (`parentID` non-empty) never notifies except for input, and a top-level `session.execution.succeeded` is classified by subtree-wide pending reasons (`subagents`, `commands`) that gate the done alert.'
-read_if: 'Changing claude-code, codex, grok-build, mistral-vibe, or qwen-code session alerts (`agent.HookReporter`, the baked hook files, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
+read_if: 'Changing claude-code, codex, grok-build, kimi-code, mistral-vibe, or qwen-code session alerts (`agent.HookReporter`, the baked hook files, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
 ---
 
 # notify: opencode2 event stream and subtree-aware done
@@ -206,6 +206,20 @@ layers add up, and those of this layer need no trust prompt. `managed_config.tom
 - The helper drops what the user does not see: a done whose `reason` is not `end_turn`, because grok runs `Stop` once more
   when a session closes, and an error or question with `subagentType`.
 - Limit: a headless `grok -p` reports too.
+
+## kimi-code: events through hooks
+
+`kimi-code` (source of 2.11.0; managed configuration exists from 2.9.0, older versions ignore it) is an
+`agent.HookReporter` too: the drop-in `/etc/kimi/code/config.d/50-agents-sandbox.toml`, whose hooks run beside the user's
+without a trust prompt. kimi reads it only while root owns it and nobody else can write it, and refuses to start on a
+hook key it does not know, so the file holds `event`, `matcher`, `command` and `timeout` only.
+
+- `Stop` is done, `StopFailure` error; input is `PermissionRequest`, which runs only when the user is asked, and
+  `PreToolUse` on `AskUserQuestion`, which asks for no permission. An interrupted turn runs `Interrupt` instead of `Stop`.
+- `agent_id` is `main` for the main agent. `Stop` and `StopFailure` run for subagents too, so the helper drops them, and a
+  question, under any other id. The input lists no background work, so a done counts none.
+- Limits: a question in `--auto` or `kimi -p` alerts although kimi refuses it, because `PreToolUse` runs first; a
+  question of a custom subagent raises no alert; a headless `kimi -p` reports too.
 
 ## Invariants
 

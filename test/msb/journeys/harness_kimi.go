@@ -11,8 +11,12 @@ var kimiHarness = Harness{
 		},
 	},
 	Drive: Driving{
-		LaunchArgs: []string{"--auto"},
+		// --auto refuses the question tool.
+		LaunchArgs: []string{"--yolo"},
 		ResumeArgs: []string{continueFlag},
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "AskUserQuestion", Arguments: questionToolArguments(question)}
+		},
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "Write", Arguments: writeToolArguments("path", guestPath, content)}
 		},

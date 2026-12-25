@@ -158,6 +158,7 @@ var Exemptions = map[string]map[string]string{
 		"the agent has no session alerts yet (#1401)",
 		map[string]string{
 			"claude-code":  "it reports failed turns, which notify covers",
+			"kimi-code":    "it reports failed turns, which notify covers",
 			"mistral-vibe": "it reports failed turns, which notify covers",
 			"opencode2":    "it reports failed turns, which notify covers",
 			"grok-build":   "it reports failed turns, which notify covers",
