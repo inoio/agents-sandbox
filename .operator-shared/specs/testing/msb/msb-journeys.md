@@ -201,7 +201,7 @@ by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a l
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
 needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's runner image in
 `<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
-in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
+in the suite's isolated home, and on a fresh root the cell's cleanup removes the project's runner-image tag. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
 these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
 
 A journey cell's `t.TempDir()` HOME is also its state: the launcher records the cell's home volume there, and the
