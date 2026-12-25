@@ -275,7 +275,7 @@ func (scan referenceScan) under(path string) ([]string, error) {
 		return nil, nil
 	}
 	file, err := scan.matchFile(path, scan.reference)
-	if err != nil || file == "" {
+	if file == "" {
 		return nil, err
 	}
 	return []string{file}, nil

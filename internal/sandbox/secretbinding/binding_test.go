@@ -603,7 +603,9 @@ func TestDecideStopsAtTheFirstReference(t *testing.T) {
 			writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"), "home:\n  .tool.env: tool.env\n")
 			found := filepath.Join(paths.UserConfigDir(), "tool.env")
 			writeFile(t, found, "$KEY")
-			writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"), brokenManifest)
+			later := agentConfigDirs(configpaths.ConfigScopes(paths, testSlug)[1])[0]
+			require.NoError(t, os.MkdirAll(filepath.Dir(later), 0o700))
+			require.NoError(t, os.Symlink(later, later))
 			return found
 		},
 	} {
