@@ -48,7 +48,18 @@ only at a point a prior step can bypass?
 it and the violation stays nil; the image builds before the environment files are read, so a later
 refusal cannot stop the build. Ordering is the bug.
 
-**Spec.** `.operator-shared/specs/vm/lifecycle.md`.
+Consent is a gate too. The user decides on what the prompt showed, and the step under the lock
+re-checks the confirmed effect and its preconditions against the world as it is then. A change that
+makes the effect impossible or different refuses; one the contract says is harmless (a confirmed
+omission whose entry has vanished) proceeds, and what is reported follows what the locked step did.
+An offer is made only if the same unit would then pass every other check, so a user never consents
+to an effect a later refusal makes impossible. A prompt lists everything the answer commits to,
+never a cap or "and N more". A preflight that predicts a later decision calls the functions that
+make it instead of re-deriving their conditions.
+
+**Spec.** `.operator-shared/specs/vm/lifecycle.md`,
+`.operator-shared/specs/onboarding/learn-mode/secret-offer.md`,
+`.operator-shared/specs/onboarding/learn-mode/entry-omission.md`.
 
 **Corpus.** PR608 "Deleted files bypass refusal", "Failed reads bypass startup stop",
 "Image-build promise is too strong" (P1/P2).
@@ -139,6 +150,10 @@ VMs" (P1), PR595 "Tests race over shared timers" (P1).
 state? Is the schema version bumped so an older writer refuses rather than silently dropping? Does
 a migration avoid overwriting newer data with an answer it read earlier?
 
+Also ask, for every step that persists state, what the next launch sees if the process dies or
+the next call fails right after it, and what state saved by a version that predates a new check
+does to that check.
+
 **Breaks like.** A version-2 field list left unchanged so an older launcher erases the new records;
 a migration that replaces a newer dismissal with an older unanswered marker; a saved setting that
 stays overridden after a raise.
@@ -154,7 +169,9 @@ unreachable" (P1), PR142 "Existing homes get overwritten" (P1).
 **Probe.** Does every shell script run on the oldest supported shell — bash 3.2 on macOS: no
 `mapfile`, no associative arrays, no `${var,,}`? Is an exit status captured before a pipeline,
 command substitution, or `printf` masks it? Are paths resolved absolute before they are tested?
-Are temp dirs cleaned on every exit? Does a redirect or a non-TTY path skip a consent step?
+Are temp dirs cleaned on every exit? Does a redirect or a non-TTY path skip a consent step? Does a
+helper that runs in someone else's git or shell setup (`color.ui=always`, `apply.whitespace=fix`, a
+subdirectory cwd) still behave?
 
 **Breaks like.** `mapfile` on macOS bash 3.2 aborts the report; `printf "$(cmd)"` swallows the
 failure so the target list is silently empty; `--git-path` returns a relative path tested against
@@ -185,6 +202,8 @@ PR319 "PR sweeps never start" (P1).
 **Probe.** For a format the repo owns — Dockerfile, CSV cache specs, YAML, config snippets — does
 the change round-trip? Heredoc continuation and terminators, quoted fields, CRLF, empty and spaced
 strings, embedded quotes: is each handled the way the format says, on both the read and write side?
+Is a marker or record trusted only after checking who wrote it, and does a parser get the quoted,
+clustered, continued and mixed-case forms of the same token?
 
 **Breaks like.** A continuation line swallows a later stage; a quote-stripped CSV field is
 re-serialized unquoted so a scope collapses; CRLF stops the build; a spaced profile string fails
@@ -214,7 +233,8 @@ usable partial; a probe that holds a container response open.
 
 **Probe.** Does a user-facing message or classifier attribute the failure to a cause the evidence
 establishes? Is the evidence scoped to the failing unit, or to a wider window that can contain an
-unrelated signal?
+unrelated signal? Does a message or doc ever tell the user to do something impossible in their
+case, or refuse without a next step?
 
 **Breaks like.** `Failed to fetch` read as "cannot reach the network" when a 404 from a reachable
 mirror prints it too; a resolver warning tolerated by one step misreporting a later step's failure;
@@ -224,3 +244,38 @@ a stderr classification that drops the useful detail.
 
 **Corpus.** PR650 "Download errors wrongly blame DNS" (P2), PR318 "Docker failures lose useful
 details" (P2).
+
+## 15. Sibling of the last fix
+
+**Probe.** For every new condition, guard, or fix, list its siblings and ask whether the same rule
+holds there: every member of the unit (copied and uncopied), every file, every entry or id, every
+reference form; offered vs installed; before the lock vs under it; first run vs rerun. A fix is a
+new delta: review it with the same probes as the original change. Anything the code reports (a
+result field, an info line, a refusal) comes from what the locked step did, not from what was
+offered. A shortcut a reviewer suggests (cap a list, summarise, skip a check) is checked against
+the contract's invariants first. When a second finding hits the same approximation, replace it
+with a call to the real step instead of patching it a third time.
+
+**Breaks like.** An omission checked for copied members but not for uncopied ones; "refusal count
+dropped" taken as proof that one entry was the culprit; a host-file match missing when the same id
+exists in two files; a result field reported from what was offered rather than from what the locked
+step did.
+
+**Spec.** The spec of the unit the fix touches, for example
+`.operator-shared/specs/onboarding/learn-mode/config-transfer.md`.
+
+**Corpus.** #1343 review rounds (hosted findings on the follow-up of each fix).
+
+## 16. Target semantics
+
+**Probe.** Wherever the code mimics the harness (name normalisation, the env vars it sets, tool-name
+spelling, UTF-16 code units, which keys it reads), does it match the harness source or
+`internal/agent/*.go`, or an assumption? Is a name the agent itself sets ever offered to the user as
+theirs?
+
+**Breaks like.** A key normalised differently from the harness, so the guard checks another spelling
+than the agent reads; a reserved env name offered as a user secret.
+
+**Spec.** `internal/agent/*.go` and the spec of the profile the code mimics.
+
+**Corpus.** #1343 and #1370 review rounds.

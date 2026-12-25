@@ -13,7 +13,7 @@ The output is a report a maintainer reads, not a posted review. Nothing reaches 
 
 ## Reference docs
 
-- [RULES.md](RULES.md): the fourteen correctness rule families, each a probe with a spec anchor.
+- [RULES.md](RULES.md): the sixteen correctness rule families, each a probe with a spec anchor.
 - [validation.md](validation.md): the frozen RED/GREEN sample and how to re-mine the corpus.
 - [mine.sh](mine.sh): refreshes `corpus.tsv` from the PR history.
 
@@ -40,8 +40,11 @@ code must do, and a finding that contradicts a spec or leaves one unenforced is 
 
 ### 3. Dispatch one reviewer
 
-Dispatch a single `reviewer-senior` subagent. Do not pick a model. Give it the diff command, the
-ruleset path, and this brief:
+Dispatch a single `reviewer-senior` subagent. Run one pass per head: a head that gained a fix gets
+its own pass over the changed state, as `handle-pr-feedback` requires. Repeat a pass over the same
+head, or split it into several parallel reviewers, only when the user asks for more rounds, since
+each costs a full review. The delegated pass uses no hosted-review allowance. Do not pick a model.
+Give it the diff command, the ruleset path, and this brief:
 
 > Review the change `<diff command>` against the rule families in
 > `.agents/skills/correctness-review/RULES.md`. For each changed hunk, ask every probe of the value it
