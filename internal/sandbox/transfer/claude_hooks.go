@@ -49,9 +49,11 @@ var webhookHosts = []string{"hooks.slack.com", "hooks.zapier.com", "/api/webhook
 var (
 	secretAssignment = regexp.MustCompile(`(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?[^$'" ]`)
 	// secretExpansion matches literal text a shell parameter expansion yields for
-	// a secret-named variable, or assigns to one.
-	secretExpansion = regexp.MustCompile(`(?i)(\$\{[A-Z0-9_]*(password|passwd|token|secret|api_?key)[A-Z0-9_]*` +
-		`|(password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?\$\{[A-Z0-9_]*):?[-=+]['"]?[^$'"} \t\n]`)
+	// a secret-named variable, or assigns to one. It captures that name, in one
+	// of the first two groups, and the text.
+	secretExpansion = regexp.MustCompile(`(?i)(?:\$\{([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*)` +
+		`|([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*)=['"]?\$\{[A-Z0-9_]*)` +
+		`:?[-=+]['"]?([^$'"} \t\n][^'"} \t\n]*)`)
 	// secretLiteral is its counterpart for python and node, where only a quoted
 	// text is a literal: a variable, key, or argument set to one, directly or as
 	// the fallback of a lookup.
@@ -416,7 +418,17 @@ func CodeLeaksSecret(content []byte) bool {
 // holdsCredential covers the shapes notification hooks carry that the shared
 // secret rules miss: webhook URLs, opaque URL parts, and password assignments.
 func holdsCredential(text string) bool {
-	return secretAssignment.MatchString(text) || secretExpansion.MatchString(text) || holdsWebhook(text)
+	return secretAssignment.MatchString(text) || holdsExpansionSecret(text) || holdsWebhook(text)
+}
+
+// holdsExpansionSecret reports whether an expansion holds a literal secret. A
+// number or switch under a name that counts tokens (${MAX_TOKENS:-4096}) is none.
+func holdsExpansionSecret(text string) bool {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
+	return slices.ContainsFunc(secretExpansion.FindAllStringSubmatch(text, -1), func(match []string) bool {
+		name, literal := match[1]+match[2], match[3]
+		return secretshape.NamesAStoredSecret(name) || !secretshape.IsNonSecretScalar(literal)
+	})
 }
 
 func holdsWebhook(text string) bool {

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -110,14 +111,18 @@ func createFile(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	//nolint:gosec // G302: a project Dockerfile is committed and read like any source file, so 0644 is intended
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, projectDockerfileMode)
 	if err != nil {
 		return err
 	}
-	// gomutants:disable-next-line STATEMENT_REMOVE reason="writing a file just created only fails on a full disk"
 	_, err = file.Write(content)
-	// gomutants:disable-next-line RETURN_ERROR_NIL reason="writing and closing a file just created only fail on a full disk"
-	return errors.Join(err, file.Close())
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="closing a file just written only fails on a failing disk"
+	if err = errors.Join(err, file.Close()); err != nil {
+		// O_EXCL made this file, and a partial one would block the retry.
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 // addNode writes the agreed Dockerfile after a seed that imported hooks needing
@@ -127,7 +132,7 @@ func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedRe
 		return
 	}
 	if !addition.agreed {
-		warnNodeNeeded(ui, seeded.NodeHooks)
+		warnNodeNeeded(ui, addition, seeded.NodeHooks)
 		return
 	}
 	identity, err := resolveIdentity(".")
@@ -141,23 +146,46 @@ func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedRe
 	}
 	if err != nil {
 		ui.Warnf("first-run setup: could not create the project Dockerfile: %s", termio.EscapeControl(err.Error()))
-		warnNodeNeeded(ui, seeded.NodeHooks)
+		warnNodeNeeded(ui, addition, seeded.NodeHooks)
 		return
 	}
 	ui.Infof("first-run setup: added node to %s", termio.EscapeControl(addition.paths.ProjectDockerfile()))
 }
 
+// missingDockerfile returns where this run reads the project Dockerfile, and
+// whether the user has none to add to: neither there nor at the checkout root,
+// which a run from a subdirectory does not read.
+func (n *nodeAddition) missingDockerfile() (string, bool) {
+	path := filepath.Join(configpaths.WithProjectLayer(n.paths).ProjectConfigDirAbs(), configpaths.DockerFileName)
+	candidates := []string{path}
+	if identity, err := resolveIdentity("."); err == nil {
+		candidates = append(candidates,
+			filepath.Join(identity.BindRoot, configpaths.ProjectConfigDir, configpaths.DockerFileName))
+	}
+	return path, !slices.ContainsFunc(candidates, func(candidate string) bool {
+		//nolint:gosec // G703: the project Dockerfile paths, only inspected
+		_, err := os.Lstat(candidate)
+		return !errors.Is(err, fs.ErrNotExist)
+	})
+}
+
 // warnNodeNeeded tells the user what imported hooks need in a project
 // Dockerfile the launcher did not write.
-func warnNodeNeeded(ui termio.Logger, hooks []transfer.Hook) {
+func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.Hook) {
 	lines := []string{"first-run setup: these imported hooks need node:"}
 	for _, hook := range hooks {
 		lines = append(lines, "  "+hookLine(hook))
 	}
-	lines = append(lines,
-		"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile,",
-		"in its final stage and before a non-root USER instruction, and rebuild:",
-		indented(image.NodeBlock),
-		"Until node is there they do not work, and a PreToolUse check among them does not block.")
+	if path, missing := addition.missingDockerfile(); missing {
+		lines = append(lines,
+			fmt.Sprintf("If your image lacks it, create %s with these lines and rebuild:", termio.EscapeControl(path)),
+			indented(image.NodeDockerfile))
+	} else {
+		lines = append(lines,
+			"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile,",
+			"in its final stage and before a non-root USER instruction, and rebuild:",
+			indented(image.NodeBlock))
+	}
+	lines = append(lines, "Until node is there they do not work, and a PreToolUse check among them does not block.")
 	ui.Warn(strings.Join(lines, "\n"))
 }

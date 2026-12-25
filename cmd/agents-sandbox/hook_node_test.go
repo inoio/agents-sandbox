@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -88,20 +89,39 @@ func checkoutSlug(t *testing.T) string {
 }
 
 // assertNodeNotice checks that the user was told what the imported hooks need.
-func assertNodeNotice(t *testing.T, ui *termiotest.Mock) {
+func assertNodeNotice(t *testing.T, ui *termiotest.Mock, wants ...string) {
 	t.Helper()
 	warnings := strings.Join(ui.WarnCalls, "\n")
-	for _, want := range []string{
-		"these imported hooks need node", "node ~/.claude/hooks/done.js", "If your image lacks it",
-		"apt-get install", "in its final stage and before a non-root USER instruction", "rebuild",
+	for _, want := range append([]string{
+		"these imported hooks need node", "node ~/.claude/hooks/done.js", "apt-get install", "rebuild",
 		"a PreToolUse check among them does not block",
-	} {
+	}, wants...) {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warnings = %q, want %q", warnings, want)
 		}
 	}
 	if strings.Contains(warnings, "--setup") || strings.Contains(warnings, "delete") {
 		t.Errorf("warnings = %q, want no advice to import again", warnings)
+	}
+}
+
+// assertLinesForExistingDockerfile checks the advice for a file the user has.
+func assertLinesForExistingDockerfile(t *testing.T, ui *termiotest.Mock) {
+	t.Helper()
+	assertNodeNotice(t, ui, "If your image lacks it", "in its final stage and before a non-root USER instruction")
+	if warnings := strings.Join(ui.WarnCalls, "\n"); strings.Contains(warnings, "FROM ") {
+		t.Errorf("warnings = %q, want no second FROM for an existing Dockerfile", warnings)
+	}
+}
+
+// assertWholeDockerfile checks the advice where there is no Dockerfile to add to.
+func assertWholeDockerfile(t *testing.T, ui *termiotest.Mock) {
+	t.Helper()
+	paths := configpaths.WithProjectLayer(configpaths.Get())
+	path := filepath.Join(paths.ProjectConfigDirAbs(), configpaths.DockerFileName)
+	assertNodeNotice(t, ui, "create "+path, indented(image.NodeDockerfile))
+	if warnings := strings.Join(ui.WarnCalls, "\n"); strings.Contains(warnings, "final stage") {
+		t.Errorf("warnings = %q, want the whole file only", warnings)
 	}
 }
 
@@ -160,7 +180,7 @@ func TestNodeAdditionNeverEditsAnExistingDockerfile(t *testing.T) {
 			if after, _ := os.ReadFile(path); string(after) != string(before) {
 				t.Errorf("Dockerfile = %q, want %q", after, before)
 			}
-			assertNodeNotice(t, ui)
+			assertLinesForExistingDockerfile(t, ui)
 		})
 	}
 }
@@ -188,7 +208,7 @@ func TestNodeAdditionKeepsADockerfileCreatedSinceTheQuestion(t *testing.T) {
 	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "could not create") {
 		t.Errorf("warnings = %q", warnings)
 	}
-	assertNodeNotice(t, ui)
+	assertLinesForExistingDockerfile(t, ui)
 }
 
 func TestNodeAdditionRefusesAConfigDirThatBecameALink(t *testing.T) {
@@ -212,7 +232,7 @@ func TestNodeAdditionRefusesAConfigDirThatBecameALink(t *testing.T) {
 	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "changed since the question") {
 		t.Errorf("warnings = %q", warnings)
 	}
-	assertNodeNotice(t, ui)
+	assertWholeDockerfile(t, ui)
 }
 
 func TestCreateFileMakesAPrivateDirectory(t *testing.T) {
@@ -256,7 +276,7 @@ func TestNodeAdditionWritesNothingTheUserDidNotAgreeTo(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("stat = %v, want no Dockerfile without a question", err)
 	}
-	assertNodeNotice(t, ui)
+	assertWholeDockerfile(t, ui)
 }
 
 func TestAddNodeDoesNothingWithoutImportedNodeHooks(t *testing.T) {
@@ -368,7 +388,7 @@ func TestNodeAdditionNeedsAProjectConfigAtTheCheckoutRootWithoutLinks(t *testing
 			if !imported || len(ui.ConfirmCalls) != 0 {
 				t.Errorf("imported = %v, asked %d times", imported, len(ui.ConfirmCalls))
 			}
-			assertNodeNotice(t, ui)
+			assertWholeDockerfile(t, ui)
 		})
 	}
 }
@@ -383,6 +403,65 @@ func TestNodeAdditionWritesAReadableApprovedDockerfile(t *testing.T) {
 
 	if got := image.ReadProjectDockerfile(configpaths.Get()); string(got) != image.NodeDockerfile {
 		t.Errorf("read = %q, want the same run to read what it wrote", got)
+	}
+}
+
+func TestWarnNodeNeededAddsToADockerfileTheRunDoesNotRead(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, path string){
+		"at the checkout root, from a subdirectory": func(t *testing.T, _ string) {
+			t.Helper()
+			root := t.TempDir()
+			dir := filepath.Join(root, configpaths.ProjectConfigDir)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, configpaths.DockerFileName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			original := resolveIdentity
+			t.Cleanup(func() { resolveIdentity = original })
+			resolveIdentity = func(string) (git.Identity, error) { return git.Identity{BindRoot: root}, nil }
+		},
+		"an excluded project layer": func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			base := configpaths.Get()
+			configpaths.Use(func() configpaths.ConfigPaths { return configpaths.WithoutProjectLayer(base) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prepare(t, projectDockerfile(t, ""))
+			ui := &termiotest.Mock{}
+
+			warnNodeNeeded(ui, newNodeAddition(configpaths.Get()), nodeHook)
+
+			assertLinesForExistingDockerfile(t, ui)
+		})
+	}
+}
+
+func TestCreateFileRemovesAFileItCouldNotWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Dockerfile")
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	// No file may grow: the file is created and its write fails.
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: limit.Max}); err != nil {
+		t.Fatal(err)
+	}
+	err := createFile(path, []byte("x"))
+	if restoreErr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+
+	if !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("createFile = %v, want the failed write", err)
+	}
+	if _, statErr := os.Lstat(path); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("stat = %v, want no partial file to block a retry", statErr)
 	}
 }
 
