@@ -143,10 +143,8 @@ func (s hostConfigStore) isHostFile(vmPath, dest string) bool {
 	if s.hostHome == "" {
 		return false
 	}
-	source, err := targetPath(vmPath, s.vmHome, s.hostHome)
-	if err != nil {
-		return false
-	}
+	// A path outside the home maps to "", which no stat finds.
+	source, _ := targetPath(vmPath, s.vmHome, s.hostHome)
 	sourceInfo, sourceErr := os.Stat(source)
 	destInfo, destErr := os.Stat(dest)
 	return sourceErr == nil && destErr == nil && os.SameFile(sourceInfo, destInfo)
