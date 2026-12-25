@@ -370,12 +370,15 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	)
 
 	// Host files the drop-in copy would pick up: opencode.jsonc is the merged
-	// config filename, other.json is unrelated.
+	// config filename, opencode.json and config.json are its siblings, which
+	// opencode2 would read beside it, and other.json is unrelated.
 	ocConfig := filepath.Join(hostHome, ".config/opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, ocConfig, "opencode.jsonc", `{"model":"host"}`)
+	testutil.WriteFile(t, ocConfig, "opencode.json", `{"mcp":{"servers":{}}}`)
+	testutil.WriteFile(t, ocConfig, "config.json", `{"model":"host"}`)
 	testutil.WriteFile(t, ocConfig, "other.json", `{"host":1}`)
 
 	ui := termiotest.NewTestMock(t)
@@ -399,6 +402,9 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 		}
 		if _, ok := cf.Provisioned[want]; ok {
 			t.Errorf("config file %s must not be in Provisioned when snippets exist, got %v", want, cf.Provisioned)
+		}
+		if _, ok := cf.Modes[want]; ok {
+			t.Errorf("config file %s must have no mode when snippets exist, got %v", want, cf.Modes)
 		}
 	}
 	if _, ok := cf.Provisioned[mergedPath]; ok {
