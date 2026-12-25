@@ -217,10 +217,8 @@ var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 // header is known to carry none and the value has no secret's shape.
 func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[string]any, path []string) {
 	for _, name := range slices.Sorted(maps.Keys(table)) {
-		value, ok := table[name].(string)
-		if !ok {
-			continue
-		}
+		// A value that is no string reads as "", which add ignores.
+		value, _ := table[name].(string)
 		literal := w.literalPart(value)
 		isPlain := secretshape.IsPlainHeaderName(name) || slices.Contains(plainHeaderNames, strings.ToLower(name))
 		if isPlain && !secretshape.LooksLikeSecretValue(literal) || !looksSecret(owner, name, literal) {
@@ -254,9 +252,9 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 
 		env := secretshape.StringKeyedEntries(server[secretshape.EnvTableKey])
 		for _, key := range slices.Sorted(maps.Keys(env)) {
-			value, ok := env[key].(string)
+			value, _ := env[key].(string)
 			literal := w.literalPart(value)
-			if !ok || secretshape.IsConfigEnvEntry(key, literal) || !looksSecret(name, key, literal) {
+			if secretshape.IsConfigEnvEntry(key, literal) || !looksSecret(name, key, literal) {
 				continue
 			}
 			site := credentialSite{

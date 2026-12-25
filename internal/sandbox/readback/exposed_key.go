@@ -210,8 +210,9 @@ func providerAPIKey(entry any) (string, bool) {
 	if kind, _ := fields["type"].(string); kind != "api_key" {
 		return "", false
 	}
-	value, ok := plainTextKey(fields, "key")
-	if !ok || piIsReference(value) {
+	// A missing key and a secret's placeholder read as "", which holds no literal.
+	value, _ := plainTextKey(fields, "key")
+	if piIsReference(value) {
 		return "", false
 	}
 	return value, true

@@ -94,6 +94,10 @@ func TestPiValueGrammar(t *testing.T) {
 		"escaped dollar":            {"$$abcdef123456", []classified{{"", "", "$$abcdef123456", nil}}},
 		"dummy named like provider": {"acme", nil},
 		"short dummy":               {"ollama", nil},
+		"one under the length":      {"abcdefg", nil},
+		"dollar escapes only":       {"$$$$$$$$", []classified{{"", "", "$$$$$$$$", nil}}},
+		"bang escapes only":         {"$!$!$!$!", []classified{{"", "", "$!$!$!$!", nil}}},
+		"short assignment":          {"pwd=abc", []classified{{"ACME_API_KEY", "", "pwd=abc", nil}}},
 		"short secret shape":        {"sk-12345678", []classified{{"ACME_API_KEY", "", "sk-12345678", nil}}},
 	}
 	for name, tc := range cases {
@@ -130,6 +134,14 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 		"name that is no header": {"X Bad", harmlessHeaderToken, []classified{{"", "", harmlessHeaderToken, nil}}},
 		"command":                {"X-Key", "!print-key", nil},
 		"reference":              {"X-Key", "$ACME_KEY", nil},
+		"scheme and reference":   {"X-Api-Key", "ApiKey ${ACME_KEY}", nil},
+		"a scheme word alone": {
+			"X-Api-Key", "token", []classified{{"ACME_X_API_KEY", "x-api-key", "token", nil}},
+		},
+		"words that are no scheme": {
+			"X-Team", "My Cool Application",
+			[]classified{{"ACME_X_TEAM", "x-team", "My Cool Application", nil}},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -144,6 +156,18 @@ func TestPiHeaderThatIsNoStringIsSkipped(t *testing.T) {
 	document := `{"providers": {"acme": {"headers": {"X-Count": 1234567890}}}}`
 
 	require.Empty(t, classify(".pi/agent/models.json", document))
+}
+
+func TestPiProviderIDAsKeyIsADummy(t *testing.T) {
+	document := `{"providers": {"lm-studio": {"apiKey": "lmstudio"}}}`
+
+	require.Empty(t, classify(".pi/agent/models.json", document))
+}
+
+func TestPiEnvSettingIsSkippedWithoutEndingTheTable(t *testing.T) {
+	document := `{"mcpServers": {"local": {"env": {"AAA": "hi", "BBB": "` + harmlessHeaderToken + `"}}}}`
+
+	require.Equal(t, []classified{{"BBB", "", harmlessHeaderToken, nil}}, classify(".pi/agent/mcp.json", document))
 }
 
 func TestPiEnvKeyThatIsNoIdentifierIsNotProposed(t *testing.T) {
