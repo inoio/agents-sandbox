@@ -21,3 +21,7 @@ var ClaudeCode = Agent{
 	`),
 	prefixes: []string{"CLAUDE_PLUGIN_OPTION_"},
 }
+
+// Codex is codex, which sets no variable of its own for a user's hook (its
+// hooks/src/engine/command_runner.rs, rust-v0.180.0).
+var Codex = Agent{ScriptsDir: ".codex/hooks", variables: nil, prefixes: nil}

@@ -155,14 +155,19 @@ type OmittedEntry struct {
 type HookOffer struct {
 	Agent    string
 	HostPath string
-	Runnable []transfer.Hook
-	Blocked  []transfer.Hook
+	// MoreHostPaths are further files the hooks come from.
+	MoreHostPaths []string
+	Runnable      []transfer.Hook
+	Blocked       []transfer.Hook
 	// Needs names, per runnable hook, what it uses that the sandbox will not
 	// have. A hook without an entry is not thereby known to work.
 	Needs map[transfer.Hook]hookcheck.Needs
 	// NeedsNode are the runnable hooks that need node, which the default image
 	// lacks.
 	NeedsNode []transfer.Hook
+	// TurnedOffOnHost reports that the host turns some hook off, which the
+	// import does not keep.
+	TurnedOffOnHost bool
 }
 
 // SecretOffer asks the user to create secrets the host config references by
@@ -361,9 +366,14 @@ func (run seedRun) offerMemberHooks(
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
 	offer := HookOffer{
-		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
-		Needs:     run.hookNeeds(base.result.Original, review.Runnable),
-		NeedsNode: run.hookScripts.needingNode(review.Runnable),
+		Agent:           run.agentName,
+		HostPath:        member.hostPath,
+		MoreHostPaths:   nil,
+		Runnable:        review.Runnable,
+		Blocked:         review.Blocked,
+		Needs:           run.hookNeeds(base.result.Original, review.Runnable),
+		NeedsNode:       run.hookScripts.needingNode(review.Runnable),
+		TurnedOffOnHost: false,
 	}
 	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {
@@ -1432,16 +1442,9 @@ func (run seedRun) installTransferred(
 		// A refused unit installs no hook that would call one.
 		scripts = nil
 	}
-	for _, path := range scripts {
-		target := run.hookScripts.target(path)
-		created, err := run.hookScripts.install(path)
-		if !outcome.installed(target, err) {
-			// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
-			return rollBack(fmt.Errorf("%w `%s`: %w", errHookScript, target, err))
-		}
-		if created {
-			written = append(written, managedCopy{path: target, content: run.hookScripts.load(path).content})
-		}
+	written, err := run.installScripts(scripts, &outcome)
+	if err != nil {
+		return rollBack(err)
 	}
 	for _, file := range admitted {
 		for _, credential := range file.newBindings {
@@ -1467,6 +1470,24 @@ func (run seedRun) installTransferred(
 		return rollBack(errPatternsUnsaved)
 	}
 	return outcome, nil
+}
+
+// installScripts copies the hook scripts at paths, stopping at the first that
+// fails, and returns the copies it created.
+func (run seedRun) installScripts(paths []string, outcome *installOutcome) ([]managedCopy, error) {
+	var written []managedCopy
+	for _, path := range paths {
+		target := run.hookScripts.target(path)
+		created, err := run.hookScripts.install(path)
+		if !outcome.installed(target, err) {
+			// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
+			return written, fmt.Errorf("%w `%s`: %w", errHookScript, target, err)
+		}
+		if created {
+			written = append(written, managedCopy{path: target, content: run.hookScripts.load(path).content})
+		}
+	}
+	return written, nil
 }
 
 // managedCopy is a copy this install wrote.

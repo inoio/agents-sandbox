@@ -61,3 +61,41 @@ func TestScriptCallTellsShellScriptsApart(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexScriptsLieInItsOwnDirectory(t *testing.T) {
+	t.Parallel()
+	if call, ok := Codex.Script(
+		"sh ~/.codex/hooks/x.sh",
+	); !ok ||
+		call != (ScriptCall{Path: "x.sh", Interpreter: "sh"}) {
+		t.Errorf("Script = %+v, %v; want x.sh", call, ok)
+	}
+	if call, ok := Codex.Script("~/.claude/hooks/x.sh"); ok {
+		t.Errorf("Script = %+v, want none of another agent's", call)
+	}
+}
+
+func TestFromHomeSpellsOnlyTheScriptFromHome(t *testing.T) {
+	t.Parallel()
+	for command, want := range map[string]string{
+		"/home/u/.codex/hooks/x.sh":                        `"$HOME/.codex/hooks/x.sh"`,
+		"sh /home/u/.codex/hooks/x.sh":                     `sh "$HOME/.codex/hooks/x.sh"`,
+		"'/home/u/.codex/hooks/sub/x.sh' --all":            `"$HOME/.codex/hooks/sub/x.sh" --all`,
+		`"/home/u/.codex/hooks/x.sh"`:                      `"$HOME/.codex/hooks/x.sh"`,
+		"python3 '/home/u/.codex/hooks/x.py' a":            `python3 "$HOME/.codex/hooks/x.py" a`,
+		"sh /home/u/.codex/hooks/a /home/u/.codex/hooks/b": `sh "$HOME/.codex/hooks/a" /home/u/.codex/hooks/b`,
+	} {
+		if got := Codex.FromHome(command, "/home/u"); got != want {
+			t.Errorf("FromHome(%q) = %q, want %q", command, got, want)
+		}
+	}
+	for _, command := range []string{
+		"", "(", "sh", "echo /home/u/.codex/hooks/x.sh", "~/.codex/hooks/x.sh", "/home/v/.codex/hooks/x.sh",
+		"/home/u/.claude/hooks/x.sh", "/home/u/.codex/hooks/../x.sh", "'/home/u/.codex/hooks/a b.sh'",
+		"/home/u/.codex/hooks/$X", "/home/u/.codex/hooks/x$X.sh", "/home/u/.codex/hooks/x.sh | cat", "/home/u/.codex/hooks/",
+	} {
+		if got := Codex.FromHome(command, "/home/u"); got != command {
+			t.Errorf("FromHome(%q) = %q, want it unchanged", command, got)
+		}
+	}
+}

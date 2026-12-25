@@ -9,13 +9,16 @@ import (
 
 // claudeCodeHooks are claude-code's hooks (https://code.claude.com/docs/en/hooks).
 var claudeCodeHooks = hookDialect{
+	name:  claudeCodePolicyName,
 	check: hookcheck.ClaudeCode,
 	handlerKeys: map[string][]string{
 		hookCommand: {hookType, hookCommand, "args", hookTimeout, hookCondition, hookStatusMessage, hookAsync},
 		hookPrompt:  {hookType, hookPrompt, hookTimeout, hookCondition, hookStatusMessage},
 		hookAgent:   {hookType, hookPrompt, hookTimeout, hookCondition, hookStatusMessage},
 	},
-	neverRuns: claudeCodeNeverRuns,
+	skippedTypes:    nil,
+	shellReferences: false,
+	neverRuns:       claudeCodeNeverRuns,
 }
 
 // conditionEvents are the events on which claude-code evaluates a handler's if.

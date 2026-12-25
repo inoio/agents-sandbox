@@ -27,14 +27,24 @@ const (
 	hookCondition     = "if"
 	hookAsync         = "async"
 	hookStatusMessage = "statusMessage"
+	// onFailure decides whether a failed handler blocks what it checks.
+	hookOnFailure = "onFailure"
+	failureBlocks = "block"
 )
 
 // hookDialect is how one agent defines and runs hooks.
 type hookDialect struct {
+	// name is the agent's name in a reason.
+	name  string
 	check hookcheck.Agent
 	// handlerKeys are the keys of each handler type the review understands. A
 	// handler with another key is not imported: the prompt would not show it.
 	handlerKeys map[string][]string
+	// skippedTypes are the handler types the agent reads but never runs.
+	skippedTypes []string
+	// shellReferences reports that ${NAME} in a command is only the shell's: the
+	// config import resolves no reference in the agent's hooks.
+	shellReferences bool
 	// neverRuns returns why the agent does not run a handler the prompt can show,
 	// or "".
 	neverRuns func(event string, handler *configdecode.TransferValue) string
@@ -95,17 +105,19 @@ type HookScripts func(call hookcheck.ScriptCall) string
 // it can. Script is the script below the agent's
 // hookcheck.Agent.ScriptsDir it needs, "" when it needs none. Command is the command a shell reads, "" for the exec form and
 // for hooks that run no command. Background marks a command that runs in the
-// background, where it blocks nothing. Position is the handler's place among
+// background, where it blocks nothing, BlocksOnFailure one whose failure blocks
+// what it checks. Position is the handler's place among
 // all handlers of the table, which tells two that read the same apart.
 type Hook struct {
-	Event      string
-	Matcher    string
-	Shown      string
-	Reason     string
-	Script     string
-	Command    string
-	Background bool
-	Position   int
+	Event           string
+	Matcher         string
+	Shown           string
+	Reason          string
+	Script          string
+	Command         string
+	Background      bool
+	BlocksOnFailure bool
+	Position        int
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -236,13 +248,14 @@ func (dialect hookDialect) reviewHandler(
 	event, matcher string, handler *configdecode.TransferValue, scripts HookScripts,
 ) Hook {
 	hook := Hook{
-		Event:      event,
-		Matcher:    "",
-		Shown:      "",
-		Reason:     "",
-		Script:     "",
-		Command:    "",
-		Background: false,
+		Event:           event,
+		Matcher:         "",
+		Shown:           "",
+		Reason:          "",
+		Script:          "",
+		Command:         "",
+		Background:      false,
+		BlocksOnFailure: false,
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the review sets it for every handler"
 		Position: 0,
 	}
@@ -250,6 +263,10 @@ func (dialect hookDialect) reviewHandler(
 		hook.Matcher = shownText(matcher)
 	}
 	kind := scalarOf(handler, hookType)
+	if slices.Contains(dialect.skippedTypes, kind) {
+		hook.Shown, hook.Reason = kind+" handler", dialect.name+" does not run hooks of this type"
+		return hook
+	}
 	if keys, known := dialect.handlerKeys[kind]; known && (!onlyKeys(handler, keys) || !knownSettingTypes(handler)) {
 		hook.Shown, hook.Reason = hiddenHook, "has settings the prompt cannot show"
 		return hook
@@ -264,6 +281,7 @@ func (dialect hookDialect) reviewHandler(
 	switch kind {
 	case hookCommand:
 		hook.Background = runsInBackground(handler)
+		hook.BlocksOnFailure = scalarOf(handler, hookOnFailure) == failureBlocks
 		dialect.reviewCommand(&hook, handler, scripts)
 	case hookPrompt, hookAgent:
 		hook.Shown = shownText(kind + ": " + scalarOf(handler, hookPrompt))
@@ -279,7 +297,7 @@ func (dialect hookDialect) reviewHandler(
 	case hook.Reason == "" && never != "":
 		hook.Reason = never
 	case hook.Reason == "":
-		refusal, refused := importRefusal(event, matcher, handler)
+		refusal, refused := dialect.importRefusal(event, matcher, handler)
 		if !refused {
 			break
 		}
@@ -302,6 +320,8 @@ func knownSettingTypes(handler *configdecode.TransferValue) bool {
 		switch member.Key {
 		case hookCondition, hookStatusMessage:
 			return member.Value.Kind != configdecode.TransferString
+		case hookOnFailure:
+			return !slices.Contains([]string{"continue", failureBlocks}, member.Value.Scalar)
 		case hookAsync:
 			return member.Value.Kind != configdecode.TransferBool
 		case hookTimeout:
@@ -311,8 +331,8 @@ func knownSettingTypes(handler *configdecode.TransferValue) bool {
 	})
 }
 
-// settingsSuffix is what the prompt adds for a handler's condition and
-// background run, and hiddenHook when one of its texts may not be printed. The
+// settingsSuffix is what the prompt adds for a handler's condition, background
+// run and failure policy, and hiddenHook when one of its texts may not be printed. The
 // status message is not printed, but must be free of secrets like the rest.
 func settingsSuffix(handler *configdecode.TransferValue) string {
 	if shownText(scalarOf(handler, hookStatusMessage)) == hiddenHook {
@@ -326,8 +346,15 @@ func settingsSuffix(handler *configdecode.TransferValue) string {
 		}
 		suffix = " (only if " + shown + ")"
 	}
+	if timeout := lookupChildValue(handler, hookTimeout); timeout != nil {
+		suffix += " (times out after " + timeout.Scalar + "s)"
+	}
 	if runsInBackground(handler) {
 		suffix += " (in the background, cannot block)"
+	}
+	if scalarOf(handler, hookOnFailure) == failureBlocks {
+		// gomutants:disable-next-line REMOVE_SELF_ASSIGNMENTS reason="a background handler that is to block never runs, so its suffix is not shown"
+		suffix += " (blocks when it fails)"
 	}
 	return suffix
 }
@@ -339,10 +366,17 @@ func runsInBackground(handler *configdecode.TransferValue) bool {
 	return async != nil && async.Scalar == "true"
 }
 
+// expansionWithOperand is a shell parameter expansion that carries text of its
+// own, which may be a literal secret.
+var expansionWithOperand = regexp.MustCompile(`\$\{[A-Za-z0-9_]+:?[-=+?]`)
+
 // importRefusal is the refusal the import would give the handler: it walks a
-// settings file holding only this handler, so no rule of the walk (references,
-// credential shapes) can later refuse the whole file for one selected hook.
-func importRefusal(event, matcher string, handler *configdecode.TransferValue) (TransferRefusal, bool) {
+// claude-code settings file holding only this handler, so no rule of the walk
+// (references, credential shapes) can later refuse the whole file for one
+// selected hook. The rules for a user-authorized path do not depend on the agent.
+func (dialect hookDialect) importRefusal(
+	event, matcher string, handler *configdecode.TransferValue,
+) (TransferRefusal, bool) {
 	// Strings, numbers, booleans and containers of them always marshal.
 	content, _ := json.Marshal(map[string]any{keyHooks: map[string]any{event: []any{map[string]any{
 		"matcher": matcher, keyHooks: []any{transferToAny(handler)},
@@ -357,7 +391,11 @@ func importRefusal(event, matcher string, handler *configdecode.TransferValue) (
 		Direction:    TransferSeed,
 		UserPatterns: []keypattern.Pattern{allowHooks},
 	})
-	return Highest(result.Refusals)
+	return Highest(slices.DeleteFunc(result.Refusals, func(refusal TransferRefusal) bool {
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="shownText already hides the credentials the walk refuses in a plain command; the walk is a second net"
+		return dialect.shellReferences && refusal.Reason == ReasonUnauthorizedReference &&
+			!expansionWithOperand.MatchString(scalarOf(handler, hookCommand))
+	}))
 }
 
 func onlyKeys(handler *configdecode.TransferValue, keys []string) bool {

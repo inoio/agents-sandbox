@@ -70,6 +70,27 @@ func (agent Agent) Script(command string) (ScriptCall, bool) {
 	return ScriptCall{Path: script, Direct: direct, Interpreter: interpreter}, true
 }
 
+// FromHome returns command with the script it calls spelled from $HOME, when it
+// names one below the agent's ScriptsDir by its absolute path in hostHome.
+func (agent Agent) FromHome(command, hostHome string) string {
+	words, _ := plainCall(command)
+	if len(words) == 0 {
+		return command
+	}
+	name, literal := literalText(words[0])
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="an interpreter alone names no script, so skipping it or not returns the command"
+	if slices.Contains(interpreters, name) && len(words) > 1 {
+		words = words[1:]
+		name, literal = literalText(words[0])
+	}
+	script, below := strings.CutPrefix(name, path.Join(hostHome, agent.ScriptsDir)+"/")
+	if !literal || !below || !isScriptName(script) {
+		return command
+	}
+	return command[:words[0].Pos().Offset()] + `"$HOME/` + agent.ScriptsDir + "/" + script + `"` +
+		command[words[0].End().Offset():]
+}
+
 // plainCall returns the words of a command that is one call and nothing else.
 func plainCall(command string) ([]*syntax.Word, bool) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
@@ -113,11 +134,14 @@ func (agent Agent) homeScript(word *syntax.Word) (string, bool) {
 	spelled := text.String()
 	for _, home := range []string{"~/", "$HOME/"} {
 		if rest, found := strings.CutPrefix(spelled, home+agent.ScriptsDir+"/"); found {
-			return rest, scriptName.MatchString(rest) && filepath.IsLocal(rest) && path.Clean(rest) == rest &&
-				rest != "."
+			return rest, isScriptName(rest)
 		}
 	}
 	return "", false
+}
+
+func isScriptName(name string) bool {
+	return scriptName.MatchString(name) && filepath.IsLocal(name) && path.Clean(name) == name && name != "."
 }
 
 // isHome reports whether expansion is $HOME or ${HOME} without any operator.
