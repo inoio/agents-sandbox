@@ -791,6 +791,7 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 			Slug:             run.slug,
 			EnvVar:           credential.EnvVar,
 			Spec:             seedSecretSpec(credential),
+			Provider:         credential.Provider,
 			MovedHomeTargets: nil,
 		})
 		if err != nil {

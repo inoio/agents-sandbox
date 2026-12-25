@@ -76,15 +76,20 @@ func TestDecideReusesTheSameBinding(t *testing.T) {
 
 // TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader pins that the
 // declaration an import limited to the key headers still serves a proposal that
-// names none, and a narrower limit does not.
+// names none for a provider whose key is limited to them, and neither a narrower
+// limit nor another provider does.
 func TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader(t *testing.T) {
 	for name, testCase := range map[string]struct {
+		provider string
 		declared []string
 		want     Outcome
 	}{
-		"the key headers": {modelsdev.KeyHeaders(), Reuse},
-		"one of them":     {[]string{"authorization"}, Conflict},
-		"another header":  {[]string{"private-token"}, Conflict},
+		"the key headers":           {"openai", modelsdev.KeyHeaders(), Reuse},
+		"one of them":               {"openai", []string{"authorization"}, Conflict},
+		"another header":            {"openai", []string{"private-token"}, Conflict},
+		"an unreviewed provider":    {"perplexity", modelsdev.KeyHeaders(), Conflict},
+		"an unreviewed, normalized": {"cloudflareaigateway", modelsdev.KeyHeaders(), Conflict},
+		"no provider":               {"", modelsdev.KeyHeaders(), Conflict},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -92,8 +97,10 @@ func TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader(t *testing.T) {
 			declared := proposedSpec()
 			declared.HeaderFields = testCase.declared
 			require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
+			proposal := request(paths)
+			proposal.Provider = testCase.provider
 
-			decision, err := Decide(request(paths))
+			decision, err := Decide(proposal)
 
 			require.NoError(t, err)
 			require.Equal(t, testCase.want, decision.Outcome)

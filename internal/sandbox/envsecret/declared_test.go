@@ -138,6 +138,20 @@ func TestSpecsCompatibleRefusesAnAnyHostProposal(t *testing.T) {
 	require.False(t, SpecsCompatible(existing, proposed))
 }
 
+// TestABlankHeaderListIsNotUnlimited pins that a list holding only blank names,
+// which the runtime keeps as a limit, serves neither an unlimited proposal nor
+// one naming a header.
+func TestABlankHeaderListIsNotUnlimited(t *testing.T) {
+	blank := SecretSpec{Value: "v", Hosts: []string{"a.example"}, HeaderFields: []string{""}}
+	unlimited := SecretSpec{Value: "v", Hosts: []string{"a.example"}}
+	limited := SecretSpec{Value: "v", Hosts: []string{"a.example"}, HeaderFields: []string{"authorization"}}
+
+	for name, proposed := range map[string]SecretSpec{"unlimited": unlimited, "naming a header": limited} {
+		require.False(t, SpecsCompatible(blank, proposed), name)
+		require.False(t, SpecProvides(blank, proposed), name)
+	}
+}
+
 // TestDeclaredSecretSpecsRefusesADeletedApprovedFile pins that a guard refusal
 // of an approved, since deleted secret file is an error, not an absent file.
 func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {

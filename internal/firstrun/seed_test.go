@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -1081,6 +1082,26 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
 	require.FileExists(t, filepath.Join(slugDir, "hermes", "config.yaml"))
+	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, testSecrets, string(after))
+}
+
+// TestSeedFromHostReusesAKeyHeaderLimitedSecret pins that a secret an import
+// limited to the key headers serves the same key seeded without a limit.
+func TestSeedFromHostReusesAKeyHeaderLimitedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	testSecrets := "MOONSHOT_API_KEY:\n  value: sk-inline\n  hosts: [api.custom.example]\n" +
+		"  placeholder: ${MOONSHOT_API_KEY}\n  header_fields: [" + strings.Join(modelsdev.KeyHeaders(), ", ") + "]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
 	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
 	require.NoError(t, err)
 	require.Equal(t, testSecrets, string(after))

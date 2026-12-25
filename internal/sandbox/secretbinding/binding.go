@@ -63,6 +63,9 @@ type Request struct {
 	Slug   string
 	EnvVar string
 	Spec   envsecret.SecretSpec
+	// Provider is the model provider whose key the binding holds, empty when
+	// unknown; it may be spelled without "-" and "_".
+	Provider string
 	// MovedHomeTargets are the home targets the same transfer replaces with the
 	// secret's placeholder, such as the login store an exposed key moves out of.
 	// Their source may hold the key under the name; that is the store's own
@@ -90,7 +93,7 @@ func Decide(request Request) (Decision, error) {
 		}
 		for _, spec := range specs {
 			declared = true
-			if !provides(spec, request.Spec) {
+			if !provides(spec, request.Spec, request.Provider) {
 				return conflict(
 					"%s is already declared in %s with a different value, placeholder, host, or header scope; "+
 						"it is not overwritten",
@@ -115,16 +118,20 @@ func Decide(request Request) (Decision, error) {
 }
 
 // provides reports whether the declaration serves the proposed binding. A
-// proposal naming no header is also served by one limited to every header an
-// imported key is sent in; the declaration keeps its limit.
-func provides(declared, proposed envsecret.SecretSpec) bool {
+// proposal naming no header is also served by one limited to every header the
+// provider's imported key is sent in; the declaration keeps its limit. A
+// provider whose key stays unlimited has no such headers.
+func provides(declared, proposed envsecret.SecretSpec, provider string) bool {
 	if envsecret.SpecProvides(declared, proposed) {
 		return true
 	}
-	if len(proposed.HeaderFields) > 0 {
+	if len(proposed.HeaderFields) > 0 || provider == "" {
 		return false
 	}
-	proposed.HeaderFields = modelsdev.KeyHeaders()
+	proposed.HeaderFields = modelsdev.Pin().KeyHeadersFor(provider)
+	if len(proposed.HeaderFields) == 0 {
+		return false
+	}
 	return envsecret.SpecProvides(declared, proposed)
 }
 

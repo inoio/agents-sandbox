@@ -610,7 +610,7 @@ is refused with a non-value-bearing conflict reason.
 An existing declaration is reused only when its value binding, placeholder, host/header scope, effective
 precedence, and harness reference semantics are compatible. A declaration that differs only in substituting into more
 header fields (none means all) is reused and left as written; so is one limited to every
-[provider key header](#provider-key-headers) when the proposal names none. A broader host scope, a different value,
+[provider key header](#provider-key-headers) when the proposal names none and its provider's key takes that list. A broader host scope, a different value,
 an unresolved/shadowed declaration, or ambiguous duplicate names is a conflict, not permission to
 overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. The seed
 writes no secret under a name the project's `env.secret.yaml` declares, since that declaration overrides the

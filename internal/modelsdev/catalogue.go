@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // Catalogue is the pinned extract of models.dev with its provenance.
@@ -95,10 +97,14 @@ func KeyHeaders() []string { return slices.Clone(keyHeaders) }
 
 // KeyHeadersFor returns KeyHeaders for a provider whose package is reviewed,
 // and nil for any other, whose key stays unlimited. A provider outside the
-// catalogue uses the OpenAI-compatible package.
+// catalogue uses the OpenAI-compatible package. The id may be spelled without
+// "-" and "_".
 func (c *Catalogue) KeyHeadersFor(provider string) []string {
-	if known, ok := c.ProviderFor(provider); ok && !slices.Contains(reviewedKeyPackages, known.NPM) {
-		return nil
+	wanted := secretshape.NormalizeToken(provider)
+	for id, known := range c.Providers {
+		if secretshape.NormalizeToken(id) == wanted && !slices.Contains(reviewedKeyPackages, known.NPM) {
+			return nil
+		}
 	}
 	return KeyHeaders()
 }

@@ -77,17 +77,18 @@ func SpecsCompatible(existing, proposed SecretSpec) bool {
 		existing.Placeholder == proposed.Placeholder &&
 		!existing.AllowAnyHostDangerous && !proposed.AllowAnyHostDangerous &&
 		slices.Equal(foldedSet(existing.Host, existing.Hosts), foldedSet(proposed.Host, proposed.Hosts)) &&
+		(len(existing.HeaderFields) == 0) == (len(proposed.HeaderFields) == 0) &&
 		slices.Equal(foldedSet("", existing.HeaderFields), foldedSet("", proposed.HeaderFields))
 }
 
 // SpecProvides reports whether an existing declaration serves the proposed
 // binding: it is compatible, or differs only in substituting into more headers,
-// an absent list meaning all of them.
+// an absent list meaning all of them. A list of only blank names is a limit.
 func SpecProvides(existing, proposed SecretSpec) bool {
 	declared := foldedSet("", existing.HeaderFields)
 	missing := func(header string) bool { return !slices.Contains(declared, header) }
 	wanted := foldedSet("", proposed.HeaderFields)
-	if len(wanted) > 0 && (len(declared) == 0 || !slices.ContainsFunc(wanted, missing)) {
+	if len(wanted) > 0 && (len(existing.HeaderFields) == 0 || !slices.ContainsFunc(wanted, missing)) {
 		existing.HeaderFields = proposed.HeaderFields
 	}
 	return SpecsCompatible(existing, proposed)

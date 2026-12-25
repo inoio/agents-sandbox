@@ -161,7 +161,10 @@ func TestKeyHeadersForCoversOnlyReviewedPackages(t *testing.T) {
 		require.Equal(t, []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
 			catalogue.KeyHeadersFor(provider), provider)
 	}
-	for _, provider := range []string{"amazon-bedrock", "perplexity", "cloudflare-ai-gateway", "venice"} {
+	for _, provider := range []string{
+		"amazon-bedrock", "perplexity", "cloudflare-ai-gateway", "venice", "amazonbedrock",
+		"cloudflareaigateway",
+	} {
 		require.Empty(t, catalogue.KeyHeadersFor(provider), provider)
 	}
 }
