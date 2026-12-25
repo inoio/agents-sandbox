@@ -63,9 +63,16 @@ type ManagedConfigFacts struct {
 // be read under readback.MaxHashedBytes, or still holds any static value after
 // substitution is reported through Logger and yields no finding. Its error is
 // the strict write-back's: a per-slug managed config it cannot read.
+//
+// An agent whose strict policy has no write-back gets no finding: a changed
+// config that differs from the launcher's is reported as not saved.
 func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
+	}
+	if policy, seedOnly := seedOnlyPolicy(f.Agent, f.StrictTransfer); seedOnly {
+		f.reportUnsaved(policy)
+		return nil, nil
 	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
@@ -179,11 +186,6 @@ func (f ManagedConfigFacts) sanitize(
 		)
 		return "", false
 	}
-	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
-		if content, ok = f.withManagedHooks(configPath, content); !ok {
-			return "", false
-		}
-	}
 	sanitized, ok := transfer.SanitizeConfig(content, transfer.SanitizeParams{
 		Path:                       configPath,
 		Credentials:                credentials,
@@ -200,25 +202,6 @@ func (f ManagedConfigFacts) sanitize(
 		return "", false
 	}
 	return sanitized, true
-}
-
-// withManagedHooks returns a session's codex config without its hooks and their
-// trust, and with those the per-slug managed config has, which the write
-// replaces. It reports false when the session changed nothing else.
-func (f ManagedConfigFacts) withManagedHooks(configPath string, content []byte) ([]byte, bool) {
-	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: f.Paths.UserSlugConfigDir(f.Slug)}
-	managedPath := filepath.Join(scope.AgentConfigDir(f.Agent), filepath.Base(configPath))
-	managed, _, err := ReadManagedFile(managedPath)
-	// A file read in part may parse and yet lack its hooks.
-	if err != nil || len(managed) > readback.MaxHashedBytes {
-		f.warnf("skipping managed agent config %s: cannot read %s", configPath, managedPath)
-		return nil, false
-	}
-	merged, changed, err := transfer.WithHooksOf(content, managed)
-	if err != nil {
-		f.warnf("skipping managed agent config %s: it or %s is not valid TOML", configPath, managedPath)
-	}
-	return merged, changed
 }
 
 // warnf logs a skipped candidate when a logger is present.

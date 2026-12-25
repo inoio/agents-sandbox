@@ -1157,82 +1157,84 @@ func TestReadManagedFile(t *testing.T) {
 	})
 }
 
-func TestManagedConfigLeavesCodexsHooksAndTheirTrustInTheSandbox(t *testing.T) {
+func TestStrictCodexSessionConfigIsNotSaved(t *testing.T) {
 	const configPath = ".codex/config.toml"
 	const trust = "[hooks.state.\"/x:stop:0:0\"]\ntrusted_hash = \"sha256:abc\"\n"
 	for name, test := range map[string]struct {
-		session, managed string
-		switchOff        bool
-		// emptied says that the proposed config holds nothing any more.
-		emptied bool
-		want    string
-		warning string
+		session, generic, perSlug string
+		project                   string
+		unchanged                 bool
+		saysSo                    bool
 	}{
-		"only trust changed": {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
-		"another change":     {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: "model = 'b'\n"},
-		"the last setting removed": {
-			session: trust, managed: "model = \"a\"\n[hooks]\n", want: "[hooks]\n",
-		},
-		"the only setting removed": {session: trust, managed: "model = \"a\"\n", emptied: true},
-		"no managed config":        {session: "model = \"b\"\n" + trust, want: "model = 'b'\n"},
-		"switch off": {
-			session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n", switchOff: true,
-			want: "model = \"a\"\n" + trust,
-		},
-		"over-cap managed config": {
-			session: "model = \"b\"\n",
-			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes) + "\n[[hooks.Stop]]\n",
-			warning: "cannot read",
-		},
-		"managed config at the cap": {
-			session: "model = \"b\"\n", want: "model = \"b\"\n",
-			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes-2) + "\n",
-		},
-		"broken managed config": {session: "model = \"a\"\n", managed: "model =", warning: "is not valid TOML"},
+		"only trust changed":     {session: "model = \"a\"\n" + trust, perSlug: "model = \"a\"\n"},
+		"the generic scope":      {session: "model = \"a\"\n" + trust, generic: "model = \"a\"\n"},
+		"both scopes merged":     {session: "model = \"b\"\nx = 1\n", generic: "model = \"a\"\nx = 1\n", perSlug: "model = \"b\"\n"},
+		"the project scope":      {session: "model = \"a\"\n" + trust, project: "model = \"a\"\n"},
+		"a skipped snippet":      {session: trust, perSlug: "model =", saysSo: true},
+		"no launcher config":     {session: trust},
+		"unchanged file":         {session: "model = \"b\"\n", unchanged: true},
+		"a changed setting":      {session: "model = \"b\"\n" + trust, perSlug: "model = \"a\"\n", saysSo: true},
+		"a removed setting":      {session: trust, generic: "model = \"a\"\n", saysSo: true},
+		"an unreadable scope":    {session: "model = \"a\"\n", perSlug: "model =", saysSo: true},
+		"a broken session":       {session: "model =", saysSo: true},
+		"a session over the cap": {session: "#" + strings.Repeat("x", readback.MaxHashedBytes), saysSo: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			paths := configpaths.Get()
 			home := t.TempDir()
 			writeManagedConfig(t, home, configPath, test.session)
-			if test.managed != "" {
-				writeManagedConfig(t, paths.UserSlugConfigDir("slug"), "codex/config.toml", test.managed)
+			if test.generic != "" {
+				writeManagedConfig(t, paths.UserConfigDir(), "codex/config.toml", test.generic)
+			}
+			if test.perSlug != "" {
+				writeManagedConfig(t, paths.UserSlugConfigDir("slug"), "codex/config.toml", test.perSlug)
+			}
+			if test.project != "" {
+				writeManagedConfig(t, paths.ProjectConfigDir(), "codex/config.toml", test.project)
+			}
+			back := changedConfigBack(configPath)
+			// A file the policy does not copy is passed over.
+			back.ConfigPaths = append([]string{".codex/other.toml"}, back.ConfigPaths...)
+			back.Changed = append(back.Changed, ".codex/other.toml")
+			if test.unchanged {
+				back.Changed = nil
 			}
 			logger := &termiotest.Mock{}
 
 			findings := managedConfigFindings(t, ManagedConfigFacts{
 				Paths: paths, Slug: "slug", Home: home, Agent: "codex", Logger: logger,
-				StrictTransfer: !test.switchOff, ReadBack: changedConfigBack(configPath),
+				StrictTransfer: true, ReadBack: back,
 			})
 
-			if test.want == "" && !test.emptied {
-				require.Empty(t, findings)
-			} else {
-				require.Len(t, findings, 1)
-				require.Equal(t, test.want, string(findings[0].Writes[0].ManagedConfig().Content))
+			require.Empty(t, findings)
+			if !test.saysSo {
+				require.Empty(t, logger.WarnCalls)
+				return
 			}
-			require.Contains(t, strings.Join(logger.WarnCalls, "\n"), test.warning)
+			require.Len(t, logger.WarnCalls, 1)
+			for _, part := range []string{
+				"Not saved", "`.codex/config.toml`", "next run resets",
+				filepath.Join(paths.UserConfigDir(), "codex", "config.toml"),
+				filepath.Join(paths.UserSlugConfigDir("slug"), "codex", "config.toml"),
+			} {
+				require.Contains(t, logger.WarnCalls[0], part)
+			}
 		})
 	}
 }
 
-func TestManagedConfigSkipsCodexWhenTheManagedConfigCannotBeRead(t *testing.T) {
-	original := readManagedContent
-	t.Cleanup(func() { readManagedContent = original })
-	readManagedContent = func(io.Reader) ([]byte, error) { return nil, errors.New("i/o fault") }
+func TestCodexSessionConfigIsStillWrittenBackWithoutTheSwitch(t *testing.T) {
+	const configPath = ".codex/config.toml"
+	const session = "model = \"a\"\n[hooks.state.x]\ntrusted_hash = \"h\"\n"
 	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
 	home := t.TempDir()
-	writeManagedConfig(t, home, ".codex/config.toml", "model = \"b\"\n")
-	slugDir := paths.UserSlugConfigDir("slug")
-	writeManagedConfig(t, slugDir, "codex/config.toml", "model = \"a\"\n")
-	logger := &termiotest.Mock{}
+	writeManagedConfig(t, home, configPath, session)
 
 	findings := managedConfigFindings(t, ManagedConfigFacts{
-		Paths: paths, Slug: "slug", Home: home, Agent: "codex", Logger: logger,
-		StrictTransfer: true, ReadBack: changedConfigBack(".codex/config.toml"),
+		Paths: configpaths.Get(), Slug: "slug", Home: home, Agent: "codex", ReadBack: changedConfigBack(configPath),
 	})
 
-	require.Empty(t, findings)
-	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "cannot read")
+	require.Len(t, findings, 1)
+	require.Equal(t, session, string(findings[0].Writes[0].ManagedConfig().Content))
 }

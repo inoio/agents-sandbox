@@ -24,8 +24,8 @@ gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included; codex has no strict write-back, so its write-back stays
-the heuristic one ([codex `config.toml`](#codex-configtoml)). The heuristic retires,
+seed and the after-run write-back, `config learn` included; codex's policy has no write-back, so nothing of its config
+is saved after a session ([codex `config.toml`](#codex-configtoml)). The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -434,8 +434,15 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   A file with nothing left installs and refuses nothing.
 - **Left out on request.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`
   ([entry omission](entry-omission.md)).
-- **Write-back.** The policy is no `WriteBackPolicy`, so a session's changes take the heuristic write-back as without the
-  switch, except for hooks and their trust. It can save what the seed left out, such as `[projects]` or an MCP server.
+- **No write-back.** The policy is no `WriteBackPolicy`, and an agent with such a policy gets no managed-config finding
+  and no heuristic fallback (`analyser.seedOnlyPolicy`). The next run re-applies launcher keys; other settings stay in
+  the project's home volume. When a
+  changed `config.toml` holds other settings than the launcher's merged snippets, state and hooks aside
+  (`transfer.SameSettings`), one line says so: the file, that it is not saved, the generic-user file for a setting in
+  every project, and the per-slug file, whose settings merge later. A file or snippet that cannot be read counts as
+  different. Only snippets are compared, so a file provisioned by `provision-host-config` or `home:` gets the line
+  whenever it changes and holds a setting. The secret proposal for a literal token typed in the VM stays and says the
+  launcher config needs `env_key`.
 
 ### codex hooks
 
@@ -470,10 +477,7 @@ Facts about codex below were read in its source at rust-v0.180.0; the parts mark
   `config.toml`, keyed by the file, event and position. The import neither copies nor writes it: codex's review is the second
   consent, given where the hook runs. It survives a restart with the home volume (VM). The hash codex trusts covers the
   definition, not a called script's content.
-- **Write-back.** The candidate loses its `hooks`, and takes those of the managed `config.toml`, which the write replaces
-  (`transfer.WithHooksOf`). A session that changed nothing else than the managed file gets no finding. Settings another scope supplies are not
-  in that file, so with such settings trusting a hook still proposes writing them per slug.
-  Changes to `hooks.json` or a script inside the VM are overwritten on the next run.
+- **After a session.** Nothing is written back; a change of hooks or their trust alone is not reported.
 
 ## User-authorized paths
 

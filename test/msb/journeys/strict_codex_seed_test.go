@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
@@ -123,6 +124,10 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 			hooks: hooks, config: config + "[projects.\"" + codexSeedProject + "\"]\ntrust_level = \"trusted\"\n",
 			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
 		},
+		"a setting of the session": {
+			hooks: hooks, config: codexSeedSessionSetting + " = \"low\"\n" + config,
+			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
+		},
 		"no model": {hooks: hooks, scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true},
 		"broken config": {
 			hooks: hooks, config: "model =", scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
@@ -171,5 +176,22 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 	fails("decode the managed config: "+cause.Error(), nil)
 	if errors.Unwrap(codexSeedScopeProblem(dir)) == nil {
 		t.Error("the decode error is not wrapped")
+	}
+}
+
+func TestStepAssertCodexConfigNotSaved(t *testing.T) {
+	step := StepAssertCodexConfigNotSaved()
+	if err := step.Run(&Context{TB: t}); err == nil {
+		t.Error("no session: want an error")
+	}
+	said := &Context{TB: t, Session: worktreeLauncher(t, codexSeedNotSaved)}
+	if err := said.Session.WaitForMarker(codexSeedNotSaved, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := step.Run(said); err != nil {
+		t.Errorf("the line was printed: %v", err)
+	}
+	if err := step.Run(&Context{TB: t, Session: worktreeLauncher(t, "nothing")}); err == nil {
+		t.Error("the line is missing: want an error")
 	}
 }

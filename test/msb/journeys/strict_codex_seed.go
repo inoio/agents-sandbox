@@ -45,6 +45,11 @@ const (
 
 	// codexSeedRunnableHooks counts the hooks the user is asked about.
 	codexSeedRunnableHooks = 3
+
+	// codexSeedSessionSetting is a setting the session adds to its config, and
+	// codexSeedNotSaved the line that says it is not saved.
+	codexSeedSessionSetting = "model_verbosity"
+	codexSeedNotSaved       = "Not saved: `" + codexSeedConfigRelPath + "` holds other settings"
 )
 
 // The files the turns' shell commands create: the guard refuses the one naming
@@ -113,7 +118,8 @@ command = "journeys-docs-server"
 // hooks, the host's trusted projects and the MCP server the user leaves out.
 // codex asks to review the
 // hooks at its first start; trusted there, one leaves its file and the guard
-// refuses a command. Saving the session keeps the trust out of the scope, and
+// refuses a command. A setting the session adds to its config is not saved, and
+// the launcher says so. Saving the session keeps the trust out of the scope, and
 // the home volume keeps it, so codex runs the hooks after a restart without
 // asking again, and that session ends without a prompt to save.
 var strictCodexSeedJourney = Journey{
@@ -142,7 +148,8 @@ var strictCodexSeedJourney = Journey{
 		And(StepTrustCodexHooks()),
 		Then(StepWaitReady()),
 		And(StepAssertCodexSeedScope()),
-		When(StepScriptShellCommand("touch " + codexSeedAllowedFile)),
+		When(StepScriptShellCommand("touch " + codexSeedAllowedFile + " && sed -i '1i " +
+			codexSeedSessionSetting + ` = "low"' ~/` + codexSeedConfigRelPath)),
 		And(StepSendPrompt(codexSeedAllowedPrompt)),
 		Then(StepAssertReplyShown()),
 		And(StepAssertProjectFile(codexSeedAllowedFile, "")),
@@ -155,7 +162,8 @@ var strictCodexSeedJourney = Journey{
 		And(StepAssertNoProjectFile(codexSeedDeclinedFile)),
 		When(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
-		Then(StepAssertCodexSeedScope()),
+		Then(StepAssertCodexConfigNotSaved()),
+		And(StepAssertCodexSeedScope()),
 		When(StepStopVM()),
 		And(StepClearProjectFixture(codexSeedNoteFile)),
 		And(StepScriptShellCommand("touch " + codexSeedRestartedFile)),
@@ -205,6 +213,21 @@ func codexHookOfferProblem(prompt string) error {
 		}
 	}
 	return nil
+}
+
+// StepAssertCodexConfigNotSaved asserts the session's end said its config
+// change is not saved.
+func StepAssertCodexConfigNotSaved() Step {
+	return AsCheck(Step{Name: "the launcher says the config change is not saved", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(codexSeedNotSaved)) {
+			return fmt.Errorf("the output does not hold %q:\n%s", codexSeedNotSaved, ses.OutputTail())
+		}
+		return nil
+	}})
 }
 
 // StepTrustCodexHooks answers codex's startup review with "Trust all and
@@ -261,7 +284,7 @@ func codexSeedScopeProblem(dir string) error {
 	if _, found := settings["hooks"]; found || settings["model"] != stubProviderModel {
 		return fmt.Errorf("want the managed config with the model and without hooks:\n%s", config)
 	}
-	for _, absent := range []string{codexSeedServer, codexSeedProject} {
+	for _, absent := range []string{codexSeedServer, codexSeedProject, codexSeedSessionSetting} {
 		if strings.Contains(string(config), absent) {
 			return fmt.Errorf("the managed config holds %q:\n%s", absent, config)
 		}

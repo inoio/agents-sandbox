@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -70,6 +72,29 @@ func RemoveUntransferred(policy TransferPolicy, document *configdecode.TransferD
 			omitEntries(document, []OmitEntry{{Path: path, Fingerprint: ""}})
 		}
 	}
+}
+
+// SameSettings reports whether two config files hold the same settings, leaving
+// aside the state policy drops. A file that cannot be read equals none.
+func SameSettings(policy TransferPolicy, format configdecode.Format, first, second []byte) bool {
+	settings := settingsBesideState(policy, format, first)
+	return settings != nil && reflect.DeepEqual(settings, settingsBesideState(policy, format, second))
+}
+
+// settingsBesideState returns the file's settings without what policy drops, or
+// nil for a file that cannot be read.
+func settingsBesideState(policy TransferPolicy, format configdecode.Format, content []byte) map[string]any {
+	document, err := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
+	if err != nil {
+		return nil
+	}
+	if dropper, ok := policy.(stateDropper); ok {
+		dropper.DropState(document)
+	}
+	// What the parser returned always encodes and decodes.
+	encoded, _ := configdecode.Encode(document)
+	settings, _ := configdecode.Decode(format, encoded)
+	return settings
 }
 
 // ReferencesOmittedEntry reports whether document refers to one of the entries

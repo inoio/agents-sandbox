@@ -363,7 +363,7 @@ Scenario: strict-codex-seed
   Then the harness TUI comes up
   # check
   And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
-  When the stub answers the next turn by running "touch journeys-codex-allowed.txt"
+  When the stub answers the next turn by running "touch journeys-codex-allowed.txt && sed -i '1i model_verbosity = \"low\"' ~/.codex/config.toml"
   And the user sends the prompt "journeys codex allowed command turn"
   # check
   Then the harness shows the stub's reply
@@ -384,7 +384,9 @@ Scenario: strict-codex-seed
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   # check
-  Then the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
+  Then the launcher says the config change is not saved
+  # check
+  And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
   When the user stops the project VM
   And the project holds no journeys-codex-hook.txt left by a previous run
   And the stub answers the next turn by running "touch journeys-codex-restarted.txt"

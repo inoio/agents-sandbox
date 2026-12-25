@@ -6,10 +6,9 @@ about codex's behaviour come from its source at `rust-v0.180.0`; **unverified** 
 
 ## Today
 
-The seed policy exists (steps 1 to 3); its contract is in `specs/onboarding/learn-mode/config-transfer.md`. The
-write-back is still the heuristic one with the switch on: it can write an MCP server or `notify` command an agent added
-back into the config of every clone, and it refuses a file with `tool_output_token_limit` (the name holds "token"). `auth.json` is handled: an API-key
-login becomes a secret, a ChatGPT login is never read.
+The seed policy (steps 1 to 3) and the missing write-back (step 5) exist; their contract is in
+`specs/onboarding/learn-mode/config-transfer.md`. `auth.json` is handled: an API-key login becomes a secret, a ChatGPT
+login is never read.
 
 ## Decisions
 
@@ -78,14 +77,6 @@ and the proxy substitutes it at the scoped host. That the request arrives upstre
 form, `TransferResult.Dependencies` must include accepted references (else an offered secret is never written),
 `replaceStaticCredentials` must be able to rename the member, and texts that spell `{env:NAME}` need the other form.
 
-## Without write-back
-
-With the switch on, a changed `config.toml` yields one line: which file changed, that it was not saved, that it stays
-in this project's home volume, and where a setting for every project goes
-(`$XDG_CONFIG_HOME/agents-sandbox/codex/config.toml`, `~/.config` when unset). A per-project `<slug>/codex/config.toml` merges later, so a setting it already holds must be changed there. The line appears only if something besides hooks and dropped
-state changed (generalise `transfer.WithHooksOf`). The proposal to store a token typed inside the VM stays, and says
-that the managed file needs `env_key = "<NAME>"`.
-
 ## Steps
 
 | # | Content | Needs |
@@ -95,7 +86,7 @@ that the managed file needs `env_key = "<NAME>"`.
 | 2 | Done. Call the hook import from `SeedFromHost` for both seed paths; `installCodexHooks` runs only in `seedHeuristic` | hook import |
 | 3 | Done. Seed policy, state removal, `ConfigUnit`, docs, spec, journey; a config left empty installs and refuses nothing | 1, 2 |
 | 4 | Secret offer for `env_key` | 3 |
-| 5 | No write-back with the switch on, with the line above | 3; same release |
+| 5 | Done. No write-back with the switch on | 3; same release |
 | 6 | Record the other harnesses' answer | decision 5 |
 
 If step 3 exceeds about 500 lines of non-test diff, the literal-token rewrite moves to step 4 and the token refuses
@@ -112,7 +103,7 @@ from reading those branches; nothing was built.
 | # | Change | When |
 |---|---|---|
 | 1 | One `declaredReference` decision for the ladder `apiKeyDecision` and `mcpHeaderDecision` share (declared, literal placeholder, host covered); put the reference form on `CredentialBinding`, because a bare `NAME` lexes as `ReferenceDollar` | step 3, first commit |
-| 2 | Delete the dying codex paths: `seedRun.withoutHooks`, `errOnlyHooks`, the `rest` result of `SplitCodexConfig`; later `withManagedHooks` and the merging half of `WithHooksOf`. Step 5 branches on "policy without write-back", not on the name codex | steps 3 and 5 |
+| 2 | Delete the dying codex paths: `seedRun.withoutHooks`, `errOnlyHooks`, the `rest` result of `SplitCodexConfig`; `withManagedHooks` and `WithHooksOf` are gone | steps 3 and 5 |
 | 3 | `ReferencesOmittedEntry`: a top-level setting needs no exemption list, only the same key in another member refers to it. Changes claude-code too, so it needs a test, a changelog line and `entry-omission.md`; else a constant of five names | step 3, own commit |
 | 4 | Move the shared helpers out of `opencode2_policy.go` into `transfer_credentials.go` and a `decisions.go`; delete `lookupChildValue`, a copy of `lookupChild` | before step 2, moves only |
 | 5 | Split `seed_transfer.go` into hooks, secrets, omission and install files | before step 2, moves only |
@@ -145,7 +136,6 @@ hooks should import even when the strict parser refuses the config).
 - Seed flow: hooks and config each succeed when the other refuses; a config empty after state removal; rollback removes
   the secret; the switch off changes nothing.
 - Offer: variable unset, declined, declared for another host, declared in the project, two providers with one name.
-- After a run: changed hook trust gives no line, a changed model gives one, no finding writes `config.toml`.
 - Journey: extend `strict-codex-seed` with `[projects]`, an MCP server to leave out and an `env_key` with its host
   variable; assert the scope, the placeholder in the VM and a reply.
 
