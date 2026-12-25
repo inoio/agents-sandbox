@@ -839,6 +839,36 @@ func TestSeedOffersNoSecretForAProviderWhoseBaseURLTheSeedRefuses(t *testing.T) 
 	}
 }
 
+// The sandbox substitutes no secret on another port, so neither a literal is
+// stored nor a missing secret offered for an endpoint there.
+func TestSeedStoresNoCredentialForAnEndpointOnAnotherPort(t *testing.T) {
+	for name, credential := range map[string]string{"literal": "sk-literal-AAAAAAAAAAAA", "reference": "{env:TOKEN}"} {
+		for kind, document := range map[string]string{
+			"provider": `{"provider":{"p":{"options":{"baseURL":"https://api.example.com:8443/v1",` +
+				`"apiKey":"` + credential + `"}}}}`,
+			"mcp": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com:8443/mcp",` +
+				`"headers":{"Authorization":"Bearer ` + credential + `"}}}}}`,
+		} {
+			t.Run(kind+" "+name, func(t *testing.T) {
+				offered := false
+
+				slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+					Patterns:      omitTestPatterns(t, userAuthorizedMCP),
+					CreateSecrets: func(SecretOffer) bool { offered = true; return true },
+					LookupEnv:     hostEnvironment(map[string]string{"TOKEN": hostSecretValue}),
+				})
+
+				require.False(t, offered)
+				require.ErrorContains(t, err, "is for an endpoint on a port other than 443")
+				require.Zero(t, result.Secrets)
+				require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+				_, copied := managedOpencode2(slugDir, "opencode.jsonc")
+				require.False(t, copied)
+			})
+		}
+	}
+}
+
 // The omission that would clear a refusal is counted only when its offer runs:
 // without OmitEntries the unit would still be refused, so no secret is offered.
 func TestSeedOffersNoSecretForAnOmittableRefusalWhenNoOmissionOfferRuns(t *testing.T) {

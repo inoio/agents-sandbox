@@ -215,7 +215,9 @@ when it is `Authorization` or `X-API-Key`, or `secretshape.NamesAStoredSecret` a
 `X-Auth-Token`, `X-Goog-Api-Key`). `Cookie`, `Set-Cookie`, `Proxy-Authorization`, and `Host` are never copied. Any other
 header is an ordinary setting: it stays an unevaluated path the user tier authorizes, and the shape rules judge its value.
 The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
-gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
+gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine. On an explicit port
+other than 443 the seed refuses a literal or an undeclared reference as `credential-endpoint-port`
+(see [Credential transformation and identity](#credential-transformation-and-identity)).
 
 | Header value | Host seed | Write-back |
 | --- | --- | --- |
@@ -350,8 +352,9 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
   mode counts as `default`); the finding names them and asks
   as a whole, defaulting to Skip. An `env` credential that holds the entry's own `${NAME}` placeholder, declared as a
-  literal-placeholder secret whose scope covers the key's host, is an authorized reference on write-back (the seed
-  wrote it); any other reference refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
+  literal-placeholder secret whose scope covers the key's host and, when it is limited to header fields, the header
+  claude-code sends the key in, is an authorized reference on write-back (the seed wrote it); any other reference
+  refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
   refuses the unit, like the seed.
 - `agent.ReadBackPaths` declares `.claude/settings.json` so the strict write-back sees the session change it; the
   read-back never classifies it (`readback.SkipsInlineCredentials`) and the heuristic write-back skips it.
@@ -453,6 +456,13 @@ A credential is never sent to a plaintext `http://` endpoint. The exception is a
 sandbox's host gateway, for a local model server. A literal key for an `https` endpoint on the host gateway
 is not migrated: the recorded spike shows that route delivers the placeholder unsubstituted, so the key
 could never authenticate there. A user-declared reference stays the user's choice.
+
+The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. In the
+opencode2 policy the seed refuses a provider key or MCP credential header whose `baseURL` or `url` names such a port as
+`credential-endpoint-port`: a literal is not stored, and an undeclared reference gets no secret offer. A declared
+reference stays the user's choice here too, and an MCP server can still be left out as a whole. `:443` and no port are
+the same endpoint. A local host is exempt, since port 443 would not help there. The write-back has no port rule: a
+literal the user keeps in the managed config must not block saving an unrelated change.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a

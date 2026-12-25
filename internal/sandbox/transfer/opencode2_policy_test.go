@@ -1791,12 +1791,82 @@ func TestOpencode2AHeaderThatIsNoCredentialIsLeftToTheUserTier(t *testing.T) {
 
 func TestOpencode2ProviderKeyKeepsAPlainEndpointHost(t *testing.T) {
 	t.Parallel()
-	for _, baseURL := range []string{"https://api.example.com/v1", "https://api.example.com:8443/v1", "https://[2001:db8::1]/v1"} {
+	for _, baseURL := range []string{"https://api.example.com/v1", "https://api.example.com:443/v1", "https://[2001:db8::1]/v1"} {
 		document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"sk-literal-key"}}}}`
 
 		decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
 
 		require.Equal(t, StaticCredential, decision.Disposition, baseURL)
+	}
+}
+
+// The runtime substitutes a secret only on port 443, so a credential for an https
+// endpoint on another port is neither stored nor offered; a declared reference
+// stays the user's choice.
+func TestOpencode2RefusesACredentialForAnEndpointOnAnotherPort(t *testing.T) {
+	t.Parallel()
+	declared := map[string][]string{"K": {"h.example.com"}}
+	provider := func(direction Direction, address, credential string, declared map[string][]string) Decision {
+		return opencode2DecideIn(t, direction,
+			`{"provider":{"p":{"options":{"baseURL":"`+address+`","apiKey":"`+credential+`"}}}}`, declared,
+			"provider", "p", "options", "apiKey")
+	}
+	header := func(direction Direction, address, credential string, declared map[string][]string) Decision {
+		return opencode2DecideIn(t, direction,
+			`{"mcp":{"servers":{"jira":{"type":"remote","url":"`+address+`",`+
+				`"headers":{"Authorization":"Bearer `+credential+`"}}}}}`, declared,
+			"mcp", "servers", "jira", "headers", "Authorization")
+	}
+	for name, decide := range map[string]func(Direction, string, string, map[string][]string) Decision{
+		"provider": provider, "mcp": header,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, address := range []string{"https://h.example.com:8443/v1", "https://h.example.com:80/v1"} {
+				for _, credential := range []string{"tok-AAAAAAAAAAAA", "{env:K}", "${K}"} {
+					decision := decide(TransferSeed, address, credential, nil)
+					requireRefused(t, ReasonCredentialEndpointPort, decision, "%s for %s", credential, address)
+					require.Nil(t, decision.Binding, "nothing is offered for %s", credential)
+				}
+				for _, direction := range []Direction{TransferSeed, TransferWriteBack} {
+					for _, reference := range []string{"{env:K}", "${K}"} {
+						require.Equal(
+							t,
+							AuthorizedReference,
+							decide(
+								direction,
+								address,
+								reference,
+								declared,
+							).Disposition,
+							"%s for %s",
+							reference,
+							address,
+						)
+					}
+				}
+			}
+			for _, address := range []string{
+				"https://h.example.com/v1", "https://h.example.com:/v1", "https://h.example.com:443/v1",
+				"https://h.example.com:0443/v1",
+			} {
+				require.Equal(t, StaticCredential,
+					decide(TransferSeed, address, "tok-AAAAAAAAAAAA", nil).Disposition, address)
+				undeclared := decide(TransferSeed, address, "{env:K}", nil)
+				requireRefused(t, ReasonDependencyMissing, undeclared, address)
+				require.NotNil(t, undeclared.Binding, "the secret is offered for %s", address)
+			}
+		})
+	}
+	const otherPort = "https://h.example.com:8443/v1"
+	require.Equal(t, StaticCredential, provider(TransferWriteBack, otherPort, "tok-AAAAAAAAAAAA", nil).Disposition,
+		"a literal the managed config already holds must not block the write-back")
+	requireRefused(t, ReasonDependencyMissing, provider(TransferWriteBack, otherPort, "{env:K}", nil))
+	requireRefused(t, ReasonDependencyMissing, header(TransferWriteBack, otherPort, "{env:K}", nil))
+	for _, local := range []string{"https://localhost:8443/v1", "https://127.0.0.1:8443/v1"} {
+		require.Equal(t, StaticCredential, provider(TransferSeed, local, "tok-AAAAAAAAAAAA", nil).Disposition,
+			"port 443 would not help on %s either", local)
+		requireRefused(t, ReasonDependencyMissing, provider(TransferSeed, local, "{env:K}", nil), local)
 	}
 }
 

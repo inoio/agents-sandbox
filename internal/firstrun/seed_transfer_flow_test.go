@@ -2087,6 +2087,43 @@ func TestStrictSeedCarriesClaudeCodeSettingsAndScopesItsKey(t *testing.T) {
 	require.Contains(t, string(secrets), "x-api-key")
 }
 
+// A seeded key is stored for the header claude-code sends it in; the write-back
+// must accept that declaration, or learn mode could save nothing for the
+// repository.
+func TestSeededClaudeCodeCredentialPassesTheWriteBack(t *testing.T) {
+	const literal = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, envVar := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Run(envVar, func(t *testing.T) {
+			slugDir, _, err := claudeCodeStrictSeed(t, `{"model":"sonnet","env":{"`+envVar+`":"`+literal+`"}}`)
+			require.NoError(t, err)
+			managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+			require.NoError(t, err)
+			policy, ok := transfer.WriteBackPolicyFor("claude-code")
+			require.True(t, ok)
+			installed, err := configdecode.ParseTransfer(configdecode.FormatJSON, managed, readback.MaxHashedBytes)
+			require.NoError(t, err)
+			baseline, err := transfer.FingerprintEffect(policy, installed)
+			require.NoError(t, err)
+			declared := envsecret.DeclaredForTransfer(configpaths.Get(), "widget-abc")
+			session := strings.Replace(string(managed), "sonnet", "opus", 1)
+
+			//exhaustruct:ignore // no user pattern holds or authorizes a path
+			result := transfer.WriteBack(transfer.WriteBackRequest{
+				Policy: policy, Baseline: baseline,
+				Files:           []transfer.UnitFile{{Path: ".claude/settings.json", Content: []byte(session)}},
+				DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+				LiteralPlaceholders: declared.LiteralPlaceholders,
+			})
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.References, 1)
+			require.True(t, result.References[0].BoundBy(
+				declared.Hosts, declared.HeaderBound, declared.LiteralPlaceholders), "the apply step's check")
+		})
+	}
+}
+
 func TestStrictSeedRefusesClaudeCodeSettingsThatRunCommands(t *testing.T) {
 	slugDir, _, err := claudeCodeStrictSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`)
 

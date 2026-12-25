@@ -26,6 +26,7 @@ var refusalRank = map[TransferReason]int{
 	ReasonUnauthorizedReference:  2,
 	ReasonCredentialConflict:     2,
 	ReasonDependencyMissing:      2,
+	ReasonCredentialEndpointPort: 2,
 	ReasonWriteBackChanged:       3,
 	ReasonBaselineMissing:        3,
 	ReasonValueOutsideDomain:     4,
@@ -57,6 +58,8 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonHarnessUnsupported:     "automatic config transfer is not available for this agent",
 	ReasonCredentialUnclassified: "it holds a credential the transfer cannot turn into a secret reference",
 	ReasonMCPHeaderUnsupported:   "it holds an MCP header the transfer cannot take",
+	ReasonCredentialEndpointPort: "it holds a credential for an endpoint on a port other than 443, where the sandbox " +
+		"inserts no secret",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
 	ReasonOmittedEntryReferenced: "a setting refers to an entry that is left out of the import",
 	ReasonOmittedEntryChanged:    "an entry to leave out changed after you were asked",
@@ -136,6 +139,10 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 			"HTTP token are never copied. Remove or correct the header; for a credential header on such a server, " +
 			"you can also declare the token in `env.secret.yaml` with its `host` and `header_fields` and " +
 			"reference it as `{env:NAME}`." + unchanged
+	case ReasonCredentialEndpointPort:
+		return "Did not copy `" + file + "`: the credential" + at + " is for an endpoint on a port other than 443. " +
+			"The sandbox inserts secrets only into HTTPS requests on port 443, so it would never authenticate " +
+			"there. Use an endpoint on port 443, or remove the credential." + unchanged
 	case ReasonSplitMCPServer:
 		return "Did not copy `" + file + "`: " + reasonMeanings[ReasonSplitMCPServer] +
 			"; declare each server in one file." + unchanged
@@ -174,7 +181,7 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
 		ReasonCredentialUnclassified, ReasonMCPHeaderUnsupported, ReasonCredentialConflict, ReasonDependencyMissing,
 		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded, ReasonOmittedEntryReferenced,
-		ReasonOmittedEntryChanged:
+		ReasonOmittedEntryChanged, ReasonCredentialEndpointPort:
 	}
 	return ""
 }

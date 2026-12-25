@@ -38,6 +38,28 @@ func acceptOmissions(offers *[]OmitOffer) func(OmitOffer) bool {
 	}
 }
 
+func TestSeedOffersToLeaveOutAServerWhoseTokenIsForAnotherPort(t *testing.T) {
+	for _, credential := range []string{"tok-AAAAAAAAAAAA", "{env:JIRA_TOKEN}"} {
+		var offers []OmitOffer
+
+		slugDir, result, err := opencode2Seed(t, map[string]string{
+			"opencode.jsonc": `{"share":"manual","mcp":{"servers":{"jira":{"type":"remote",` +
+				`"url":"https://jira.example.com:8443/m","headers":{"Authorization":"Bearer ` + credential + `"}}}}}`,
+		}, SeedOptions{Patterns: omitTestPatterns(t, userAuthorizedMCP), OmitEntries: acceptOmissions(&offers)})
+
+		require.NoError(t, err)
+		require.Len(t, offers, 1)
+		require.Len(t, offers[0].Entries, 1)
+		require.Contains(t, offers[0].Entries[0].Reason, "a port other than 443")
+		require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
+		managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+		require.True(t, ok)
+		require.Contains(t, managed, `"share": "manual"`)
+		require.NotContains(t, managed, "jira")
+		require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+	}
+}
+
 func TestSeedOffersToLeaveOutAnUnsupportedServerAndImportsTheRest(t *testing.T) {
 	var offers []OmitOffer
 

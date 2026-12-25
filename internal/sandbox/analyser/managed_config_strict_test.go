@@ -285,6 +285,20 @@ func TestStrictWriteBackNeedsNoSecretForAnUnchangedLiteral(t *testing.T) {
 	require.Empty(t, ui.WarnCalls)
 }
 
+// The seed refuses a literal key for an endpoint on another port, but one the
+// user keeps in the managed config must not block saving an unrelated change.
+func TestStrictWriteBackSavesAChangeBesideALiteralKeyForAnotherPort(t *testing.T) {
+	const provider = `"provider":{"p":{"options":{"baseURL":"https://llm.example.com:8443/v1",` +
+		`"apiKey":"sk-literal-abc123def456"}}}`
+	facts, ui := strictFacts(t, `{`+provider+`}`, `{`+provider+`,"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{`+provider+`}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{`+provider+`,"compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
 // TestStrictWriteBackWritesTheWholeEffectWithoutASnippet pins the drop-in
 // case: the launcher provisioned the host's own file, which the written
 // snippet replaces on the next run, so it carries every checked setting.
