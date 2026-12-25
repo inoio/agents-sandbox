@@ -1458,9 +1458,15 @@ func requireRegularFile(t *testing.T, tag, path string) {
 // the built runner image against the host daemon socket, using a BuildKit-only
 // heredoc Dockerfile. Success without the legacy-builder deprecation warning
 // and with buildx's driver banner proves the in-image docker CLI used the
-// bundled buildx plugin and BuildKit rather than the legacy builder.
+// bundled buildx plugin and BuildKit rather than the legacy builder. It skips
+// on podman, which has no embedded BuildKit for the docker driver.
 func requirePlainDockerBuildUsesBuildKit(t *testing.T, tag string) {
 	t.Helper()
+	// The mounted socket is not the podman under test, and podman's own would
+	// make buildx start a BuildKit container instead.
+	if engineIsPodman(t) {
+		t.Skip("in-image plain docker build needs an engine with embedded BuildKit; podman has none")
+	}
 	const hostSocket = "/var/run/docker.sock"
 	if _, err := os.Stat(hostSocket); err != nil {
 		t.Skipf("in-image plain docker build needs the host docker socket at %s: %v", hostSocket, err)
@@ -1495,6 +1501,17 @@ func requirePlainDockerBuildUsesBuildKit(t *testing.T, tag string) {
 	if !strings.Contains(output, "building with") || !strings.Contains(output, "docker driver") {
 		t.Errorf("plain docker build did not report the buildx BuildKit driver:\n%s", output)
 	}
+}
+
+// engineIsPodman reports whether the engine under test is podman serving the
+// Docker API.
+func engineIsPodman(t *testing.T) bool {
+	t.Helper()
+	out, err := exec.Command("docker", "version", "--format", "{{range .Server.Components}}{{.Name}};{{end}}").Output()
+	if err != nil {
+		t.Fatalf("read the engine's components: %v", err)
+	}
+	return strings.Contains(string(out), "Podman")
 }
 
 // removeTestImage removes a test image by tag while preserving the shared build
