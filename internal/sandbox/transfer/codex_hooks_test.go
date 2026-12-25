@@ -189,10 +189,11 @@ func TestWithHooksOfKeepsTheManagedHooks(t *testing.T) {
 		session, managed string
 		want             map[string]any
 	}{
-		"only trust":         {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
-		"nothing but trust":  {session: trust, managed: "model = \"a\"\n"},
-		"trust and a change": {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: map[string]any{"model": "b"}},
-		"no managed config":  {session: "model = \"b\"\n" + trust, want: map[string]any{"model": "b"}},
+		"only trust":                  {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
+		"only trust, nothing managed": {session: trust},
+		"the last setting removed":    {session: trust, managed: "model = \"a\"\n", want: map[string]any{}},
+		"trust and a change":          {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: map[string]any{"model": "b"}},
+		"no managed config":           {session: "model = \"b\"\n" + trust, want: map[string]any{"model": "b"}},
 		"managed hooks": {
 			session: "model = \"b\"\n" + trust, managed: managedHook,
 			want: map[string]any{
@@ -334,6 +335,7 @@ func TestWithholdingBlocksHooksThatHoldACredentialInTheirOrder(t *testing.T) {
 			{Command: "echo opaque", Shown: "echo opaque", Position: 2},
 			{Matcher: "opaque", Command: "echo a", Shown: "echo a", Position: 3},
 			{Command: "echo b", Shown: "echo b", Position: 4},
+			{Command: "echo c", Shown: "echo c", StatusMessage: "using opaque", Position: 5},
 		},
 		Blocked: []Hook{
 			{Shown: "curl opaque", Reason: "no curl", Position: 0},
@@ -352,6 +354,7 @@ func TestWithholdingBlocksHooksThatHoldACredentialInTheirOrder(t *testing.T) {
 			{Shown: "osascript", Reason: "no osascript", Position: 1},
 			{Command: "echo opaque", Shown: hiddenHook, Reason: reason, Position: 2},
 			{Matcher: hiddenHook, Command: "echo a", Shown: hiddenHook, Reason: reason, Position: 3},
+			{Command: "echo c", Shown: hiddenHook, Reason: reason, Position: 5},
 		},
 		Fingerprint: "reviewed",
 	}, withheld)

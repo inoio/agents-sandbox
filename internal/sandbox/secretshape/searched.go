@@ -87,14 +87,24 @@ func literalStrings(node any) []string {
 			values = append(values, literalStrings(child)...)
 		}
 	case string:
-		values = literal(typed)
+		values = unreferenced(typed)
 	}
 	return values
 }
 
-// literal is value unless it is empty or names a secret held elsewhere.
+// unreferenced is value unless it is empty or an explicit reference, for the
+// places where a bare upper-case word is the secret itself.
+func unreferenced(value string) []string {
+	if value == "" || IsExplicitReference(value) {
+		return nil
+	}
+	return []string{value}
+}
+
+// literal is value unless it may name a secret held elsewhere, as the value of
+// a flag or an assignment may name a variable.
 func literal(value string) []string {
-	if value == "" || IsReferenceValue(value) {
+	if IsReferenceValue(value) {
 		return nil
 	}
 	return []string{value}
@@ -105,7 +115,7 @@ func lastWord(text string) []string {
 	if len(words) == 0 {
 		return nil
 	}
-	return literal(words[len(words)-1])
+	return unreferenced(words[len(words)-1])
 }
 
 // namesACredential reports whether the name of a flag, header, or query
@@ -174,7 +184,8 @@ func searchedPositional(argument string) []string {
 	return nil
 }
 
-// searchedInURL returns the password and the secret query values of a URL.
+// searchedInURL returns the password and the secret query values of a URL, and
+// the user name of a web URL without a password, which then is a token.
 func searchedInURL(text string) []string {
 	parsed, err := url.Parse(text)
 	if err != nil || parsed.Host == "" {
@@ -182,12 +193,14 @@ func searchedInURL(text string) []string {
 	}
 	var values []string
 	if password, set := parsed.User.Password(); set {
-		values = literal(password)
+		values = unreferenced(password)
+	} else if parsed.Scheme == "https" || parsed.Scheme == "http" {
+		values = unreferenced(parsed.User.Username())
 	}
 	for name, parameters := range parsed.Query() {
 		if namesACredential(name) {
 			for _, value := range parameters {
-				values = append(values, literal(value)...)
+				values = append(values, unreferenced(value)...)
 			}
 		}
 	}

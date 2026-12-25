@@ -106,7 +106,7 @@ func WithHooksOf(session, managed []byte) ([]byte, bool, error) {
 	hooks, managedHooks := managedSettings[keyHooks]
 	delete(settings, keyHooks)
 	delete(managedSettings, keyHooks)
-	if len(settings) == 0 || reflect.DeepEqual(settings, managedSettings) {
+	if reflect.DeepEqual(settings, managedSettings) {
 		return nil, false, nil
 	}
 	if !sessionHooks && !managedHooks {

@@ -119,6 +119,8 @@ type Hook struct {
 	Background      bool
 	BlocksOnFailure bool
 	Position        int
+	// StatusMessage is the handler's status text, which no prompt prints.
+	StatusMessage string
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -146,14 +148,15 @@ func (dialect hookDialect) review(document *configdecode.TransferDocument, scrip
 	return review, known && len(review.Runnable)+len(review.Blocked) > 0
 }
 
-// Withholding blocks, without showing them, the hooks whose shown command or
-// matcher holds reports a credential in.
+// Withholding blocks, without showing them, the hooks whose shown command,
+// matcher or status message holds reports a credential in.
 func (review HookReview) Withholding(holds func(text string) bool) HookReview {
 	withheld := HookReview{Runnable: nil, Blocked: nil, Fingerprint: review.Fingerprint}
 	for _, hook := range slices.Concat(review.Runnable, review.Blocked) {
 		switch {
-		case holds(hook.Matcher) || holds(hook.Shown):
+		case holds(hook.Matcher) || holds(hook.Shown) || holds(hook.StatusMessage):
 			hook.Shown, hook.Reason = hiddenHook, "holds a credential of your config"
+			hook.StatusMessage = ""
 			if holds(hook.Matcher) {
 				hook.Matcher = hiddenHook
 			}
@@ -280,7 +283,8 @@ func (dialect hookDialect) reviewHandler(
 		Background:      false,
 		BlocksOnFailure: false,
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the review sets it for every handler"
-		Position: 0,
+		Position:      0,
+		StatusMessage: scalarOf(handler, hookStatusMessage),
 	}
 	if matcher != "" {
 		hook.Matcher = shownText(matcher)

@@ -1163,15 +1163,30 @@ func TestManagedConfigLeavesCodexsHooksAndTheirTrustInTheSandbox(t *testing.T) {
 	for name, test := range map[string]struct {
 		session, managed string
 		switchOff        bool
-		want             string
-		warning          string
+		// emptied says that the proposed config holds nothing any more.
+		emptied bool
+		want    string
+		warning string
 	}{
 		"only trust changed": {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
 		"another change":     {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: "model = 'b'\n"},
-		"no managed config":  {session: "model = \"b\"\n" + trust, want: "model = 'b'\n"},
+		"the last setting removed": {
+			session: trust, managed: "model = \"a\"\n[hooks]\n", want: "[hooks]\n",
+		},
+		"the only setting removed": {session: trust, managed: "model = \"a\"\n", emptied: true},
+		"no managed config":        {session: "model = \"b\"\n" + trust, want: "model = 'b'\n"},
 		"switch off": {
 			session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n", switchOff: true,
 			want: "model = \"a\"\n" + trust,
+		},
+		"over-cap managed config": {
+			session: "model = \"b\"\n",
+			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes) + "\n[[hooks.Stop]]\n",
+			warning: "cannot read",
+		},
+		"managed config at the cap": {
+			session: "model = \"b\"\n", want: "model = \"b\"\n",
+			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes-2) + "\n",
 		},
 		"broken managed config": {session: "model = \"a\"\n", managed: "model =", warning: "is not valid TOML"},
 	} {
@@ -1190,7 +1205,7 @@ func TestManagedConfigLeavesCodexsHooksAndTheirTrustInTheSandbox(t *testing.T) {
 				StrictTransfer: !test.switchOff, ReadBack: changedConfigBack(configPath),
 			})
 
-			if test.want == "" {
+			if test.want == "" && !test.emptied {
 				require.Empty(t, findings)
 			} else {
 				require.Len(t, findings, 1)
@@ -1202,16 +1217,15 @@ func TestManagedConfigLeavesCodexsHooksAndTheirTrustInTheSandbox(t *testing.T) {
 }
 
 func TestManagedConfigSkipsCodexWhenTheManagedConfigCannotBeRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads through the permissions")
-	}
+	original := readManagedContent
+	t.Cleanup(func() { readManagedContent = original })
+	readManagedContent = func(io.Reader) ([]byte, error) { return nil, errors.New("i/o fault") }
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	home := t.TempDir()
 	writeManagedConfig(t, home, ".codex/config.toml", "model = \"b\"\n")
 	slugDir := paths.UserSlugConfigDir("slug")
 	writeManagedConfig(t, slugDir, "codex/config.toml", "model = \"a\"\n")
-	require.NoError(t, os.Chmod(filepath.Join(slugDir, "codex/config.toml"), 0o000))
 	logger := &termiotest.Mock{}
 
 	findings := managedConfigFindings(t, ManagedConfigFacts{

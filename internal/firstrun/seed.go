@@ -156,7 +156,10 @@ func (run seedRun) seedHeuristic(
 	codexHooks = run.installCodexHooks(hostHome, codexHooks)
 	instructions := run.seedInstructions(run.profile, hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
-	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
+	skips := seedSkips{
+		unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing,
+		unconfirmedWrites: codexHooks.unconfirmed,
+	}
 	skips.addInstructions(instructions)
 	result := SeedResult{
 		Secrets:                migrated,

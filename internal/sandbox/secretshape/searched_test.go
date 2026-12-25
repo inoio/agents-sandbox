@@ -90,6 +90,25 @@ func TestSearchedValuesReturnsEachLiteralSecretOfADocument(t *testing.T) {
 			map[string]any{"env": map[string]any{"API_KEY": "correct horse battery"}},
 			[]string{"correct horse battery"},
 		},
+		"bare upper-case values that name no variable": {
+			map[string]any{
+				"env":  map[string]any{"CORP": []any{"NESTEDWORD"}},
+				"args": []any{"--header", "Authorization: Bearer HEADERWORD"},
+				"url":  "https://bob:PASSWORDWORD@host.example/mcp?api_key=QUERYWORD",
+			},
+			[]string{
+				"NESTEDWORD", "HEADERWORD", "PASSWORDWORD", "QUERYWORD",
+				// These also look like a secret as a whole.
+				"Authorization: Bearer HEADERWORD", "https://bob:PASSWORDWORD@host.example/mcp?api_key=QUERYWORD",
+			},
+		},
+		"a user name that is the token": {
+			map[string]any{"args": []any{[]any{
+				"https://opaque-user-token@host.example/mcp", "http://plain-user-token@host.example/mcp",
+				"ssh://deploy-user@host.example/repo",
+			}}},
+			[]string{"opaque-user-token", "plain-user-token"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ElementsMatch(t, test.want, SearchedValues(test.document))

@@ -3,12 +3,14 @@ package firstrun
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -336,21 +338,23 @@ func TestCodexSeedInstallsNoHookThatChangedDuringTheQuestion(t *testing.T) {
 
 func TestCodexSeedReportsHooksItCannotWrite(t *testing.T) {
 	for name, test := range map[string]struct{ obstacle, problem string }{
-		"the hooks file": {"codex", "could not write"},
-		"a script":       {"codex/hooks", "could not write the hook script"},
+		"the hooks file": {"hooks.json", "could not write"},
+		"a script":       {"guard.sh", "could not write the hook script"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			host := newCodexHost(t, map[string]string{
-				".codex/hooks.json": codexStopHooks, ".codex/hooks/guard.sh": codexGuard,
-			})
-			if test.obstacle == "codex/hooks" {
-				writeHostFile(t, host.home, ".codex/hooks.json",
-					`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.codex/hooks/guard.sh"}]}]}}`)
+			restore := writeManagedCopy
+			t.Cleanup(func() { writeManagedCopy = restore })
+			writeManagedCopy = func(path string, data []byte, mode os.FileMode) error {
+				if filepath.Base(path) == test.obstacle {
+					return errors.New("disk full")
+				}
+				return restore(path, data, mode)
 			}
-			obstacle := filepath.Join(host.slugDir, test.obstacle)
-			require.NoError(t, os.MkdirAll(obstacle, 0o700))
-			require.NoError(t, os.Chmod(obstacle, 0o500))
-			t.Cleanup(func() { _ = os.Chmod(obstacle, 0o700) })
+			host := newCodexHost(t, map[string]string{
+				".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` +
+					`{"type":"command","command":"~/.codex/hooks/guard.sh"}]}]}}`,
+				".codex/hooks/guard.sh": codexGuard,
+			})
 
 			result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
 
@@ -359,6 +363,34 @@ func TestCodexSeedReportsHooksItCannotWrite(t *testing.T) {
 			require.Len(t, result.CodexHooks.Problems, 1)
 			require.Contains(t, result.CodexHooks.Problems[0], test.problem)
 			require.NoFileExists(t, host.managed("hooks.json"), "no hook without its script")
+		})
+	}
+}
+
+// A write that is in place but may not survive a crash is reported, not undone.
+func TestCodexSeedReportsHooksItCannotConfirmAsDurable(t *testing.T) {
+	for _, unconfirmed := range []string{"guard.sh", "hooks.json"} {
+		t.Run(unconfirmed, func(t *testing.T) {
+			restore := writeManagedCopy
+			t.Cleanup(func() { writeManagedCopy = restore })
+			writeManagedCopy = func(path string, data []byte, mode os.FileMode) error {
+				err := restore(path, data, mode)
+				if err == nil && filepath.Base(path) == unconfirmed {
+					return fmt.Errorf("sync the directory: %w", atomicwrite.ErrInstalled)
+				}
+				return err
+			}
+			host := newCodexHost(t, map[string]string{
+				".codex/config.toml": codexTOMLHooks, ".codex/hooks/guard.sh": codexGuard,
+			})
+
+			result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+			require.ErrorContains(t, err, "durability could not be confirmed")
+			require.ErrorContains(t, err, unconfirmed)
+			require.Equal(t, 1, result.CodexHooks.Imported)
+			require.FileExists(t, host.managed("hooks.json"))
+			require.FileExists(t, host.managed("hooks/guard.sh"))
 		})
 	}
 }
@@ -461,8 +493,9 @@ func TestCodexSeedLeavesOutHooksThatHoldACredentialOfTheConfig(t *testing.T) {
 		"key scheme":    provider + "http_headers = { Authorization = \"Key " + token + "\" }\n",
 	} {
 		for place, hook := range map[string]string{
-			"script":  `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
-			"command": `{"type":"command","command":"echo ` + token + `"}`,
+			"script":         `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
+			"command":        `{"type":"command","command":"echo ` + token + `"}`,
+			"status message": `{"type":"command","command":"echo status","statusMessage":"` + token + `"}`,
 			"matcher": `{"type":"command","command":"echo matched"}]},{"matcher":"` + token +
 				`","hooks":[{"type":"command","command":"echo other"}`,
 		} {

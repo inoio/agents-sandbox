@@ -58,6 +58,9 @@ type codexHookChoice struct {
 	outcome   HookImport
 	selected  selectedHooks
 	selection hookSelection
+	// unconfirmed are the written files whose durability could not be
+	// confirmed.
+	unconfirmed []string
 }
 
 // readCodexHooks reads both files codex takes a user's hooks from, in the order
@@ -175,30 +178,33 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 			"To choose again, delete the codex config this import wrote and run with --setup.")
 	}
 	target := filepath.Join(run.targetDir, filepath.Base(codexHooksPath))
-	if err := run.writeCodexHooks(choice.selected.scripts, target, content); err != nil {
+	unconfirmed, err := run.writeCodexHooks(choice.selected.scripts, target, content)
+	if err != nil {
 		return refused(fmt.Sprintf("left out the codex hooks: %v", err))
 	}
 	choice.outcome.Imported = len(choice.selected.chosen)
+	choice.unconfirmed = unconfirmed
 	return choice
 }
 
 // writeCodexHooks writes the scripts before the hooks.json that calls them, and
-// removes what it wrote when one of the writes fails.
-func (run seedRun) writeCodexHooks(scripts []string, target string, content []byte) error {
+// removes what it wrote when one of the writes fails. It returns the written
+// files whose durability could not be confirmed.
+func (run seedRun) writeCodexHooks(scripts []string, target string, content []byte) ([]string, error) {
 	var outcome installOutcome
 	written, err := run.installScripts(scripts, &outcome)
 	if err == nil && !outcome.installed(target, writeManagedCopy(target, content, managedConfigMode)) {
 		err = fmt.Errorf("could not write %s", target)
 	}
 	if err == nil {
-		return nil
+		return outcome.unconfirmed, nil
 	}
 	rolledBack := run.rollBack(written, nil)
 	if left := slices.Concat(rolledBack.leftoverCopies, rolledBack.preservedCopies); len(left) > 0 {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
-		return fmt.Errorf("%w; delete %s yourself", err, strings.Join(left, ", "))
+		return nil, fmt.Errorf("%w; delete %s yourself", err, strings.Join(left, ", "))
 	}
-	return err
+	return nil, err
 }
 
 // codexCredentials are what no codex hook of the host may hold.

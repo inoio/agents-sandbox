@@ -209,7 +209,8 @@ func (f ManagedConfigFacts) withManagedHooks(configPath string, content []byte) 
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: f.Paths.UserSlugConfigDir(f.Slug)}
 	managedPath := filepath.Join(scope.AgentConfigDir(f.Agent), filepath.Base(configPath))
 	managed, _, err := ReadManagedFile(managedPath)
-	if err != nil {
+	// A file read in part may parse and yet lack its hooks.
+	if err != nil || len(managed) > readback.MaxHashedBytes {
 		f.warnf("skipping managed agent config %s: cannot read %s", configPath, managedPath)
 		return nil, false
 	}
