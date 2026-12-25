@@ -36,5 +36,6 @@ scopes substitution to named header fields, closing that reflected-header exfilt
   MCP token, claude-code's key or codex's provider token is sent in; for an opencode2 provider key the provider key
   headers) and the codex and claude-code login keys learn mode moves
   ([provider key headers](../onboarding/learn-mode/config-transfer.md#provider-key-headers)). The default (heuristic)
-  seed and the other learn and harden paths do not add it.
+  seed does not add it; learn mode limits other secrets to the headers it observed or knows, and `config harden` keeps
+  a secret's list.
 - The user-facing surface is `docs/configuration/secrets.md`.
