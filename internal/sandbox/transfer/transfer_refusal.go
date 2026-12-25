@@ -160,6 +160,9 @@ func renderPrimaryRefusal(
 	return "Did not copy `" + file + "`: " + refusalDetail(refusal) + "." + unchanged
 }
 
+// questionsNeedNoOtherRefusal explains why a terminal import may not have asked.
+const questionsNeedNoOtherRefusal = "They are asked once nothing else refuses the import."
+
 // howToAllow says how to import the unsupported paths among refusals.
 func howToAllow(refusals []TransferRefusal) string {
 	var perImport, byPattern bool
@@ -173,10 +176,11 @@ func howToAllow(refusals []TransferRefusal) string {
 	case !perImport:
 		return "allow the paths with `learn.safe-key-patterns`."
 	case !byPattern:
-		return "import in a terminal and answer the questions about them; a saved pattern does not import them."
+		return "import in a terminal and answer the questions about them; a saved pattern does not import them. " +
+			questionsNeedNoOtherRefusal
 	default:
 		return "allow the paths with `learn.safe-key-patterns`, except `hooks`, `plugin` and `plugins`: import in a " +
-			"terminal and answer the questions about those; a saved pattern does not import them."
+			"terminal and answer the questions about those; a saved pattern does not import them. " + questionsNeedNoOtherRefusal
 	}
 }
 

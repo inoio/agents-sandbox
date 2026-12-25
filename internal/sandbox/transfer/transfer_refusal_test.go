@@ -202,7 +202,8 @@ func TestRenderSuggestsNoPatternForASettingEachImportAsksAbout(t *testing.T) {
 		})
 
 		require.Contains(t, text, "or allow the paths with `learn.safe-key-patterns`, except `hooks`, `plugin` and "+
-			"`plugins`: import in a terminal and answer the questions about those; a saved pattern does not import them.")
+			"`plugins`: import in a terminal and answer the questions about those; a saved pattern does not import them. "+
+			"They are asked once nothing else refuses the import.")
 	}
 	mixed := Render(refusedFile, "x", TransferSeed, []TransferRefusal{
 		refusal(ReasonUnsupportedPath, "command"), refusal(ReasonUnsupportedFile, "plugins"),
