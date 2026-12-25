@@ -539,11 +539,13 @@ func (s configSubject) applyPrecedence(
 	for path := range homeFiles {
 		delete(provisioned, path)
 	}
-	// The merged config overrides the drop-in copy when snippets exist.
+	// The harness reads its config-file family together, so with snippets a
+	// copied host file of any of those names would add to the merged config.
 	if hasSnippets {
-		delete(provisioned, s.vmConfigPath)
-		// gomutants:disable-next-line STATEMENT_REMOVE reason="the mirror-override block below removes this same key from modes under the identical hasSnippets condition, so dropping the statement leaves ConfigFiles.Modes unchanged"
-		delete(modes, s.vmConfigPath)
+		for _, path := range configFileFamilyPaths(s.vmConfigPath, s.familyNames) {
+			delete(provisioned, path)
+			delete(modes, path)
+		}
 	}
 	// The mirror's modes take effect, then the home files' modes are applied
 	// last so they win over both the drop-in copy and the mirror.

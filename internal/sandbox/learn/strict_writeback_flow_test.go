@@ -295,10 +295,14 @@ func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testin
 			content, err := os.ReadFile(filepath.Join(fresh, configPath))
 			require.NoError(t, err)
 			require.JSONEq(t, want, string(content))
-			if tc.location == "home" || tc.location == "drop-in" {
-				sibling, err := os.ReadFile(filepath.Join(fresh, ".config/opencode/opencode.json"))
+			siblingPath := filepath.Join(fresh, ".config/opencode/opencode.json")
+			switch tc.location {
+			case "home":
+				sibling, err := os.ReadFile(siblingPath)
 				require.NoError(t, err)
 				require.JSONEq(t, tc.newer, string(sibling))
+			case "drop-in":
+				require.NoFileExists(t, siblingPath)
 			}
 		})
 	}
