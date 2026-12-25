@@ -211,6 +211,9 @@
 - `plans/2026-12-25-codex-strict-transfer.md`
   - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
   - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.
+- `plans/2026-12-25-strict-default-readiness.md`
+  - Description: Preparing the strict config transfer to become the default: decisions, order of work, open decisions.
+  - Read If: Working on #1227 or #1447..#1456; releasing or defaulting `strict-config-transfer`; harnesses without a policy; codex saving no config; whole-file refusal.
 
 ### `research/` - Findings on external tools and services
 
