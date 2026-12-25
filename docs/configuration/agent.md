@@ -525,8 +525,11 @@ version/upgrade checks. Beyond that base, coverage differs by agent:
 | Version + upgrade check | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Serve/attach daemon | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
 | Worktree sessions | ✅ | ✖ | ✖ | ✖ | ✖ | ◐ | ✖ | ◐ | ✖ | ◐ | ◐ |
-| Session alerts | ✅ | ✖ | ✅ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
+| Session alerts | ✅ | ✖ | ✅ | ✅ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ✅ |
 | `notify-send` forwarding | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+`codex` alerts on input and done only, because it reports no failed turn. See
+[Notifications]({% link configuration/notifications.md %}#codex).
 
 The ◐ entries name an upstream surface agents-sandbox has not wired up: `codex app-server` (a JSON-RPC daemon with a
 turn/item event stream) for Codex, `hermes serve` / `hermes chat --format stream-json` for Hermes, and `omp --mode rpc` /

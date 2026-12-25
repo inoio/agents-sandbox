@@ -9,7 +9,7 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. `opencode2` and `claude-code` raise these alerts. Every agent can also notify you through
+audio notifications. `opencode2`, `claude-code`, `codex` and `mistral-vibe` raise these alerts. Every agent can also notify you through
 [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
@@ -71,6 +71,36 @@ The hooks cannot see everything, so expect these:
 - A `claude -p` started inside the sandbox, by a script or by the agent, reports like your session does.
 - A `PermissionRequest` hook of yours that answers for you does not stop the input alert.
 - With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
+### codex
+
+The runner image carries [hooks](https://learn.chatgpt.com/docs/hooks) in `/etc/codex/config.toml` that report a
+finished turn and a request for your input (an approval or a question). Your own settings stay as they are, and besides
+a channel nothing needs to be configured. A VM that predates the hooks reports nothing until it is recreated from a
+rebuilt image. `codex` has hooks on by default from 0.124.0, which every version the sandbox can start (0.156.0 or
+newer) includes.
+
+There is no error alert: `codex` has no hook for a failed turn. A done alert does not count work that is still running,
+and it names no session. Each alert is shown once, by one of the attached clients that has a channel on.
+
+- With [auto-review](https://learn.chatgpt.com/docs/config-file/config-reference) (`approvals_reviewer = "auto_review"`),
+  an approval raises the input alert although `codex` never asks you: the hook runs before the reviewer and is not told
+  who reviews.
+- `/review` raises no done alert: `codex` runs no `Stop` hook for it.
+- A `codex exec` started inside the sandbox, by a script or by the agent, probably raises its own done alert.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
+### mistral-vibe
+
+The runner image carries [managed hooks](https://docs.mistral.ai/vibe/code/cli/hooks) in
+`/etc/mistral-vibe/hooks.d/` that report a finished turn, a failed turn, and a request for your input (an approval or a
+question). Your own settings stay as they are, and besides a channel nothing needs to be configured. A VM that predates
+the hooks reports nothing until it is recreated from a rebuilt image. You need `mistral-vibe` 3.2.4 or newer: older
+versions do not read managed hooks.
+
+A done alert does not count work that is still running, and it names no session. Each alert is shown once, by one of the
+attached clients that has a channel on. With a hook of yours that calls `notify-send` for one of these events, you are
+notified twice.
 
 ## notify-send in the sandbox
 

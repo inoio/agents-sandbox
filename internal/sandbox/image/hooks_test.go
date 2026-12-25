@@ -9,24 +9,25 @@ import (
 )
 
 func TestHookBlockCopiesOnlyTheAgentsOwnHooks(t *testing.T) {
-	claude, _ := agent.Lookup("claude-code")
-	pi, _ := agent.Lookup("pi")
-
-	want := "COPY hooks-claude-code.json /etc/claude-code/managed-settings.d/50-agents-sandbox.json\n"
-	if got := hookBlock(claude); got != want {
-		t.Errorf("claude-code: %q, want %q", got, want)
-	}
-	if got := hookBlock(pi); got != "" {
-		t.Errorf("pi: %q, want nothing", got)
+	for name, want := range map[string]string{
+		"claude-code":  "COPY hooks-claude-code.json /etc/claude-code/managed-settings.d/50-agents-sandbox.json\n",
+		"codex":        "COPY hooks-codex.toml /etc/codex/config.toml\n",
+		"mistral-vibe": "COPY hooks-mistral-vibe.toml /etc/mistral-vibe/hooks.d/50-agents-sandbox.toml\n",
+		"pi":           "",
+	} {
+		profile, _ := agent.Lookup(name)
+		if got := hookBlock(profile); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
 	}
 }
 
 // A COPY without its source fails the build, so the context has to carry it.
 func TestBuildContextCarriesTheHookFiles(t *testing.T) {
-	index := slices.IndexFunc(buildContextFiles(), func(file buildContextFile) bool {
-		return file.name == "hooks-claude-code.json"
-	})
-	if index < 0 || !strings.Contains(string(buildContextFiles()[index].content), "notify-hook done") {
-		t.Errorf("index %d", index)
+	for _, name := range []string{"hooks-claude-code.json", "hooks-codex.toml", "hooks-mistral-vibe.toml"} {
+		index := slices.IndexFunc(buildContextFiles(), func(file buildContextFile) bool { return file.name == name })
+		if index < 0 || !strings.Contains(string(buildContextFiles()[index].content), "notify-hook done") {
+			t.Errorf("%s: index %d", name, index)
+		}
 	}
 }

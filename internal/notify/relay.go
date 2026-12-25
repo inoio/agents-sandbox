@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 const (
@@ -75,11 +77,11 @@ func relay(goos string, cfg Config, channels []Backend, content string) error {
 
 func notificationFor(goos string, sent spooled) (Notification, error) {
 	switch sent.Event {
-	case "done":
+	case guest.EventDone:
 		return doneNotification(sent.Subagents, sent.Commands), nil
-	case "input":
+	case guest.EventInput:
 		return inputNotification(), nil
-	case "error":
+	case guest.EventError:
 		return errorNotification(), nil
 	case "":
 		return ownNotification(goos, sent)

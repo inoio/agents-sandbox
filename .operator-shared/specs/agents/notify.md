@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the notify event watcher on opencode2 - the agent owns the harness JSON via `EventStreamSpec.Parse`/`SessionListSpec`, `notify` keeps only SSE framing; a session''s own state is live from busy to settle, a subagent (`parentID` non-empty) never notifies except for input, and a top-level `session.execution.succeeded` is classified by subtree-wide pending reasons (`subagents`, `commands`) that gate the done alert.'
-read_if: 'Changing claude-code session alerts (`agent.HookReporter`, the managed-settings hooks, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
+read_if: 'Changing claude-code, codex, or mistral-vibe session alerts (`agent.HookReporter`, the baked hook files, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
 ---
 
 # notify: opencode2 event stream and subtree-aware done
@@ -155,6 +155,30 @@ never changes a decision.
   replace the drop-in (per the Claude Code docs, not verified here); a network prompt of claude's own sandbox raises no
   input alert (unverified); a user `Stop` hook that continues the turn yields a done per stop; a nested or headless `claude -p`
   reports too; a user hook that answers `PermissionRequest` does not suppress the input alert.
+
+## codex and mistral-vibe: events through hooks
+
+Both are `agent.HookReporter`s on the same helper verb and spool as claude-code; the alerts name no session and a done
+counts no running work, because neither hook input carries `background_tasks`.
+
+- **codex** (checked on 0.180.0; hooks are off by default through 0.123.0, on from 0.124.0, below the 0.156.0 `--no-daemon` needs): hook tables in
+  `/etc/codex/config.toml`, the system config layer, whose hooks are managed and run without the trust prompt. They
+  share the file with the launcher's defaults, so a base image's `hooks.json` is not overwritten. `Stop` is done; input
+  is `PermissionRequest` and `PreToolUse` on `request_user_input(_async)`, which asks for no permission. A subagent ends
+  with `SubagentStop`, so it reports no done. There is no hook for a failed turn, so codex raises no error alert.
+- **codex, events the user must not see:** background memory consolidation runs system `Stop` hooks, so the helper
+  drops a done whose `cwd` is under `$CODEX_HOME/memories*`. A subagent cannot ask a question (the tool errors or is
+  not offered), so the helper drops a `PreToolUse` input that carries `agent_id`; its `PermissionRequest` still alerts.
+- **codex limits:** with `approvals_reviewer = "auto_review"` an approval alerts although nobody is asked;
+  `PermissionRequest` runs before the reviewer and its input names none. `request_user_input` is registered in every
+  mode and answers with an error outside plan mode unless `default_mode_request_user_input` is on; per the source,
+  `PreToolUse` runs before that, so such a call would alert (unverified).
+  `/review` raises no done: codex 0.180.0 skips `Stop` hooks for it (read in the source, not run). A codex session the
+  agent starts itself (`codex exec`) probably raises its own done (inferred, not run).
+- **mistral-vibe** (checked on 3.2.9; managed `hooks.d` exists from 3.2.4): the drop-in `/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml` with
+  `notification` hooks: `turn_completed` is done, `turn_failed` error, `approval_requested` and `question_asked` input.
+  Turn notifications cover the main agent only, and an interrupted turn raises none. vibe drops a hook whose name is
+  taken, and managed files are read first, so the names carry an `agents-sandbox-` prefix.
 
 ## Invariants
 

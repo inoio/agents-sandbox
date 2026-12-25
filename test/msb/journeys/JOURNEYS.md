@@ -695,13 +695,14 @@ Scenario: docker-in-sandbox
 
 ## notify
 
-Runs on: opencode2, claude-code
+Runs on: opencode2, claude-code, mistral-vibe
 
 Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)
+- codex: codex has no signal for a failed turn; notify-without-error covers it
+- goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the agent has no session alerts yet (#1401)
 
 ```gherkin
 Scenario: notify
@@ -731,6 +732,54 @@ Scenario: notify
   # check
   Then the notifying client notifier shows "agents-sandbox: session error"
   And the stub answers turns again
+  Given the host's desktop notifier is a recorder (quiet client)
+  When another client runs `agents-sandbox run` on the same project
+  Then the harness TUI comes up
+  When the user switches to client 1
+  And the user quits the harness and the launcher exits 0
+  And the user switches to client 2
+  And the user sends the prompt "journeys notify quiet client turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the quiet client notifier shows nothing
+  When the user quits the harness and the launcher exits 0
+```
+
+## notify-without-error
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, mistral-vibe, opencode2: it reports failed turns, which notify covers
+- goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the agent has no session alerts yet (#1401)
+
+```gherkin
+Scenario: notify-without-error
+  Given the journey runs on a project of its own (notify-without-error)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the host's desktop notifier is a recorder (notifying client)
+  When the user runs `agents-sandbox run --notify desktop`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys notify done turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub answers the next turn by asking "Journeys notify question?"
+  And the user sends the prompt "journeys notify input turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: input requested"
+  When the user answers "Journeys notify question?"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
   Given the host's desktop notifier is a recorder (quiet client)
   When another client runs `agents-sandbox run` on the same project
   Then the harness TUI comes up
@@ -813,7 +862,8 @@ Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- codex, goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- mistral-vibe: it exits on a base without CA certificates, which the fixture lacks
 
 ```gherkin
 Scenario: curl-less-notify

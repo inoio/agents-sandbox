@@ -73,6 +73,9 @@ type Driving struct {
 	// Keep it separate because reply timeouts happen after data reached the
 	// harness, where a general diagnostic may contain conversation content.
 	ReplyDiagnostics string
+	// AnimatedDialog marks a harness whose question dialog keeps repainting,
+	// so the answer step cannot wait for quiet output and waits a fixed time.
+	AnimatedDialog bool
 	// ResumeArgs are the agent arguments that continue the last session.
 	ResumeArgs []string
 	// WriteFileCall is the harness's tool call that writes content to the

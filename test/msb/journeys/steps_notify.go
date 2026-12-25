@@ -33,6 +33,12 @@ const notificationTimeout = 60 * time.Second
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM watcher, not a contract; unit tests pass their own"
 const noNotificationSettle = 5 * time.Second
 
+// animatedDialogSettle is how long a dialog that keeps repainting gets to
+// finish opening.
+//
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM dialog, not a contract"
+const animatedDialogSettle = 2 * time.Second
+
 // StepFakeDesktopNotifier makes the host's desktop notifier a recorder for the
 // journey's next launches, under label, so a check can read the notifications
 // that client's launcher showed.
@@ -177,7 +183,9 @@ func stepAnswerQuestion(question string, budget time.Duration) Step {
 			return err
 		}
 		// A dialog that is still painting can drop the key.
-		if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
+		if c.Harness.Drive.AnimatedDialog {
+			time.Sleep(animatedDialogSettle) //testenv:allow an animating dialog never goes quiet
+		} else if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
 			return err
 		}
 		return ses.Write([]byte("\r"))

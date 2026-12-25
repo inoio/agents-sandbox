@@ -27,6 +27,7 @@ var Journeys = []Journey{
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
 	notifyJourney,
+	notifyWithoutErrorJourney,
 	curlLessWorktreeJourney,
 	curlLessNotifyJourney,
 	noCoreutilsJourney,
@@ -149,8 +150,17 @@ var Exemptions = map[string]map[string]string{
 	dockerInSandboxJourney.Name: exemptionsFor(dockerInSandboxJourney, dockerInSandboxReason, nil),
 	notifyJourney.Name: exemptionsFor(
 		notifyJourney,
-		"notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)",
-		nil,
+		"the agent has no session alerts yet (#1401)",
+		map[string]string{"codex": "codex has no signal for a failed turn; notify-without-error covers it"},
+	),
+	notifyWithoutErrorJourney.Name: exemptionsFor(
+		notifyWithoutErrorJourney,
+		"the agent has no session alerts yet (#1401)",
+		map[string]string{
+			"claude-code":  "it reports failed turns, which notify covers",
+			"mistral-vibe": "it reports failed turns, which notify covers",
+			"opencode2":    "it reports failed turns, which notify covers",
+		},
 	),
 	curlLessWorktreeJourney.Name: exemptionsFor(
 		curlLessWorktreeJourney,
@@ -160,7 +170,7 @@ var Exemptions = map[string]map[string]string{
 	curlLessNotifyJourney.Name: exemptionsFor(
 		curlLessNotifyJourney,
 		"the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)",
-		nil,
+		map[string]string{"mistral-vibe": "it exits on a base without CA certificates, which the fixture lacks"},
 	),
 	noCoreutilsJourney.Name: exemptionsFor(
 		noCoreutilsJourney,

@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 func TestNotifyHookReportsTheEvent(t *testing.T) {
@@ -30,6 +32,17 @@ func TestNotifyHookReportsTheEvent(t *testing.T) {
 			[]string{"done"},
 			"not json",
 			map[string]any{"event": "done", "subagents": 0.0, "commands": 0.0},
+		},
+		// A subagent's question tool answers with an error instead of asking.
+		"subagent approval": {
+			[]string{"input"},
+			`{"hook_event_name":"PermissionRequest","agent_id":"a1"}`,
+			map[string]any{"event": "input"},
+		},
+		"root question": {
+			[]string{"input"},
+			`{"hook_event_name":"PreToolUse","tool_name":"request_user_input"}`,
+			map[string]any{"event": "input"},
 		},
 	}
 	for name, testCase := range cases {
@@ -59,5 +72,67 @@ func TestNotifyHookWithoutAnEventReportsNothing(t *testing.T) {
 
 	if got := spooledRequests(t, spool); code != 0 || len(got) != 0 {
 		t.Errorf("code %d, requests %v", code, got)
+	}
+}
+
+func TestNotifyHookStaysSilentWhereTheUserSeesNothing(t *testing.T) {
+	codexHome := t.TempDir()
+	cases := map[string]struct {
+		event, stdin, codexHome string
+	}{
+		"subagent question": {
+			event: "input", stdin: `{"hook_event_name":"PreToolUse","agent_id":"a1"}`,
+		},
+		"memory consolidation": {
+			event: "done", codexHome: codexHome,
+			stdin: `{"cwd":"` + codexHome + `/memories"}`,
+		},
+		"memory consolidation in the default home": {
+			event: "done", stdin: `{"cwd":"/home/dev/.codex/memories_v2"}`,
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			spool := t.TempDir()
+			t.Setenv("AGENTS_SANDBOX_NOTIFY_SPOOL", spool)
+			t.Setenv("HOME", "/home/dev")
+			t.Setenv("CODEX_HOME", testCase.codexHome)
+
+			code := runProgram(
+				"agents-sandbox-guest", []string{"notify-hook", testCase.event},
+				strings.NewReader(testCase.stdin), io.Discard, io.Discard,
+			)
+
+			if got := spooledRequests(t, spool); code != 0 || len(got) != 0 {
+				t.Errorf("code %d, requests %v", code, got)
+			}
+		})
+	}
+}
+
+func TestNotifyHookReportsATurnOutsideTheMemoryDirectories(t *testing.T) {
+	for _, cwd := range []string{"/workspace", "/workspace/memories", "/home/dev/.codex", ""} {
+		spool := t.TempDir()
+		t.Setenv("AGENTS_SANDBOX_NOTIFY_SPOOL", spool)
+		t.Setenv("HOME", "/home/dev")
+		t.Setenv("CODEX_HOME", "")
+
+		runProgram(
+			"agents-sandbox-guest", []string{"notify-hook", "done"},
+			strings.NewReader(`{"cwd":"`+cwd+`"}`), io.Discard, io.Discard,
+		)
+
+		if got := spooledRequests(t, spool); len(got) != 1 {
+			t.Errorf("cwd %q: requests %v", cwd, got)
+		}
+	}
+}
+
+func TestHookEventsMatchGuestContract(t *testing.T) {
+	if eventDone != guest.EventDone || eventInput != guest.EventInput {
+		t.Fatalf(
+			"helper events (%q, %q) do not match guest contract (%q, %q)",
+			eventDone, eventInput, guest.EventDone, guest.EventInput,
+		)
 	}
 }

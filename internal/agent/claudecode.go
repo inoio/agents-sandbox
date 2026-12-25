@@ -5,11 +5,16 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 )
 
 // claudeCodeName is the canonical registry name of the claude-code agent.
 const claudeCodeName = "claude-code"
+
+// claudeCodeHooksPath is a drop-in of claude-code's managed settings: its hooks
+// merge with the user's and the project's, and neither can turn them off.
+const claudeCodeHooksPath = "/etc/claude-code/managed-settings.d/50-agents-sandbox.json"
 
 type claudeCodeProfile struct{}
 
@@ -124,4 +129,17 @@ func (claudeCodeProfile) ParseVersion(stdout string) (string, error) {
 // the global CLAUDE.md and the command, subagent, and skill trees.
 func (claudeCodeProfile) InstructionPaths() []string {
 	return []string{claudeRulesFileName, commandsDirName, agentsDirName, skillsDirName}
+}
+
+// ReportingHooks reports the end of a turn, a failed turn, and a request for
+// input. The idle notification is left out: it repeats a finished turn.
+func (claudeCodeProfile) ReportingHooks() HookFile {
+	return jsonHookFile(claudeCodeHooksPath, map[string]any{
+		"Stop":        reportGroup(guest.EventDone, ""),
+		"StopFailure": reportGroup(guest.EventError, ""),
+		// The permission notification waits seconds, this event does not. It
+		// covers the question tool too, also without permission prompts.
+		"PermissionRequest": reportGroup(guest.EventInput, ""),
+		"Notification":      reportGroup(guest.EventInput, "elicitation_dialog"),
+	})
 }

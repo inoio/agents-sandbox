@@ -45,7 +45,7 @@ FROM agents-sandbox-base AS runner
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
-  [plugin link] [adoption] [runner command] [finalize] [runtime library checks] [launcher tool checks]
+  [plugin link] [adoption] [runner command] [reporting hooks] [finalize] [runtime library checks] [launcher tool checks]
 ```
 
 The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
@@ -325,7 +325,9 @@ the helper's own minimal contract, not `df` output; the host parses it in `press
 paths or a bad flag prints `invalid request` and exits `2`.
 
 **Exit codes** are a stable contract shared by the helper and host wrapper; the helper's constants and
-`guest.ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` are pinned equal by a test.
+`guest.ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` are pinned equal by a test. The
+event names of `notify-hook` (`guest.EventDone`/`EventInput`/`EventError`) follow the same pattern: the helper mirrors
+the two it treats specially.
 
 | Code | Meaning |
 |---|---|

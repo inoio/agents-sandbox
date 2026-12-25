@@ -305,10 +305,45 @@ func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
 	}
 }
 
+func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done &\n" +
+		"painter=$!\nIFS= read -r answer\nkill $painter\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnimatedDialog = true
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	started := time.Now()
+	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(started); waited < animatedDialogSettle {
+		t.Errorf("answered after %s, want the dialog to get %s to open", waited, animatedDialogSettle)
+	}
+	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; output: %s", code, err, c.Session.OutputTail())
+	}
+}
+
 func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 	call := claudeCodeHarness.Drive.QuestionCall("Proceed?")
 
 	if call.Name != "AskUserQuestion" || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
 		t.Errorf("call = %+v", call)
+	}
+}
+
+func TestCodexAndVibeAskThroughTheirQuestionTools(t *testing.T) {
+	for tool, harness := range map[string]Harness{"request_user_input": codexHarness, "ask_user_question": vibeHarness} {
+		call := harness.Drive.QuestionCall("Proceed?")
+		if call.Name != tool || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
+			t.Errorf("%s: call = %+v", tool, call)
+		}
 	}
 }
