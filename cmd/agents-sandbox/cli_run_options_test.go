@@ -1717,9 +1717,9 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			if accept != strings.Contains(infos, "created the secret P_API_KEY") {
 				t.Errorf("info lines = %q, want the created-secret line only on acceptance", infos)
 			}
-			warned := containsSubstring(ui.WarnCalls, "already references P_API_KEY")
+			warned := containsSubstring(ui.WarnCalls, "mentions P_API_KEY")
 			if warned != accept {
-				t.Errorf("warnings = %q, want the project reference warning only for a created secret", ui.WarnCalls)
+				t.Errorf("warnings = %q, want the project mention warning only for a created secret", ui.WarnCalls)
 			}
 		})
 	}

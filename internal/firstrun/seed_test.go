@@ -85,10 +85,10 @@ func TestSeedFromHostPlaceholdersStaticSecret(t *testing.T) {
 	}, secrets["MOONSHOT_API_KEY"])
 }
 
-// TestSeedFromHostWarnsOfAProjectReferenceToANewSecret pins that the project
+// TestSeedFromHostWarnsOfAProjectMentionOfANewSecret pins that the project
 // scope does not refuse a new binding, and that the seed says when project
-// config already references the name.
-func TestSeedFromHostWarnsOfAProjectReferenceToANewSecret(t *testing.T) {
+// config already mentions the name.
+func TestSeedFromHostWarnsOfAProjectMentionOfANewSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()

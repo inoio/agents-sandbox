@@ -519,8 +519,8 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
-	// ProjectReferenceWarnings name the project config that already references
-	// a secret the seed created, see secretbinding.ProjectWarning.
+	// ProjectReferenceWarnings name the project config files that already
+	// mention a secret the seed created, see secretbinding.ProjectWarning.
 	ProjectReferenceWarnings []string
 }
 
