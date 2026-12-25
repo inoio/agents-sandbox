@@ -110,7 +110,11 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 		claudeSeedNodeCommand,
 		claudeSeedNotifyCommand,
 		claudeSeedHookCommand,
+		claudeSeedDeclinedCommand,
 		claudeSeedToolingCommand,
+	}
+	if len(want) != claudeSeedRunnableHooks {
+		t.Errorf("claudeSeedRunnableHooks = %d, want %d", claudeSeedRunnableHooks, len(want))
 	}
 	slices.Sort(want)
 	if !slices.Equal(runnable, want) {
@@ -165,5 +169,15 @@ func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
 	}
 	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
 		t.Errorf("err = %v, want the decoder's error preserved", err)
+	}
+}
+
+func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
+	declined := "Import this hook?\r\n  PostToolUse [Write]: " + claudeSeedDeclinedCommand + " [y/N]: "
+	if got := hookAnswer(declined); got != "n" {
+		t.Errorf("answer = %q, want n", got)
+	}
+	if got := hookAnswer("Import this hook?\r\n  Stop: " + claudeSeedNotifyCommand + " [y/N]: "); got != "y" {
+		t.Errorf("answer = %q, want y", got)
 	}
 }

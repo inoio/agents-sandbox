@@ -266,10 +266,15 @@ type TransferRequest struct {
 	//exhaustruct:optional
 	OmitNames []string
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
-	// reviewed (ReviewHooks): the handlers that cannot run are removed before
-	// the walk, and a table that changed since refuses the file.
+	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
+	// the walk. A table that changed since, or a kept handler that can no longer
+	// run, refuses the file.
 	//exhaustruct:optional
 	PruneHooks string
+	// KeptHooks are the positions (Hook.Position) of the handlers the user
+	// selected.
+	//exhaustruct:optional
+	KeptHooks []int
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
 }
@@ -447,10 +452,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
 		return slices.Equal(path, []string{keyHooks})
 	}) {
-		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks
-		if !changed {
-			pruneHooks(document, req.HookScripts)
-		}
+		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
+			!pruneHooks(document, req.HookScripts, req.KeptHooks)
 	}
 	if changed {
 		walk.refusals = []TransferRefusal{

@@ -1,7 +1,6 @@
 package firstrun
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -102,11 +100,16 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "new.sh"}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".claude", "hooks", "new.sh"), []byte("changed\n"), 0o600))
 
-	failed := scripts.install([]string{"new.sh", "same.sh", "other.sh", "dangling.sh"}, atomicwrite.WriteFileMode)
-
-	require.Equal(t, []string{
-		filepath.Join(target, "hooks", "other.sh"), filepath.Join(target, "hooks", "dangling.sh"),
-	}, failed)
+	for path, wantCreated := range map[string]bool{"new.sh": true, "same.sh": false} {
+		created, err := scripts.install(path)
+		require.NoError(t, err)
+		require.Equal(t, wantCreated, created, path)
+	}
+	for _, path := range []string{"other.sh", "dangling.sh"} {
+		created, err := scripts.install(path)
+		require.ErrorIs(t, err, errScriptOccupied, path)
+		require.False(t, created, path)
+	}
 	same, err := os.Stat(filepath.Join(target, "hooks", "same.sh"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o755), same.Mode().Perm(), "an identical file becomes executable")
@@ -117,17 +120,15 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	info, err := os.Stat(filepath.Join(target, "hooks", "new.sh"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
-	require.Len(t, scripts.install([]string{"sub/x.sh"},
-		func(string, []byte, os.FileMode) error { return errors.New("full") }), 1)
 }
 
 func TestHookScriptsInstallAnEmptyScript(t *testing.T) {
 	target := t.TempDir()
 	scripts := newHookScripts(scriptsHome(t, map[string]string{"empty.sh": ""}), target)
 
-	failed := scripts.install([]string{"empty.sh"}, atomicwrite.WriteFileMode)
+	_, err := scripts.install("empty.sh")
 
-	require.Empty(t, failed)
+	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(target, "hooks", "empty.sh"))
 }
 

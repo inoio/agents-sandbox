@@ -80,15 +80,15 @@ rest; decline that and it offers to declare it. Any other unreviewed entry keeps
 
 This applies to Claude Code when `experimental.strict-config-transfer` is `true`.
 
-On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot,
-and asks once whether to import the first group, every time it imports. A command counts as runnable when the programs
-it calls are on a short list of shell builtins and tools of the
-[default runner image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path.
-`awk`, `sed`, `find`, scripts and `git` commands other than reading ones are not on it, and a command written with
-`${…}` or an `args` entry such as `text=Done` that reads as a credential assignment does not count, since the import would
-refuse it. `prompt` and `agent` hooks run
-as well. This is a filter over the command's text, not a proof: it does not run the command, it assumes the default base
-image, and it says nothing about what the command does, so read the list before you accept.
+On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot, and
+asks which of the first group to import, every time it imports: all of them, none, or hook by hook, with one yes or no
+question each. Only the chosen hooks and their scripts are copied. A command counts as runnable when the programs it
+calls are on a short list of shell builtins and tools of the [default runner
+image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path. `awk`, `sed`, `find`,
+scripts and `git` commands other than reading ones are not on it, and a command written with `${…}` or an `args` entry
+such as `text=Done` that reads as a credential assignment does not count, since the import would refuse it. `prompt` and
+`agent` hooks run as well. This is a filter over the command's text, not a proof: it does not run the command, it
+assumes the default base image, and it says nothing about what the command does, so read the list before you choose.
 
 A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
@@ -112,30 +112,32 @@ A warning never leaves a hook out. The check reads the text and covers common ca
 sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
 can still fail.
 
-The sandbox image has no Node.js, unless your project Dockerfile visibly installs it. When hooks need only that, the import shows them and asks whether to add it: it
-creates `.agents-sandbox/Dockerfile` in your project, or appends two lines to the one you have, and records your answer
-as [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your project, so if
-you commit it, your team gets Node in the image too. The next build installs Node unless the image already has it; with `--no-rebuild` the hooks fail
-until you rebuild. Answer no and the hooks stay out. The import does not edit a Dockerfile with a base of your own or a
-`USER` instruction, or when you run it from a subdirectory of the checkout. It then shows the lines for you to add and leaves
-those hooks out. To get them afterwards, add the lines, delete the imported `settings.json` and
-the `hooks/` directory beside it, which holds the copied scripts, and run with `--setup` again.
+The sandbox image has no Node.js, unless your project Dockerfile visibly installs it. Hooks that need only that are
+listed with the others and marked. If you choose one, the import then asks whether to add it: it creates
+`.agents-sandbox/Dockerfile` in your project, or appends two lines to the one you have, and records your answer as
+[approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
+project, so if you commit it, your team gets Node in the image too. The next build installs Node unless the image already has it; with `--no-rebuild` the
+hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported. The import
+does not edit a Dockerfile with a base of your own or a `USER` instruction, or when you run it from a subdirectory of
+the checkout. It then shows the lines for you to add and leaves those hooks out. To get them afterwards, add the lines,
+delete the imported `settings.json` and the `hooks/` directory beside it, and run with `--setup` again. That directory
+holds the copied scripts; one that differs from your host's by then would keep its hook out.
 
-Left out are, with the reason shown: other scripts, programs the image lacks such as
-`npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
-with settings other than the command or prompt, `args`, `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
-runs those), and anything too
-long to show or holding what looks like a secret or a webhook URL. The dialog shows an `if` condition and whether a
-command runs in the background, where it cannot block. A `PreToolUse` check that is left out protects nothing in
-the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
-a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
+Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+`osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
+`timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
+runs those), and anything too long to show or holding what looks like a secret or a webhook URL. The dialog shows an
+`if` condition and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
+out, or that you do not choose, protects nothing in the sandbox. Choosing no hook brings back the choice to leave
+`hooks` out or to copy all of it unchanged. Hooks in a project's `.claude/settings.json` are part of the workspace and
+are not affected by any of this.
 
-A `PreToolUse` check whose program is missing in the sandbox, whether imported, from a project's settings or from a
-copy made unchanged, does not block by itself: Claude Code reports the failed hook and runs the tool anyway. The call is
+A `PreToolUse` check whose program is missing in the sandbox, whether imported, from a project's settings or from a copy
+made unchanged, does not block by itself: Claude Code reports the failed hook and runs the tool anyway. The call is
 blocked only if the hook still [exits with code 2](https://code.claude.com/docs/en/hooks) or denies it, for example
 because the script handles the missing program that way, or if the hook sets `onFailure: "block"`. The dialog does not
-offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine` is never imported together
-with the script it calls, even if you declare it.
+offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine`
+is never imported together with the script it calls, even if you declare it.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are

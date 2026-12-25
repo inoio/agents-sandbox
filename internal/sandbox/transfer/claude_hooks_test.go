@@ -33,16 +33,22 @@ func TestReviewHooksSplitsHandlersByWhetherTheyCanRun(t *testing.T) {
 
 	require.True(t, ok)
 	require.Equal(t, []Hook{
-		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: "", Command: "echo done"},
-		{Event: "Stop", Matcher: "", Shown: "prompt: Are the tests green?", Reason: ""},
-		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: ""},
+		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: "", Command: "echo done", Position: 1},
+		{Event: "Stop", Matcher: "", Shown: "prompt: Are the tests green?", Reason: "", Position: 2},
+		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: "", Position: 4},
 	}, review.Runnable)
 	require.Equal(t, []Hook{
 		{
 			Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file the sandbox does not have",
 			Command: "~/bin/guard",
 		},
-		{Event: "Stop", Matcher: "", Shown: "http handler", Reason: "needs a server the sandbox may not reach"},
+		{
+			Event:    "Stop",
+			Matcher:  "",
+			Shown:    "http handler",
+			Reason:   "needs a server the sandbox may not reach",
+			Position: 3,
+		},
 	}, review.Blocked)
 	require.NotEmpty(t, review.Fingerprint)
 }
@@ -86,7 +92,7 @@ func TestPruneHooksKeepsOnlyWhatCanRun(t *testing.T) {
 		"Notification":[{"hooks":[{"type":"command","command":"osascript -e 1"}]}],
 		"Stop":[{"hooks":[{"type":"command","command":"echo done"},{"type":"command","command":"say done"}]}]}}`)
 
-	pruneHooks(document, nil)
+	require.True(t, pruneHooks(document, nil, []int{1}))
 
 	encoded, err := configdecode.Encode(document)
 	require.NoError(t, err)
@@ -100,7 +106,7 @@ func TestPruneHooksDropsTheTableWhenNothingCanRun(t *testing.T) {
 	document := hooksDocument(t,
 		`{"model":"sonnet","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`)
 
-	pruneHooks(document, nil)
+	require.True(t, pruneHooks(document, nil, nil))
 
 	encoded, err := configdecode.Encode(document)
 	require.NoError(t, err)
@@ -277,7 +283,7 @@ func TestReviewHooksRefusesTheWholeTableForOneUnknownPart(t *testing.T) {
 		_, ok := ReviewHooks(document, nil)
 		require.False(t, ok, table)
 
-		pruneHooks(document, nil)
+		require.False(t, pruneHooks(document, nil, nil), table)
 		encoded, err := configdecode.Encode(document)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"hooks":`+table+`}`, string(encoded), "an unknown shape is left as it is")
@@ -293,22 +299,26 @@ func TestTransferPrunesTheReviewedHooksOnly(t *testing.T) {
 	reviewed := EntryFingerprint(hooksDocument(t, content), []string{"hooks"})
 	allowHooks, err := keypattern.Compile("hooks.**")
 	require.NoError(t, err)
-	transfer := func(fingerprint string, omit []OmitEntry) TransferResult {
+	transfer := func(fingerprint string, kept []int, omit []OmitEntry) TransferResult {
 		return Transfer(TransferRequest{
 			Path: "settings.json", Content: []byte(content), Policy: claudeCodePolicy{},
 			Direction: TransferSeed, UserPatterns: []keypattern.Pattern{allowHooks},
-			PruneHooks: fingerprint, Omit: omit,
+			PruneHooks: fingerprint, KeptHooks: kept, Omit: omit,
 		})
 	}
 
-	pruned := transfer(reviewed, nil)
+	pruned := transfer(reviewed, []int{0}, nil)
 	require.Empty(t, pruned.Refusals)
 	require.Contains(t, string(pruned.Content), "echo done")
 	require.NotContains(t, string(pruned.Content), "say done")
 
-	changed := transfer("another table", nil)
-	require.Len(t, changed.Refusals, 1)
-	require.Equal(t, ReasonOmittedEntryChanged, changed.Refusals[0].Reason)
+	for name, changed := range map[string]TransferResult{
+		"another table":                transfer("another table", []int{0}, nil),
+		"a kept handler that runs not": transfer(reviewed, []int{0, 1}, nil),
+	} {
+		require.Len(t, changed.Refusals, 1, name)
+		require.Equal(t, ReasonOmittedEntryChanged, changed.Refusals[0].Reason, name)
+	}
 
 	const other = `{"statusLine":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`
 	leftOut := func(fingerprint string) TransferResult {
@@ -323,7 +333,7 @@ func TestTransferPrunesTheReviewedHooksOnly(t *testing.T) {
 	require.NotContains(t, string(kept.Content), "say done")
 	require.Equal(t, ReasonOmittedEntryChanged, leftOut("stale").Refusals[0].Reason)
 
-	omitted := transfer(reviewed, []OmitEntry{{Path: []string{"hooks"}, Fingerprint: reviewed}})
+	omitted := transfer(reviewed, []int{0}, []OmitEntry{{Path: []string{"hooks"}, Fingerprint: reviewed}})
 	require.Empty(t, omitted.Refusals, "a table left out as a whole needs no pruning")
 	require.NotContains(t, string(omitted.Content), "hooks")
 }
@@ -348,7 +358,8 @@ func TestPruneHooksRemovesEveryBlockedHandler(t *testing.T) {
 		require.True(t, ok, group)
 		require.Empty(t, review.Runnable, group)
 
-		pruneHooks(document, nil)
+		require.False(t, pruneHooks(document, nil, []int{0}), group)
+		require.True(t, pruneHooks(document, nil, nil), group)
 
 		encoded, err := configdecode.Encode(document)
 		require.NoError(t, err)
@@ -412,14 +423,14 @@ func TestReviewHooksLetsTheLoaderDecideAScriptCall(t *testing.T) {
 	}
 
 	review, ok := ReviewHooks(document, scripts)
-	pruneHooks(document, scripts)
+	pruned := pruneHooks(document, scripts, []int{0})
 	left, _ := ReviewHooks(document, scripts)
 
 	if !ok || len(review.Runnable) != 1 || review.Runnable[0].Script != "ok.sh" ||
 		len(review.Blocked) != 1 || review.Blocked[0].Reason != "the script is missing" {
 		t.Errorf("review = %+v, %v", review, ok)
 	}
-	if !asked["ok.sh"] || asked["gone.sh"] || len(left.Runnable) != 1 || len(left.Blocked) != 0 {
+	if !pruned || !asked["ok.sh"] || asked["gone.sh"] || len(left.Runnable) != 1 || len(left.Blocked) != 0 {
 		t.Errorf("asked = %v, left = %+v", asked, left)
 	}
 }
@@ -445,6 +456,31 @@ func TestScriptLeaksSecretCoversWhatACommandMayNotShow(t *testing.T) {
 	} {
 		require.Equal(t, want, ScriptLeaksSecret([]byte(content)), content)
 	}
+}
+
+// Each handler is told apart by its position, so two that read the same are
+// still selected on their own.
+func TestPruneHooksKeepsOnlyTheSelectedHandlers(t *testing.T) {
+	t.Parallel()
+	document := hooksDocument(t, `{"hooks":{
+		"PostToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"echo a","timeout":1},`+
+		`{"type":"command","command":"say b"},{"type":"command","command":"echo a","timeout":2}]}],
+		"Stop":[{"hooks":[{"type":"command","command":"echo c"}]}]}}`)
+	review, ok := ReviewHooks(document, nil)
+	require.True(t, ok)
+	var positions []int
+	for _, hook := range review.Runnable {
+		positions = append(positions, hook.Position)
+	}
+	require.Equal(t, []int{0, 2, 3}, positions)
+	require.Equal(t, 1, review.Blocked[0].Position)
+
+	require.True(t, pruneHooks(document, nil, []int{2}))
+
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"hooks":{"PostToolUse":[{"matcher":"Write","hooks":[`+
+		`{"type":"command","command":"echo a","timeout":2}]}]}}`, string(encoded))
 }
 
 func TestCodeLeaksSecretReadsPythonAndNodeAssignments(t *testing.T) {

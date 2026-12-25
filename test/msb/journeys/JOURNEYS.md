@@ -221,11 +221,11 @@ Scenario: strict-claude-seed
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
   # check
+  Then the seed offers only the hook that can run in the sandbox
+  When the user imports all hooks but one, asked one by one
+  # check
   Then the seed offers to add node to the image
   When the user adds node to the image
-  # check
-  Then the seed offers only the hook that can run in the sandbox
-  When the user imports the hooks
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -240,6 +240,7 @@ Scenario: strict-claude-seed
   And the user stops the project VM
   And the launcher is configured with the harness's stub settings
   And the project holds no journeys-hook.txt left by a previous run
+  And the project holds no journeys-declined.txt left by a previous run
   And the project holds no journeys-allowed.txt left by a previous run
   And the project holds no journeys-forbidden.txt left by a previous run
   And the project's own settings check commands with a program the sandbox lacks
@@ -262,6 +263,8 @@ Scenario: strict-claude-seed
   And "journeys-hook.txt" is in the project on the host, owned by the host user
   # check
   And "journeys-node.txt" is in the project on the host, owned by the host user
+  # check
+  And the project holds no "journeys-declined.txt"
   # check
   And the hook notifier shows "agents-sandbox: journeys-hook"
   # check

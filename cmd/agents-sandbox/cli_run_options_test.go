@@ -1666,9 +1666,10 @@ func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
 }
 
 func TestSelectRunnableHooksNamesEveryHookAndWarnsOfALostCheck(t *testing.T) {
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, "a")}
 
-	accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
 		Agent: "claude-code", HostPath: "settings.json",
 		Runnable: []transfer.Hook{{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""}},
 		Blocked: []transfer.Hook{
@@ -1676,26 +1677,38 @@ func TestSelectRunnableHooksNamesEveryHookAndWarnsOfALostCheck(t *testing.T) {
 		},
 	})
 
-	if !accepted || len(ui.ConfirmCalls) != 1 {
-		t.Fatalf("accepted = %v, confirm calls = %d, want one accepted prompt", accepted, len(ui.ConfirmCalls))
+	if !accepted || len(chosen) != 1 || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %d, want one accepted prompt", accepted, chosen, len(prompts))
 	}
 	for _, want := range []string{
 		"PreToolUse [Bash]: ~/bin/guard (runs a file)", "Stop: echo done", "not active in the sandbox",
 	} {
-		if !strings.Contains(ui.ConfirmCalls[0], want) {
-			t.Errorf("prompt = %q, want it to contain %q", ui.ConfirmCalls[0], want)
+		if !strings.Contains(prompts[0], want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompts[0], want)
 		}
 	}
 }
 
-// hookPrompt is the question selectRunnableHooks asks for offer, answered yes.
+// answerHooks answers the hook question with key and keeps what it showed.
+func answerHooks(prompts *[]string, key string) func(string, []termio.Choice, string) (string, error) {
+	return func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		*prompts = append(*prompts, prompt)
+		return key, nil
+	}
+}
+
+// hookOfferPrompt is the question selectRunnableHooks asks for offer, answered
+// with a yes, or with all where hooks can run.
 func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
 	t.Helper()
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-	if !selectRunnableHooks(ui, offer) || len(ui.ConfirmCalls) != 1 {
-		t.Fatalf("confirm calls = %d, want one accepted prompt", len(ui.ConfirmCalls))
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, SelectFn: answerHooks(&prompts, "a")}
+	chosen, accepted := selectRunnableHooks(ui, offer)
+	prompts = append(prompts, ui.ConfirmCalls...)
+	if !accepted || len(chosen) != len(offer.Runnable) || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %v, want one accepted prompt", accepted, chosen, prompts)
 	}
-	return ui.ConfirmCalls[0]
+	return prompts[0]
 }
 
 func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
@@ -1741,14 +1754,92 @@ func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
 	}
 }
 
-func TestSelectRunnableHooksImportsOnlyOnAYes(t *testing.T) {
-	for name, ui := range map[string]*termiotest.Mock{
-		"declined":     {IsInteractiveResult: true, ConfirmResult: false},
-		"prompt fails": {IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")},
+func TestSelectRunnableHooksImportsOnlyWhatIsAccepted(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Shown: "echo done"}
+	offer := firstrun.HookOffer{Runnable: []transfer.Hook{hook}}
+	answer := func(key string, err error) func(string, []termio.Choice, string) (string, error) {
+		return func(string, []termio.Choice, string) (string, error) { return key, err }
+	}
+	for name, test := range map[string]struct {
+		ui    *termiotest.Mock
+		offer firstrun.HookOffer
+	}{
+		"none":           {ui: &termiotest.Mock{SelectFn: answer("n", nil)}, offer: offer},
+		"default":        {ui: &termiotest.Mock{}, offer: offer},
+		"question fails": {ui: &termiotest.Mock{SelectFn: answer("a", errors.New("closed"))}, offer: offer},
+		"none chosen":    {ui: &termiotest.Mock{SelectFn: answer("c", nil)}, offer: offer},
+		"rest declined":  {ui: &termiotest.Mock{IsInteractiveResult: true}, offer: firstrun.HookOffer{}},
+		"rest question fails": {
+			ui: &termiotest.Mock{
+				IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed"),
+			},
+			offer: firstrun.HookOffer{},
+		},
+		"one hook's question fails": {
+			ui: &termiotest.Mock{
+				IsInteractiveResult: true, SelectFn: answer("c", nil),
+				ConfirmResult: true, ConfirmErr: errors.New("closed"),
+			},
+			offer: offer,
+		},
 	} {
-		if selectRunnableHooks(ui, firstrun.HookOffer{}) {
-			t.Errorf("%s: accepted", name)
+		if chosen, accepted := selectRunnableHooks(test.ui, test.offer); accepted || len(chosen) != 0 {
+			t.Errorf("%s: chosen = %v, accepted = %v, want nothing", name, chosen, accepted)
 		}
+	}
+}
+
+func TestSelectRunnableHooksOffersAllSomeOrNone(t *testing.T) {
+	var keys []string
+	var defaultKey string
+	ui := &termiotest.Mock{SelectFn: func(_ string, choices []termio.Choice, fallback string) (string, error) {
+		for _, choice := range choices {
+			keys = append(keys, choice.Key)
+		}
+		defaultKey = fallback
+		return fallback, nil
+	}}
+
+	selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}}})
+
+	if !slices.Equal(keys, []string{"a", "c", "n"}) || defaultKey != "n" {
+		t.Errorf("keys = %q, default = %q", keys, defaultKey)
+	}
+}
+
+func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
+	first := transfer.Hook{Event: "PreToolUse", Matcher: "Bash", Shown: "first", Position: 0}
+	second := transfer.Hook{Event: "Stop", Shown: "second", Position: 1}
+	third := transfer.Hook{Event: "Stop", Shown: "third", Position: 2}
+	var prompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(&prompts, "c"),
+		ConfirmFn:           func(prompt string) bool { return !strings.Contains(prompt, "second") },
+	}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Runnable:  []transfer.Hook{first, second, third},
+		Needs:     map[transfer.Hook]hookcheck.Needs{first: {Programs: []string{"go"}}},
+		NeedsNode: []transfer.Hook{third},
+	})
+
+	if !accepted || !slices.Equal(chosen, []transfer.Hook{first, third}) {
+		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	}
+	want := []string{
+		"Import this hook?\n  PreToolUse [Bash]: first\n    calls go, which the default sandbox image lacks\n" +
+			"    If the check fails for lack of it, the tool call still runs, " +
+			"unless the hook itself then exits with code 2 or denies the call.",
+		"Import this hook?\n  Stop: second",
+		"Import this hook?\n  Stop: third\n" +
+			"    needs node, which the sandbox image lacks; you are asked about adding it next",
+	}
+	if !slices.Equal(ui.ConfirmCalls, want) {
+		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
+	}
+	if !strings.Contains(prompts[0], "you are asked about adding it next") {
+		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
 	}
 }
 
@@ -1758,7 +1849,10 @@ func TestSeedOptionsOffersHooksOnlyInteractively(t *testing.T) {
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
 	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
-	if options.SelectHooks == nil || !options.SelectHooks(firstrun.HookOffer{}) || len(ui.ConfirmCalls) != 1 {
+	if options.SelectHooks == nil {
+		t.Fatal("want the interactive seed to ask about hooks")
+	}
+	if _, accepted := options.SelectHooks(firstrun.HookOffer{}); !accepted || len(ui.ConfirmCalls) != 1 {
 		t.Errorf("confirm calls = %d, want the interactive seed to ask about hooks", len(ui.ConfirmCalls))
 	}
 	if seedOptions(
@@ -1836,7 +1930,10 @@ func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
 	chdirToConfigRoot(t)
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Import these hooks?") {
+			return importAllHooks, nil
+		}
 		return string(firstrun.ChoiceLearnFromHost), nil
 	}
 
@@ -1968,5 +2065,17 @@ func TestSelectRunnableHooksHintsOnlyAtWhatIsMissing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Shown: "echo"}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, SelectFn: answerHooks(&prompts, "c")}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{hook}})
+
+	if !accepted || !slices.Equal(chosen, []transfer.Hook{hook}) {
+		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
 	}
 }

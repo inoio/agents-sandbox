@@ -79,6 +79,17 @@ const (
 	claudeSeedHookQuestion = "Import these hooks?"
 )
 
+// A hook the user declines when asked hook by hook, so it is neither imported
+// nor run.
+const (
+	claudeSeedDeclinedFile    = "journeys-declined.txt"
+	claudeSeedDeclinedCommand = "printf declined-hook-ran > " + guestWorkspace + "/" + claudeSeedDeclinedFile
+)
+
+// claudeSeedRunnableHooks counts the host settings' hooks that can run, each of
+// which the user is asked about.
+const claudeSeedRunnableHooks = 8
+
 // The project's own claude-code settings, which the import never sees: a
 // PreToolUse check whose program is missing from the sandbox.
 const (
@@ -128,6 +139,7 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 			"matcher": "Write",
 			"hooks": []any{
 				map[string]any{"type": "command", "command": claudeSeedHookCommand},
+				map[string]any{"type": "command", "command": claudeSeedDeclinedCommand},
 				map[string]any{"type": "command", "command": claudeSeedFormatterCommand},
 				map[string]any{"type": "command", "command": claudeSeedNodeCommand},
 			},
@@ -156,7 +168,8 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // holds a value other than the key. The settings also define hooks
 // (#1374): the seed offers those that can run in the sandbox, with their
 // scripts, warns about the host variable and program one of them will miss,
-// and leaves out the one that needs the host desktop. A later session
+// and leaves out the one that needs the host desktop. The user chooses hook by
+// hook and declines one, which is not imported. A later session
 // against the stub shows that claude-code runs the imported hooks without
 // asking: a formatter on PostToolUse, a command guard on PreToolUse, a context
 // hook on SessionStart, a hook run by node, added to the project Dockerfile on
@@ -181,10 +194,10 @@ var strictClaudeSeedJourney = Journey{
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		Then(StepAssertHookOffer()),
+		When(StepChooseHooksOneByOne()),
 		Then(StepAssertNodeOffer()),
 		When(StepAcceptNodeOffer()),
-		Then(StepAssertHookOffer()),
-		When(StepAcceptHookOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepAssertClaudeAsksToApproveTheKey()),
 		When(StepApproveClaudeKey()),
@@ -196,6 +209,7 @@ var strictClaudeSeedJourney = Journey{
 		And(StepStopVM()),
 		And(StepConfigureLauncherEnv()),
 		And(StepClearProjectFixture(claudeSeedHookFile)),
+		And(StepClearProjectFixture(claudeSeedDeclinedFile)),
 		And(StepClearProjectFixture(claudeSeedAllowedFile)),
 		And(StepClearProjectFixture(claudeSeedForbiddenFile)),
 		And(stepWriteProjectHookSettings()),
@@ -217,6 +231,7 @@ var strictClaudeSeedJourney = Journey{
 		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedFormattedContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
 		And(StepAssertProjectFile(claudeSeedNodeFile, claudeSeedNodeContent)),
+		And(StepAssertNoProjectFile(claudeSeedDeclinedFile)),
 		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
 		And(StepAssertReplyShown()),
 		When(StepScriptShellCommand("touch " + claudeSeedForbiddenFile)),
@@ -357,14 +372,34 @@ func hookOfferProblem(prompt string) error {
 	return nil
 }
 
-// StepAcceptHookOffer answers the hook question with yes.
-func StepAcceptHookOffer() Step {
-	return Step{Name: "the user imports the hooks", Run: func(c *Context) error {
-		if _, err := session(c); err != nil {
+// StepChooseHooksOneByOne has the user decide hook by hook, and decline one.
+func StepChooseHooksOneByOne() Step {
+	return Step{Name: "the user imports all hooks but one, asked one by one", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
 			return err
 		}
-		return writeLine(c, "y")
+		answer := "c"
+		for range claudeSeedRunnableHooks {
+			asked := len(ses.Output())
+			if err := writeLine(c, answer); err != nil {
+				return err
+			}
+			if _, err := waitForFirstMarker(ses, []string{"[y/N]"}, asked, scaled(secretOfferTimeout)); err != nil {
+				return fmt.Errorf("a hook was not asked about: %w", err)
+			}
+			answer = hookAnswer(string(ses.Output()[asked:]))
+		}
+		return writeLine(c, answer)
 	}}
+}
+
+// hookAnswer is the user's answer to the question about one hook.
+func hookAnswer(question string) string {
+	if strings.Contains(driver.StripANSI([]byte(question)), claudeSeedDeclinedCommand) {
+		return "n"
+	}
+	return "y"
 }
 
 // StepAssertClaudeSeedScope asserts the per-slug scope the seed wrote: the
@@ -398,6 +433,9 @@ func StepAssertClaudeSeedScope() Step {
 			}
 			if !strings.Contains(text, claudeSeedToolingCommand) {
 				return fmt.Errorf("the hook the offer warned about is not imported:\n%s", text)
+			}
+			if strings.Contains(text, claudeSeedDeclinedFile) {
+				return fmt.Errorf("the declined hook is imported:\n%s", text)
 			}
 			if err = assertSecretScope(dir, want); err != nil {
 				return err

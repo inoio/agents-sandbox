@@ -203,13 +203,16 @@ func (run seedRun) seedStrict(
 				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
 				"declare the secrets yourself.", run.secretFile()))
 	default:
-		outcome, err := run.installTransferred(admitted, &unit)
+		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
 		skips.partial = outcome.leftoverCopies
 		skips.preservedCopies = outcome.preservedCopies
 		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
 		skips.unconfirmedWrites = outcome.unconfirmed
 		if err != nil {
 			installFailed = true
+			if errors.Is(err, errHookScript) {
+				skips.refused = append(skips.refused, fmt.Sprintf("Did not copy the transfer unit: %v.", err))
+			}
 			for _, file := range admitted {
 				skips.unseedable = append(skips.unseedable, file.hostPath)
 			}
@@ -220,7 +223,6 @@ func (run seedRun) seedStrict(
 			// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="an accepted offer whose hooks are not admitted fails the seed, so the caller never reads the flag"
 			needsNode = decl.needsNode && len(admitted) > 0
 			created = createdNames
-			skips.refused = append(skips.refused, run.installHookScripts(decl.scripts, admitted)...)
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
 	}
@@ -264,21 +266,6 @@ func (run seedRun) seedStrictInstructions(
 		}
 	}
 	return instructions
-}
-
-// installHookScripts copies the scripts of the accepted hooks once the unit
-// that calls them is installed, and returns what it could not copy.
-func (run seedRun) installHookScripts(scripts []string, admitted []admittedTransfer) []string {
-	// A refused unit admits nothing.
-	if len(admitted) == 0 {
-		return nil
-	}
-	var refusals []string
-	for _, target := range run.hookScripts.install(scripts, atomicwrite.WriteFileMode) {
-		refusals = append(refusals, fmt.Sprintf(
-			"Did not copy a hook script over `%s`; its hook runs what is there until you replace it.", target))
-	}
-	return refusals
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -424,8 +411,8 @@ type seedRun struct {
 	setupSnippets []string
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
 	omit map[string][]transfer.OmitEntry
-	// hooks are the fingerprints of the hooks tables this walk prunes, per host file.
-	hooks map[string]string
+	// hooks are the selections from the hooks tables this walk prunes, per host file.
+	hooks map[string]hookSelection
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)

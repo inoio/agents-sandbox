@@ -84,7 +84,8 @@ type HookScripts func(call hookcheck.ScriptCall) string
 // it can. Script is the script below hookcheck.ScriptsDir it needs, "" when
 // it needs none. Command is the command a shell reads, "" for the exec form and
 // for hooks that run no command. Background marks a command that runs in the
-// background, where it blocks nothing.
+// background, where it blocks nothing. Position is the handler's place among
+// all handlers of the table, which tells two that read the same apart.
 type Hook struct {
 	Event      string
 	Matcher    string
@@ -93,6 +94,7 @@ type Hook struct {
 	Script     string
 	Command    string
 	Background bool
+	Position   int
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -110,6 +112,7 @@ func ReviewHooks(document *configdecode.TransferDocument, scripts HookScripts) (
 	review := HookReview{Runnable: nil, Blocked: nil, Fingerprint: EntryFingerprint(document, []string{keyHooks})}
 	known := walkHooks(document, func(event, matcher string, handler *configdecode.TransferValue) bool {
 		hook := reviewHandler(event, matcher, handler, scripts)
+		hook.Position = len(review.Runnable) + len(review.Blocked)
 		if hook.Reason == "" {
 			review.Runnable = append(review.Runnable, hook)
 		} else {
@@ -120,20 +123,25 @@ func ReviewHooks(document *configdecode.TransferDocument, scripts HookScripts) (
 	return review, known && len(review.Runnable)+len(review.Blocked) > 0
 }
 
-// pruneHooks removes every handler that cannot run, then every group, event and
-// table left empty. A table of an unknown shape is left as it is.
-func pruneHooks(document *configdecode.TransferDocument, scripts HookScripts) {
-	if _, ok := ReviewHooks(document, scripts); !ok {
-		return
+// pruneHooks removes every handler whose position is not among kept, then every
+// group, event and table left empty. It reports false, leaving the table as it
+// is, when a kept handler cannot run or the table has an unknown shape.
+func pruneHooks(document *configdecode.TransferDocument, scripts HookScripts, kept []int) bool {
+	review, ok := ReviewHooks(document, scripts)
+	if !ok || slices.ContainsFunc(review.Blocked, func(hook Hook) bool {
+		return slices.Contains(kept, hook.Position)
+	}) {
+		return false
 	}
 	table := lookupChildValue(document.Root, keyHooks)
+	position := -1
 	for eventIndex := range table.Members {
 		event := table.Members[eventIndex]
 		for _, group := range event.Value.Elements {
-			matcher := scalarOf(group, "matcher")
 			handlers := lookupChildValue(group, keyHooks)
-			handlers.Elements = slices.DeleteFunc(handlers.Elements, func(handler *configdecode.TransferValue) bool {
-				return reviewHandler(event.Key, matcher, handler, scripts).Reason != ""
+			handlers.Elements = slices.DeleteFunc(handlers.Elements, func(*configdecode.TransferValue) bool {
+				position++
+				return !slices.Contains(kept, position)
 			})
 		}
 		event.Value.Elements = slices.DeleteFunc(event.Value.Elements, func(group *configdecode.TransferValue) bool {
@@ -148,6 +156,7 @@ func pruneHooks(document *configdecode.TransferDocument, scripts HookScripts) {
 			return member.Key == keyHooks
 		})
 	}
+	return true
 }
 
 // walkHooks visits each handler of the hooks table and reports whether the
@@ -212,7 +221,17 @@ func scalarOf(node *configdecode.TransferValue, name string) string {
 // reviewHandler decides one handler. A handler whose text cannot be shown for
 // review never runs: the user could not judge it.
 func reviewHandler(event, matcher string, handler *configdecode.TransferValue, scripts HookScripts) Hook {
-	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: "", Command: "", Background: false}
+	hook := Hook{
+		Event:      event,
+		Matcher:    "",
+		Shown:      "",
+		Reason:     "",
+		Script:     "",
+		Command:    "",
+		Background: false,
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="ReviewHooks sets it for every handler"
+		Position: 0,
+	}
 	if matcher != "" {
 		hook.Matcher = shownText(matcher)
 	}

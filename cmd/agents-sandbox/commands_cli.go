@@ -239,7 +239,7 @@ func seedOptions(
 		options.AddNode = func(hooks []transfer.Hook) bool {
 			return node.offer(ui, hooks)
 		}
-		options.SelectHooks = func(offer firstrun.HookOffer) bool {
+		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 			return selectRunnableHooks(ui, offer)
 		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
@@ -263,10 +263,17 @@ func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 	return err == nil && accepted
 }
 
-// selectRunnableHooks asks, in one confirmation prompt, whether to import the
-// hooks that can run in the sandbox. It names every hook, so consent covers the
-// commands shown and nothing else.
-func selectRunnableHooks(ui termio.Confirmer, offer firstrun.HookOffer) bool {
+// The answers to the hook question.
+const (
+	importAllHooks = "a"
+	chooseHooks    = "c"
+	importNoHooks  = "n"
+)
+
+// selectRunnableHooks asks which of the hooks that can run in the sandbox to
+// import. It names every hook, so consent covers the commands shown and nothing
+// else. Where none can run, it asks whether to import the file without them.
+func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 	lines := []string{fmt.Sprintf("`%s` defines hooks for %s.", offer.HostPath, offer.Agent)}
 	if len(offer.Blocked) > 0 {
 		lines = append(lines, "These cannot run in the sandbox and are left out:")
@@ -279,29 +286,73 @@ func selectRunnableHooks(ui termio.Confirmer, offer firstrun.HookOffer) bool {
 			lines = append(lines, "A check before a tool call that you rely on is then not active in the sandbox.")
 		}
 	}
-	question := "Import the rest of the file without them? They stay in your host config."
-	if len(offer.Runnable) > 0 {
-		lines = append(lines, "These can run there:")
-		scripts := false
-		var needs []hookcheck.Needs
-		for _, hook := range offer.Runnable {
-			lines = append(lines, "  "+hookLine(hook))
-			scripts = scripts || hook.Script != ""
-			if needed, found := offer.Needs[hook]; found {
-				lines = append(lines, needLines(hook, needed)...)
-				needs = append(needs, needed)
-			}
-		}
-		lines = append(lines, needHints(needs)...)
-		if scripts {
-			lines = append(lines, "The scripts they call are copied from ~/.claude/hooks/. "+
-				"Their content is not shown, and only common cases of what they need are checked: "+
-				"no warning does not mean a script works there.")
-		}
-		question = "Import these hooks? The agent runs them in the sandbox without asking."
+	if len(offer.Runnable) == 0 {
+		lines = append(lines, "Import the rest of the file without them? They stay in your host config.")
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		return nil, err == nil && accepted
 	}
-	accepted, err := ui.Confirm(strings.Join(append(lines, question), "\n"), false)
-	return err == nil && accepted
+	lines = append(lines, "These can run there:")
+	scripts := false
+	var needs []hookcheck.Needs
+	for _, hook := range offer.Runnable {
+		lines = append(lines, runnableHookLines(offer, hook)...)
+		scripts = scripts || hook.Script != ""
+		if needed, found := offer.Needs[hook]; found {
+			needs = append(needs, needed)
+		}
+	}
+	lines = append(lines, needHints(needs)...)
+	if scripts {
+		lines = append(lines, "The scripts they call are copied from ~/.claude/hooks/. "+
+			"Their content is not shown, and only common needs of shell scripts are checked: "+
+			"no warning does not mean a script works there.")
+	}
+	lines = append(lines, "Import these hooks? The agent runs them in the sandbox without asking.")
+	answer, err := ui.Select(strings.Join(lines, "\n"), []termio.Choice{
+		{Key: importAllHooks, Label: "Import all", Description: "every hook that can run there"},
+		{Key: chooseHooks, Label: "Choose", Description: "decide hook by hook"},
+		{Key: importNoHooks, Label: "Import none", Description: "leave them on your host"},
+	}, importNoHooks)
+	if err != nil {
+		return nil, false
+	}
+	switch answer {
+	case importAllHooks:
+		return offer.Runnable, true
+	case chooseHooks:
+		chosen := chooseEachHook(ui, offer)
+		return chosen, len(chosen) > 0
+	}
+	return nil, false
+}
+
+// chooseEachHook asks about one runnable hook at a time. A question that fails
+// selects nothing.
+func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Hook {
+	var chosen []transfer.Hook
+	for _, hook := range offer.Runnable {
+		lines := append([]string{"Import this hook?"}, runnableHookLines(offer, hook)...)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		if err != nil {
+			return nil
+		}
+		if accepted {
+			chosen = append(chosen, hook)
+		}
+	}
+	return chosen
+}
+
+// runnableHookLines name a hook that can run and what it will miss.
+func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
+	lines := []string{"  " + hookLine(hook)}
+	if needed, found := offer.Needs[hook]; found {
+		lines = append(lines, needLines(hook, needed)...)
+	}
+	if slices.Contains(offer.NeedsNode, hook) {
+		lines = append(lines, "    needs node, which the sandbox image lacks; you are asked about adding it next")
+	}
+	return lines
 }
 
 func hookLine(hook transfer.Hook) string {

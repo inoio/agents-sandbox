@@ -10,11 +10,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
+
+// needsNodeReason is why a hook that needs node cannot run in the image.
+const needsNodeReason = "needs node, which the sandbox image lacks"
 
 // hookScriptMode lets a hook execute the copied script itself.
 const hookScriptMode = 0o755
@@ -70,7 +72,7 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
 		return "the script has no shebang the sandbox can execute"
 	case !s.node && (call.Interpreter == hookcheck.Node || call.Direct && executable(script.content, nodeShebangs)):
-		return "needs node, which the sandbox image lacks"
+		return needsNodeReason
 	}
 	return ""
 }
@@ -150,17 +152,17 @@ func (s *hookScripts) readScript(path string) hookScript {
 	return hookScript{content: content, problem: ""}
 }
 
-// install copies the scripts at paths into the managed config dir. Where a
-// different file is, it stays, and its path is returned among the failed ones.
-func (s *hookScripts) install(paths []string, write func(string, []byte, os.FileMode) error) []string {
-	var failed []string
-	for _, path := range paths {
-		script := s.load(path)
-		// An identical file is written again, so it is executable.
-		if s.holdsOther(path, script.content) ||
-			ignoreError(write(s.target(path), script.content, hookScriptMode), atomicwrite.ErrInstalled) != nil {
-			failed = append(failed, s.target(path))
-		}
+// errScriptOccupied marks a script whose place another file holds.
+var errScriptOccupied = errors.New("a different file is there")
+
+// install copies the script at path into the managed config dir and reports
+// whether that created the file. A different file there stays.
+func (s *hookScripts) install(path string) (bool, error) {
+	script := s.load(path)
+	if s.holdsOther(path, script.content) {
+		return false, errScriptOccupied
 	}
-	return failed
+	_, statErr := os.Lstat(s.target(path))
+	// An identical file is written again, so it is executable.
+	return errors.Is(statErr, fs.ErrNotExist), writeManagedCopy(s.target(path), script.content, hookScriptMode)
 }
