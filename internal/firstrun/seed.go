@@ -240,10 +240,7 @@ func (run seedRun) seedStrict(
 				"declare the secrets yourself.", run.secretFile()))
 	default:
 		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
-		skips.partial = outcome.leftoverCopies
-		skips.preservedCopies = outcome.preservedCopies
-		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
-		skips.unconfirmedWrites = outcome.unconfirmed
+		skips.addInstall(outcome)
 		if err != nil {
 			installFailed = true
 			if errors.Is(err, errHookScript) {
@@ -535,6 +532,9 @@ type seedSkips struct {
 	// unrestoredSecretFile is the secret file a failed install's rollback could
 	// not restore.
 	unrestoredSecretFile string
+	// changedSecretFile is the secret file a failed install left as it is,
+	// because someone else changed it.
+	changedSecretFile string
 	// unconfirmedWrites are the files the install wrote whose durability could
 	// not be confirmed.
 	unconfirmedWrites []string
@@ -556,6 +556,15 @@ type seedSkips struct {
 // non-Markdown files, the symlinks leaving the home, and the number of
 // instruction files past the seed cap. It is the one reporting point, so the
 // caller's warning covers every reason; nil when nothing was skipped.
+// addInstall records what an install left behind.
+func (s *seedSkips) addInstall(outcome installOutcome) {
+	s.partial = outcome.leftoverCopies
+	s.preservedCopies = outcome.preservedCopies
+	s.unrestoredSecretFile = outcome.unrestoredSecretFile
+	s.changedSecretFile = outcome.changedSecretFile
+	s.unconfirmedWrites = outcome.unconfirmed
+}
+
 // addInstructions records the instruction files the seed skipped.
 func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unseedable = append(s.unseedable, instructions.unseedable...)
@@ -603,6 +612,11 @@ func (s seedSkips) err() error {
 		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install; it may hold "+
 			"declarations the install added beside your own, so restore or reconcile it before you retry",
 			s.unrestoredSecretFile))
+	}
+	if s.changedSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install; "+
+			"it may hold declarations the install added beside your own, so reconcile it before you retry",
+			s.changedSecretFile))
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("kept %d managed config file(s) that already exist instead of the host copy: %s", s.existing)
@@ -822,17 +836,25 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 	return spec
 }
 
-// writeSeedSecrets writes each static credential to the per-slug secret file
-// through the shared secret writer, so the value lands exactly where the VM
-// build reads it. The value is never logged; only env.secret.yaml holds it.
+// writeSeedSecrets writes each static credential to the per-slug secret file.
 func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 	for _, credential := range credentials {
-		err := envsecret.WriteSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
-		if err != nil {
-			return fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+		if _, err := writeSeedSecret(dir, credential); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// writeSeedSecret writes a static credential to the per-slug secret file
+// through the shared secret writer, so the value lands exactly where the VM
+// build reads it. The value is never logged; only env.secret.yaml holds it.
+func writeSeedSecret(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+	edit, err := envsecret.EditSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
+	if err != nil {
+		return edit, fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+	}
+	return edit, nil
 }
 
 // placeholderStaticValues replaces every static credential value in content with

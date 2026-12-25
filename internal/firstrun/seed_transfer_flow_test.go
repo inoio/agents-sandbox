@@ -170,13 +170,14 @@ func TestSeedKeepsACopyWhoseOnlyFailureFollowedTheRename(t *testing.T) {
 }
 
 func TestSeedKeepsSecretsWhoseOnlyFailureFollowedTheRename(t *testing.T) {
-	restore := writeTransferSecrets
-	t.Cleanup(func() { writeTransferSecrets = restore })
-	writeTransferSecrets = func(dir string, credentials []readback.Credential) error {
-		if err := restore(dir, credentials); err != nil {
-			return err
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+		edit, err := restore(dir, credential)
+		if err != nil {
+			return edit, err
 		}
-		return fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+		return edit, fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
 	}
 
 	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"provider":{` +
@@ -1036,9 +1037,11 @@ func TestSeedFindsASplitProviderPastAnUncopiedMemberAndOtherKeys(t *testing.T) {
 }
 
 func TestSeedInstallsNoCopyWhenAnAdmittedSecretCannotBeWritten(t *testing.T) {
-	restore := writeTransferSecrets
-	t.Cleanup(func() { writeTransferSecrets = restore })
-	writeTransferSecrets = func(string, []readback.Credential) error { return errors.New("disk full") }
+	restore := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restore })
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		return envsecret.SecretEdit{}, errors.New("disk full")
+	}
 
 	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{
 		{
@@ -1528,6 +1531,28 @@ func TestSeedReportsASecretFileItCouldNotRestoreApartFromLeftoverCopies(t *testi
 			require.NotContains(t, clause, secretFile, "the secret file is never offered for removal")
 		}
 	}
+}
+
+func TestSeedSaysItLeftASecretFileThatChangedDuringAFailedInstall(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	secretFile := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml")
+	restore := writeManagedCopy
+	t.Cleanup(func() { writeManagedCopy = restore })
+	writeManagedCopy = func(string, []byte, os.FileMode) error {
+		require.NoError(t, os.WriteFile(secretFile, []byte("MINE: {value: v, hosts: [h]}\n"), 0o600))
+		return errors.New("disk full")
+	}
+	hostFiles := writeOpencode2HostFiles(t, map[string]string{
+		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+	})
+
+	_, err := SeedFromHost(
+		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
+		paths, hostFiles.home, SeedOptions{},
+	)
+
+	require.ErrorContains(t, err, "left "+secretFile+" as it is, because it changed during a failed install")
 }
 
 func TestSeedRefusesTheUnitWhenAnotherManagedMemberExists(t *testing.T) {

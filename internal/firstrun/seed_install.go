@@ -93,9 +93,9 @@ type admittedTransfer struct {
 	newBindings []readback.Credential
 }
 
-// writeTransferSecrets writes a member's new secrets. It is a seam so a test
-// can fail it after the unit was admitted.
-var writeTransferSecrets = writeSeedSecrets
+// writeTransferSecret writes one of a member's new secrets. It is a seam so a
+// test can fail it after the unit was admitted.
+var writeTransferSecret = writeSeedSecret
 
 // writeManagedCopy writes one managed config copy. It is a seam so a test can
 // fail a write after the rename.
@@ -146,6 +146,9 @@ type installOutcome struct {
 	// unrestoredSecretFile is the secret file the rollback could not restore,
 	// empty when it was restored or never written.
 	unrestoredSecretFile string
+	// changedSecretFile is the secret file the rollback left as it is, because
+	// someone else changed it.
+	changedSecretFile string
 	// unconfirmed are the files an install wrote whose durability could not be
 	// confirmed: each is in place, so it is reported, never rolled back.
 	unconfirmed []string
@@ -198,7 +201,7 @@ var errHookScript = errors.New("could not write the hook script")
 // file, under the config read bound, only when it writes a secret. A failure removes the copies this call wrote
 // and restores the secret file as it was, so the unit installs whole or not at
 // all and a failed seed leaves no declaration behind; the outcome names what
-// that rollback could not undo.
+// that rollback could not undo or left alone because someone else changed it.
 func (run seedRun) installTransferred(
 	admitted []admittedTransfer, unit *transferUnit, scripts []string,
 ) (installOutcome, error) {
@@ -228,10 +231,11 @@ func (run seedRun) installTransferred(
 		for _, credential := range file.newBindings {
 			// One secret per write, so a write already in place never stops
 			// the next one.
-			err := writeTransferSecrets(run.scopeDir, []readback.Credential{credential})
+			edit, err := writeTransferSecret(run.scopeDir, credential)
 			if !outcome.installed(secrets.path, err) {
 				return rollBack(err)
 			}
+			secrets.record(edit)
 		}
 		outcome.migrated += len(file.result.Credentials)
 	}
@@ -290,10 +294,10 @@ func (c managedCopy) changed() bool {
 }
 
 // rollBack removes the copies a failed install wrote and, when the install
-// writes secrets, restores the secret file from its snapshot. A copy that
-// changed in between is kept. The outcome names what was kept, what could not
-// be removed, and the secret file it could not restore, which may hold the
-// user's own declarations and is never offered for removal.
+// writes secrets, restores the secret file from its snapshot. A copy or secret
+// file that someone else changed in between is kept. The outcome names what was
+// kept, what could not be removed, and the secret file it could not restore,
+// which may hold the user's own declarations and is never offered for removal.
 func (run seedRun) rollBack(written []managedCopy, secrets *fileSnapshot) installOutcome {
 	var outcome installOutcome
 	for _, managed := range written {
@@ -303,7 +307,12 @@ func (run seedRun) rollBack(written []managedCopy, secrets *fileSnapshot) instal
 			outcome.leftoverCopies = append(outcome.leftoverCopies, managed.path)
 		}
 	}
-	if secrets != nil && secrets.restore() != nil {
+	// A file the seed never wrote needs no restore.
+	switch {
+	case secrets == nil || !secrets.wrote:
+	case secrets.changedByOthers():
+		outcome.changedSecretFile = secrets.path
+	case secrets.restore() != nil:
 		outcome.unrestoredSecretFile = secrets.path
 	}
 	return outcome
@@ -333,19 +342,28 @@ func removeEmptyDirectories(root string) error {
 }
 
 // fileSnapshot is a file's content and mode before the seed wrote it, or its
-// absence.
+// absence, and what the seed's writes left.
 type fileSnapshot struct {
 	path    string
 	existed bool
 	data    []byte
 	mode    os.FileMode
+
+	wrote       bool
+	lastWritten []byte
+	// overwroteForeign is true once a write of the seed's read a file that was
+	// not as the seed had left it.
+	overwroteForeign bool
 }
 
 func snapshotFile(path string) (*fileSnapshot, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="restore removes a file that did not exist, so its mode is never read"
-		return &fileSnapshot{path: path, existed: false, data: nil, mode: 0}, nil
+		return &fileSnapshot{
+			path: path, existed: false, data: nil, mode: 0,
+			wrote: false, lastWritten: nil, overwroteForeign: false,
+		}, nil
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a path stat cannot read, the read cannot open either, and it fails with the same error"
 	if err != nil {
@@ -355,7 +373,34 @@ func snapshotFile(path string) (*fileSnapshot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s before the seed writes it: %w", path, err)
 	}
-	return &fileSnapshot{path: path, existed: true, data: data, mode: info.Mode().Perm()}, nil
+	return &fileSnapshot{
+		path: path, existed: true, data: data, mode: info.Mode().Perm(),
+		wrote: false, lastWritten: nil, overwroteForeign: false,
+	}, nil
+}
+
+// record notes a write of the seed's.
+func (s *fileSnapshot) record(edit envsecret.SecretEdit) {
+	existed, content := s.existed, s.data
+	if s.wrote {
+		existed, content = true, s.lastWritten
+	}
+	if edit.Existed != existed || !bytes.Equal(edit.Before, content) {
+		s.overwroteForeign = true
+	}
+	s.wrote, s.lastWritten = true, edit.After
+}
+
+// changedByOthers reports whether the file holds, or lost, something the seed
+// did not write. A file the seed created and that is gone has nothing to keep.
+func (s fileSnapshot) changedByOthers() bool {
+	if s.overwroteForeign {
+		return true
+	}
+	if _, err := os.Lstat(s.path); errors.Is(err, os.ErrNotExist) {
+		return s.existed
+	}
+	return managedCopy{path: s.path, content: s.lastWritten}.changed()
 }
 
 // restore puts the file back as the snapshot found it.
