@@ -3,6 +3,7 @@ package transfer
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -175,4 +176,57 @@ func scopesFor(
 		return nil, false
 	}
 	return bound.Hosts, true
+}
+
+// authorizableReference returns the form and name of a whole-value ${NAME}
+// or {env:NAME} reference.
+func authorizableReference(value string) (ReferenceForm, string, bool) {
+	// A value that is no reference yields no form and no name.
+	form, name, _ := referenceName(value)
+	if (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name) {
+		return form, name, true
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the form only of an authorizable reference"
+	return form, "", false
+}
+
+func isEnvVarName(name string) bool {
+	if name == "" || unicode.IsDigit(rune(name[0])) {
+		return false
+	}
+	return !strings.ContainsFunc(name, func(r rune) bool {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="MaxASCII is DEL, which is neither a letter nor a digit"
+		return r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
+	})
+}
+
+// coveringScopes returns the host scopes that cover host.
+func coveringScopes(scopes []string, host string) []string {
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !hostScopeCovers(scope, host) })
+}
+
+// hostScopeCovers reports whether a declared host scope covers host: the same
+// host, or a "*." pattern matching it as a subdomain.
+func hostScopeCovers(scope, host string) bool {
+	if suffix, wildcard := strings.CutPrefix(scope, "*."); wildcard {
+		return strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(suffix))
+	}
+	return strings.EqualFold(scope, host)
+}
+
+// mcpAuthSchemes are the scheme words kept in front of a stored credential.
+var mcpAuthSchemes = []string{"bearer ", "basic ", "token "}
+
+// mcpSplitScheme separates a leading scheme word (Bearer, Basic, Token, in any
+// case) from the credential, keeping it as written.
+func mcpSplitScheme(value string) (string, string) {
+	lowered := strings.ToLower(value)
+	for _, scheme := range mcpAuthSchemes {
+		// The schemes are ASCII and no other character lowercases into them, so
+		// the lowered text has the original's byte offsets there.
+		if strings.HasPrefix(lowered, scheme) {
+			return value[:len(scheme)], value[len(scheme):]
+		}
+	}
+	return "", value
 }

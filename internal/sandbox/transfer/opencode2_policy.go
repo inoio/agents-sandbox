@@ -3,13 +3,11 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
-	"math"
 	"net"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -418,42 +416,6 @@ func (p opencode2Policy) apiKeyDecision(
 	}}
 }
 
-// authorizableReference returns the form and name of a whole-value ${NAME}
-// or {env:NAME} reference.
-func authorizableReference(value string) (ReferenceForm, string, bool) {
-	// A value that is no reference yields no form and no name.
-	form, name, _ := referenceName(value)
-	if (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name) {
-		return form, name, true
-	}
-	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the form only of an authorizable reference"
-	return form, "", false
-}
-
-func isEnvVarName(name string) bool {
-	if name == "" || unicode.IsDigit(rune(name[0])) {
-		return false
-	}
-	return !strings.ContainsFunc(name, func(r rune) bool {
-		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="MaxASCII is DEL, which is neither a letter nor a digit"
-		return r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
-	})
-}
-
-// coveringScopes returns the host scopes that cover host.
-func coveringScopes(scopes []string, host string) []string {
-	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !hostScopeCovers(scope, host) })
-}
-
-// hostScopeCovers reports whether a declared host scope covers host: the same
-// host, or a "*." pattern matching it as a subdomain.
-func hostScopeCovers(scope, host string) bool {
-	if suffix, wildcard := strings.CutPrefix(scope, "*."); wildcard {
-		return strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(suffix))
-	}
-	return strings.EqualFold(scope, host)
-}
-
 // hostsForProvider returns a provider's endpoint host: its baseURL's host,
 // else the catalogue's API host, else the catalogue's reviewed SDK default
 // host.
@@ -793,90 +755,6 @@ func documentProviderIDs(document *configdecode.TransferDocument) []string {
 	return ids
 }
 
-// lookupMember follows member names from the document root; nil when a step
-// is missing or not an object.
-func lookupMember(document *configdecode.TransferDocument, names ...string) *configdecode.TransferValue {
-	if document == nil {
-		return nil
-	}
-	node := document.Root
-	for _, name := range names {
-		if node = lookupChild(node, name); node == nil {
-			return nil
-		}
-	}
-	return node
-}
-
-// lookupChild returns node's member value named name; nil when it has none.
-func lookupChild(node *configdecode.TransferValue, name string) *configdecode.TransferValue {
-	index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
-		return member.Key == name
-	})
-	if index < 0 {
-		return nil
-	}
-	return node.Members[index].Value
-}
-
-// gomutants:disable-next-line RETURN_ZERO reason="Allow is the zero Disposition, so allow() is the zero Decision"
-func allow() Decision { return Decision{Disposition: Allow, Reason: "", Binding: nil} }
-
-func unreviewed() Decision {
-	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
-}
-
-func refuse(reason TransferReason) Decision {
-	return Decision{Disposition: Refuse, Reason: reason, Binding: nil}
-}
-
-// refuseNonString refuses a value outside a string row's domain; a reference
-// refuses as one.
-func refuseNonString(node *configdecode.TransferValue) Decision {
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar holds no reference"
-	if node.Kind == configdecode.TransferString && holdsReference(node.Scalar) {
-		return refuse(ReasonUnauthorizedReference)
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-func inSet(node *configdecode.TransferValue, values []string) Decision {
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="no reviewed value set holds a number, true, false, or null"
-	if node.Kind == configdecode.TransferString && slices.Contains(values, node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
-func objectOnly(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferObject {
-		return allow()
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-func boolOnly(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferBool {
-		return allow()
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-// numberIn admits a number from low to high, and only an integral one when
-// integer.
-func numberIn(node *configdecode.TransferValue, low, high float64, integer bool) Decision {
-	if node.Kind != configdecode.TransferNumber {
-		return refuse(ReasonValueOutsideDomain)
-	}
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="ParseFloat treats every bit size but 32 as 64"
-	number, err := strconv.ParseFloat(node.Scalar, 64)
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a JSON number fails to parse only out of range, where ParseFloat returns an infinity or zero that the bounds or the integer check refuse"
-	if err != nil || number < low || number > high || integer && number != math.Trunc(number) {
-		return refuse(ReasonValueOutsideDomain)
-	}
-	return allow()
-}
-
 // modelIDDecision admits a model entry whose id the model grammar admits.
 func modelIDDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if !opencode2ModelID.MatchString(keyPath[3]) {
@@ -1094,9 +972,6 @@ var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-k
 // carry a session or steer the request to another host or proxy.
 var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
 
-// mcpAuthSchemes are the scheme words kept in front of a stored credential.
-var mcpAuthSchemes = []string{"bearer ", "basic ", "token "}
-
 const schemeHTTPS = "https"
 
 // ambiguousHostSpelling reports a host the secret scope could not name exactly
@@ -1197,20 +1072,6 @@ func mcpCredentialHeader(header string) bool {
 	// The camelCase spelling and the separator-only spelling split differently:
 	// XAuthToken only in the first, PRIVATE-ToKeN only in the second.
 	return secretshape.NamesAStoredSecret(header) || secretshape.NamesAStoredSecret(strings.ToUpper(header))
-}
-
-// mcpSplitScheme separates a leading scheme word (Bearer, Basic, Token, in any
-// case) from the credential, keeping it as written.
-func mcpSplitScheme(value string) (string, string) {
-	lowered := strings.ToLower(value)
-	for _, scheme := range mcpAuthSchemes {
-		// The schemes are ASCII and no other character lowercases into them, so
-		// the lowered text has the original's byte offsets there.
-		if strings.HasPrefix(lowered, scheme) {
-			return value[:len(scheme)], value[len(scheme):]
-		}
-	}
-	return "", value
 }
 
 // mcpHeaderEnvVar names the secret of a server's credential header:
