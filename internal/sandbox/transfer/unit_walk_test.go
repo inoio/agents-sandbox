@@ -88,7 +88,7 @@ func TestWalkUnitChecksAnUncopiedMember(t *testing.T) {
 		"a document that does not parse": {content: `{`, reason: ReasonInvalidSyntax},
 		"a root that is not an object":   {content: `[]`, reason: ReasonValueOutsideDomain},
 		"a reference to an omitted entry": {
-			content: `{"model":"ghost/x"}`, omitted: [][]string{{"ghost"}}, reason: ReasonOmittedEntryReferenced,
+			content: `{"model":"ghost/x"}`, omitted: [][]string{{"mcp", "ghost"}}, reason: ReasonOmittedEntryReferenced,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -51,17 +51,17 @@ func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason]
 
 // ReferencesOmittedEntry reports whether document refers to one of the entries
 // at the omitted paths, which the seed leaves out: a key or string value holds
-// the entry's name as a whole word. The formatter table has no name to refer to,
-// so only another formatter table in document counts for it.
+// the entry's name as a whole word. A top-level setting has no name to refer to,
+// so only the same setting in document counts for it.
 func ReferencesOmittedEntry(document *configdecode.TransferDocument, omitted [][]string) bool {
 	if document == nil {
 		return false
 	}
 	var names []string
 	for _, path := range omitted {
-		if !slices.Equal(path, []string{keyFormatter}) {
+		if len(path) > 1 {
 			names = append(names, path[len(path)-1])
-		} else if lookupMember(document, keyFormatter) != nil {
+		} else if lookupMember(document, path...) != nil {
 			return true
 		}
 	}
