@@ -193,13 +193,45 @@ created the agent directory, the seed does not copy your instruction files and r
 it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
 withheld; copying them in yourself creates the directory and has that effect.
 
-In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
-offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
-and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
-left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
-server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
-stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
-your host config, not of the managed copy.
+In an interactive run, when an MCP server or your `formatter` table is the only thing that refuses an otherwise
+importable config, agents-sandbox offers to import the rest without it. The prompt names each entry (a server id shows
+only when it is a plain lowercase name) and the reason, never a value; the entry stays in your host config and is not
+copied. Only whole MCP servers and the whole `formatter` table can be left out, because dropping a single header or
+permission rule could widen access. Without the table your formatters do not run in the sandbox, and the prompt says so.
+The table is not offered when it sets `disabled` for a formatter, or when another file of the config also sets
+`formatter`: leaving it out could then switch a formatter back on. If a remaining setting refers to what
+would be dropped (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and
+the import stays refused. A non-interactive run keeps refusing. The import does not offer the entry again later: it is
+part of your host config, not of the managed copy.
+
+Plugins are decided one by one. When the `plugin` or `plugins` list holds more than the reviewed plugin and the
+file would otherwise import, an interactive run asks about each entry, by name:
+
+- A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
+  and runs it in the sandbox. The reviewed plugin is kept without a question.
+- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
+  anyway. For a local plugin, copy the plugin file or directory into
+  `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
+  it. If the plugin imports npm packages, they must also be installed in the sandbox: see
+  [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
+- An entry that is no package name or path, is very long, or looks like a secret is shown as `entry N` and cannot be
+  imported.
+
+An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
+refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
+`learn.safe-key-patterns`. Declining to leave out an entry that cannot be imported stops the import.
+
+**A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
+The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
+`{file:…}` reference is not split: it refuses the import as before. Importing a plugin records `plugin.**` or
+`plugins.**` in the per-slug `learn.safe-key-patterns.opencode2`, which lets learn mode hold the list fixed. The import
+itself ignores such a pattern, also one you wrote yourself: every later interactive import asks about each plugin again,
+and a non-interactive one refuses the config. For `@mohak34/opencode-notifier`, the question points to the
+[session alerts]({% link configuration/notifications.md %}) agents-sandbox can raise itself once you turn them on.
+
+The plugins you keep can be what refuses the import, for example when you keep one in `plugin` and one in `plugins`, or
+one in each of two config files. The report then names them as one reason the import does not work; run it again and
+leave them out.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or

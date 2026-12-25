@@ -213,7 +213,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		Shared: TransferRequest{
 			Path: "", Content: nil, Policy: nil, Direction: TransferWriteBack, UserPatterns: req.UserPatterns,
 			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
-			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitNames: nil,
+			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitPaths: nil,
 			PruneHooks: "", KeptHooks: nil, HookScripts: nil,
 		},
 	})

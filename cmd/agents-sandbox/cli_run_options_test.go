@@ -136,6 +136,109 @@ func TestLeaveOutEntriesNamesEachEntryItsReasonAndTheKeptConfig(t *testing.T) {
 	}
 }
 
+func TestLeaveOutEntriesSaysWhatALeftOutFormatterTableLoses(t *testing.T) {
+	const lost = "Your formatters do not run in the sandbox"
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	for _, location := range [][]string{{"mcp", "servers", "formatter"}, {"formatter"}} {
+		leaveOutEntries(ui, firstrun.OmitOffer{
+			Agent: "opencode2", HostPath: "x",
+			Entries: []firstrun.OmittedEntry{{Location: location, Reason: "other"}},
+		})
+	}
+
+	if strings.Contains(ui.ConfirmCalls[0], lost) || !strings.Contains(ui.ConfirmCalls[1], lost) {
+		t.Errorf("prompts = %q, want only the formatter table to say %q", ui.ConfirmCalls, lost)
+	}
+}
+
+func TestChoosePluginAsksToImportOrLeaveOutNamingTheLostCheck(t *testing.T) {
+	offer := firstrun.PluginOffer{
+		Agent: "opencode2", HostPath: "/h/opencode.jsonc", ScopeDir: "/s/opencode2",
+		Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "a@1.0.0", Kind: transfer.PluginImportable},
+	}
+	for answer, want := range map[bool]firstrun.PluginDecision{true: firstrun.PluginImport, false: firstrun.PluginLeaveOut} {
+		ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: answer}
+
+		if got := choosePlugin(ui, offer); got != want {
+			t.Errorf("answer %v decided %v, want %v", answer, got, want)
+		}
+		requireInPrompt(t, ui.ConfirmCalls[0],
+			"import the plugin `a@1.0.0`?", "has not reviewed it", "No leaves it out",
+			"a check it performs, such as before a tool call, is then missing there")
+		if strings.Contains(ui.ConfirmCalls[0], "notification") {
+			t.Errorf("prompt = %q, want no notification hint", ui.ConfirmCalls[0])
+		}
+	}
+}
+
+func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
+	const learnRefuses = "learn mode then refuses to save changes to that file"
+	for _, refused := range []struct {
+		kind  transfer.PluginKind
+		wants []string
+	}{
+		{transfer.PluginLocalPath, []string{"it is a local path", "copy the plugin file or directory into `/s/opencode2/plugins/`"}},
+		{transfer.PluginWithOptions, []string{"it carries options", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses}},
+		{transfer.PluginOtherSource, []string{
+			"an exact version", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses,
+			"a plain package name needs `plugins.**` in `learn.safe-key-patterns`",
+		}},
+	} {
+		offer := firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: refused.kind},
+		}
+		for answer, want := range map[bool]firstrun.PluginDecision{true: firstrun.PluginLeaveOut, false: firstrun.PluginStop} {
+			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: answer}
+
+			if got := choosePlugin(ui, offer); got != want {
+				t.Errorf("kind %v answer %v decided %v, want %v", refused.kind, answer, got, want)
+			}
+			requireInPrompt(t, ui.ConfirmCalls[0], append(refused.wants,
+				"the plugin `p` cannot be imported", "Import the rest without it?",
+				"such as before a tool call, is then missing")...)
+		}
+	}
+}
+
+func TestChoosePluginSuggestsTheLauncherAlertsForANotificationPlugin(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	choosePlugin(ui, firstrun.PluginOffer{
+		Agent: "opencode2", HostPath: "x", ScopeDir: "/s",
+		Plugin: transfer.Plugin{
+			List: "plugins", Index: 0, Shown: "n", Kind: transfer.PluginImportable, Notifier: true,
+		},
+	})
+
+	requireInPrompt(t, ui.ConfirmCalls[0], "a desktop notification plugin", "agents-sandbox can alert you itself",
+		"`--notify desktop`", "the `notify` setting")
+}
+
+func TestChoosePluginStopsWhenThePromptFails(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
+
+	for _, kind := range []transfer.PluginKind{transfer.PluginImportable, transfer.PluginLocalPath} {
+		offer := firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "x", ScopeDir: "/s",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: kind},
+		}
+		if got := choosePlugin(ui, offer); got != firstrun.PluginStop {
+			t.Errorf("a failed prompt decided %v, want stop", got)
+		}
+	}
+}
+
+func requireInPrompt(t *testing.T, prompt string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+}
+
 func TestLeaveOutEntriesDeclinesWhenThePromptFails(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
 
@@ -1904,6 +2007,40 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
 		}
+	}
+}
+
+func TestRunFirstRunSeedAsksPerPluginAndReportsTheOnesLeftOut(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled","plugins":["a"]}`)
+	ui.IsInteractiveResult = true
+	ui.ConfirmFn = func(prompt string) bool { return !strings.Contains(prompt, "import the plugin") }
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	const want = "first-run setup: left out the plugin `a`"
+	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, want) {
+		t.Errorf("info lines = %q, want %q", infos, want)
 	}
 }
 

@@ -82,16 +82,16 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		setupSnippets: nil,
 		omit:          nil,
 		hooks:         nil,
+		plugins:       nil,
 		hookScripts:   newHookScripts(hostHome, targetDir),
 		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
 	if strict {
-		// Consent to hooks covers what one import showed, so a saved pattern,
-		// which only lets the write-back hold them, never imports them again.
+		// The saved pattern only lets the write-back hold what was imported.
 		opts.Patterns = slices.DeleteFunc(slices.Clone(opts.Patterns), func(pattern keypattern.Pattern) bool {
-			return underHooks(pattern.Path())
+			return transfer.ConsentedPerImport(pattern.Path())
 		})
 		// The offers prompt, so they run before the lock; the seed revalidates
 		// what they accepted under it.
@@ -143,6 +143,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		HeaderSecrets:          nil,
 		OmittedEntries:         nil,
 		LeftOutHooks:           nil,
+		LeftOutPlugins:         nil,
 		NodeHooks:              nil,
 		CreatedSecrets:         nil,
 		InstructionFiles:       instructions.copied,
@@ -174,6 +175,7 @@ func (run seedRun) seedStrict(
 	var omittedEntries [][]string
 	var leftOutHooks []transfer.Hook
 	var nodeHooks []transfer.Hook
+	var leftOutPlugins []string
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -220,6 +222,7 @@ func (run seedRun) seedStrict(
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
 			leftOutHooks = decl.leftOutHooks
+			leftOutPlugins = decl.leftOutPlugins
 			// A refused member leaves nothing admitted, so no hook was imported.
 			if len(admitted) > 0 {
 				nodeHooks = decl.nodeHooks
@@ -237,6 +240,7 @@ func (run seedRun) seedStrict(
 		OmittedEntries:         omittedEntries,
 		CreatedSecrets:         created,
 		LeftOutHooks:           leftOutHooks,
+		LeftOutPlugins:         leftOutPlugins,
 		NodeHooks:              nodeHooks,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
@@ -415,6 +419,8 @@ type seedRun struct {
 	omit map[string][]transfer.OmitEntry
 	// hooks are the selections from the hooks tables this walk prunes, per host file.
 	hooks map[string]hookSelection
+	// plugins are the plugin entries this walk leaves out, per host file.
+	plugins map[string]transfer.PluginSelection
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)
@@ -446,6 +452,8 @@ type SeedResult struct {
 	// LeftOutHooks are the hooks the import left out because they cannot run in
 	// the sandbox, as the user accepted.
 	LeftOutHooks []transfer.Hook
+	// LeftOutPlugins are the plugins the user left out of the import.
+	LeftOutPlugins []string
 	// CreatedSecrets names the secrets the seed created from host environment
 	// variables the user accepted.
 	CreatedSecrets   []string

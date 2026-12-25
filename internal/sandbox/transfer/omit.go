@@ -49,10 +49,23 @@ var entryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 // ReasonMeaning is the one-line meaning of a refusal reason.
 func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason] }
 
-// ReferencesOmittedEntry reports whether a key or string value of document holds
-// the name of an entry the seed leaves out as a whole word.
-func ReferencesOmittedEntry(document *configdecode.TransferDocument, names []string) bool {
-	return document != nil && referencesAny(document.Root, names)
+// ReferencesOmittedEntry reports whether document refers to one of the entries
+// at the omitted paths, which the seed leaves out: a key or string value holds
+// the entry's name as a whole word. The formatter table has no name to refer to,
+// so only another formatter table in document counts for it.
+func ReferencesOmittedEntry(document *configdecode.TransferDocument, omitted [][]string) bool {
+	if document == nil {
+		return false
+	}
+	var names []string
+	for _, path := range omitted {
+		if !slices.Equal(path, []string{keyFormatter}) {
+			names = append(names, path[len(path)-1])
+		} else if lookupMember(document, keyFormatter) != nil {
+			return true
+		}
+	}
+	return referencesAny(document.Root, names)
 }
 
 // OmitEntry names a whole entry to leave out and the fingerprint its value had
