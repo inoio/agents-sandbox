@@ -222,3 +222,13 @@ func TestEncodeWritesYAMLScalarSpellingsAsTheirTOMLValues(t *testing.T) {
 		"hex": int64(30), "octal": int64(15), "grouped": int64(1000),
 	}, decoded)
 }
+
+func TestEncodeRefusesABooleanItCannotRead(t *testing.T) {
+	t.Parallel()
+	document := parseTOML(t, "a = true\n")
+	document.Root.Members[0].Value.Scalar = "yes"
+
+	_, err := configdecode.Encode(document)
+
+	requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
+}
