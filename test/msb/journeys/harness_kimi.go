@@ -14,6 +14,8 @@ var kimiHarness = Harness{
 		// --auto refuses the question tool.
 		LaunchArgs: []string{"--yolo"},
 		ResumeArgs: []string{continueFlag},
+		// The first Enter picks the option on a tab of its own screen.
+		AnswerReviewMarker: "[2] Cancel",
 		QuestionCall: func(question string) ToolCall {
 			return ToolCall{Name: "AskUserQuestion", Arguments: questionToolArguments(question)}
 		},

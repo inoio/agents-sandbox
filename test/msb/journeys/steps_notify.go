@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // The launcher's notification title per trigger (specs/agents/notify.md). A
@@ -168,7 +170,8 @@ func StepScriptTurnFailure() Step {
 }
 
 // StepAnswerQuestion waits until the harness shows question and answers it
-// with its first option, by pressing Enter.
+// with its first option, by pressing Enter. A harness with a review screen
+// takes a second one.
 func StepAnswerQuestion(question string) Step {
 	return stepAnswerQuestion(question, scaled(stubTurnTimeout))
 }
@@ -182,12 +185,27 @@ func stepAnswerQuestion(question string, budget time.Duration) Step {
 		if err := ses.WaitForMarker(question, budget); err != nil {
 			return err
 		}
-		// A dialog that is still painting can drop the key.
-		if c.Harness.Drive.AnimatedDialog {
-			time.Sleep(animatedDialogSettle) //testenv:allow an animating dialog never goes quiet
-		} else if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
+		if err := pressEnterOnDialog(c, ses, budget); err != nil {
 			return err
 		}
-		return ses.Write([]byte("\r"))
+		review := c.Harness.Drive.AnswerReviewMarker
+		if review == "" {
+			return nil
+		}
+		if err := ses.WaitForMarker(review, budget); err != nil {
+			return err
+		}
+		return pressEnterOnDialog(c, ses, budget)
 	}}
+}
+
+// pressEnterOnDialog presses Enter once the dialog takes keys.
+func pressEnterOnDialog(c *Context, ses *driver.Session, budget time.Duration) error {
+	// A dialog that is still painting can drop the key.
+	if c.Harness.Drive.AnimatedDialog {
+		time.Sleep(animatedDialogSettle) //testenv:allow an animating dialog never goes quiet
+	} else if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
+		return err
+	}
+	return ses.Write([]byte("\r"))
 }
