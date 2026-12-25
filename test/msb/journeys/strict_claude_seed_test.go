@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -77,15 +78,23 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files[claudeSeedScriptRelPath] != claudeSeedScript {
-		t.Errorf("script = %q, want the hook's script on the host", files[claudeSeedScriptRelPath])
+	for path, script := range map[string]string{
+		claudeSeedFormatterRelPath: claudeSeedFormatter,
+		claudeSeedGuardRelPath:     claudeSeedGuard,
+		claudeSeedContextRelPath:   claudeSeedContext,
+		claudeSeedNodeRelPath:      claudeSeedNodeScript,
+		claudeSeedToolingRelPath:   claudeSeedTooling,
+	} {
+		if files[path] != script {
+			t.Errorf("%s = %q, want the hook's script on the host", path, files[path])
+		}
 	}
 	data := []byte(files[claudeSeedSettingsRelPath])
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, data, len(data))
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, ok := transfer.ReviewHooks(document, func(string, bool) string { return "" })
+	review, ok := transfer.ReviewHooks(document, func(hookcheck.ScriptCall) string { return "" })
 	if !ok {
 		t.Fatalf("no hooks to review in %s", files[claudeSeedSettingsRelPath])
 	}
@@ -94,14 +103,21 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 		runnable = append(runnable, hook.Shown)
 	}
 	slices.Sort(runnable)
-	if want := []string{
+	want := []string{
+		claudeSeedContextCommand,
+		claudeSeedFormatterCommand,
+		claudeSeedGuardCommand,
+		claudeSeedNodeCommand,
 		claudeSeedNotifyCommand,
 		claudeSeedHookCommand,
-		claudeSeedScriptCommand,
-	}; !slices.Equal(
-		runnable,
-		want,
-	) {
+		claudeSeedDeclinedCommand,
+		claudeSeedToolingCommand,
+	}
+	if len(want) != claudeSeedRunnableHooks {
+		t.Errorf("claudeSeedRunnableHooks = %d, want %d", claudeSeedRunnableHooks, len(want))
+	}
+	slices.Sort(want)
+	if !slices.Equal(runnable, want) {
 		t.Errorf("runnable = %q, want %q", runnable, want)
 	}
 	if len(review.Blocked) != 1 || review.Blocked[0].Shown != claudeSeedHostCommand {
@@ -112,22 +128,29 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 func TestHookOfferProblemRequiresEachHookUnderItsHeading(t *testing.T) {
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:\n  " + claudeSeedHostCommand + "\n"
-		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\n  " + claudeSeedScriptCommand +
-			"\nImport these hooks?"
+		runnable = "These can run there:\n  " + claudeSeedHookCommand + "\n  " + claudeSeedFormatterCommand +
+			"\n  PreToolUse: " + claudeSeedToolingWarnings + "Import these hooks?"
 	)
 	if err := hookOfferProblem(leftOut + runnable); err != nil {
 		t.Errorf("complete offer: %v", err)
 	}
+	if err := hookOfferProblem(leftOut + strings.ReplaceAll(runnable, "\n", "\r\n")); err != nil {
+		t.Errorf("complete offer on a terminal: %v", err)
+	}
 	for name, prompt := range map[string]string{
+		"unwarned": leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\n  " +
+			claudeSeedFormatterCommand + "\nImport these hooks?",
 		"nothing runnable":     leftOut + "Import the rest of the file without them?",
 		"nothing left out":     runnable,
 		"both runnable":        "These can run there:\n  " + claudeSeedHostCommand + "\n  " + claudeSeedHookCommand,
 		"host hook unnamed":    "These cannot run in the sandbox and are left out:\n" + runnable,
 		"runnable not offered": leftOut + "These can run there:\nImport these hooks?",
-		"script hook missing":  leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\nImport these hooks?",
-		"no left-out heading":  claudeSeedHostCommand + "\n" + runnable,
+		"plain hook missing": leftOut + "These can run there:\n  " + claudeSeedFormatterCommand +
+			"\n  " + claudeSeedToolingWarnings + "Import these hooks?",
+		"script hook missing": leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\nImport these hooks?",
+		"no left-out heading": claudeSeedHostCommand + "\n" + runnable,
 		"no question": leftOut + "These can run there:\n  " + claudeSeedHookCommand + "\n  " +
-			claudeSeedScriptCommand,
+			claudeSeedFormatterCommand,
 	} {
 		if err := hookOfferProblem(prompt); err == nil {
 			t.Errorf("%s: no problem reported for %q", name, prompt)
@@ -146,5 +169,15 @@ func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
 	}
 	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
 		t.Errorf("err = %v, want the decoder's error preserved", err)
+	}
+}
+
+func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
+	declined := "Import this hook?\r\n  PostToolUse [Write]: " + claudeSeedDeclinedCommand + " [y/N]: "
+	if got := hookAnswer(declined); got != "n" {
+		t.Errorf("answer = %q, want n", got)
+	}
+	if got := hookAnswer("Import this hook?\r\n  Stop: " + claudeSeedNotifyCommand + " [y/N]: "); got != "y" {
+		t.Errorf("answer = %q, want y", got)
 	}
 }

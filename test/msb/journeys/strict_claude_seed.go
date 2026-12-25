@@ -1,13 +1,17 @@
 package journeys
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 
@@ -36,13 +40,71 @@ const (
 	claudeSeedNotifySubject = "journeys-hook"
 	claudeSeedNotifyCommand = "notify-send " + claudeSeedNotifySubject + " done"
 	claudeSeedNotifyTitle   = "agents-sandbox: " + claudeSeedNotifySubject
-	// A hook calling a script of the host, which travels with it.
-	claudeSeedScriptRelPath = ".claude/hooks/journeys-script.sh"
-	claudeSeedScriptCommand = "~/" + claudeSeedScriptRelPath
-	claudeSeedScriptFile    = "journeys-script.txt"
-	claudeSeedScriptContent = "imported-script-ran"
-	claudeSeedScript        = "#!/bin/sh\nprintf " + claudeSeedScriptContent +
-		" > " + guestWorkspace + "/" + claudeSeedScriptFile + "\n"
+	// A formatter on PostToolUse, calling a script of the host, which travels
+	// with it and rewrites the file the tool wrote.
+	claudeSeedFormatterRelPath = ".claude/hooks/journeys-format.sh"
+	claudeSeedFormatterCommand = "~/" + claudeSeedFormatterRelPath
+	claudeSeedFormatter        = "#!/bin/sh\nsed -i 's/written/formatted/' \"$(jq -r .tool_input.file_path)\"\n"
+	// A command guard on PreToolUse: exit code 2 blocks the tool call and hands
+	// its stderr to the model.
+	claudeSeedGuardRelPath = ".claude/hooks/journeys-guard.sh"
+	claudeSeedGuardCommand = "~/" + claudeSeedGuardRelPath
+	claudeSeedGuardReason  = "journeys-guard refused this command"
+	claudeSeedGuard        = "#!/bin/sh\nif grep -q " + claudeSeedForbiddenFile + "; then\n" +
+		"  echo '" + claudeSeedGuardReason + "' >&2\n  exit 2\nfi\n"
+	// A context hook on SessionStart: its output goes to the model.
+	claudeSeedContextRelPath = ".claude/hooks/journeys-context.sh"
+	claudeSeedContextCommand = "~/" + claudeSeedContextRelPath
+	claudeSeedContextText    = "journeys-session-context: deployments happen on tuesdays"
+	claudeSeedContext        = "#!/bin/sh\necho '" + claudeSeedContextText + "'\n"
+	// A check on PreToolUse that uses what the sandbox lacks: a host variable
+	// and a program, so the seed warns about it and imports it all the same. Its
+	// matcher names a tool the journey's turns do not call.
+	claudeSeedToolingRelPath = ".claude/hooks/journeys-tooling.sh"
+	claudeSeedToolingCommand = "~/" + claudeSeedToolingRelPath
+	claudeSeedTooling        = "#!/bin/sh\nprettier --check \"$HOOK_TOKEN\"\n"
+	// The warnings the offer shows under that hook.
+	claudeSeedToolingWarnings = claudeSeedToolingCommand + "\n" +
+		"    reads HOOK_TOKEN, which the sandbox will not have\n" +
+		"    calls prettier, which the default sandbox image lacks\n"
+	// A hook that needs node, for which the seed offers to create the project
+	// Dockerfile.
+	claudeSeedNodeRelPath = ".claude/hooks/journeys-node.js"
+	claudeSeedNodeCommand = "node ~/" + claudeSeedNodeRelPath
+	claudeSeedNodeFile    = "journeys-node.txt"
+	claudeSeedNodeContent = "imported-node-hook-ran"
+	claudeSeedNodeScript  = "require('fs').writeFileSync('" + guestWorkspace + "/" + claudeSeedNodeFile +
+		"', '" + claudeSeedNodeContent + "')\n"
+	// The questions, each complete once its last words show.
+	claudeSeedNodeQuestion = "your team gets node in the image too."
+	claudeSeedHookQuestion = "Import these hooks?"
+)
+
+// A hook the user declines when asked hook by hook, so it is neither imported
+// nor run.
+const (
+	claudeSeedDeclinedFile    = "journeys-declined.txt"
+	claudeSeedDeclinedCommand = "printf declined-hook-ran > " + guestWorkspace + "/" + claudeSeedDeclinedFile
+)
+
+// claudeSeedRunnableHooks counts the host settings' hooks that can run, each of
+// which the user is asked about.
+const claudeSeedRunnableHooks = 8
+
+// The project's own claude-code settings, which the import never sees: a
+// PreToolUse check whose program is missing from the sandbox.
+const (
+	claudeSeedProjectSettings = ".claude/settings.json"
+	claudeSeedMissingProgram  = "journeys-missing-check"
+	// What claude-code shows when a PreToolUse hook fails without blocking.
+	claudeSeedHookErrorShown = claudeSeedMissingProgram + ": not found"
+)
+
+// The files the later session's shell commands create: the guard refuses the
+// one naming the first and lets the other through.
+const (
+	claudeSeedForbiddenFile = "journeys-forbidden.txt"
+	claudeSeedAllowedFile   = "journeys-allowed.txt"
 )
 
 // The file the later session's turn writes, which triggers the imported hook.
@@ -50,17 +112,17 @@ const (
 	claudeSeedTurnFile    = "journeys-hook-turn.txt"
 	claudeSeedTurnContent = "written by the turn that runs the hook"
 	claudeSeedTurnPrompt  = "journeys strict seed turn"
+	// The turn file as the formatter leaves it.
+	claudeSeedFormattedContent = "formatted by the turn that runs the hook"
+	claudeSeedForbiddenPrompt  = "journeys forbidden command turn"
+	claudeSeedAllowedPrompt    = "journeys allowed command turn"
 )
 
 // claudeSeedNotifyClient labels the fake notifier of the later session.
 const claudeSeedNotifyClient = "hook"
 
-// hookOfferClosing ends the seed's hook question, so once it shows the whole
-// question has arrived.
-const hookOfferClosing = "[y/N]"
-
 // claudeSeedHostConfig is the host settings the claude-code adapter declares,
-// with the journey's two hooks added.
+// with the journey's hooks added.
 func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 	files := c.Harness.Learn.HostConfig("")
 	var settings map[string]any
@@ -78,14 +140,23 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 			"matcher": "Write",
 			"hooks": []any{
 				map[string]any{"type": "command", "command": claudeSeedHookCommand},
-				map[string]any{"type": "command", "command": claudeSeedScriptCommand},
+				map[string]any{"type": "command", "command": claudeSeedDeclinedCommand},
+				map[string]any{"type": "command", "command": claudeSeedFormatterCommand},
+				map[string]any{"type": "command", "command": claudeSeedNodeCommand},
 			},
 		}},
+		"PreToolUse": slices.Concat(
+			hook("Bash", claudeSeedGuardCommand), hook("NotebookEdit", claudeSeedToolingCommand)),
+		"SessionStart": hook("", claudeSeedContextCommand),
 		"Notification": hook("", claudeSeedHostCommand),
 		"Stop":         hook("", claudeSeedNotifyCommand),
 	}
 	files[claudeSeedSettingsRelPath] = mustJSON(settings)
-	files[claudeSeedScriptRelPath] = claudeSeedScript
+	files[claudeSeedFormatterRelPath] = claudeSeedFormatter
+	files[claudeSeedGuardRelPath] = claudeSeedGuard
+	files[claudeSeedContextRelPath] = claudeSeedContext
+	files[claudeSeedNodeRelPath] = claudeSeedNodeScript
+	files[claudeSeedToolingRelPath] = claudeSeedTooling
 	return files, nil
 }
 
@@ -95,12 +166,17 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // holds a model and a literal key. The managed settings.json keeps the model and
 // holds the key only as the ${ANTHROPIC_API_KEY} placeholder, env.secret.yaml
 // scopes the key to the Anthropic host and the x-api-key header, and the VM
-// holds a value other than the key. The settings also define four hooks
-// (#1374): the seed offers the three that can run in the sandbox, one of them
-// with its script, and leaves out
-// the one that needs the host desktop. A later session against the stub shows
-// that claude-code runs the imported hooks without asking, and that notify-send
-// in one of them reaches the host's notifier.
+// holds a value other than the key. The settings also define hooks
+// (#1374): the seed offers those that can run in the sandbox, with their
+// scripts, warns about the host variable and program one of them will miss,
+// and leaves out the one that needs the host desktop. The user chooses hook by
+// hook and declines one, which is not imported. A later session
+// against the stub shows that claude-code runs the imported hooks without
+// asking: a formatter on PostToolUse, a command guard on PreToolUse, a context
+// hook on SessionStart, a hook run by node, for which a project Dockerfile is
+// created on request, and notify-send on Stop, which reaches the host's notifier. The
+// project's own settings add a PreToolUse check whose program is missing, which
+// must not block.
 var strictClaudeSeedJourney = Journey{
 	Name:      "strict-claude-seed",
 	Harnesses: []string{claudeCodeAgentName},
@@ -109,7 +185,8 @@ var strictClaudeSeedJourney = Journey{
 	// the real Anthropic API.
 	Network: hostNetwork,
 	Steps: []Step{
-		Given(StepOwnProject("strictclaudeseed")),
+		Given(stepClearNodeDockerfile("strictclaudeseed")),
+		And(StepOwnProject("strictclaudeseed")),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
@@ -119,7 +196,9 @@ var strictClaudeSeedJourney = Journey{
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
 		Then(StepAssertHookOffer()),
-		When(StepAcceptHookOffer()),
+		When(StepChooseHooksOneByOne()),
+		Then(StepAssertNodeOffer()),
+		When(StepAcceptNodeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepAssertClaudeAsksToApproveTheKey()),
 		When(StepApproveClaudeKey()),
@@ -131,7 +210,14 @@ var strictClaudeSeedJourney = Journey{
 		And(StepStopVM()),
 		And(StepConfigureLauncherEnv()),
 		And(StepClearProjectFixture(claudeSeedHookFile)),
-		And(StepClearProjectFixture(claudeSeedScriptFile)),
+		And(StepClearProjectFixture(claudeSeedDeclinedFile)),
+		And(StepClearProjectFixture(claudeSeedAllowedFile)),
+		And(StepClearProjectFixture(claudeSeedForbiddenFile)),
+		And(stepWriteProjectHookSettings()),
+		And(StepClearProjectFixture(claudeSeedNodeFile)),
+		// The journey launches with --no-rebuild, which would keep the image
+		// without node.
+		And(stepBuildProjectImage()),
 		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepFakeDesktopNotifier(claudeSeedNotifyClient)),
 		When(StepLaunch("run", "--notify", "desktop")),
@@ -142,12 +228,110 @@ var strictClaudeSeedJourney = Journey{
 		Then(StepWaitReady()),
 		When(StepSendPrompt(claudeSeedTurnPrompt)),
 		Then(StepAssertStubServed()),
-		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedTurnContent)),
+		And(StepAssertSentToModel("the session-start hook's context", claudeSeedContextText)),
+		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedFormattedContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
-		And(StepAssertProjectFile(claudeSeedScriptFile, claudeSeedScriptContent)),
+		And(StepAssertProjectFile(claudeSeedNodeFile, claudeSeedNodeContent)),
+		And(StepAssertNoProjectFile(claudeSeedDeclinedFile)),
 		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
+		And(StepAssertReplyShown()),
+		When(StepScriptShellCommand("touch " + claudeSeedForbiddenFile)),
+		And(StepSendPrompt(claudeSeedForbiddenPrompt)),
+		Then(StepAssertReplyShown()),
+		And(StepAssertSentToModel("the guard's refusal", claudeSeedGuardReason)),
+		And(StepAssertNoProjectFile(claudeSeedForbiddenFile)),
+		When(StepScriptShellCommand("touch " + claudeSeedAllowedFile)),
+		And(StepSendPrompt(claudeSeedAllowedPrompt)),
+		Then(StepAssertReplyShown()),
+		And(StepAssertProjectFile(claudeSeedAllowedFile, "")),
+		And(StepAssertShown("the missing program is reported", claudeSeedHookErrorShown)),
 		When(StepQuitToExit()),
 	},
+}
+
+// stepWriteProjectHookSettings puts the project's own settings, with the hook
+// whose program is missing, into the workspace.
+func stepWriteProjectHookSettings() Step {
+	name := "the project's own settings check commands with a program the sandbox lacks"
+	return Step{Name: name, Run: func(c *Context) error {
+		if err := os.MkdirAll(
+			filepath.Join(c.ProjectDir(), filepath.Dir(claudeSeedProjectSettings)),
+			0o750,
+		); err != nil {
+			return fmt.Errorf("create the project's settings directory: %w", err)
+		}
+		settings := mustJSON(map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
+			"matcher": "Bash",
+			"hooks":   []any{map[string]any{"type": "command", "command": claudeSeedMissingProgram}},
+		}}}})
+		return writeProjectFixture(c.Root, c.ProjectDir(), claudeSeedProjectSettings, []byte(settings))
+	}}
+}
+
+// stepClearNodeDockerfile removes the Dockerfile an earlier run's accepted node
+// offer left in the journey's reused project.
+func stepClearNodeDockerfile(label string) Step {
+	name := "the project holds no Dockerfile left by a previous run"
+	return Step{Name: name, Run: func(c *Context) error {
+		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
+		if _, err := os.Stat(project); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return clearProjectFixture(
+			c.Root,
+			project,
+			filepath.Join(configpaths.ProjectConfigDir, configpaths.DockerFileName),
+		)
+	}}
+}
+
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a time budget for a real image build"
+const imageBuildTimeout = 10 * time.Minute
+
+// stepBuildProjectImage builds the project's runner image as a run without
+// --no-rebuild would.
+func stepBuildProjectImage() Step {
+	return Step{Name: "the project's image is built with the added node", Run: func(c *Context) error {
+		ctx, cancel := context.WithTimeout(context.Background(), scaled(imageBuildTimeout))
+		defer cancel()
+		argv := commandArgv(c.Binary, []string{"build"}, c.Agent)
+		build := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		build.Dir = c.ProjectDir()
+		//testenv:allow the journey launcher runs under the host environment it isolates from
+		build.Env = commandEnv(c, os.Environ())
+		if output, err := build.CombinedOutput(); err != nil {
+			return fmt.Errorf("build the project image: %w\n%s", err, output)
+		}
+		return nil
+	}}
+}
+
+// StepAssertNodeOffer waits for the question to add node to the image and
+// checks that it names the hook that needs it.
+func StepAssertNodeOffer() Step {
+	return AsCheck(Step{Name: "the seed offers to add node to the image", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(claudeSeedNodeQuestion, scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("adding node was not offered: %w", err)
+		}
+		if !strings.Contains(driver.StripANSI(ses.Output()), claudeSeedNodeCommand) {
+			return fmt.Errorf("the offer does not name %q:\n%s", claudeSeedNodeCommand, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// StepAcceptNodeOffer answers that question with yes.
+func StepAcceptNodeOffer() Step {
+	return Step{Name: "the user adds node to the image", Run: func(c *Context) error {
+		if _, err := session(c); err != nil {
+			return err
+		}
+		return writeLine(c, "y")
+	}}
 }
 
 // StepAssertHookOffer waits for the seed's hook question and checks that it
@@ -158,7 +342,7 @@ func StepAssertHookOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(hookOfferClosing, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(claudeSeedHookQuestion, scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the hook offer was not asked: %w", err)
 		}
 		if err := hookOfferProblem(driver.StripANSI(ses.Output())); err != nil {
@@ -177,22 +361,46 @@ func hookOfferProblem(prompt string) error {
 	if !strings.Contains(left, "These cannot run in the sandbox") || !strings.Contains(left, claudeSeedHostCommand) {
 		return fmt.Errorf("the hook offer does not list %q as left out", claudeSeedHostCommand)
 	}
-	for _, command := range []string{claudeSeedHookCommand, claudeSeedScriptCommand} {
+	for _, command := range []string{claudeSeedHookCommand, claudeSeedFormatterCommand} {
 		if !strings.Contains(runnable, command) || !strings.Contains(runnable, "Import these hooks?") {
 			return fmt.Errorf("the hook offer does not ask about %q", command)
 		}
 	}
+	// The terminal ends its lines with a carriage return.
+	if !strings.Contains(strings.ReplaceAll(runnable, "\r", ""), claudeSeedToolingWarnings) {
+		return fmt.Errorf("the hook offer does not warn about what %q lacks", claudeSeedToolingCommand)
+	}
 	return nil
 }
 
-// StepAcceptHookOffer answers the hook question with yes.
-func StepAcceptHookOffer() Step {
-	return Step{Name: "the user imports the hooks", Run: func(c *Context) error {
-		if _, err := session(c); err != nil {
+// StepChooseHooksOneByOne has the user decide hook by hook, and decline one.
+func StepChooseHooksOneByOne() Step {
+	return Step{Name: "the user imports all hooks but one, asked one by one", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
 			return err
 		}
-		return writeLine(c, "y")
+		answer := "c"
+		for range claudeSeedRunnableHooks {
+			asked := len(ses.Output())
+			if err := writeLine(c, answer); err != nil {
+				return err
+			}
+			if _, err := waitForFirstMarker(ses, []string{"[y/N]"}, asked, scaled(secretOfferTimeout)); err != nil {
+				return fmt.Errorf("a hook was not asked about: %w", err)
+			}
+			answer = hookAnswer(string(ses.Output()[asked:]))
+		}
+		return writeLine(c, answer)
 	}}
+}
+
+// hookAnswer is the user's answer to the question about one hook.
+func hookAnswer(question string) string {
+	if strings.Contains(driver.StripANSI([]byte(question)), claudeSeedDeclinedCommand) {
+		return "n"
+	}
+	return "y"
 }
 
 // StepAssertClaudeSeedScope asserts the per-slug scope the seed wrote: the
@@ -223,6 +431,12 @@ func StepAssertClaudeSeedScope() Step {
 			}
 			if strings.Contains(text, claudeSeedKeyValue) {
 				return fmt.Errorf("the managed settings hold the key value:\n%s", text)
+			}
+			if !strings.Contains(text, claudeSeedToolingCommand) {
+				return fmt.Errorf("the hook the offer warned about is not imported:\n%s", text)
+			}
+			if strings.Contains(text, claudeSeedDeclinedFile) {
+				return fmt.Errorf("the declined hook is imported:\n%s", text)
 			}
 			if err = assertSecretScope(dir, want); err != nil {
 				return err

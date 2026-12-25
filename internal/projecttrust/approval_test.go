@@ -2,10 +2,12 @@ package projecttrust
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -654,4 +656,139 @@ func TestIgnoredWarningNamesAPathOnce(t *testing.T) {
 	if !strings.Contains(warning, "/repo/.agents-sandbox/env") {
 		t.Errorf("warning lost the other path:\n%s", warning)
 	}
+}
+
+func TestApproveWrittenFileApprovesOnlyThatFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	projectDir := filepath.Join(t.TempDir(), ".agents-sandbox")
+	require.NoError(t, os.MkdirAll(projectDir, 0o700))
+	dockerfile := filepath.Join(projectDir, configpaths.DockerFileName)
+	sources := Sources{ProjectConfigDir: projectDir, CheckoutRoot: "", AgentConfigDirNames: nil}
+	evaluate := func() Decision {
+		current, err := Compute(sources)
+		require.NoError(t, err)
+		approval, _, err := LoadApproval("slug")
+		require.NoError(t, err)
+		return Evaluate(current, approval)
+	}
+	write := func(path, content string) {
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+
+	write(dockerfile, "FROM a\n")
+	require.NoError(t, ApproveWrittenFile("slug", dockerfile, []byte("FROM a\n")))
+	require.True(t, evaluate().Approved, "a new file")
+	write(dockerfile, "FROM b\n")
+	require.NoError(t, ApproveWrittenFile("slug", dockerfile, []byte("FROM b\n")))
+	require.True(t, evaluate().Approved, "a changed file replaces its input")
+
+	write(filepath.Join(projectDir, "env"), "A=1\n")
+	write(dockerfile, "FROM c\n")
+	require.NoError(t, ApproveWrittenFile("slug", dockerfile, []byte("FROM c\n")))
+	decision := evaluate()
+	require.Len(t, decision.Changes, 1, "another change still needs approval")
+	require.Equal(t, KindEnv, decision.Changes[0].Kind)
+}
+
+func TestApproveWrittenFileRefusesContentThatIsNotThere(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := filepath.Join(t.TempDir(), configpaths.DockerFileName)
+
+	require.ErrorIs(t, ApproveWrittenFile("slug", path, []byte("FROM a\n")), fs.ErrNotExist, "no file")
+	require.NoError(t, os.WriteFile(path, []byte("FROM other\n"), 0o600))
+	require.ErrorIs(t, ApproveWrittenFile("slug", path, []byte("FROM a\n")), errChangedWhileReading)
+	_, found, err := LoadApproval("slug")
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+func TestApproveWrittenFileTakesARelativePath(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := t.TempDir()
+	t.Chdir(root)
+	require.NoError(t, os.Mkdir(".agents-sandbox", 0o700))
+	path := filepath.Join(".agents-sandbox", configpaths.DockerFileName)
+	require.NoError(t, os.WriteFile(path, []byte("FROM a\n"), 0o600))
+
+	require.NoError(t, ApproveWrittenFile("slug", path, []byte("FROM a\n")))
+
+	current, err := Compute(Sources{
+		ProjectConfigDir:    filepath.Join(root, ".agents-sandbox"),
+		CheckoutRoot:        root,
+		AgentConfigDirNames: nil,
+	})
+	require.NoError(t, err)
+	approval, _, err := LoadApproval("slug")
+	require.NoError(t, err)
+	require.True(t, Evaluate(current, approval).Approved)
+}
+
+func TestApproveWrittenFileReportsAStateItCannotRecordIn(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := filepath.Join(t.TempDir(), configpaths.DockerFileName)
+	require.NoError(t, os.WriteFile(path, []byte("FROM a\n"), 0o600))
+	require.NoError(t, RecordApproval("slug", Projection{Inputs: nil, reads: nil}))
+	stateDir := configpaths.Get().UserStateDir()
+	require.NoError(t, os.RemoveAll(stateDir))
+	require.NoError(t, os.WriteFile(stateDir, nil, 0o600))
+
+	err := ApproveWrittenFile("slug", path, []byte("FROM a\n"))
+	require.ErrorContains(t, err, "record the approval")
+	require.ErrorIs(t, err, syscall.ENOTDIR)
+}
+
+func TestApproveWrittenFileReportsAPathItCannotResolve(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	t.Chdir(dir)
+	require.NoError(t, os.Remove(dir))
+
+	err := ApproveWrittenFile("slug", "Dockerfile", nil)
+	require.ErrorContains(t, err, "resolve Dockerfile")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestApproveWrittenFileKeepsTheOtherApprovedInputs(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := filepath.Join(resolvedPath(t.TempDir()), configpaths.DockerFileName)
+	require.NoError(t, os.WriteFile(path, []byte("FROM a\n"), 0o600))
+	require.NoError(t, os.WriteFile(path+".other", []byte("x\n"), 0o600))
+	kept := []Input{
+		{Path: path, Kind: KindEnv, Entries: []string{"A=1"}},
+		{Path: path + ".other", Kind: KindFile, Entries: []string{"x"}},
+	}
+	stale := Input{Path: path, Kind: KindFile, Entries: []string{"old"}}
+	require.NoError(t, RecordApproval("slug", Projection{Inputs: append(slices.Clone(kept), stale)}))
+
+	require.NoError(t, ApproveWrittenFile("slug", path, []byte("FROM a\n")))
+
+	approval, _, err := LoadApproval("slug")
+	require.NoError(t, err)
+	inputs := fromApproval(approval).Inputs
+	require.Len(t, inputs, 3)
+	require.Equal(t, []string{"FROM a"}, inputs[2].Entries)
+	require.Equal(t, kept[0].key(), inputs[0].key())
+	require.Equal(t, kept[1].key(), inputs[1].key())
+}
+
+func TestApproveWrittenFileLeavesARemovalToBeApproved(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dir := resolvedPath(t.TempDir())
+	gone := filepath.Join(dir, "config.yaml")
+	require.NoError(t, RecordApproval("slug", Projection{Inputs: []Input{
+		{Path: gone, Kind: KindLauncherConfig, Entries: []string{"a: 1"}},
+	}}))
+	path := filepath.Join(dir, "Dockerfile")
+	require.NoError(t, os.WriteFile(path, []byte("FROM x\n"), 0o600))
+
+	require.NoError(t, ApproveWrittenFile("slug", path, []byte("FROM x\n")))
+
+	current, err := Compute(Sources{ProjectConfigDir: dir, CheckoutRoot: "", AgentConfigDirNames: nil})
+	require.NoError(t, err)
+	approval, _, err := LoadApproval("slug")
+	require.NoError(t, err)
+	changes := Evaluate(current, approval).Changes
+	require.Len(t, changes, 1)
+	require.Equal(t, KindLauncherConfig, changes[0].Kind)
+	require.Equal(t, StatusRemoved, changes[0].Status)
 }

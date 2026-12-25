@@ -526,3 +526,27 @@ func TestStepSeedStubReportsASeedFailure(t *testing.T) {
 		t.Fatalf("StepSeedStub = %v, want a seed-the-home error", err)
 	}
 }
+
+func TestStubProviderRemembersWhatTurnsSentToTheModel(t *testing.T) {
+	provider, err := StartStubProvider(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := stubLoopbackURL(t, provider) + "/v1" + stubMessagesPath
+	for _, body := range []string{
+		`{"model":"` + stubProviderModel + `","tools":[{}],"messages":"in-a-turn"}`,
+		`{"model":"` + stubTitleModel + `","messages":"in-a-title"}`,
+	} {
+		response, err := http.Post(address, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+	}
+	if !provider.SentToModel("in-a-turn") {
+		t.Error("the turn's text is not reported")
+	}
+	if provider.SentToModel("in-a-title") {
+		t.Error("a side request's text is reported as sent in a turn")
+	}
+}

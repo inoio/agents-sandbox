@@ -10,20 +10,26 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
+// needsNodeReason is why a hook is left out whose user turned node down.
+const needsNodeReason = "needs node, which the sandbox image lacks"
+
 // hookScriptMode lets a hook execute the copied script itself.
 const hookScriptMode = 0o755
 
-// shellShebangs are the first lines of a script a hook may execute itself: the
-// sandbox is known to have these shells.
-var shellShebangs = []string{
-	"#!/bin/sh", "#!/bin/bash", "#!/usr/bin/sh", "#!/usr/bin/bash", "#!/usr/bin/env sh", "#!/usr/bin/env bash",
+// shebangs are the first lines of a script a hook may execute itself: the
+// managed base image is known to have these interpreters.
+var shebangs = []string{
+	"#!/bin/sh", "#!/bin/bash", "#!/usr/bin/sh", "#!/usr/bin/bash", "#!/usr/bin/python3",
+	"#!/usr/bin/env sh", "#!/usr/bin/env bash", "#!/usr/bin/env python3",
 }
+
+// nodeShebangs are those of a script that needs node.
+var nodeShebangs = []string{"#!/usr/bin/node", "#!/usr/bin/env node"}
 
 // hookScripts reads the host scripts the imported hooks call. Each is read
 // once, so what is installed is what the offer was made for.
@@ -32,6 +38,9 @@ type hookScripts struct {
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
 	read      map[string]hookScript
+	// credentials are the values the settings transfer classified, which no
+	// script may carry into the sandbox.
+	credentials []string
 }
 
 type hookScript struct {
@@ -40,29 +49,61 @@ type hookScript struct {
 }
 
 func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}}
+	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, credentials: nil}
 }
 
-// check is the transfer.HookScripts of the host: why the script at path below
-// the hooks directory cannot go into the sandbox, or "".
-func (s *hookScripts) check(path string, direct bool) string {
-	script := s.load(path)
+// check is the transfer.HookScripts of the host: why call's script cannot go
+// into the sandbox, or "".
+func (s *hookScripts) check(call hookcheck.ScriptCall) string {
+	script := s.load(call.Path)
 	switch {
 	case script.problem != "":
 		return script.problem
-	case s.holdsOther(path, script.content):
+	case s.holdsCredential(script.content):
+		return "the script holds a credential of your settings"
+	case leaksSecret(call, script.content):
+		return "the script looks like it holds a secret"
+	case s.holdsOther(call.Path, script.content):
 		return "the managed config already holds a different script of that name"
-	case direct && !executableByShell(script.content):
-		return "the script is not a shell script the sandbox can execute"
+	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
+		return "the script has no shebang the sandbox can execute"
 	}
 	return ""
 }
 
-// executableByShell reports whether content starts with the shebang of a shell
-// the sandbox has. Through env, no argument works.
-func executableByShell(content []byte) bool {
+func (s *hookScripts) holdsCredential(content []byte) bool {
+	return slices.ContainsFunc(s.credentials, func(value string) bool {
+		return bytes.Contains(content, []byte(value))
+	})
+}
+
+// anyHoldsCredential reports whether one of the scripts at paths does.
+func (s *hookScripts) anyHoldsCredential(paths []string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool { return s.holdsCredential(s.load(path).content) })
+}
+
+// needingNode are those of hooks that call a script node runs.
+func (s *hookScripts) needingNode(hooks []transfer.Hook) []transfer.Hook {
+	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
+		// A hook that calls no script yields an empty call, which needs nothing.
+		call, _ := hookcheck.Script(hook.Command)
+		return call.Interpreter != hookcheck.Node &&
+			(!call.Direct || !executable(s.load(hook.Script).content, nodeShebangs))
+	})
+}
+
+func leaksSecret(call hookcheck.ScriptCall, content []byte) bool {
+	if call.Shell(content) {
+		return transfer.ScriptLeaksSecret(content)
+	}
+	return transfer.CodeLeaksSecret(content)
+}
+
+// executable reports whether content starts with one of the shebangs. Through
+// env, no argument works.
+func executable(content []byte, shebangs []string) bool {
 	firstLine, _, _ := strings.Cut(string(content), "\n")
-	return !bytes.ContainsRune(content, '\r') && slices.ContainsFunc(shellShebangs, func(shebang string) bool {
+	return !bytes.ContainsRune(content, '\r') && slices.ContainsFunc(shebangs, func(shebang string) bool {
 		return firstLine == shebang || !strings.Contains(shebang, "env") && strings.HasPrefix(firstLine, shebang+" ")
 	})
 }
@@ -122,23 +163,21 @@ func (s *hookScripts) readScript(path string) hookScript {
 		return refused("the script cannot be read, or it is too large")
 	case !utf8.Valid(content) || bytes.ContainsRune(content, 0):
 		return refused("the script is not a text file")
-	case transfer.ScriptLeaksSecret(content):
-		return refused("the script looks like it holds a secret")
 	}
 	return hookScript{content: content, problem: ""}
 }
 
-// install copies the scripts at paths into the managed config dir. Where a
-// different file is, it stays, and its path is returned among the failed ones.
-func (s *hookScripts) install(paths []string, write func(string, []byte, os.FileMode) error) []string {
-	var failed []string
-	for _, path := range paths {
-		script := s.load(path)
-		// An identical file is written again, so it is executable.
-		if s.holdsOther(path, script.content) ||
-			ignoreError(write(s.target(path), script.content, hookScriptMode), atomicwrite.ErrInstalled) != nil {
-			failed = append(failed, s.target(path))
-		}
+// errScriptOccupied marks a script whose place another file holds.
+var errScriptOccupied = errors.New("a different file is there")
+
+// install copies the script at path into the managed config dir and reports
+// whether that created the file. A different file there stays.
+func (s *hookScripts) install(path string) (bool, error) {
+	script := s.load(path)
+	if s.holdsOther(path, script.content) {
+		return false, errScriptOccupied
 	}
-	return failed
+	_, statErr := os.Lstat(s.target(path))
+	// An identical file is written again, so it is executable.
+	return errors.Is(statErr, fs.ErrNotExist), writeManagedCopy(s.target(path), script.content, hookScriptMode)
 }

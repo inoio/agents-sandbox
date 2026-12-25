@@ -62,7 +62,7 @@ var reasonMeanings = map[TransferReason]string{
 		"inserts no secret",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
 	ReasonOmittedEntryReferenced: "a setting refers to an entry that is left out of the import",
-	ReasonOmittedEntryChanged:    "an entry to leave out changed after you were asked",
+	ReasonOmittedEntryChanged:    "an entry you were asked about, or a script it calls, changed since",
 }
 
 // Highest returns the refusal whose reason ranks highest, the first of its

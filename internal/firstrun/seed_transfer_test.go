@@ -151,7 +151,7 @@ func TestInstallTransferredStopsWhenTheSecretFileCannotBeSnapshotted(t *testing.
 	run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
 	admitted := []admittedTransfer{{newBindings: []readback.Credential{{}}}}
 
-	outcome, err := run.installTransferred(admitted, &transferUnit{})
+	outcome, err := run.installTransferred(admitted, &transferUnit{}, nil)
 
 	require.Error(t, err)
 	require.Zero(t, outcome.migrated)
@@ -219,7 +219,7 @@ func TestInstallTransferredReportsNoMigratedSecretAfterARollBack(t *testing.T) {
 	file.result.Credentials = []readback.Credential{{EnvVar: "X_API_KEY"}}
 	file.newBindings = file.result.Credentials
 
-	outcome, err := run.installTransferred([]admittedTransfer{file}, &transferUnit{})
+	outcome, err := run.installTransferred([]admittedTransfer{file}, &transferUnit{}, nil)
 
 	require.ErrorContains(t, err, "disk full")
 	require.Zero(t, outcome.migrated, "a rolled-back secret is no longer migrated")

@@ -210,7 +210,8 @@ Not yet:
 
 ```gherkin
 Scenario: strict-claude-seed
-  Given the journey runs on a project of its own (strictclaudeseed)
+  Given the project holds no Dockerfile left by a previous run
+  And the journey runs on a project of its own (strictclaudeseed)
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
@@ -221,7 +222,10 @@ Scenario: strict-claude-seed
   When the user chooses learn-from-host in the first-run menu
   # check
   Then the seed offers only the hook that can run in the sandbox
-  When the user imports the hooks
+  When the user imports all hooks but one, asked one by one
+  # check
+  Then the seed offers to add node to the image
+  When the user adds node to the image
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -236,7 +240,12 @@ Scenario: strict-claude-seed
   And the user stops the project VM
   And the launcher is configured with the harness's stub settings
   And the project holds no journeys-hook.txt left by a previous run
-  And the project holds no journeys-script.txt left by a previous run
+  And the project holds no journeys-declined.txt left by a previous run
+  And the project holds no journeys-allowed.txt left by a previous run
+  And the project holds no journeys-forbidden.txt left by a previous run
+  And the project's own settings check commands with a program the sandbox lacks
+  And the project holds no journeys-node.txt left by a previous run
+  And the project's image is built with the added node
   And the stub answers the next turn by writing "journeys-hook-turn.txt"
   And the host's desktop notifier is a recorder (hook)
   When the user runs `agents-sandbox run --notify desktop`
@@ -247,13 +256,35 @@ Scenario: strict-claude-seed
   When the user sends the prompt "journeys strict seed turn"
   Then the stub provider served the turn
   # check
+  And the model receives the session-start hook's context
+  # check
   And "journeys-hook-turn.txt" is in the project on the host, owned by the host user
   # check
   And "journeys-hook.txt" is in the project on the host, owned by the host user
   # check
-  And "journeys-script.txt" is in the project on the host, owned by the host user
+  And "journeys-node.txt" is in the project on the host, owned by the host user
+  # check
+  And the project holds no "journeys-declined.txt"
   # check
   And the hook notifier shows "agents-sandbox: journeys-hook"
+  # check
+  And the harness shows the stub's reply
+  When the stub answers the next turn by running "touch journeys-forbidden.txt"
+  And the user sends the prompt "journeys forbidden command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the model receives the guard's refusal
+  # check
+  And the project holds no "journeys-forbidden.txt"
+  When the stub answers the next turn by running "touch journeys-allowed.txt"
+  And the user sends the prompt "journeys allowed command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-allowed.txt" is in the project on the host, owned by the host user
+  # check
+  And the missing program is reported
   When the user quits the harness and the launcher exits 0
 ```
 

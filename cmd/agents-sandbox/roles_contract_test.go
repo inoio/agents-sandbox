@@ -136,7 +136,9 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error)](
 		firstRunMenu,
 	)
-	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string) firstrun.SeedOptions](seedOptions)
+	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string, *nodeAddition) firstrun.SeedOptions](
+		seedOptions,
+	)
 	assertAssignable[func(termio.Confirmer, firstrun.DeclareOffer) ([]string, bool)](declareUnreviewedPaths)
 	assertAssignable[func(loggerPrompterUI, *options.RunOptions, options.Mode) learn.SetupReservation](
 		offerFirstRunMenu,

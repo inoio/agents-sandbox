@@ -139,8 +139,15 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil, LeftOutHooks: nil, CreatedSecrets: nil,
-		InstructionFiles: instructions.copied, InstructionDir: targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          nil,
+		OmittedEntries:         nil,
+		LeftOutHooks:           nil,
+		NodeHooks:              nil,
+		CreatedSecrets:         nil,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
 	return result, skips.err()
 }
@@ -166,6 +173,7 @@ func (run seedRun) seedStrict(
 	migrated := 0
 	var omittedEntries [][]string
 	var leftOutHooks []transfer.Hook
+	var nodeHooks []transfer.Hook
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -174,13 +182,13 @@ func (run seedRun) seedStrict(
 	_, statErr := os.Lstat(run.targetDir)
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
-	createdNames, createdRefusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
+	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
-	case createdRefusal != "":
-		skips.refused = append(skips.refused, createdRefusal)
+	case secretRefusal != "":
+		skips.refused = append(skips.refused, secretRefusal)
 	case invalidSecretFile != nil:
 		// A session refuses to start on it, and which declaration wins is
 		// unknown until it is fixed.
@@ -195,13 +203,16 @@ func (run seedRun) seedStrict(
 				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
 				"declare the secrets yourself.", run.secretFile()))
 	default:
-		outcome, err := run.installTransferred(admitted, &unit)
+		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
 		skips.partial = outcome.leftoverCopies
 		skips.preservedCopies = outcome.preservedCopies
 		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
 		skips.unconfirmedWrites = outcome.unconfirmed
 		if err != nil {
 			installFailed = true
+			if errors.Is(err, errHookScript) {
+				skips.refused = append(skips.refused, fmt.Sprintf("Did not copy the transfer unit: %v.", err))
+			}
 			for _, file := range admitted {
 				skips.unseedable = append(skips.unseedable, file.hostPath)
 			}
@@ -209,8 +220,11 @@ func (run seedRun) seedStrict(
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
 			leftOutHooks = decl.leftOutHooks
+			// A refused member leaves nothing admitted, so no hook was imported.
+			if len(admitted) > 0 {
+				nodeHooks = decl.nodeHooks
+			}
 			created = createdNames
-			skips.refused = append(skips.refused, run.installHookScripts(decl.scripts, admitted)...)
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
 	}
@@ -218,8 +232,15 @@ func (run seedRun) seedStrict(
 	skips.unconfirmedPatterns = unit.unconfirmed
 	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries, CreatedSecrets: created,
-		LeftOutHooks: leftOutHooks, InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          headerSecrets,
+		OmittedEntries:         omittedEntries,
+		CreatedSecrets:         created,
+		LeftOutHooks:           leftOutHooks,
+		NodeHooks:              nodeHooks,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
 	return result, skips.err()
 }
@@ -247,21 +268,6 @@ func (run seedRun) seedStrictInstructions(
 		}
 	}
 	return instructions
-}
-
-// installHookScripts copies the scripts of the accepted hooks once the unit
-// that calls them is installed, and returns what it could not copy.
-func (run seedRun) installHookScripts(scripts []string, admitted []admittedTransfer) []string {
-	// A refused unit admits nothing.
-	if len(admitted) == 0 {
-		return nil
-	}
-	var refusals []string
-	for _, target := range run.hookScripts.install(scripts, atomicwrite.WriteFileMode) {
-		refusals = append(refusals, fmt.Sprintf(
-			"Did not copy a hook script over `%s`; its hook runs what is there until you replace it.", target))
-	}
-	return refusals
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -407,8 +413,8 @@ type seedRun struct {
 	setupSnippets []string
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
 	omit map[string][]transfer.OmitEntry
-	// hooks are the fingerprints of the hooks tables this walk prunes, per host file.
-	hooks map[string]string
+	// hooks are the selections from the hooks tables this walk prunes, per host file.
+	hooks map[string]hookSelection
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)
@@ -432,6 +438,8 @@ func (run seedRun) hostVariable(name string) string {
 // into InstructionDir, the per-slug managed agent config dir. HeaderSecrets are
 // the config header tokens among the secrets.
 type SeedResult struct {
+	// NodeHooks are the imported hooks that need node.
+	NodeHooks []transfer.Hook
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string
@@ -445,6 +453,9 @@ type SeedResult struct {
 	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int
 	InstructionDir   string
+	// UnreviewedInstructions are the copied instruction files whose frontmatter
+	// declares what no one reviewed.
+	UnreviewedInstructions []UnreviewedInstruction
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.

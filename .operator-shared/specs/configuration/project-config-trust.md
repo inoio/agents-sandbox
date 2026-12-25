@@ -119,6 +119,11 @@ are.
   the same way, by only the removed env-var. When the edited file is also a `home:` source the projection holds
   a second, digest-only input for it, which the same act refreshes to the file's new bytes
   (`projecttrust.RefreshSecretFileInput`); a stale digest would gate the launcher's own change.
+  A project file the user agreed the launcher creates (the Dockerfile of the hook import) is
+  recorded after the write, as that file's input alone and only while it holds the written bytes
+  (`projecttrust.ApproveWrittenFile`, with `projectguard.Adopt` for the same process). Every other recorded
+  input stays, so a file that disappeared meanwhile is still reported as removed. The guard root of a config dir that does not exist yet resolves through its
+  parent, so a dir created later on a linked checkout is still guarded.
 
 ## Non-interactive behavior
 

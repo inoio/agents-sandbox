@@ -429,9 +429,16 @@ func guestWritable(path string, roots ...string) bool {
 	return false
 }
 
-// withResolved returns path and, when it resolves, its symlink-free form.
+// withResolved returns path and, when it resolves, its symlink-free form. A
+// path that does not exist yet resolves through its parent, so a root still
+// covers a directory created later.
 func withResolved(path string) []string {
 	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		var parent string
+		parent, err = filepath.EvalSymlinks(filepath.Dir(path))
+		resolved = filepath.Join(parent, filepath.Base(path))
+	}
 	if err != nil {
 		return []string{path}
 	}
