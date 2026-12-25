@@ -1664,7 +1664,7 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 
 			captureSessionRun(t)
 			root, ui := setupRunMocks(
-				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2", "--setup",
 			)
 			paths := configpaths.Get()
 			hostHome, err := paths.UserHomeDir()
@@ -1677,6 +1677,12 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			}
 			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
 				`{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`)
+			projectAgentDir := filepath.Join(paths.ProjectConfigDir(), "opencode2")
+			if err := os.MkdirAll(projectAgentDir, 0o755); err != nil {
+				t.Fatalf("create project agent config dir: %v", err)
+			}
+			testutil.WriteFile(t, projectAgentDir, "opencode.jsonc", `{"username":"{env:P_API_KEY}"}`)
+			approveProjectConfig(t)
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
 			ui.IsInteractiveResult = true
@@ -1710,6 +1716,10 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			infos := strings.Join(ui.InfoCalls, "\n")
 			if accept != strings.Contains(infos, "created the secret P_API_KEY") {
 				t.Errorf("info lines = %q, want the created-secret line only on acceptance", infos)
+			}
+			warned := containsSubstring(ui.WarnCalls, "already references P_API_KEY")
+			if warned != accept {
+				t.Errorf("warnings = %q, want the project reference warning only for a created secret", ui.WarnCalls)
 			}
 		})
 	}

@@ -97,6 +97,11 @@ run exempts it: the entry it copies is removed by that acceptance, so the C1 mov
 The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
 the accept-all semantics in Applying below hold.
 
+The project scope never refuses a binding. After the host seed saves a name the per-slug scope did not declare, it warns
+(`secretbinding.ProjectWarning`) when a project agent config or project `home:` source references the name, by the same
+whole-word rule, and no project secret file declares it: the new secret applies to that reference. A project layer left
+out as unapproved is not searched. Learn apply does not warn.
+
 The after-run copies an agent config file the session authored into the per-slug user scope's agent config
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
 content is replaced by its **placeholder**, which is also recorded on the secret's `env.secret.yaml` entry, so the

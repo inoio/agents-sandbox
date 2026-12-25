@@ -351,6 +351,11 @@ yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to c
 value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
+A project config can reference a variable the project declares no secret for, such as `{env:NAME}` or `$NAME`. A secret
+the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries the
+real value. The import still saves the secret and warns you, naming the file. If the project should not use it, rename
+or remove the reference, or remove the secret from the per-slug `env.secret.yaml` named in the warning.
+
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
