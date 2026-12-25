@@ -403,3 +403,41 @@ func TestMaterializeNeverDeletesAHostFile(t *testing.T) {
 		})
 	}
 }
+
+// TestMaterializeRemovesATargetsOwnStaleFile covers the other side of the
+// host-file guard: a file that is not the host's is removed, also when the host
+// has one at the same path or cf names no host home.
+func TestMaterializeRemovesATargetsOwnStaleFile(t *testing.T) {
+	for name, hostContent := range map[string]string{"host has the file too": "host", "host lacks the file": ""} {
+		t.Run(name, func(t *testing.T) {
+			hostHome, target := t.TempDir(), t.TempDir()
+			if hostContent != "" {
+				writeSibling(t, hostHome)
+			}
+			stale := writeSibling(t, target)
+			cf := &ConfigFiles{HostHome: hostHome, Remove: []string{"/home/dev/.config/opencode/opencode.json"}}
+
+			require.NoError(t, Materialize(cf, VMHomeDir, target))
+
+			require.NoFileExists(t, stale)
+		})
+	}
+	t.Run("no host home", func(t *testing.T) {
+		target := t.TempDir()
+		stale := writeSibling(t, target)
+		t.Chdir(target)
+		cf := &ConfigFiles{Remove: []string{"/home/dev/.config/opencode/opencode.json"}}
+
+		require.NoError(t, Materialize(cf, VMHomeDir, target))
+
+		require.NoFileExists(t, stale)
+	})
+}
+
+func writeSibling(t *testing.T, home string) string {
+	t.Helper()
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	testutil.WritePath(t, path, "{}")
+	return path
+}

@@ -130,8 +130,9 @@ func (s hostConfigStore) write(vmPath string, data []byte, mode os.FileMode) err
 // target directory, which records no provisioning. A file of the host home is
 // kept. The base is the launcher's own record, so it goes wherever it is.
 func (s hostConfigStore) remove(vmPath string) error {
-	dest, err := targetPath(vmPath, s.vmHome, s.targetDir)
-	if err == nil && (vmPath == s.basePath || !s.isHostFile(vmPath, dest)) {
+	// A path outside the home maps to "", which no removal affects.
+	dest, _ := targetPath(vmPath, s.vmHome, s.targetDir)
+	if vmPath == s.basePath || !s.isHostFile(vmPath, dest) {
 		_ = os.Remove(dest)
 	}
 	return nil
@@ -145,7 +146,8 @@ func (s hostConfigStore) isHostFile(vmPath, dest string) bool {
 	}
 	// A path outside the home maps to "", which no stat finds.
 	source, _ := targetPath(vmPath, s.vmHome, s.hostHome)
-	sourceInfo, sourceErr := os.Stat(source)
-	destInfo, destErr := os.Stat(dest)
-	return sourceErr == nil && destErr == nil && os.SameFile(sourceInfo, destInfo)
+	// SameFile is false for the nil info of a file that cannot be read.
+	sourceInfo, _ := os.Stat(source)
+	destInfo, _ := os.Stat(dest)
+	return os.SameFile(sourceInfo, destInfo)
 }
