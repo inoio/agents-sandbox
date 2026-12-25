@@ -157,7 +157,7 @@ func (run seedRun) refusingEntries(
 		}
 		highest, _ := transfer.Highest(removed)
 		entries = append(entries, refusingEntry{
-			entry: entry, location: entryLocation(path, &unnamed), reason: transfer.ReasonMeaning(highest.Reason),
+			entry: entry, location: entryLocation(path, &unnamed), reason: highest.Explanation(),
 		})
 	}
 	return entries

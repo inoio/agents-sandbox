@@ -57,8 +57,8 @@ func exposedKeyFinding(key readback.ExposedKey) Finding {
 	secret := Write{
 		Scope: ScopePerSlugUser,
 		Text: "Keep it on the host: " + key.EnvVar + " becomes an env secret for " +
-			strings.Join(key.Hosts, ", ") + ", sent only in authentication headers, in the per-slug user config " +
-			"(every clone of the remote).",
+			strings.Join(key.Hosts, ", ") + ", in the per-slug user config (every clone of the remote); " +
+			"a new one is sent only in authentication headers.",
 		//exhaustruct:ignore // a learned addition takes the default placeholder, never removes, and acts on no existing token; the read-back resolves the value
 		Action: &SecretWrite{
 			EnvVar: key.EnvVar, Provider: key.Provider, Hosts: key.Hosts, HeaderFields: modelsdev.KeyHeaders(),

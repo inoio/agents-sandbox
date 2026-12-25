@@ -51,7 +51,8 @@ func TestObservationFindingsMoveAnExposedCodexKeyIntoASecretAndAProvisionedStore
 		EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"},
 		HeaderFields: modelsdev.KeyHeaders(),
 	}, secret.Secret())
-	require.Contains(t, secret.Text, "only in authentication headers")
+	require.Contains(t, secret.Text, "a new one is sent only in authentication headers",
+		"a reused declaration keeps its own header scope")
 	require.Empty(t, finding.Evidence.HeaderFields, "evidence names observed headers, and a stored decline stays valid")
 	store := finding.Writes[1]
 	require.Equal(t, &HomeFileWrite{

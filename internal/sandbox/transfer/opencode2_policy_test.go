@@ -2211,20 +2211,50 @@ func TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 }
 
 // TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret: a declaration
-// limited to one of the headers a provider's key is sent in covers its
-// reference, and one limited to other headers does not.
+// limited to header fields covers a key reference only when it names every
+// header the key may be sent in.
 func TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret(t *testing.T) {
 	t.Parallel()
-	document := `{"provider":{"openai":{"options":{"apiKey":"{env:K}"}}}}`
-	decide := func(header string) Decision {
+	decide := func(provider string, fields ...string) Decision {
 		ctx := &PolicyContext{HeaderScopes: map[string]envsecret.HeaderScope{
-			"K": {Hosts: []string{"api.openai.com"}, Fields: []string{header}},
+			"K": {Hosts: []string{"api.openai.com"}, Fields: fields},
 		}}
-		return opencode2DecideWith(t, document, ctx, "provider", "openai", "options", "apiKey")
+		document := `{"provider":{"` + provider + `":{"options":{"apiKey":"{env:K}",` +
+			`"baseURL":"https://api.openai.com/v1"}}}}`
+		return opencode2DecideWith(t, document, ctx, "provider", provider, "options", "apiKey")
 	}
+	superset := []string{"API-Key", "Authorization", "cookie", "x-api-key", "x-goog-api-key"}
 
-	covered := decide("Authorization")
+	covered := decide("openai", superset...)
 	require.Equal(t, AuthorizedReference, covered.Disposition)
 	require.Equal(t, modelsdev.KeyHeaders(), covered.Binding.HeaderFields())
-	require.Equal(t, Refuse, decide("x-custom").Disposition)
+
+	narrow := decide("openai", "authorization")
+	require.Equal(t, ReasonDependencyMissing, narrow.Reason)
+	require.Equal(t, "it references a secret whose `header_fields` must cover `api-key`, `authorization`, "+
+		"`x-api-key`, `x-goog-api-key`, or be removed", narrow.Meaning)
+
+	unlimited := decide("perplexity", superset...)
+	require.Equal(t, ReasonDependencyMissing, unlimited.Reason)
+	require.Equal(t, "it references a secret whose `header_fields` must be removed", unlimited.Meaning)
+}
+
+// TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds: the rendered refusal
+// names the headers a narrower declaration lacks.
+func TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds(t *testing.T) {
+	t.Parallel()
+
+	result := Transfer(TransferRequest{
+		Path:      opencode2ConfigPath,
+		Content:   []byte(`{"provider":{"openai":{"options":{"apiKey":"{env:K}"}}}}`),
+		Policy:    opencode2TransferPolicy(),
+		Direction: TransferSeed,
+		HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"api.openai.com"}, Fields: []string{"authorization"}},
+		},
+	})
+
+	rendered := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
+	require.Contains(t, rendered, "`header_fields` must cover `api-key`, `authorization`")
+	require.NotContains(t, rendered, "not declared")
 }

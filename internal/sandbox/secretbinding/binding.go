@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -89,7 +90,7 @@ func Decide(request Request) (Decision, error) {
 		}
 		for _, spec := range specs {
 			declared = true
-			if !envsecret.SpecProvides(spec, request.Spec) {
+			if !provides(spec, request.Spec) {
 				return conflict(
 					"%s is already declared in %s with a different value, placeholder, host, or header scope; "+
 						"it is not overwritten",
@@ -111,6 +112,20 @@ func Decide(request Request) (Decision, error) {
 			"adding the secret would activate it", referencing, request.EnvVar), nil
 	}
 	return Decision{Outcome: Write, Reason: ""}, nil
+}
+
+// provides reports whether the declaration serves the proposed binding. A
+// proposal naming no header is also served by one limited to every header an
+// imported key is sent in; the declaration keeps its limit.
+func provides(declared, proposed envsecret.SecretSpec) bool {
+	if envsecret.SpecProvides(declared, proposed) {
+		return true
+	}
+	if len(proposed.HeaderFields) > 0 {
+		return false
+	}
+	proposed.HeaderFields = modelsdev.KeyHeaders()
+	return envsecret.SpecProvides(declared, proposed)
 }
 
 func conflict(format string, arguments ...any) Decision {

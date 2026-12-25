@@ -165,10 +165,13 @@ legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
 
-A provider API key that agents-sandbox imports from your opencode2 config, or moves out of codex's or claude-code's
-login store, is limited to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key`. A provider whose SDK package has not been reviewed for the header
-it uses, such as `perplexity`, gets no limit. If a client sends the key in another header, add that header to
-`header_fields`. A declaration you already have is not rewritten.
+Two imports limit a provider API key to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key`: the opencode2
+config copy with `experimental.strict-config-transfer` on, and learn mode moving a key out of codex's or claude-code's
+login store. A provider whose SDK package has not been reviewed for the header it uses, such as `perplexity`, gets no
+limit. Every other path, including the default config copy and the other secrets learn mode and `config harden` save,
+does not add this limit. If a client sends the key in another header, add that header to `header_fields`. A declaration
+you already have is not rewritten; an `{env:NAME}` provider key uses one with `header_fields` only if the list names all
+four headers.
 
 ## Registry and Basic authentication
 

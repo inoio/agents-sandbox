@@ -286,8 +286,9 @@ one in each of two config files. The report then names them as one reason the im
 leave them out.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
-host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. The secret is
-sent only in [authentication headers]({% link configuration/secrets.md %}#header-substitution-scope). A region- or
+host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. With
+`experimental.strict-config-transfer` on, a new secret is usually limited to
+[authentication headers]({% link configuration/secrets.md %}#header-substitution-scope). A region- or
 account-bound provider such as `azure` needs a `baseURL`. A credential for a remote `https` endpoint on a port other
 than 443, such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox
 inserts secrets only on port 443, so the credential would never authenticate. A reference to a secret you already

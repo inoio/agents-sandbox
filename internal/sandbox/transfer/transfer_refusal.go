@@ -65,6 +65,15 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonOmittedEntryChanged:    "a setting the import asks about, or a script it calls, changed since",
 }
 
+// Explanation is the one-line meaning of the refusal: its own, else its
+// reason's.
+func (r TransferRefusal) Explanation() string {
+	if r.Meaning != "" {
+		return r.Meaning
+	}
+	return ReasonMeaning(r.Reason)
+}
+
 // Highest returns the refusal whose reason ranks highest, the first of its
 // rank in document order.
 func Highest(refusals []TransferRefusal) (TransferRefusal, bool) {
@@ -109,7 +118,7 @@ func Render(file, agentName string, direction Direction, refusals []TransferRefu
 }
 
 func refusalDetail(refusal TransferRefusal) string {
-	return reasonMeanings[refusal.Reason] + locationClause(refusal.Location)
+	return refusal.Explanation() + locationClause(refusal.Location)
 }
 
 func renderPrimaryRefusal(

@@ -12,6 +12,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -71,6 +72,33 @@ func TestDecideReusesTheSameBinding(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, Reuse, decision.Outcome, "a declared binding's references are already active")
+}
+
+// TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader pins that the
+// declaration an import limited to the key headers still serves a proposal that
+// names none, and a narrower limit does not.
+func TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		declared []string
+		want     Outcome
+	}{
+		"the key headers": {modelsdev.KeyHeaders(), Reuse},
+		"one of them":     {[]string{"authorization"}, Conflict},
+		"another header":  {[]string{"private-token"}, Conflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			declared := proposedSpec()
+			declared.HeaderFields = testCase.declared
+			require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
+
+			decision, err := Decide(request(paths))
+
+			require.NoError(t, err)
+			require.Equal(t, testCase.want, decision.Outcome)
+		})
+	}
 }
 
 // TestDecideRefusesADifferentDeclaration pins that a declaration in either user

@@ -397,9 +397,13 @@ func TestSeedNeverOffersASecretNamedByAHeaderBoundDeclaration(t *testing.T) {
 	prepare := func(paths configpaths.ConfigPaths, _ string) {
 		scope := paths.UserSlugConfigDir("widget-abc")
 		require.NoError(t, os.MkdirAll(scope, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(scope, "env.secret.yaml"),
-			[]byte("P_API_KEY:\n  value: existing-value\n  host: mcp.example.com\n  header_fields: [Authorization]\n"),
-			0o600))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(scope, "env.secret.yaml"),
+			[]byte(
+				"P_API_KEY:\n  value: existing-value\n  host: mcp.example.com\n  header_fields: [api-key, Authorization, x-api-key, x-goog-api-key]\n",
+			),
+			0o600,
+		))
 	}
 
 	_, result, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": envReferenceProvider}, SeedOptions{

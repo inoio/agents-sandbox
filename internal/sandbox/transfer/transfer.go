@@ -88,6 +88,10 @@ type Decision struct {
 	// the shape rules for the container as a whole do not apply.
 	//exhaustruct:optional
 	ChildrenDecided bool
+	// Meaning replaces the reason's generic meaning in a refusal; empty keeps
+	// it. It never holds a value of the document.
+	//exhaustruct:optional
+	Meaning string
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -315,6 +319,9 @@ type TransferRefusal struct {
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
+	// Meaning replaces the reason's generic meaning; empty keeps it.
+	//exhaustruct:optional
+	Meaning string
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -690,6 +697,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 			})
 		}
 		v.refuse(decision.Reason, rendered, node.Offset)
+		v.walk.refusals[len(v.walk.refusals)-1].Meaning = decision.Meaning
 		return
 	}
 	// A key that refuses on its own wording is never offered as declarable.

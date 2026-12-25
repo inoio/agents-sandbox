@@ -32,6 +32,8 @@ scopes substitution to named header fields, closing that reflected-header exfilt
 - The default stays all-headers. There is no built-in safe-field list; scoping is opt-in, because a
   guessed default silently breaks secrets sent in non-standard headers (GitLab `private-token`, Azure
   `api-key`, Google `x-goog-api-key`).
-  Imported provider keys are the exception: the importer writes an explicit `header_fields` list
-  ([provider key headers](../onboarding/learn-mode/config-transfer.md#provider-key-headers)).
+  Two imports are the exception and write an explicit `header_fields` list: the strict seed's provider keys and the
+  codex and claude-code login keys learn mode moves
+  ([provider key headers](../onboarding/learn-mode/config-transfer.md#provider-key-headers)). The default (heuristic)
+  seed and the other learn and harden paths do not add it.
 - The user-facing surface is `docs/configuration/secrets.md`.

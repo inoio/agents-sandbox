@@ -402,9 +402,13 @@ func (p opencode2Policy) apiKeyDecision(
 		// secret would not help.
 		return refuse(ReasonDependencyMissing)
 	case !declared:
-		return missingSecret(ctx, form, CredentialBinding{
+		missing := missingSecret(ctx, form, CredentialBinding{
 			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, KeyHeaders: keyHeaders,
 		})
+		if _, headerBound := ctx.HeaderScopes[name]; headerBound {
+			missing.Meaning = headerLimitMeaning(keyHeaders)
+		}
+		return missing
 	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
 		return refuse(ReasonUnauthorizedReference)
 	case len(covering) == 0:
@@ -416,6 +420,16 @@ func (p opencode2Policy) apiKeyDecision(
 	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
 		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host, KeyHeaders: keyHeaders,
 	}}
+}
+
+// headerLimitMeaning states why a declaration limited to header fields does not
+// cover a provider key sent in keyHeaders, empty for any header.
+func headerLimitMeaning(keyHeaders []string) string {
+	const subject = "it references a secret whose `header_fields` must "
+	if len(keyHeaders) == 0 {
+		return subject + "be removed"
+	}
+	return subject + "cover `" + strings.Join(keyHeaders, "`, `") + "`, or be removed"
 }
 
 // hostsForProvider returns a provider's endpoint host: its baseURL's host,

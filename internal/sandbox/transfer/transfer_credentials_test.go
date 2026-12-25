@@ -306,7 +306,7 @@ func TestCredentialReferenceBoundByAHeaderLimitedSecret(t *testing.T) {
 
 	oneOfSeveral := inHeader
 	oneOfSeveral.HeaderFields = []string{"api-key", "authorization"}
-	require.True(t, oneOfSeveral.BoundBy(nil, headers, nil))
+	require.False(t, oneOfSeveral.BoundBy(nil, headers, nil), "every header must be covered")
 }
 
 func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {

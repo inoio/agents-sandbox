@@ -162,7 +162,7 @@ func cloneTransferValue(node *configdecode.TransferValue) *configdecode.Transfer
 }
 
 // scopesFor returns the host scopes under which the declaration of name reaches
-// one of wanted, which is empty for a value that may be sent in any header;
+// every header of wanted, which is empty for a value that may be sent in any;
 // declared is false when no usable declaration does.
 func scopesFor(
 	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name string, wanted []string,
@@ -171,9 +171,10 @@ func scopesFor(
 		return scopes, true
 	}
 	bound := headers[name]
-	if !slices.ContainsFunc(bound.Fields, func(field string) bool {
-		return slices.ContainsFunc(wanted, func(header string) bool { return strings.EqualFold(field, header) })
-	}) {
+	uncovered := func(header string) bool {
+		return !slices.ContainsFunc(bound.Fields, func(field string) bool { return strings.EqualFold(field, header) })
+	}
+	if len(wanted) == 0 || slices.ContainsFunc(wanted, uncovered) {
 		return nil, false
 	}
 	return bound.Hosts, true
