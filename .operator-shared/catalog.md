@@ -211,6 +211,9 @@
 - `plans/2026-12-24-claude-hooks-transfer-design.md`
   - Description: Survey and open steps for transferring claude-code hooks: Dockerfile offer, `notify-send` bridge, hook scripts (#1374).
   - Read If: Working on #1374; `hooks` in the strict claude-code seed; what a hook needs to run in the VM.
+- `plans/2026-12-25-codex-strict-transfer.md`
+  - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
+  - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.
 
 ### `research/` - Findings on external tools and services
 
