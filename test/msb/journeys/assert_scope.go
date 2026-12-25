@@ -184,24 +184,30 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 		}
 	}
 	if want.placeholder {
-		if want.envVar == "" {
-			return errors.New("a placeholder assertion needs the credential's env-var name")
-		}
-		placeholder := want.reference
-		if placeholder == "" {
-			placeholder = "${" + want.envVar + "}"
-		}
+		return assertCredentialReference(dir, text, want)
+	}
+	return nil
+}
+
+// assertCredentialReference checks that the managed config text refers to the
+// credential by the harness's reference form, ${ENVVAR} by default.
+func assertCredentialReference(dir, text string, want scopeExpectation) error {
+	if want.envVar == "" {
+		return errors.New("a placeholder assertion needs the credential's env-var name")
+	}
+	placeholder := want.reference
+	if placeholder == "" {
+		placeholder = "${" + want.envVar + "}"
+	} else {
 		// A write-back re-encodes TOML, which quotes strings with ' where the
 		// seed's substitution keeps ".
-		if want.reference != "" {
-			text = strings.ReplaceAll(text, "'", `"`)
-		}
-		if !strings.Contains(text, placeholder) {
-			return fmt.Errorf("the managed agent config in %s does not carry %s:\n%s", dir, placeholder, text)
-		}
-		if want.reference != "" && strings.Contains(text, "experimental_bearer_token") {
+		text = strings.ReplaceAll(text, "'", `"`)
+		if strings.Contains(text, "experimental_bearer_token") {
 			return fmt.Errorf("the managed agent config in %s still carries an inline token:\n%s", dir, text)
 		}
+	}
+	if !strings.Contains(text, placeholder) {
+		return fmt.Errorf("the managed agent config in %s does not carry %s:\n%s", dir, placeholder, text)
 	}
 	return nil
 }
