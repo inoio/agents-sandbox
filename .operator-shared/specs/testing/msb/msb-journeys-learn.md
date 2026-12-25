@@ -111,6 +111,11 @@ per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline cove
 member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
 home volume left by an earlier run cannot pass for the session's change.
 
+**Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
+hooks of a host `hooks.json` and `config.toml`, declines one, and answers codex's own startup review with "Trust all and
+continue". It asserts that the imported hook wrote its file, that the guard blocked a command, that neither the scope nor
+"Save all" holds hooks or trust in `config.toml`, and that codex runs the hooks after a restart without a second review and that session ends without a prompt to save.
+
 **Strict seed journey.** `strict-config-seed` (`test/msb/journeys/strict_seed.go`, opencode2 only) runs a plain `run`
 with `experimental.strict-config-transfer` on, a host config holding the reviewed Context7 and GitHub servers (the
 token as an `{env:NAME}` reference), and that variable set in the launcher's environment (`StepSetHostEnv`). It

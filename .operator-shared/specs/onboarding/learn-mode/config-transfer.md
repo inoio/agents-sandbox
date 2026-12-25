@@ -374,6 +374,9 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
   managed base and are read from shell scripts only, and a shell script that sources a file or
   calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
+- **Shared with codex.** `transfer/hooks.go` holds the review and pruning for both agents; a `hookDialect`
+  (`claude_hooks.go`, `codex_hooks.go`) says which handler keys, events and types the agent runs, and `hookcheck.Agent`
+  its scripts directory and variables. See [codex hooks](#codex-hooks).
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
   is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free
@@ -393,6 +396,37 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
+
+### codex hooks
+
+Facts about codex below were read in its source at rust-v0.180.0; the parts marked VM are asserted by `strict-codex-seed`.
+
+- **Scope.** codex has no transfer policy. Under the strict switch its config takes the heuristic seed, and only its
+  hooks are reviewed (`transfer.SeparatesHooks`, `firstrun/codex_hooks.go`). `codexHooks` (`transfer/codex_hooks.go`)
+  is its `hookDialect`.
+- **Sources.** `~/.codex/hooks.json`, strict JSON as codex reads it, then `[hooks]` of `config.toml` without `state`,
+  merged per event in codex's own order. A source of an unknown shape is reported and does not stop the other.
+  `hooks.json` counts as host setup (`HostFiles`), so a host with nothing else gets the menu. A hook the host turned off
+  (`enabled = false` in `state`) is offered and installed as active; the question says so.
+- **Target.** One file, the per-slug `codex/hooks.json`, written after the scripts. Hooks never travel in the
+  `config.toml` copy (`SplitCodexConfig`), whose outcome does not affect theirs: a secret in a hook command no longer
+  refuses the config. An existing `hooks.json` in any config scope is kept and nothing is imported. The question is
+  asked before the seed's lock; under it the hosts' files and scripts are read again and must match the review
+  (`HookReview.Fingerprint`).
+- **Differences in the review.** `prompt` and `agent` never run in codex and an unknown event is ignored, so both are left
+  out. `onFailure` is admitted and shown when it blocks; codex drops such a handler with `async` or on `SessionEnd`,
+  `PreModelRequest` and `PostModelRequest`, so the review does too. A timeout that is not a whole number would fail codex's
+  whole file. `${NAME}` in a command is the shell's: no placeholder resolution applies to `hooks.json`. An expansion with an operand
+  (`${NAME:-text}`) is left out, since it can carry a literal secret. A script named by its
+  absolute host path is called from `$HOME` in the copy (`hookcheck.Agent.FromHome`), and the offer shows that form.
+- **Trust.** codex runs a hook only once the user trusts its definition, and keeps that in `[hooks.state]` of the VM's
+  `config.toml`, keyed by the file, event and position. The import neither copies nor writes it: codex's review is the second
+  consent, given where the hook runs. It survives a restart with the home volume (VM). The hash codex trusts covers the
+  definition, not a called script's content.
+- **Write-back.** The candidate loses its `hooks`, and takes those of the managed `config.toml`, which the write replaces
+  (`transfer.WithHooksOf`). A session that changed nothing else than the managed file gets no finding. Settings another scope supplies are not
+  in that file, so with such settings trusting a hook still proposes writing them per slug.
+  Changes to `hooks.json` or a script inside the VM are overwritten on the next run.
 
 ## User-authorized paths
 
