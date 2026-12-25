@@ -16,7 +16,16 @@ func warnUnchangedHostConfig(ui termio.Logger, agentName, configSlug, hostHome s
 		return
 	}
 	if len(hostFiles) > 0 {
-		ui.Warnf("first-run setup: provision-host-config is on, so %s is copied into the sandbox unchanged, "+
-			"including anything the import left out", termio.EscapeControl(strings.Join(hostFiles, " and ")))
+		ui.Warnf("first-run setup: provision-host-config is on, so %s copied into the sandbox unchanged, "+
+			"including anything the import left out", termio.EscapeControl(withVerb(hostFiles)))
 	}
+}
+
+// withVerb lists the files followed by "is" or "are".
+func withVerb(files []string) string {
+	last := len(files) - 1
+	if last == 0 {
+		return files[0] + " is"
+	}
+	return strings.Join(files[:last], ", ") + " and " + files[last] + " are"
 }

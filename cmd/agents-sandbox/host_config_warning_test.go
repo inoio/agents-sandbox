@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	msbtest "github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -70,6 +72,37 @@ func TestRunFirstRunSeedWarnsThatTheHostConfigIsCopiedUnchanged(t *testing.T) {
 				if !strings.Contains(warning, hostConfig) || strings.Contains(warning, "session-AAAAAAAA") {
 					t.Errorf("warning = %q, want the host file named and no value", warning)
 				}
+			}
+		})
+	}
+}
+
+func TestWarnUnchangedHostConfigNamesEveryFile(t *testing.T) {
+	for name, test := range map[string]struct {
+		files []string
+		want  string
+	}{
+		"one": {files: []string{"opencode.jsonc"}, want: "%[1]s/opencode.jsonc is copied"},
+		"two": {files: []string{"opencode.json", "opencode.jsonc"}, want: "%[1]s/opencode.json and %[1]s/opencode.jsonc are copied"},
+		"three": {
+			files: []string{"config.json", "opencode.json", "opencode.jsonc"},
+			want:  "%[1]s/config.json, %[1]s/opencode.json and %[1]s/opencode.jsonc are copied",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			hostHome := t.TempDir()
+			dir := configpathstest.CreateDir(filepath.Join(hostHome, ".config", "opencode"))
+			for _, file := range test.files {
+				testutil.WriteFile(t, dir, file, `{"share":"disabled"}`)
+			}
+			ui := &termiotest.Mock{}
+
+			warnUnchangedHostConfig(ui, "opencode2", "", hostHome, true)
+
+			want := fmt.Sprintf(test.want, dir)
+			if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], want) {
+				t.Errorf("warnings = %q, want %q", ui.WarnCalls, want)
 			}
 		})
 	}

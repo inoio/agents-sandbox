@@ -23,8 +23,10 @@ func UnchangedHostConfig(agentName, configSlug, hostHome string, provisionHostCo
 	}
 	var hostFiles []string
 	familyNames := resolveConfigSubject(resolved, VMHomeDir).familyNames
+	// Provisioning writes no main config for a host file without keys.
+	mainConfigWritten := cf.launcherMainConfigContent() != nil
 	for _, vmPath := range configFileFamilyPaths(cf.MergedPath, familyNames) {
-		if _, copied := cf.Provisioned[vmPath]; copied {
+		if _, copied := cf.Provisioned[vmPath]; copied && (vmPath != cf.MergedPath || mainConfigWritten) {
 			hostFiles = append(hostFiles, hostPathForDst(vmPath, hostHome, VMHomeDir))
 		}
 	}

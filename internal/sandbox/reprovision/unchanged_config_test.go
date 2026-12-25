@@ -1,6 +1,7 @@
 package reprovision
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -17,7 +18,9 @@ func TestUnchangedHostConfig(t *testing.T) {
 		hostFiles []string
 		snippet   string
 		provision bool
-		want      []string
+		// content of the host files, `{"a":1}` if empty
+		content string
+		want    []string
 	}{
 		"no launcher config": {
 			agentName: "claude-code", hostFiles: []string{".claude/settings.json", ".claude/CLAUDE.md"},
@@ -40,6 +43,25 @@ func TestUnchangedHostConfig(t *testing.T) {
 			snippet: "opencode.jsonc", provision: true,
 			want: []string{".config/opencode/opencode.json"},
 		},
+		"a main config without keys": {
+			agentName: "claude-code", hostFiles: []string{".claude/settings.json"}, content: "{}", provision: true,
+		},
+		"a main config of comments in braces": {
+			agentName: "opencode2", hostFiles: []string{".config/opencode/opencode.jsonc"},
+			content: "{ // nothing yet\n}", provision: true,
+		},
+		// It does not decode, so provisioning writes it as is.
+		"a main config of bare comments": {
+			agentName: "opencode2", hostFiles: []string{".config/opencode/opencode.jsonc"},
+			content: "// nothing yet\n", provision: true,
+			want: []string{".config/opencode/opencode.jsonc"},
+		},
+		"a file beside a main config without keys": {
+			agentName: "opencode2",
+			hostFiles: []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"},
+			content:   "{}", provision: true,
+			want: []string{".config/opencode/opencode.json"},
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -48,7 +70,7 @@ func TestUnchangedHostConfig(t *testing.T) {
 			for _, file := range test.hostFiles {
 				path := filepath.Join(hostHome, file)
 				configpathstest.CreateDir(filepath.Dir(path))
-				testutil.WritePath(t, path, "{}")
+				testutil.WritePath(t, path, cmp.Or(test.content, `{"a":1}`))
 			}
 			if test.snippet != "" {
 				profile, _ := agent.Lookup(test.agentName)
