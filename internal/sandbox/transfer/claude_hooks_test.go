@@ -458,6 +458,30 @@ func TestScriptLeaksSecretCoversWhatACommandMayNotShow(t *testing.T) {
 	}
 }
 
+// A literal inside an expansion is as much in the text as an assigned one.
+func TestScriptLeaksSecretReadsTheOperandsOfParameterExpansions(t *testing.T) {
+	const literal = "abcdefgh12345678"
+	for content, want := range map[string]bool{
+		`export TOKEN="${TOKEN:-` + literal + `}"`:      true,
+		`: "${CLIENT_SECRET:=` + literal + `}"`:         true,
+		`echo ${API_KEY-` + literal + `}`:               true,
+		`echo ${MY_PASSWORD=` + literal + `}`:           true,
+		`echo "${PASSWORD:+` + literal + `}"`:           true,
+		`echo "${TOKEN:-"` + literal + `"}"`:            true,
+		`TOKEN="${OTHER:-` + literal + `}"`:             true,
+		`echo "$TOKEN ${TOKEN} ${#TOKEN}"`:              false,
+		`TOKEN="${TOKEN:-}" SECRET="${SECRET:-""}"`:     false,
+		`TOKEN="${TOKEN:-$OTHER}"`:                      false,
+		`TOKEN="${TOKEN:-${OTHER}}"`:                    false,
+		`TOKEN="${TOKEN:-$(cat ~/.token)}"`:             false,
+		`echo "${TOKEN:?set it first}" "${TOKEN:0:4}"`:  false,
+		`DIR="${CACHE_DIR:-/tmp/cache}" n="${N:-none}"`: false,
+	} {
+		require.Equal(t, want, ScriptLeaksSecret([]byte("#!/bin/sh\n"+content+"\n")), content)
+		require.Equal(t, want, shownText(content) == hiddenHook, content)
+	}
+}
+
 // Each handler is told apart by its position, so two that read the same are
 // still selected on their own.
 func TestPruneHooksKeepsOnlyTheSelectedHandlers(t *testing.T) {

@@ -209,6 +209,9 @@ func TestNodeAdditionRefusesAConfigDirThatBecameALink(t *testing.T) {
 	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
 		t.Errorf("entries = %v, %v; want nothing written through the link", entries, err)
 	}
+	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "changed since the question") {
+		t.Errorf("warnings = %q", warnings)
+	}
 	assertNodeNotice(t, ui)
 }
 
