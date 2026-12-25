@@ -6,10 +6,9 @@ about codex's behaviour come from its source at `rust-v0.180.0`; **unverified** 
 
 ## Today
 
-codex has no transfer policy, so its config takes the heuristic path with the strict switch on or off. That copies host
-paths and host commands, copies `env_key` and the other environment references without saying that the variable is
-missing in the VM, refuses the whole file over `tool_output_token_limit` (the name holds "token"), and can write an
-MCP server or `notify` command an agent added back into the config of every clone. `auth.json` is handled: an API-key
+The seed policy exists (steps 1 to 3); its contract is in `specs/onboarding/learn-mode/config-transfer.md`. The
+write-back is still the heuristic one with the switch on: it can write an MCP server or `notify` command an agent added
+back into the config of every clone, and it refuses a file with `tool_output_token_limit` (the name holds "token"). `auth.json` is handled: an API-key
 login becomes a secret, a ChatGPT login is never read.
 
 ## Decisions
@@ -91,10 +90,10 @@ that the managed file needs `env_key = "<NAME>"`.
 
 | # | Content | Needs |
 |---|---|---|
-| A | Learn journeys on codex (#873), switch off: `Learn` facts, lift the `learnBlockers["codex"]` exemptions; the placeholder assertion accepts the `env_key` form | nothing |
+| A | Done, #1425. Learn journeys on codex (#873), switch off: `Learn` facts, lift the `learnBlockers["codex"]` exemptions; the placeholder assertion accepts the `env_key` form | nothing |
 | 1 | TOML transfer document: parse, encode, limits | done |
-| 2 | Call the hook import from `SeedFromHost` for both seed paths; `installCodexHooks` runs only in `seedHeuristic` | hook import |
-| 3 | Seed policy, state removal, `ConfigUnit`, docs, spec, journey; a config left empty installs and refuses nothing | 1, 2 |
+| 2 | Done. Call the hook import from `SeedFromHost` for both seed paths; `installCodexHooks` runs only in `seedHeuristic` | hook import |
+| 3 | Done. Seed policy, state removal, `ConfigUnit`, docs, spec, journey; a config left empty installs and refuses nothing | 1, 2 |
 | 4 | Secret offer for `env_key` | 3 |
 | 5 | No write-back with the switch on, with the line above | 3; same release |
 | 6 | Record the other harnesses' answer | decision 5 |
@@ -103,6 +102,8 @@ If step 3 exceeds about 500 lines of non-test diff, the literal-token rewrite mo
 until then.
 
 ## Refactoring
+
+Items 1, 3, 4, 5 and the step 3 part of item 2 are done; item 6 was dropped, and item 7 is open.
 
 The structure carries a third policy, so no new layer or interface is needed. Nothing here starts before #1412 and the
 codex hook import (#1404) have merged, because the two conflict in the seed and transfer files. Sizes and findings come

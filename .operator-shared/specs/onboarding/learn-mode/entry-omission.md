@@ -9,7 +9,7 @@ One unsupported entry refuses the whole transfer unit. In an interactive seed th
 
 - **What may be left out.** Only whole entries the policy names (`transfer.OmittableEntries`): for opencode2 the MCP servers,
   `mcp.<id>` or `mcp.servers.<id>`, and the `formatter` table; for claude-code the credential helpers and `env.ANTHROPIC_CUSTOM_HEADERS` (refused
-  outright) and `hooks`, `statusLine` and each `mcpServers.<id>` (left to the user tier). Nothing smaller: dropping one header, a permission rule, or any restriction could widen
+  outright) and `hooks`, `statusLine` and each `mcpServers.<id>` (left to the user tier); for codex `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`. Nothing smaller: dropping one header, a permission rule, or any restriction could widen
   access. opencode2's plugin lists are not omittable as a whole; their entries are chosen one by one (below).
 - **Formatter table.** It is offered only as a whole and only when no formatter in it sets `disabled` (to anything but
   `false`) and every member is an object. opencode2 runs no formatter without a `formatter` key, so the omission only

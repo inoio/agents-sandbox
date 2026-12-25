@@ -22,9 +22,10 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
 gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2, claude-code) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included. The heuristic retires,
+seed and the after-run write-back, `config learn` included; codex has no strict write-back, so its write-back stays
+the heuristic one ([codex `config.toml`](#codex-configtoml)). The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -397,20 +398,52 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
 
+### codex `config.toml`
+
+`transfer/codex_policy.go` decides the host seed of `~/.codex/config.toml`; its rows were read from codex's source at
+rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
+
+- **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, boolean `features.<name>`,
+  `sandbox_mode`, and `approval_policy` with `on-request` or `untrusted`. `never`, `granular` and every path without a
+  row are left to the user tier. The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
+- **Providers.** `model_provider` is a built-in id or one this file declares. A declared id is a plain name and no
+  built-in id, which codex refuses to redefine. A `name` that selects a login of codex's own (`OpenAI`,
+  `Amazon Bedrock`, `Amazon Bedrock Runtime`, `Google Cloud Vertex AI`) is unreviewed. `base_url` is `https` with a
+  plain DNS name, or `http`/`https` to a loopback host or the host gateway, without userinfo, query or fragment; a path
+  other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. Header tables,
+  `query_params`, `auth`, `aws`, `gateway_oauth`, `credential_file`, `requires_openai_auth = true`,
+  `supports_websockets = true`, `openai_base_url` and `chatgpt_base_url` refuse.
+- **Key.** codex expands no placeholder in its config. It reads the variable `env_key` names and sends the value as a
+  bearer token. A literal `experimental_bearer_token` therefore becomes a secret for the `base_url` host and the
+  `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
+  refuses beside an `env_key`, without an accepted `base_url`, for a local host and for a port other than 443.
+- **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a declared
+  secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
+  `credential-conflict`. An undeclared name is `dependency-missing`; the refusal names variable, host and
+  `env.secret.yaml` when the name is upper-case words joined by `_`, and no secret is offered. A value that is no
+  variable name or looks like a key is refused unshown.
+- **Dropped without a question.** `[projects]`, `[notice]` and `[tui.model_availability_nux]` are codex's records of its
+  own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
+  nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).
+  A file with nothing left installs and refuses nothing.
+- **Left out on request.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`
+  ([entry omission](entry-omission.md)).
+- **Write-back.** The policy is no `WriteBackPolicy`, so a session's changes take the heuristic write-back as without the
+  switch, except for hooks and their trust. It can save what the seed left out, such as `[projects]` or an MCP server.
+
 ### codex hooks
 
 Facts about codex below were read in its source at rust-v0.180.0; the parts marked VM are asserted by `strict-codex-seed`.
 
-- **Scope.** codex has no transfer policy. Under the strict switch its config takes the heuristic seed, and only its
-  hooks are reviewed (`transfer.SeparatesHooks`, `firstrun/codex_hooks.go`). `codexHooks` (`transfer/codex_hooks.go`)
-  is its `hookDialect`.
+- **Scope.** Under the strict switch the hooks are reviewed apart from the config (`transfer.SeparatesHooks`,
+  `firstrun/codex_hooks.go`). `codexHooks` (`transfer/codex_hooks.go`) is the `hookDialect`.
 - **Sources.** `~/.codex/hooks.json`, strict JSON as codex reads it, then `[hooks]` of `config.toml` without `state`,
   merged per event in codex's own order. A source of an unknown shape is reported and does not stop the other.
   `hooks.json` counts as host setup (`HostFiles`), so a host with nothing else gets the menu. A hook the host turned off
   (`enabled = false` in `state`) is offered and installed as active; the question says so.
 - **Target.** One file, the per-slug `codex/hooks.json`, written after the scripts. Hooks never travel in the
-  `config.toml` copy (`SplitCodexConfig`), whose outcome does not affect theirs: a secret in a hook command no longer
-  refuses the config. An existing `hooks.json` in any config scope is kept and nothing is imported. The question is
+  `config.toml` copy, and either import succeeds when the other refuses: a secret in a hook command does not refuse the
+  config. An existing `hooks.json` in any config scope is kept and nothing is imported. The question is
   asked before the seed's lock; under it the hosts' files and scripts are read again and must match the review
   (`HookReview.Fingerprint`).
 - **Differences in the review.** `prompt` and `agent` never run in codex and an unknown event is ignored, so both are left
@@ -517,7 +550,8 @@ secret-scanning grammar may override parser interpretation. Unsupported syntax o
 The supported syntax set is documented and tested rather than presented as all JSON5/YAML/TOML by default.
 
 Output is serialized from the authorized structure, not copied from the original text. Non-semantic
-comments are omitted. No semantic setting is dropped to make a candidate pass. Decoding the serialized
+comments are omitted. No semantic setting is dropped to make a candidate pass; the one exception is the fixed list of
+[codex's own state](#codex-configtoml). Decoding the serialized
 output preserves the supported structure, scalar semantics, and ordered permission rules, except at
 explicitly authorized credential locations. Serialization failure refuses the candidate.
 Order preservation includes object/mapping members wherever a harness uses their order, not only arrays.
