@@ -1848,6 +1848,7 @@ func TestOpencode2RefusesACredentialForAnEndpointOnAnotherPort(t *testing.T) {
 			}
 			for _, address := range []string{
 				"https://h.example.com/v1", "https://h.example.com:/v1", "https://h.example.com:443/v1",
+				"https://h.example.com:0443/v1",
 			} {
 				require.Equal(t, StaticCredential,
 					decide(TransferSeed, address, "tok-AAAAAAAAAAAA", nil).Disposition, address)

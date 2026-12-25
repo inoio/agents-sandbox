@@ -164,10 +164,10 @@ your host config, not of the managed copy.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
-account-bound provider such as `azure` needs a `baseURL`. A credential for an `https` endpoint on a port other than 443,
-such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox inserts
-secrets only on port 443, so the credential would never authenticate. A reference to a secret you already declared is
-still copied. A literal key for an `https://host.microsandbox.internal`
+account-bound provider such as `azure` needs a `baseURL`. A credential for a remote `https` endpoint on a port other
+than 443, such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox
+inserts secrets only on port 443, so the credential would never authenticate. A reference to a secret you already
+declared is still copied. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
 `NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`

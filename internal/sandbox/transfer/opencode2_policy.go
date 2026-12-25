@@ -345,7 +345,8 @@ func seedsForUninterceptedPort(ctx *PolicyContext, path ...string) bool {
 	}
 	endpoint, err := url.Parse(address.Scalar)
 	// gomutants:disable-next-line EXPRESSION_REMOVE reason="both callers refuse a URL that does not parse before they ask"
-	return err == nil && endpoint.Scheme == schemeHTTPS && endpoint.Port() != "" && endpoint.Port() != "443" &&
+	return err == nil && endpoint.Scheme == schemeHTTPS && endpoint.Port() != "" &&
+		strings.TrimLeft(endpoint.Port(), "0") != "443" &&
 		!localEndpointHost(endpoint.Hostname())
 }
 
