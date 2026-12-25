@@ -314,6 +314,24 @@ that may be a secret.
 `a character YAML does not allow` usually means a terminal escape sequence reached a value when the key was pasted.
 Remove it, or write the file again, for example with an editor.
 
+### "intercept-tls: off cannot be combined with secrets"
+
+microsandbox replaces a secret's placeholder inside the TLS connection, so an agent with a secret cannot run with
+`network.intercept-tls: off`, and the run stops before it starts the VM. `--dry-run` reports the same error. This can
+happen without a config change of yours in this checkout: `~/.config/agents-sandbox/<repo-slug>/env.secret.yaml` is shared
+by every clone and agent of the repository, so a secret that learn mode saved in one clone also reaches the others.
+
+The error lists each secret with the files that declare it, and the setting or environment variable that turns
+interception off. Do one of these:
+
+- Set the named setting to `auto`. This is the default, and it intercepts only when a secret or `network.tls-bypass` is
+  configured. Deleting the setting instead can let an `off` in a lower-precedence file take effect.
+- Remove every listed secret from its files. The other clones and agents that share a file lose the secret too.
+- For one run, set `AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS=auto` in the environment.
+
+Learn mode turns interception on for its own session, so such a session works while the next ordinary run is refused.
+The learn review and the first-run import warn about this when they save a secret.
+
 ## Forbidden: Request blocked by network policy
 
 The VM's network policy does not allow the destination. An HTTP client to a resolved-but-denied destination receives a
