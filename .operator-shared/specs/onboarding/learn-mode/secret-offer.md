@@ -10,7 +10,7 @@ create the declaration instead.
 
 - **What is offered.** A seeded `{env:NAME}` reference (provider `apiKey`, or an MCP `Authorization`/`X-API-Key`-style
   header) that no scope declares, for an endpoint without an explicit port other than 443, yields a `transfer.MissingSecret`: the name, the host the reference's endpoint implies,
-  and the one header it is limited to (empty for a provider key). `${NAME}` references, write-backs, and a name two
+  and the headers it is limited to (the MCP header, or a [provider key's](config-transfer.md#provider-key-headers)). `${NAME}` references, write-backs, and a name two
   references scope differently are never offered, nor is a name from the system-variable list in the transfer policy (`PATH`, `HOME`, `LC_*`, `XDG_*`, `DOCKER_*`, every variable a profile or the runner image sets in the guest, and similar): the secret would replace that variable in the guest.
 - **Consent and source.** Only the named variable is read from the host environment, and only when it is set to a
   valid UTF-8 value of at least eight bytes on one line, without surrounding whitespace or control, format, or line-separator characters (a shorter value is no credential and its text would collide with the config). The prompt (`SeedOptions.CreateSecrets`, interactive only) lists name, host and header,

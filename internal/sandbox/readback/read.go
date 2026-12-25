@@ -47,9 +47,12 @@ type Credential struct {
 	// credential only. It scopes a proposed secret write; empty means the
 	// credential cannot be scoped.
 	EnvVar string
-	Field  string   // header-field hint, optional
-	Hosts  []string // endpoints named for the entry, optional
-	Value  string   // static only; never in a Manifest
+	Field  string // header-field hint, optional
+	// HeaderFields are the headers an imported credential's secret is limited
+	// to, empty for any.
+	HeaderFields []string
+	Hosts        []string // endpoints named for the entry, optional
+	Value        string   // static only; never in a Manifest
 	// Path is the decoded key path from the document root to the classified
 	// value, so a sanitizer can replace it in place. It is empty for a
 	// credential that does not come from a config document (a dotenv, a login

@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -450,7 +451,7 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	require.Equal(t, []transfer.CredentialReference{{
 		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
 		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com",
-		Form: transfer.ReferenceEnv,
+		Form: transfer.ReferenceEnv, HeaderFields: modelsdev.KeyHeaders(),
 	}}, managed.References)
 }
 

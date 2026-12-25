@@ -362,11 +362,13 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 		// The sandbox substitutes no secret for a local host, declared or not.
 		return refuse(ReasonCredentialUnclassified)
 	}
-	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, codexAuthHeader)
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{codexAuthHeader})
 	_, limited := ctx.HeaderScopes[name]
 	switch {
 	case !declared && limited:
-		return refuse(ReasonCredentialConflict)
+		conflict := refuse(ReasonCredentialConflict)
+		conflict.Meaning = headerLimitMeaning(binding.HeaderFields())
+		return conflict
 	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
 		return refuse(ReasonCredentialEndpointPort)
 	}

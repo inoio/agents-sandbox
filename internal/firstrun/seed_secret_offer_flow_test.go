@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -87,7 +88,7 @@ func TestSeedLimitsACreatedHeaderSecretToItsHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
 	require.Len(t, offers[0].Secrets, 1)
-	require.Equal(t, "authorization", offers[0].Secrets[0].HeaderField)
+	require.Equal(t, []string{"authorization"}, offers[0].Secrets[0].HeaderFields)
 	require.Equal(t, []string{"JIRA_TOKEN"}, result.CreatedSecrets)
 	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
 	require.NoError(t, readErr)
@@ -389,16 +390,20 @@ func TestSeedStoresNoSecretWhenTheDeclarationIsDeclined(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
 
-// A reference whose name is already declared header-bound is not offered: the
-// declaration refuses a reference outside its header.
+// A reference whose name is already declared header-bound for another host is
+// not offered: the declaration's host scope refuses it.
 func TestSeedNeverOffersASecretNamedByAHeaderBoundDeclaration(t *testing.T) {
 	offered := false
 	prepare := func(paths configpaths.ConfigPaths, _ string) {
 		scope := paths.UserSlugConfigDir("widget-abc")
 		require.NoError(t, os.MkdirAll(scope, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(scope, "env.secret.yaml"),
-			[]byte("P_API_KEY:\n  value: existing-value\n  host: mcp.example.com\n  header_fields: [Authorization]\n"),
-			0o600))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(scope, "env.secret.yaml"),
+			[]byte(
+				"P_API_KEY:\n  value: existing-value\n  host: mcp.example.com\n  header_fields: [api-key, Authorization, x-api-key, x-goog-api-key]\n",
+			),
+			0o600,
+		))
 	}
 
 	_, result, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": envReferenceProvider}, SeedOptions{
@@ -408,7 +413,7 @@ func TestSeedNeverOffersASecretNamedByAHeaderBoundDeclaration(t *testing.T) {
 
 	require.False(t, offered)
 	require.Empty(t, result.CreatedSecrets)
-	require.ErrorContains(t, err, "not declared")
+	require.ErrorContains(t, err, "conflicts with another secret, or with the host scope")
 }
 
 // A created secret that shares a name with a static credential of the same
@@ -1194,10 +1199,49 @@ func TestSeedImportsTheReviewedGitHubServerAfterOfferingItsTokenSecret(t *testin
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
 	require.Equal(t, "api.githubcopilot.com", offers[0].Secrets[0].Host)
-	require.Equal(t, "authorization", offers[0].Secrets[0].HeaderField)
+	require.Equal(t, []string{"authorization"}, offers[0].Secrets[0].HeaderFields)
 	require.Equal(t, []string{"GITHUB_PAT"}, result.CreatedSecrets)
 	managed, found := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, found)
 	require.Contains(t, managed, "Bearer {env:GITHUB_PAT}")
 	require.NotContains(t, managed, hostSecretValue)
+}
+
+// TestSeedLimitsAProviderKeyToAuthenticationHeaders: both an imported literal
+// key and a created one are declared with the authentication headers.
+func TestSeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
+	var offers []SecretOffer
+	for name, document := range map[string]string{
+		"X_API_KEY": opencode2ProviderConfig,
+		"P_API_KEY": envReferenceProvider,
+	} {
+		slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+			CreateSecrets: acceptSecretOffers(&offers),
+			LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		})
+
+		require.NoError(t, err)
+		specs, err := envsecret.DeclaredSecretSpecs(slugDir, name)
+		require.NoError(t, err)
+		require.Len(t, specs, 1)
+		require.Equal(t, modelsdev.KeyHeaders(), specs[0].HeaderFields, name)
+	}
+}
+
+// TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey: a declaration from an
+// earlier import without header_fields covers the key and is not rewritten.
+func TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey(t *testing.T) {
+	earlier := "X_API_KEY:\n  value: sk-x-literal\n  host: api.x.example\n  placeholder: ${X_API_KEY}\n"
+
+	slugDir, _, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": opencode2ProviderConfig},
+		SeedOptions{}, func(paths configpaths.ConfigPaths, _ string) {
+			dir := paths.UserSlugConfigDir("widget-abc")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "env.secret.yaml"), []byte(earlier), 0o600))
+		})
+
+	require.NoError(t, err)
+	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, readErr)
+	require.Equal(t, earlier, string(secrets))
 }
