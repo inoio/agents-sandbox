@@ -107,7 +107,7 @@ type SeedOptions struct {
 	// another launcher holds, which a learn review may hold across its prompt;
 	// nil waits silently.
 	OnLockWait func()
-	// OmitEntries offers to leave out whole entries (MCP servers) that refuse
+	// OmitEntries offers to leave out whole entries (MCP servers, the formatter table) that refuse
 	// an otherwise importable file, and reports whether the user accepted. nil
 	// is non-interactive: nothing is left out.
 	OmitEntries func(OmitOffer) bool
@@ -763,7 +763,7 @@ type omittedEntry struct {
 }
 
 // offerOmissions offers, per member that refuses, to leave out the whole
-// entries (MCP servers) whose omission lets the member import, and returns the
+// entries (see transfer.OmittableEntries) whose omission lets the member import, and returns the
 // accepted entries per host file. A member the omission would not fix, or one
 // a remaining setting refers to a dropped entry of, is not offered.
 func (run seedRun) offerOmissions(
@@ -812,12 +812,12 @@ func undeclarable(file transferredFile) int {
 // setting that refers to an entry fixed leaves out: whatever else it refuses
 // for, the import would still refuse after the omission.
 func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCandidate, fixed seedRun) bool {
-	names := omittedNames(fixed.omit)
+	omitted := omittedPaths(fixed.omit)
 	for _, other := range members {
 		if other.hostPath == omitting.hostPath {
 			continue
 		}
-		if run.memberRefersTo(other, names) {
+		if run.memberRefersTo(other, omitted) {
 			return true
 		}
 	}
@@ -825,12 +825,12 @@ func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCan
 }
 
 // memberRefersTo reports whether a unit member, copied or not, holds a setting
-// that refers to one of names.
-func (run seedRun) memberRefersTo(member seedCandidate, names []string) bool {
+// that refers to an entry at one of the omitted paths.
+func (run seedRun) memberRefersTo(member seedCandidate, omitted [][]string) bool {
 	content, _ := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
 	format, _ := configdecode.FormatFor(member.path)
 	document, _ := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
-	return transfer.ReferencesOmittedEntry(document, names)
+	return transfer.ReferencesOmittedEntry(document, omitted)
 }
 
 // refusingEntry is a whole entry whose omission removes refusals.
@@ -840,15 +840,15 @@ type refusingEntry struct {
 	reason   string
 }
 
-// omittedNames returns the names of every entry left out, over all members.
-func omittedNames(omit map[string][]transfer.OmitEntry) []string {
-	var names []string
+// omittedPaths returns the path of every entry left out, over all members.
+func omittedPaths(omit map[string][]transfer.OmitEntry) [][]string {
+	var paths [][]string
 	for _, entries := range omit {
 		for _, entry := range entries {
-			names = append(names, entry.Path[len(entry.Path)-1])
+			paths = append(paths, entry.Path)
 		}
 	}
-	return names
+	return paths
 }
 
 func entriesOf(entries []refusingEntry) []transfer.OmitEntry {
@@ -1077,7 +1077,7 @@ func (run seedRun) walkSeedUnit(
 			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
-			OmitNames: omittedNames(run.omit), PruneHooks: "", KeptHooks: nil,
+			OmitPaths: omittedPaths(run.omit), PruneHooks: "", KeptHooks: nil,
 			HookScripts: run.hookScripts.check,
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {

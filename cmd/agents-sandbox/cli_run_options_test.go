@@ -136,6 +136,22 @@ func TestLeaveOutEntriesNamesEachEntryItsReasonAndTheKeptConfig(t *testing.T) {
 	}
 }
 
+func TestLeaveOutEntriesSaysWhatALeftOutFormatterTableLoses(t *testing.T) {
+	const lost = "Your formatters do not run in the sandbox"
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	for _, location := range [][]string{{"mcp", "servers", "formatter"}, {"formatter"}} {
+		leaveOutEntries(ui, firstrun.OmitOffer{
+			Agent: "opencode2", HostPath: "x",
+			Entries: []firstrun.OmittedEntry{{Location: location, Reason: "other"}},
+		})
+	}
+
+	if strings.Contains(ui.ConfirmCalls[0], lost) || !strings.Contains(ui.ConfirmCalls[1], lost) {
+		t.Errorf("prompts = %q, want only the formatter table to say %q", ui.ConfirmCalls, lost)
+	}
+}
+
 func TestLeaveOutEntriesDeclinesWhenThePromptFails(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
 

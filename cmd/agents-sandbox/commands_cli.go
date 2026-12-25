@@ -257,6 +257,14 @@ func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 	for _, entry := range offer.Entries {
 		lines = append(lines, "  "+strings.Join(entry.Location, ".")+" ("+entry.Reason+")")
 	}
+	if slices.ContainsFunc(offer.Entries, func(entry firstrun.OmittedEntry) bool {
+		return slices.Equal(entry.Location, []string{"formatter"})
+	}) {
+		lines = append(
+			lines,
+			"Your formatters do not run in the sandbox, so the agent's edits are not formatted by them.",
+		)
+	}
 	lines = append(lines,
 		"Import the rest without them? They stay in your host config and are not copied.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)

@@ -193,13 +193,17 @@ created the agent directory, the seed does not copy your instruction files and r
 it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
 withheld; copying them in yourself creates the directory and has that effect.
 
-In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
-offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
-and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
-left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
-server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
-stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
-your host config, not of the managed copy.
+In an interactive run, when an MCP server or your `formatter` table is the only thing that refuses an otherwise
+importable config, agents-sandbox offers to import the rest without it. The prompt names each entry (a server id shows
+only when it is a plain lowercase name) and the reason, never a value; the entry stays in your host config and is not
+copied. Only whole MCP servers and the whole `formatter` table can be left out, because dropping a single header or
+permission rule could widen access. Without the table your formatters do not run in the sandbox, and the prompt says so.
+The table is not offered when it sets `disabled` for a formatter, or when another file of the config also sets
+`formatter`: leaving it out could then switch a formatter back on. `plugin` and `plugins` entries are never left out,
+because a plugin can block tool calls and a `-name` entry switches a plugin off. If a remaining setting refers to what
+would be dropped (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and
+the import stays refused. A non-interactive run keeps refusing. The import does not offer the entry again later: it is
+part of your host config, not of the managed copy.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or

@@ -265,10 +265,10 @@ type TransferRequest struct {
 	// setting that refers to one refuses the file.
 	//exhaustruct:optional
 	Omit []OmitEntry
-	// OmitNames are the names of every entry the seed leaves out of the whole
+	// OmitPaths are the paths of every entry the seed leaves out of the whole
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
-	OmitNames []string
+	OmitPaths [][]string
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
 	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
 	// the walk. A table that changed since, or a kept handler that can no longer
@@ -465,11 +465,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		}
 		return walk
 	}
-	names := slices.Clone(req.OmitNames)
-	for _, path := range removed {
-		names = append(names, path[len(path)-1])
-	}
-	if referencesAny(document.Root, names) {
+	if ReferencesOmittedEntry(document, slices.Concat(req.OmitPaths, removed)) {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}
