@@ -177,13 +177,23 @@ func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.H
 	for _, hook := range hooks {
 		lines = append(lines, "  "+hookLine(hook))
 	}
-	if path, missing := addition.missingDockerfile(); missing {
+	path, missing := addition.missingDockerfile()
+	_, statErr := os.Lstat(path)
+	switch {
+	case missing:
 		lines = append(lines,
 			fmt.Sprintf("If your image lacks it, create %s with these lines and rebuild:", termio.EscapeControl(path)),
 			indented(image.NodeDockerfile))
-	} else {
+	case errors.Is(statErr, fs.ErrNotExist):
 		lines = append(lines,
-			"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile,",
+			fmt.Sprintf("This run reads %s, which does not exist, not the checkout root's Dockerfile.",
+				termio.EscapeControl(path)),
+			"If your image lacks it, run agents-sandbox from the checkout root and add these lines to its",
+			".agents-sandbox/Dockerfile, in its final stage and before a non-root USER instruction, and rebuild:",
+			indented(image.NodeBlock))
+	default:
+		lines = append(lines,
+			fmt.Sprintf("If your image lacks it, add these lines to %s,", termio.EscapeControl(path)),
 			"in its final stage and before a non-root USER instruction, and rebuild:",
 			indented(image.NodeBlock))
 	}

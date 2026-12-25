@@ -438,6 +438,13 @@ func TestWarnNodeNeededAddsToADockerfileTheRunDoesNotRead(t *testing.T) {
 			warnNodeNeeded(ui, newNodeAddition(configpaths.Get()), nodeHook)
 
 			assertLinesForExistingDockerfile(t, ui)
+			path := filepath.Join(
+				configpaths.WithProjectLayer(configpaths.Get()).ProjectConfigDirAbs(), configpaths.DockerFileName)
+			want := "add these lines to " + path
+			if name == "at the checkout root, from a subdirectory" {
+				want = "from the checkout root"
+			}
+			assertNodeNotice(t, ui, want)
 		})
 	}
 }
