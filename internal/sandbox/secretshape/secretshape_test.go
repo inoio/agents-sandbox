@@ -370,3 +370,10 @@ func TestEnvEntryIsSafeClearsAPathUnderASecretShapedKey(t *testing.T) {
 	require.True(t, envEntryIsSafe("SSH_KEY_FILE", "/home/dev/.ssh/id_ed25519"))
 	require.False(t, envEntryIsSafe("SSH_KEY_FILE", "id_ed25519_literal"))
 }
+
+func TestPlainHeaderAndConfigEnvEntries(t *testing.T) {
+	require.True(t, IsPlainHeaderName("User-Agent"))
+	require.False(t, IsPlainHeaderName("X-Trace"))
+	require.True(t, IsConfigEnvEntry("LOG_LEVEL", "debugging"))
+	require.False(t, IsConfigEnvEntry("GREETING", "q7Rk2mVx9TzLp4Ws"))
+}

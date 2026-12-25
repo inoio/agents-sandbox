@@ -140,6 +140,12 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 	}
 }
 
+func TestPiHeaderThatIsNoStringIsSkipped(t *testing.T) {
+	document := `{"providers": {"acme": {"headers": {"X-Count": 1234567890}}}}`
+
+	require.Empty(t, classify(".pi/agent/models.json", document))
+}
+
 func TestPiEnvKeyThatIsNoIdentifierIsNotProposed(t *testing.T) {
 	document := `{"mcpServers": {"local": {"env": {"A B": "` + harmlessHeaderToken + `"}}}}`
 
