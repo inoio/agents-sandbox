@@ -180,6 +180,62 @@ func TestMergedCodexHooksInstallOnlyWhatIsKept(t *testing.T) {
 		"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo pre"}]}]}}`, string(content))
 }
 
+func TestWithHooksOfKeepsTheManagedHooks(t *testing.T) {
+	t.Parallel()
+	const trust = "[hooks.state.x]\ntrusted_hash = \"h\"\n"
+	const managedHook = "[[hooks.Stop]]\nmatcher = \"mine\"\n"
+	for name, test := range map[string]struct {
+		session, managed string
+		want             map[string]any
+	}{
+		"only trust":         {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
+		"nothing but trust":  {session: trust, managed: "model = \"a\"\n"},
+		"trust and a change": {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: map[string]any{"model": "b"}},
+		"no managed config":  {session: "model = \"b\"\n" + trust, want: map[string]any{"model": "b"}},
+		"managed hooks": {
+			session: "model = \"b\"\n" + trust, managed: managedHook,
+			want: map[string]any{
+				"model": "b", "hooks": map[string]any{"Stop": []any{map[string]any{"matcher": "mine"}}},
+			},
+		},
+		"managed hooks the changed session lost": {
+			session: "model = \"b\"\n", managed: managedHook,
+			want: map[string]any{
+				"model": "b", "hooks": map[string]any{"Stop": []any{map[string]any{"matcher": "mine"}}},
+			},
+		},
+		"managed hooks the session lost": {session: "model = \"a\"\n", managed: "model = \"a\"\n" + managedHook},
+	} {
+		content, changed, err := WithHooksOf([]byte(test.session), []byte(test.managed))
+		require.NoError(t, err, name)
+		require.Equal(t, test.want != nil, changed, name)
+		if changed {
+			settings, err := configdecode.Decode(configdecode.FormatTOML, content)
+			require.NoError(t, err, name)
+			require.Equal(t, test.want, settings, name)
+		}
+	}
+
+	const plain = "# mine\nmodel = \"b\"\n"
+	content, changed, err := WithHooksOf([]byte(plain), nil)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, plain, string(content), "a config without hooks keeps its bytes")
+
+	for _, broken := range [][2]string{{"model =", ""}, {plain, "model ="}} {
+		_, changed, err = WithHooksOf([]byte(broken[0]), []byte(broken[1]))
+		require.Error(t, err)
+		require.False(t, changed)
+	}
+}
+
+func TestSeparatesHooksOnlyForStrictCodex(t *testing.T) {
+	t.Parallel()
+	require.True(t, SeparatesHooks("codex", true))
+	require.False(t, SeparatesHooks("codex", false))
+	require.False(t, SeparatesHooks("claude-code", true))
+}
+
 func TestTurnsOffCodexHooks(t *testing.T) {
 	for config, want := range map[string]bool{
 		"model = \"gpt-5\"\n":                     false,

@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 
@@ -82,6 +83,36 @@ func SplitCodexConfig(content []byte) ([]byte, any, error) {
 	rest, err := toml.Marshal(settings)
 	// gomutants:disable-next-line RETURN_ERROR_NIL reason="what the decoder or parser returned always encodes"
 	return rest, hooks, err
+}
+
+// WithHooksOf returns the session's codex config.toml with the hooks setting of
+// the managed one in place of its own. It reports false when the two differ in
+// nothing else.
+func WithHooksOf(session, managed []byte) ([]byte, bool, error) {
+	settings, err := configdecode.Decode(configdecode.FormatTOML, session)
+	if err != nil {
+		return nil, false, err
+	}
+	managedSettings, err := configdecode.Decode(configdecode.FormatTOML, managed)
+	if err != nil {
+		return nil, false, err
+	}
+	_, sessionHooks := settings[keyHooks]
+	hooks, managedHooks := managedSettings[keyHooks]
+	delete(settings, keyHooks)
+	delete(managedSettings, keyHooks)
+	if len(settings) == 0 || reflect.DeepEqual(settings, managedSettings) {
+		return nil, false, nil
+	}
+	if !sessionHooks && !managedHooks {
+		return session, true, nil
+	}
+	if managedHooks {
+		settings[keyHooks] = hooks
+	}
+	merged, err := toml.Marshal(settings)
+	// gomutants:disable-next-line RETURN_TRUE,RETURN_ERROR_NIL reason="what the decoder or parser returned always encodes"
+	return merged, err == nil, err
 }
 
 // TurnsOffCodexHooks reports whether the trust codex keeps in the hooks setting
