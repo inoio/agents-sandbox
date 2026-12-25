@@ -481,6 +481,7 @@ func TestScriptLeaksSecretReadsTheOperandsOfParameterExpansions(t *testing.T) {
 		`echo "${TOKEN:+12345678}"`:                                 false,
 		`echo "${TOKEN:+$OTHER_V2_VALUE}"`:                          false,
 		`echo "${TOKEN_V2_VALUE:+on}"`:                              false,
+		`TOKEN_SHA256=${OTHER:+on}`:                                 false,
 		`TOKEN=${OTHER:+` + literal + `}`:                           true,
 		`TOKEN="${TOKEN:-}" SECRET="${SECRET:-""}"`:                 false,
 		`TOKEN="${TOKEN:-$OTHER}"`:                                  false,

@@ -437,7 +437,8 @@ func holdsAlternateSecret(text string) bool {
 	return slices.ContainsFunc(secretAlternate.FindAllStringSubmatch(text, -1), func(operand []string) bool {
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
 		return slices.ContainsFunc(tokenWord.FindAllStringSubmatch(operand[1], -1), func(word []string) bool {
-			return strings.ContainsFunc(word[1], unicode.IsDigit) && strings.ContainsFunc(word[1], unicode.IsLetter)
+			token := word[1]
+			return strings.ContainsFunc(token, unicode.IsDigit) && strings.ContainsFunc(token, unicode.IsLetter)
 		})
 	})
 }
