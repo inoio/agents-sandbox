@@ -45,7 +45,7 @@ FROM agents-sandbox-base AS runner
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
-  [plugin link] [adoption] [runner command] [finalize] [runtime library checks] [launcher tool checks]
+  [plugin link] [adoption] [runner command] [reporting hooks] [finalize] [runtime library checks] [launcher tool checks]
 ```
 
 The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize

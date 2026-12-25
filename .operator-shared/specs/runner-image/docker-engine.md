@@ -168,8 +168,8 @@ installed above the marker, or anywhere in the body when there is none.
 
 The docker marker's copy is not the only thing the final stage verifies, and these checks are deliberate about where
 they sit. After the agent tool-tree copy and the guest-helper copy come, in order, `ImageSpec.RunnerCommand`,
-`finalizationBlock` (image contract labels, `dev` as the runtime user, and `/home/dev/.local/bin` on `PATH`), the
-`ImageSpec.RuntimeLibs` check, and the launcher tools. The checks therefore run after finalization and resolve tools and
+the `COPY` of an `agent.HookReporter`'s reporting hooks (`hookBlock`), `finalizationBlock` (image contract labels, `dev`
+as the runtime user, and `/home/dev/.local/bin` on `PATH`), the `ImageSpec.RuntimeLibs` check, and the launcher tools. The checks therefore run after finalization and resolve tools and
 libraries on the finalized `PATH`, while `RunnerCommand` runs before it. The runner copies only the agent's tool tree
 out of the agent stage, so every other thing the agent's runtime needs from the base is checked here, each failing the
 build by name:
@@ -208,11 +208,14 @@ in the final stage after the agent tool-tree COPY, before the ENV/LABEL config b
 part of the runner's lineage: the agent stage is not in the final image's `FROM` lineage and the runner copies only the
 tool tree out of it, so a file the install writes outside that tree is discarded. `grok-build` pins its auto-updater off
 in `/etc/grok/requirements.toml` this way — the highest-priority config layer, so no user or project setting re-enables
-it. `codex` bakes its launcher defaults (update check off, `danger-full-access`, `/workspace` trusted) into
-`/etc/codex/config.toml`, its **lowest** layer, so a snippet, the repository's `.codex/config.toml` (loaded because
-`/workspace` is trusted), or a forwarded `--sandbox` still overrides them; passing
-them as `-c` instead would force codex into embedded mode, and `managed_config.toml` would outrank `--sandbox`. An agent
-that needs none leaves it empty.
+it. An agent that needs none leaves it empty.
+
+A plain system file needs no command: an `agent.HookReporter` returns it from `ReportingHooks()` and `hookBlock` renders
+a `COPY` to its path (`specs/agents/notify.md`). `codex` ships its launcher defaults (update check off,
+`danger-full-access`, `/workspace` trusted) this way, in the same `/etc/codex/config.toml` as its reporting hooks. That
+file is codex's **lowest** layer, so a snippet, the repository's `.codex/config.toml` (loaded because `/workspace` is
+trusted), or a forwarded `--sandbox` still overrides the defaults; passing them as `-c` instead would force codex into
+embedded mode, and `managed_config.toml` would outrank `--sandbox`.
 
 ## Naming: `docker`
 

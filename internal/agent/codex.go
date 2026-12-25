@@ -14,8 +14,11 @@ const codexName = "codex"
 // codexConfigFileName is the Codex CLI's native config file under ~/.codex.
 const codexConfigFileName = "config.toml"
 
-// codexSystemConfigLines are the launcher's codex defaults, baked into the
-// system config /etc/codex/config.toml, codex's lowest config layer: the user's
+// codexSystemConfigPath is codex's system config, its lowest config layer. The
+// launcher owns the file and replaces one a base image ships.
+const codexSystemConfigPath = "/etc/codex/config.toml"
+
+// codexSystemConfigLines are the launcher's codex defaults: the user's
 // config.toml and a forwarded flag such as --sandbox still override them. The
 // update check is off because the sandbox pins the baked version and offers
 // upgrades itself; codex's own command sandbox is off because the VM is the
@@ -28,13 +31,6 @@ var codexSystemConfigLines = []string{
 	`[projects."` + mounts.WorkspaceMountPath + `"]`,
 	`trust_level = "trusted"`,
 }
-
-// codexWriteSystemConfig writes codexSystemConfigLines in the runner stage, the
-// only stage whose files reach the final image. Settings passed as -c instead
-// would force codex into its embedded mode, which it warns about on every start.
-var codexWriteSystemConfig = "mkdir -p /etc/codex && printf '%s\\n' " +
-	strings.Join(shellQuoteArgs(codexSystemConfigLines), " ") +
-	" > /etc/codex/config.toml"
 
 type codexProfile struct{}
 
@@ -59,7 +55,7 @@ func (codexProfile) ImageSpec() ImageSpec {
 		RequiresNode:  false,
 		OwnsToolTree:  false,
 		RuntimeLibs:   nil,
-		RunnerCommand: codexWriteSystemConfig,
+		RunnerCommand: "",
 	}
 }
 

@@ -3029,6 +3029,8 @@ func TestBuildExplainsNotifyLimitOnlyWhereItApplies(t *testing.T) {
 	for name, testCase := range map[string]struct{ agent, flag string }{
 		"agent with a daemon":           {"opencode2", "on"},
 		"agent reporting through hooks": {"claude-code", "on"},
+		"codex":                         {"codex", "on"},
+		"mistral-vibe":                  {"mistral-vibe", "on"},
 		"no channel":                    {"pi", "off"},
 	} {
 		t.Run(name, func(t *testing.T) {

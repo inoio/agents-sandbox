@@ -36,6 +36,19 @@ var codexHarness = Harness{
 			return ToolCall{Name: "exec_command", Arguments: jsonObject(map[string]string{"cmd": command})}
 		},
 		ResumeArgs: []string{"resume", "--last"},
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "request_user_input", Arguments: mustJSON(map[string]any{
+				"questions": []map[string]any{{
+					"id":       "choice",
+					"header":   "Choice",
+					"question": question,
+					"options": []map[string]any{
+						{"label": "Yes", "description": "go on"},
+						{"label": "No", "description": "stop"},
+					},
+				}},
+			})}
+		},
 	},
 	Login: &LoginFacts{
 		// `codex login` starts the ChatGPT browser login: a callback server on
@@ -74,6 +87,10 @@ model_provider = %q
 name = %q
 base_url = %q
 wire_api = "responses"
+
+[features]
+# Offers the question tool outside plan mode, so a journey's turn can ask.
+default_mode_request_user_input = true
 `, stubProviderModel, stubProviderID, stubProviderID, stubProviderID, addr+"/v1")
 }
 
