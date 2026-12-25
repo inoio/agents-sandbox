@@ -217,6 +217,8 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
 	}
+	warnUnchangedHostConfig(ui, facts.Agent, facts.Slug, hostHome,
+		opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
 }
 
 func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {

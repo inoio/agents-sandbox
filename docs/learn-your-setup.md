@@ -145,6 +145,10 @@ because the script handles the missing program that way, or if the hook sets `on
 offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine`
 is never imported together with the script it calls, even if you declare it.
 
+With `provision-host-config: true`, your host's `settings.json` reaches the sandbox unchanged, hooks and any secrets in
+it included, whatever you chose, unless agents-sandbox provides a `settings.json` of its own. A refused import writes
+none. The import warns you when this applies.
+
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
 on.
