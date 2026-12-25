@@ -601,3 +601,39 @@ func TestHostEnvReachesEveryLauncherEnvironment(t *testing.T) {
 		t.Errorf("launcher invocation omits the host variable")
 	}
 }
+
+// Only a harness that writes its provider config into the home volume leaves
+// the shared project.
+func TestStepOwnProjectForProviderConfigMovesOnlyHarnessesThatWriteIt(t *testing.T) {
+	shared := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Project: "shared"}
+	if err := StepOwnProjectForProviderConfig("uc1").Run(shared); err != nil || shared.Project != "shared" {
+		t.Errorf("opencode2: project = %q, %v, want the shared one", shared.Project, err)
+	}
+	root := t.TempDir()
+	own := &Context{
+		TB: t, Agent: codexAgentName, Harness: codexHarness, Root: root,
+		Binary: filepath.Join(root, "no-launcher"), Project: "shared",
+	}
+	if err := StepOwnProjectForProviderConfig("uc1").Run(own); err == nil {
+		t.Error("codex: got nil error, want the image build of its own project attempted")
+	}
+}
+
+// A journey that puts a provider config into a harness's home isolates it
+// first: the launcher later removes only the keys it wrote, which leaves a
+// provider codex refuses in the shared home volume.
+func TestJourneysThatWriteAProviderConfigLeaveTheSharedProject(t *testing.T) {
+	writers := []string{StepSeedProviderInVM().Name, StepSeedHostConfig(nil).Name}
+	for _, journey := range Journeys {
+		if !journey.LearnMode || !slices.Contains(journey.Harnesses, codexAgentName) {
+			continue
+		}
+		writes := slices.ContainsFunc(journey.Steps, func(s Step) bool { return slices.Contains(writers, s.Name) })
+		isolates := slices.ContainsFunc(journey.Steps, func(s Step) bool {
+			return strings.Contains(s.Name, "a project of its own")
+		})
+		if writes && !isolates {
+			t.Errorf("journey %q writes a provider config into the shared codex home volume", journey.Name)
+		}
+	}
+}

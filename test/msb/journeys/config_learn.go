@@ -32,7 +32,8 @@ var configLearnJourney = Journey{
 	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
-		Given(StepFreshHome()),
+		Given(StepOwnProjectForProviderConfig("replay")),
+		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
 		And(StepSeedProviderInVM()),

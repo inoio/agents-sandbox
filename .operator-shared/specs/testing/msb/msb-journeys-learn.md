@@ -63,6 +63,11 @@ writes the provider config inside the VM with a startup hook that leaves an exis
 (`StepSeedProviderInVM`). The seed and the write-back replace codex's inline token with `env_key = "<ENVVAR>"`, so
 that is the reference the journeys assert. All four run with the strict config transfer off.
 
+UC1, UC4 and `config learn` run codex on a project of their own (`StepOwnProjectForProviderConfig`). The launcher
+removes only the config keys it wrote, so on a shared home volume a later journey without a launcher layer keeps the
+provider table with the token alone, and codex refuses to start ("provider name must not be empty"). A run of one
+journey does not show this: the volume sweep cleans up between runs.
+
 **Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
 golden: the credential's env-var name appears in `env.secret.yaml` with its host scoping, the managed
 config file contains the `${ENVVAR}` placeholder (or the harness's own reference form), and the expected config keys are present. This

@@ -43,7 +43,8 @@ var uc1Journey = Journey{
 	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
-		Given(StepFreshHome()),
+		Given(StepOwnProjectForProviderConfig("uc1")),
+		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
 		And(StepSeedProviderInVM()),

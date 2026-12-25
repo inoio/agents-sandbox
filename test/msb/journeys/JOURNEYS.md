@@ -15,7 +15,8 @@ Not yet:
 
 ```gherkin
 Scenario: uc1-learn-by-using
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (uc1)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
   And the provider is configured inside the VM
@@ -47,7 +48,8 @@ Not yet:
 
 ```gherkin
 Scenario: uc4-learn-from-host
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (uc4)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
   And the host holds the harness's own config
@@ -77,7 +79,8 @@ Not yet:
 
 ```gherkin
 Scenario: config-learn-replay
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (replay)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
   And the provider is configured inside the VM
