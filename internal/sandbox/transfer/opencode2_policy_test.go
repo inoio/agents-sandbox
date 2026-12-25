@@ -646,7 +646,8 @@ func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
 	start := time.Now()
 	result := opencode2Seed(t, document)
 	require.Empty(t, result.Refusals)
-	require.Less(t, time.Since(start), 5*time.Second)
+	// About 2s under the race detector, minutes if a lookup rescans the ids.
+	require.Less(t, time.Since(start), 30*time.Second)
 }
 
 func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
