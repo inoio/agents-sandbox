@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -153,6 +154,9 @@ type HookOffer struct {
 	HostPath string
 	Runnable []transfer.Hook
 	Blocked  []transfer.Hook
+	// Needs names, per runnable hook, what it uses that the sandbox will not
+	// have. A hook without an entry is not thereby known to work.
+	Needs map[transfer.Hook]hookcheck.Needs
 }
 
 // SecretOffer asks the user to create secrets the host config references by
@@ -326,6 +330,7 @@ func (run seedRun) offerMemberHooks(
 	}
 	offer := HookOffer{
 		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
+		Needs: run.hookNeeds(base.result.Original, review.Runnable),
 	}
 	if !opts.SelectHooks(offer) {
 		return

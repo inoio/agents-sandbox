@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -277,13 +279,20 @@ func selectRunnableHooks(ui termio.Confirmer, offer firstrun.HookOffer) bool {
 	if len(offer.Runnable) > 0 {
 		lines = append(lines, "These can run there:")
 		scripts := false
+		var needs []hookcheck.Needs
 		for _, hook := range offer.Runnable {
 			lines = append(lines, "  "+hookLine(hook))
 			scripts = scripts || hook.Script != ""
+			if needed, found := offer.Needs[hook]; found {
+				lines = append(lines, needLines(hook, needed)...)
+				needs = append(needs, needed)
+			}
 		}
+		lines = append(lines, needHints(needs)...)
 		if scripts {
 			lines = append(lines, "The scripts they call are copied from ~/.claude/hooks/. "+
-				"Their content is not shown, and what they call is not checked.")
+				"Their content is not shown, and only common cases of what they need are checked: "+
+				"no warning does not mean a script works there.")
 		}
 		question = "Import these hooks? The agent runs them in the sandbox without asking."
 	}
@@ -297,6 +306,37 @@ func hookLine(hook transfer.Hook) string {
 		event += " [" + hook.Matcher + "]"
 	}
 	return event + ": " + hook.Shown
+}
+
+// needLines say under a hook what it uses that the sandbox will not have.
+func needLines(hook transfer.Hook, needs hookcheck.Needs) []string {
+	var lines []string
+	if len(needs.Variables) > 0 {
+		lines = append(lines, "    reads "+termio.EscapeControl(strings.Join(needs.Variables, ", "))+
+			", which the sandbox will not have")
+	}
+	if len(needs.Programs) > 0 {
+		lines = append(lines, "    calls "+termio.EscapeControl(strings.Join(needs.Programs, ", "))+
+			", which the default sandbox image lacks")
+	}
+	if hook.Event == "PreToolUse" {
+		lines = append(lines, "    If the check fails for lack of it, the tool call still runs, "+
+			"unless the hook itself then exits with code 2 or denies the call.")
+	}
+	return lines
+}
+
+// needHints say once how to provide what the warnings name.
+func needHints(needs []hookcheck.Needs) []string {
+	var hints []string
+	if slices.ContainsFunc(needs, func(needed hookcheck.Needs) bool { return len(needed.Variables) > 0 }) {
+		hints = append(hints, "Set a variable in your project's .agents-sandbox/env, a secret in "+
+			".agents-sandbox/env.secret.yaml.")
+	}
+	if slices.ContainsFunc(needs, func(needed hookcheck.Needs) bool { return len(needed.Programs) > 0 }) {
+		hints = append(hints, "Install a program in your project's .agents-sandbox/Dockerfile.")
+	}
+	return hints
 }
 
 // createReferencedSecrets asks, in one confirmation prompt, whether to create

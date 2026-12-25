@@ -33,12 +33,15 @@ func TestReviewHooksSplitsHandlersByWhetherTheyCanRun(t *testing.T) {
 
 	require.True(t, ok)
 	require.Equal(t, []Hook{
-		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""},
+		{Event: "Stop", Matcher: "", Shown: "echo done", Reason: "", Command: "echo done"},
 		{Event: "Stop", Matcher: "", Shown: "prompt: Are the tests green?", Reason: ""},
 		{Event: "Stop", Matcher: "", Shown: "printf %s a b", Reason: ""},
 	}, review.Runnable)
 	require.Equal(t, []Hook{
-		{Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file the sandbox does not have"},
+		{
+			Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file the sandbox does not have",
+			Command: "~/bin/guard",
+		},
 		{Event: "Stop", Matcher: "", Shown: "http handler", Reason: "needs a server the sandbox may not reach"},
 	}, review.Blocked)
 	require.NotEmpty(t, review.Fingerprint)

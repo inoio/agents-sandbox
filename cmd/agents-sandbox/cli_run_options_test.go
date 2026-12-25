@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -1885,5 +1886,72 @@ func TestHookPromptSaysThatScriptsAreCopiedUnseen(t *testing.T) {
 
 	if strings.Contains(without, note) || !strings.Contains(with, note) {
 		t.Errorf("without = %q, with = %q", without, with)
+	}
+}
+
+func TestSelectRunnableHooksWarnsOfWhatTheSandboxLacks(t *testing.T) {
+	guard := transfer.Hook{Event: "PreToolUse", Matcher: "Bash", Shown: "~/.claude/hooks/check.sh", Script: "check.sh"}
+	notify := transfer.Hook{Event: "Stop", Shown: "curl $URL"}
+	lint := transfer.Hook{Event: "PostToolUse", Shown: "~/.claude/hooks/lint.sh", Script: "lint.sh"}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Runnable: []transfer.Hook{guard, notify, lint},
+		Needs: map[transfer.Hook]hookcheck.Needs{
+			guard:  {Variables: []string{"A", "B"}, Programs: []string{"terraform"}},
+			notify: {Variables: []string{"URL"}},
+			lint:   {Programs: []string{"prettier", "ruff"}},
+		},
+	})
+
+	const blocks = "    If the check fails for lack of it, the tool call still runs, " +
+		"unless the hook itself then exits with code 2 or denies the call.\n"
+	for _, want := range []string{
+		"  PreToolUse [Bash]: ~/.claude/hooks/check.sh\n    reads A, B, which the sandbox will not have\n" +
+			"    calls terraform, which the default sandbox image lacks\n" + blocks,
+		"  Stop: curl $URL\n    reads URL, which the sandbox will not have\n  PostToolUse",
+		"    calls prettier, ruff, which the default sandbox image lacks\n" +
+			"Set a variable in your project's .agents-sandbox/env, a secret in .agents-sandbox/env.secret.yaml.\n" +
+			"Install a program in your project's .agents-sandbox/Dockerfile.\n",
+		"no warning does not mean a script works there",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+	if strings.Count(prompt, "exits with code 2") != 1 {
+		t.Errorf("prompt = %q, want the blocking note under the PreToolUse hook only", prompt)
+	}
+}
+
+func TestSelectRunnableHooksHintsOnlyAtWhatIsMissing(t *testing.T) {
+	const variables, programs = "Set a variable in", "Install a program in"
+	hook := transfer.Hook{Event: "PreToolUse", Shown: "x"}
+	for name, test := range map[string]struct {
+		needs       map[transfer.Hook]hookcheck.Needs
+		want, avoid []string
+	}{
+		"nothing": {needs: nil, avoid: []string{variables, programs, "exits with code 2"}},
+		"variables": {
+			needs: map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"A"}}},
+			want:  []string{variables}, avoid: []string{programs, "calls "},
+		},
+		"programs": {
+			needs: map[transfer.Hook]hookcheck.Needs{hook: {Programs: []string{"go"}}},
+			want:  []string{programs}, avoid: []string{variables, "reads "},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prompt := hookOfferPrompt(t, firstrun.HookOffer{Runnable: []transfer.Hook{hook}, Needs: test.needs})
+			for _, want := range test.want {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+				}
+			}
+			for _, avoid := range test.avoid {
+				if strings.Contains(prompt, avoid) {
+					t.Errorf("prompt = %q, want it without %q", prompt, avoid)
+				}
+			}
+		})
 	}
 }

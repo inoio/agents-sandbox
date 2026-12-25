@@ -71,13 +71,15 @@ type HookScripts func(call hookcheck.ScriptCall) string
 // Hook is one hook handler of a claude-code settings file. Shown is what a
 // prompt may print of it, and Reason why it cannot run in the sandbox, "" when
 // it can. Script is the script below hookcheck.ScriptsDir it needs, "" when
-// it needs none.
+// it needs none. Command is the command a shell reads, "" for the exec form and
+// for hooks that run no command.
 type Hook struct {
 	Event   string
 	Matcher string
 	Shown   string
 	Reason  string
 	Script  string
+	Command string
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -197,7 +199,7 @@ func scalarOf(node *configdecode.TransferValue, name string) string {
 // reviewHandler decides one handler. A handler whose text cannot be shown for
 // review never runs: the user could not judge it.
 func reviewHandler(event, matcher string, handler *configdecode.TransferValue, scripts HookScripts) Hook {
-	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: ""}
+	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: "", Command: ""}
 	if matcher != "" {
 		hook.Matcher = shownText(matcher)
 	}
@@ -283,10 +285,13 @@ func reviewCommand(hook *Hook, handler *configdecode.TransferValue, scripts Hook
 			words = append(words, argument.Scalar)
 		}
 		hook.Reason = hookcheck.Exec(command, words[1:])
-	} else if call, isScript := hookcheck.Script(command); isScript && scripts != nil {
-		hook.Script, hook.Reason = call.Path, scripts(call)
 	} else {
-		hook.Reason = hookcheck.Command(command)
+		hook.Command = command
+		if call, isScript := hookcheck.Script(command); isScript && scripts != nil {
+			hook.Script, hook.Reason = call.Path, scripts(call)
+		} else {
+			hook.Reason = hookcheck.Command(command)
+		}
 	}
 	hook.Shown = shownText(strings.Join(words, " "))
 	if hook.Shown == hiddenHook && hook.Reason != "" {

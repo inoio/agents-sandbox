@@ -347,6 +347,11 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the
   entry offers below. The offer is made only when the file would then import. `strict-claude-seed` imports the
   runnable one of two hooks and shows that claude-code runs it in a later session without asking.
+- **Missing-needs warnings.** The hook offer names, per runnable hook, host variables and programs the sandbox will not
+  have (`HookOffer.Needs`, `hookcheck.CommandNeeds`/`ScriptNeeds`). They are advisory, never exclude a hook, and carry
+  names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
+  managed base and are read from shell scripts only, and a shell script that sources a file or
+  calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
   is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free

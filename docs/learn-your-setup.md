@@ -91,12 +91,25 @@ image, and it says nothing about what the command does, so read the list before 
 A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
-or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains, and nothing
-checks which programs or files it uses, so a script that calls something the sandbox lacks fails there. A script stays
+or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
 out if it is missing, links out of the directory, is not a text file, is very large, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
 script of that name.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
+
+Under each hook it offers, the dialog warns about what is likely to be missing in the sandbox, by name only:
+
+- environment variables that the command or shell script reads and that neither your `env` and `env.secret.yaml` files
+  nor the imported settings' `env` provide. Set them in your project's
+  `.agents-sandbox/env`, secrets in `.agents-sandbox/env.secret.yaml` (see
+  [Secrets]({% link configuration/secrets.md %}));
+- common programs that a shell script calls and the default image lacks, such as `prettier`, `go` or `ssh`. Install
+  them in your [project Dockerfile]({% link runner-image.md %}).
+
+A warning never leaves a hook out. A `PreToolUse` hook that fails for such a reason does not block the tool call, since
+only exit code 2 does. The check reads the text and covers common cases only: it does not follow imports, sourced files
+or other programs, and it does not look into
+Python and Node scripts at all, so a hook without a warning can still fail.
 
 The sandbox image has no Node.js, unless your project Dockerfile visibly installs it. When hooks need only that, the import shows them and asks whether to add it: it
 creates `.agents-sandbox/Dockerfile` in your project, or appends two lines to the one you have, and records your answer

@@ -10,9 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -366,4 +368,85 @@ func TestStrictSeedAsksForNodeOnlyIfTheImportCanHappen(t *testing.T) {
 		})
 
 	require.Error(t, err)
+}
+
+func TestStrictSeedNamesWhatImportedHooksNeedThatTheSandboxLacks(t *testing.T) {
+	var offers []HookOffer
+	settings := `{"model":"claude-sonnet-4-5","env":{"FROM_SETTINGS":"x"},"hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"~/.claude/hooks/done.sh"},` +
+		`{"type":"command","command":"echo $FROM_COMMAND $FROM_SETTINGS"},` +
+		`{"type":"command","command":"echo $FROM_ENV_FILE $FROM_SECRET"}]}]}}`
+	script := "#!/bin/sh\nprettier \"$FROM_SCRIPT\" \"$FROM_ENV_FILE\"\nnpx x\n"
+
+	for name, test := range map[string]struct {
+		node     bool
+		programs []string
+	}{
+		"without node": {node: false, programs: []string{"npx", "prettier"}},
+		"with node":    {node: true, programs: []string{"prettier"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			offers = nil
+			_, _, _ = claudeCodeStrictSeedIn(t, settings,
+				map[string]string{".claude/hooks/done.sh": script},
+				SeedOptions{
+					NodeInImage: test.node,
+					SelectHooks: func(offer HookOffer) bool { offers = append(offers, offer); return true },
+					Declare: func(DeclareOffer) ([]string, bool) {
+						return []string{"env.FROM_SETTINGS"}, true
+					},
+				})
+
+			require.Len(t, offers, 1)
+			require.Len(t, offers[0].Runnable, 3)
+			needs := map[string]hookcheck.Needs{}
+			for hook, needed := range offers[0].Needs {
+				needs[hook.Shown] = needed
+			}
+			require.Equal(t, map[string]hookcheck.Needs{
+				"~/.claude/hooks/done.sh": {
+					Variables: []string{"FROM_ENV_FILE", "FROM_SCRIPT"}, Programs: test.programs,
+				},
+				"echo $FROM_COMMAND $FROM_SETTINGS": {Variables: []string{"FROM_COMMAND"}},
+				"echo $FROM_ENV_FILE $FROM_SECRET":  {Variables: []string{"FROM_ENV_FILE", "FROM_SECRET"}},
+			}, needs)
+		})
+	}
+}
+
+func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
+	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml",
+		"FROM_SECRET:\n  value: x\n  host: example.com\n")
+	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir())}
+	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET $MISSING"}
+	provided := transfer.Hook{Command: "echo $FROM_ENV_FILE"}
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
+	require.NoError(t, err)
+
+	needs := run.hookNeeds(document, []transfer.Hook{hook, provided})
+
+	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
+}
+
+func TestStrictSeedWarnsAboutNoNodeProgramOnceNodeIsAdded(t *testing.T) {
+	var offers []HookOffer
+	settings := `{"hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
+		`{"type":"command","command":"~/.claude/hooks/done.sh"}]}]}}`
+
+	_, result, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.js": "x\n", ".claude/hooks/done.sh": "#!/bin/sh\nnpx x\n"},
+		SeedOptions{
+			AddNode:     func([]transfer.Hook) bool { return true },
+			SelectHooks: func(offer HookOffer) bool { offers = append(offers, offer); return true },
+		})
+
+	require.NoError(t, err)
+	require.True(t, result.NeedsNode)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Runnable, 2)
+	require.Empty(t, offers[0].Needs)
 }
