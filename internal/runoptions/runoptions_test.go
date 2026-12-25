@@ -3030,6 +3030,7 @@ func TestBuildExplainsNotifyLimitOnlyWhereItApplies(t *testing.T) {
 		"agent with a daemon":           {"opencode2", "on"},
 		"agent reporting through hooks": {"claude-code", "on"},
 		"codex":                         {"codex", "on"},
+		"grok-build":                    {"grok-build", "on"},
 		"mistral-vibe":                  {"mistral-vibe", "on"},
 		"qwen-code":                     {"qwen-code", "on"},
 		"no channel":                    {"pi", "off"},

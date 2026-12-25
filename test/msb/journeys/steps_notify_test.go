@@ -342,6 +342,7 @@ func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
 	for name, tool := range map[string]string{
 		codexAgentName:       "request_user_input",
+		grokAgentName:        "ask_user_question",
 		mistralVibeAgentName: "ask_user_question",
 		qwenAgentName:        "ask_user_question",
 	} {

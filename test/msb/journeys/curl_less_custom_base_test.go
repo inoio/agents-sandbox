@@ -34,7 +34,8 @@ func TestCurlLessCustomBaseJourneysReuseTheFlowsOnTheCurlLessFixture(t *testing.
 	if !bytes.Equal(notify.ProjectDockerfile, driver.CurlLessProjectDockerfile) {
 		t.Error("curl-less notify journey does not use the curl-less fixture")
 	}
-	if want := []string{opencode2AgentName, claudeCodeAgentName, qwenAgentName}; !slices.Equal(notify.Harnesses, want) {
+	want := []string{opencode2AgentName, claudeCodeAgentName, grokAgentName, qwenAgentName}
+	if !slices.Equal(notify.Harnesses, want) {
 		t.Errorf("notify harnesses = %v, want %v", notify.Harnesses, want)
 	}
 	requireCurlLessJourneySteps(t, notify, notifyJourney)

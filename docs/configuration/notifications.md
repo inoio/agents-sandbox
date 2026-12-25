@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. `opencode2`, `claude-code`, `codex`, `mistral-vibe` and `qwen-code` raise these alerts. Every agent can also
-notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
+audio notifications. `opencode2`, `claude-code`, `codex`, `grok-build`, `mistral-vibe` and `qwen-code` raise these alerts. Every
+agent can also notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -88,6 +88,21 @@ and it names no session. Each alert is shown once, by one of the attached client
   who reviews.
 - `/review` raises no done alert: `codex` runs no `Stop` hook for it.
 - A `codex exec` started inside the sandbox, by a script or by the agent, probably raises its own done alert.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
+### grok-build
+
+The runner image carries [hooks](https://docs.x.ai/build/features/hooks) in grok's system requirements file,
+`/etc/grok/requirements.toml`, that report a finished turn, a failed turn, and a request for your input (an approval or
+a question). They run beside your own hooks, and besides a channel nothing needs to be configured. A VM that predates
+the hooks reports nothing until it is recreated from a rebuilt image. The file replaces one of that name from a custom
+base or your Dockerfile.
+
+A done alert counts the subagents and background commands that are still running, and it names no session. Each alert
+is shown once, by one of the attached clients that has a channel on. An interrupted turn raises no alert.
+
+- A `Stop` hook of yours that makes `grok-build` continue gives a done alert each time it stops.
+- A `grok -p` started inside the sandbox, by a script or by the agent, reports like your session does.
 - With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
 ### mistral-vibe

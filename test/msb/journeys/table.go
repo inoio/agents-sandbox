@@ -160,6 +160,7 @@ var Exemptions = map[string]map[string]string{
 			"claude-code":  "it reports failed turns, which notify covers",
 			"mistral-vibe": "it reports failed turns, which notify covers",
 			"opencode2":    "it reports failed turns, which notify covers",
+			"grok-build":   "it reports failed turns, which notify covers",
 			"qwen-code":    "it reports failed turns, which notify covers",
 		},
 	),

@@ -4,6 +4,10 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // grokBuildName is the canonical registry name of xAI's Grok Build CLI. Its
@@ -36,13 +40,9 @@ const grokBuildDownload = `grok_asset="grok-${GROK_BUILD_VERSION}-linux-$grok_ar
 	`{ curl -fsSL "https://x.ai/cli/$grok_asset" -o "$grok_dir/grok.gz" || ` +
 	`curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/$grok_asset" -o "$grok_dir/grok.gz"; }`
 
-// grokBuildPinNoAutoUpdate pins the auto-updater off in the system
-// requirements file, the highest-priority config layer, so no user or project
-// setting turns it back on: the sandbox pins the baked version and offers
-// upgrades itself. It runs in the runner stage, which the file must be part of:
-// the agent stage is not in the runner's lineage, so a write there is discarded.
-const grokBuildPinNoAutoUpdate = `mkdir -p /etc/grok && ` +
-	`printf '%s\n' '[cli]' 'auto_update = false' > /etc/grok/requirements.toml`
+// grokBuildRequirementsPath is grok's system requirements file, its
+// highest-priority config layer.
+const grokBuildRequirementsPath = "/etc/grok/requirements.toml"
 
 type grokBuildProfile struct{}
 
@@ -69,7 +69,7 @@ func (grokBuildProfile) ImageSpec() ImageSpec {
 		// the tool tree stays root-owned.
 		OwnsToolTree:  false,
 		RuntimeLibs:   nil,
-		RunnerCommand: grokBuildPinNoAutoUpdate,
+		RunnerCommand: "",
 	}
 }
 
@@ -144,4 +144,24 @@ func (grokBuildProfile) InstructionPaths() []string {
 		skillsDirName,
 		"workflows/",
 	}
+}
+
+// ReportingHooks is grok's system requirements file. Its hooks report the end
+// of a turn, a failed turn, and a request for input; they run beside the user's
+// and without a trust prompt. The auto-updater is off there, so no user or
+// project setting turns it back on: the sandbox pins the baked version and
+// offers upgrades itself.
+func (grokBuildProfile) ReportingHooks() HookFile {
+	// Marshalling maps of strings, booleans and ints cannot fail.
+	content, _ := toml.Marshal(map[string]any{
+		"cli": map[string]any{"auto_update": false},
+		hooksKey: map[string]any{
+			hookStop:        reportGroup(guest.EventDone, ""),
+			hookStopFailure: reportGroup(guest.EventError, ""),
+			"Notification":  reportGroup(guest.EventInput, "permission_prompt"),
+			// The question tool raises no notification.
+			hookPreToolUse: reportGroup(guest.EventInput, "^ask_user_question$"),
+		},
+	})
+	return HookFile{Path: grokBuildRequirementsPath, Content: content}
 }

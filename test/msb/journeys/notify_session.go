@@ -24,7 +24,7 @@ const (
 // shows, and the second client's turn shows nothing.
 var notifyJourney = Journey{
 	Name:      "notify",
-	Harnesses: []string{opencode2AgentName, claudeCodeAgentName, mistralVibeAgentName, qwenAgentName},
+	Harnesses: []string{opencode2AgentName, claudeCodeAgentName, grokAgentName, mistralVibeAgentName, qwenAgentName},
 	Network:   hostNetwork,
 	Steps: notifySteps("notify",
 		When(StepScriptTurnFailure()),
