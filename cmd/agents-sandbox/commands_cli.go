@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -192,6 +193,9 @@ func seedSetupFromHost(
 	for _, hook := range seeded.LeftOutHooks {
 		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
 	}
+	for _, plugin := range seeded.LeftOutPlugins {
+		ui.Infof("first-run setup: left out the plugin `%s`", plugin)
+	}
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
 	}
@@ -225,8 +229,14 @@ func seedOptions(
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, SelectHooks: nil, CreateSecrets: nil, LookupEnv: nil,
+		Patterns:        tier.Patterns,
+		Declare:         nil,
+		OmitEntries:     nil,
+		SelectHooks:     nil,
 		ImportNodeHooks: nil,
+		CreateSecrets:   nil,
+		SelectPlugin:    nil,
+		LookupEnv:       nil,
 		OnLockWait:      func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
@@ -241,6 +251,9 @@ func seedOptions(
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 			return selectRunnableHooks(ui, offer)
+		}
+		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
+			return choosePlugin(ui, offer)
 		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
 			return createReferencedSecrets(ui, offer)
@@ -269,6 +282,66 @@ func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 		"Import the rest without them? They stay in your host config and are not copied.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
+}
+
+// choosePlugin asks about one plugin of a host file: whether to import it
+// unchanged, or, when it cannot be imported, whether to go on without it.
+func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.PluginDecision {
+	const lost = "a check it performs, such as before a tool call, is then missing there"
+	plugin := offer.Plugin
+	var lines []string
+	question := fmt.Sprintf("`%s`: import the plugin `%s`? opencode2 then downloads it and runs it in the sandbox; "+
+		"agents-sandbox has not reviewed it.", offer.HostPath, plugin.Shown)
+	answerNo := "No leaves it out of the sandbox: " + lost + ". It stays in your host config."
+	if plugin.Kind != transfer.PluginImportable {
+		reason, hint := pluginRefusal(offer)
+		question = fmt.Sprintf("`%s`: the plugin `%s` cannot be imported: %s.", offer.HostPath, plugin.Shown, reason)
+		lines = append(lines, hint)
+		answerNo = "Import the rest without it? It stays in your host config; " + lost + "."
+	}
+	if plugin.Notifier {
+		lines = append(
+			lines,
+			"It is a desktop notification plugin. You likely do not need it: agents-sandbox can alert "+
+				"you itself when a session needs input, finishes or fails. Turn that on with `--notify desktop` or the "+
+				"`notify` setting.",
+		)
+	}
+	lines = append([]string{question}, append(lines, answerNo)...)
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	switch {
+	case err != nil:
+		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
+		return firstrun.PluginStop
+	case plugin.Kind != transfer.PluginImportable && !accepted:
+		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
+		return firstrun.PluginStop
+	case plugin.Kind == transfer.PluginImportable && accepted:
+		return firstrun.PluginImport
+	default:
+		return firstrun.PluginLeaveOut
+	}
+}
+
+// pluginRefusal says why a plugin cannot be imported and how to use it anyway.
+func pluginRefusal(offer firstrun.PluginOffer) (string, string) {
+	byHand := fmt.Sprintf("To use it, add it to `%s` yourself after the import; "+
+		"learn mode then refuses to save changes to that file",
+		filepath.Join(offer.ScopeDir, filepath.Base(offer.HostPath)))
+	switch offer.Plugin.Kind {
+	case transfer.PluginLocalPath:
+		return "it is a local path, and only the config is imported, not the plugin's file",
+			fmt.Sprintf("To use it, copy the plugin file or directory into `%s/` on your host; that directory is "+
+				"copied into the sandbox, where opencode2 loads it.", filepath.Join(offer.ScopeDir, "plugins"))
+	case transfer.PluginWithOptions:
+		return "it carries options, which are not imported", byHand + "."
+	case transfer.PluginImportable, transfer.PluginOtherSource:
+		fallthrough
+	default:
+		return "only a package name or an exact version such as `name@1.2.3` is imported, " +
+				"and none that is very long or looks like a secret",
+			byHand + "; a plain package name needs `" + offer.Plugin.List + ".**` in `learn.safe-key-patterns`."
+	}
 }
 
 // The answers to the hook question.

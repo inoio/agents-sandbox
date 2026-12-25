@@ -186,6 +186,32 @@ func TestRenderAWriteBackNamesTheManagedFileAndNoPattern(t *testing.T) {
 	require.NotContains(t, text, "learn.safe-key-patterns")
 }
 
+// A saved pattern never imports a plugin or a hook, so the text does not
+// suggest one.
+func TestRenderSuggestsNoPatternForASettingEachImportAsksAbout(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"plugin", "plugins", "hooks"} {
+		text := Render(refusedFile, "x", TransferSeed, []TransferRefusal{refusal(ReasonUnsupportedPath, key)})
+
+		require.Contains(t, text, "or import in a terminal and answer the questions about them", key)
+		require.NotContains(t, text, "learn.safe-key-patterns", key)
+	}
+	for _, order := range [][]string{{"plugins", "command"}, {"command", "plugins"}} {
+		text := Render(refusedFile, "x", TransferSeed, []TransferRefusal{
+			refusal(ReasonUnsupportedPath, order[0]), refusal(ReasonUnsupportedPath, order[1]),
+		})
+
+		require.Contains(t, text, "or allow the paths with `learn.safe-key-patterns`, except `hooks`, `plugin` and "+
+			"`plugins`: import in a terminal and answer the questions about those; a saved pattern does not import them.")
+	}
+	mixed := Render(refusedFile, "x", TransferSeed, []TransferRefusal{
+		refusal(ReasonUnsupportedPath, "command"), refusal(ReasonUnsupportedFile, "plugins"),
+	})
+	require.NotContains(t, mixed, "import in a terminal", "only an unsupported path is asked about")
+	require.False(t, ConsentedPerImport(nil))
+	require.False(t, ConsentedPerImport([]string{"tools", "plugins"}))
+}
+
 func TestRenderBaselineOncePerAgent(t *testing.T) {
 	t.Parallel()
 

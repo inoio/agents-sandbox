@@ -189,6 +189,9 @@ Scenario: strict-config-seed
   Then the seed offers the secret by variable, host and header, never by value
   When the user lets the seed create the secret
   # check
+  Then the seed asks about the plugin and says what leaving it out loses
+  When the user leaves the plugin out
+  # check
   Then the seed offers to leave out the formatter table and says what is lost
   When the user imports the rest without the formatter table
   And the user leaves the harness's own setup, if it shows one

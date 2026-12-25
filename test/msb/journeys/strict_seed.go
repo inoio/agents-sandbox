@@ -14,7 +14,7 @@ import (
 )
 
 // The strict seed journey's fixtures. The host config declares the two reviewed
-// remote MCP servers and a custom formatter the policy does not admit; the GitHub one keeps its token out of the file as an
+// remote MCP servers and a custom formatter and a plugin the policy does not admit; the GitHub one keeps its token out of the file as an
 // {env:NAME} reference, which the seed offers to create from the host variable
 // of that name.
 const (
@@ -38,10 +38,17 @@ const (
 	// formatterLossNotice is the line that says what the sandbox then lacks.
 	formatterOmissionQuestion = "are not copied. [y/N]"
 	formatterLossNotice       = "Your formatters do not run in the sandbox"
+	// pluginQuestion starts the question about the host config's plugin,
+	// pluginQuestionClosing ends it, and pluginLossNotice says what leaving
+	// the plugin out loses.
+	pluginQuestion        = "import the plugin `journeys-plugin@1.0.0`?"
+	pluginQuestionClosing = "It stays in your host config. [y/N]"
+	pluginLossNotice      = "such as before a tool call, is then missing there"
 )
 
 // strictSeedHostConfig is the host opencode config: Context7, the GitHub
-// server with its token as an {env:NAME} reference, and a custom formatter.
+// server with its token as an {env:NAME} reference, a custom formatter, and a
+// plugin.
 func strictSeedHostConfig(*Context) (map[string]string, error) {
 	return map[string]string{opencodeHostConfigRelPath: `{
   "mcp": {
@@ -55,6 +62,7 @@ func strictSeedHostConfig(*Context) (map[string]string, error) {
       }
     }
   },
+  "plugins": ["journeys-plugin@1.0.0"],
   "formatter": {"journeys": {"command": ["journeys-fmt", "$FILE"], "extensions": [".go"]}}
 }
 `}, nil
@@ -65,8 +73,9 @@ func strictSeedHostConfig(*Context) (map[string]string, error) {
 // first-run choice "Learn from my host setup" imports a host config that holds
 // the reviewed Context7 and GitHub servers. The GitHub token is an {env:NAME}
 // reference no scope declares, so the seed offers to create the secret from the
-// host variable. It then offers to leave out the formatter table (#1406); after
-// the user accepts both, the managed config lacks the table and keeps the
+// host variable. It then asks about the plugin and offers to leave out the
+// formatter table (#1406); after the user creates the secret and leaves both
+// out, the managed config lacks them and keeps the
 // reference, the secret is scoped to the GitHub host and the Authorization
 // header, and neither the managed config nor the VM sees the token value.
 var strictSeedJourney = Journey{
@@ -86,6 +95,8 @@ var strictSeedJourney = Journey{
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
 		Then(StepAssertSecretOfferNamesNoValue()),
 		When(StepAcceptSecretOffer()),
+		Then(StepAssertPluginQuestion()),
+		When(StepLeaveOutThePlugin()),
 		Then(StepAssertFormatterOmissionOffer()),
 		When(StepAcceptFormatterOmission()),
 		And(StepExitHarnessSetup()),
@@ -146,6 +157,40 @@ func StepAcceptSecretOffer() Step {
 			return err
 		}
 		return writeLine(c, "y")
+	}}
+}
+
+// StepAssertPluginQuestion waits for the question about the plugin and checks
+// that it says a check the plugin performs is then missing.
+func StepAssertPluginQuestion() Step {
+	return AsCheck(Step{
+		Name: "the seed asks about the plugin and says what leaving it out loses",
+		Run: func(c *Context) error {
+			ses, err := session(c)
+			if err != nil {
+				return err
+			}
+			if err := ses.WaitForMarker(pluginQuestionClosing, scaled(secretOfferTimeout)); err != nil {
+				return fmt.Errorf("the plugin question was not asked: %w", err)
+			}
+			prompt := driver.StripANSI(ses.Output())
+			for _, want := range []string{pluginQuestion, pluginLossNotice} {
+				if !strings.Contains(prompt, want) {
+					return fmt.Errorf("the plugin question does not say %q:\n%s", want, ses.OutputTail())
+				}
+			}
+			return nil
+		},
+	})
+}
+
+// StepLeaveOutThePlugin answers the plugin question with no.
+func StepLeaveOutThePlugin() Step {
+	return Step{Name: "the user leaves the plugin out", Run: func(c *Context) error {
+		if _, err := session(c); err != nil {
+			return err
+		}
+		return writeLine(c, "n")
 	}}
 }
 
@@ -210,6 +255,9 @@ func StepAssertStrictSeedScope() Step {
 				}
 				if strings.Contains(text, "journeys-fmt") {
 					return fmt.Errorf("%s holds the formatter that was left out:\n%s", path, text)
+				}
+				if strings.Contains(text, "journeys-plugin") {
+					return fmt.Errorf("%s holds the plugin that was left out:\n%s", path, text)
 				}
 				if strings.Contains(text, strictSeedTokenValue) {
 					return fmt.Errorf("%s holds the token value:\n%s", path, text)

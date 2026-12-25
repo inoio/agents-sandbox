@@ -125,6 +125,9 @@ type SeedOptions struct {
 	// name, and reports whether the user accepted. nil is non-interactive: no
 	// secret is created.
 	CreateSecrets func(SecretOffer) bool
+	// SelectPlugin asks whether to import or leave out one plugin entry. nil is
+	// non-interactive: plugin lists are not split.
+	SelectPlugin func(PluginOffer) PluginDecision
 	// LookupEnv reads a host environment variable; nil reads the process's.
 	LookupEnv func(name string) (string, bool)
 }
@@ -210,6 +213,16 @@ type declarations struct {
 	// declinedHooks marks the host files whose hooks the user turned down: no
 	// later question may authorize them.
 	declinedHooks map[string]bool
+	// plugins pin the plugin lists reviewed and name the entries to leave out,
+	// per host file; leftOutPlugins names those.
+	plugins        map[string]transfer.PluginSelection
+	leftOutPlugins []string
+	// refusingPlugins names the plugins the user kept when the unit would
+	// import without them but not with them.
+	refusingPlugins []string
+	// stoppedAtPlugin names the plugin the user neither imported nor left out,
+	// which refuses the unit.
+	stoppedAtPlugin string
 	// scripts are those the accepted hooks call.
 	scripts []string
 	// nodeHooks are the accepted hooks that need node.
@@ -251,6 +264,14 @@ func (run seedRun) offerLaterDeclarations(
 		run.offerHooks(collected, policy, members, opts)
 	}
 	run.hooks = collected.hooks
+	if opts.SelectPlugin != nil {
+		run.offerPlugins(collected, policy, members, declared, opts)
+	}
+	run.plugins = collected.plugins
+	if collected.stoppedAtPlugin != "" || len(collected.refusingPlugins) > 0 {
+		// No later answer could make the unit import.
+		return
+	}
 	if opts.OmitEntries != nil {
 		collected.omit, collected.omitted = run.offerOmissions(policy, members, declared, opts)
 		run.omit = collected.omit
@@ -271,6 +292,9 @@ func (run seedRun) offerDeclarations(
 		// offer below skips it.
 		file := run.transferMember(
 			policy, members, member, slices.Concat(opts.Patterns, collected.patterns), declared)
+		if refusesOverPlugins(policy, file) {
+			continue
+		}
 		offer, offered, undeclarable, ok := run.declareOffer(file)
 		collected.undeclarable += undeclarable
 		if !ok || collected.declinedHooks[member.hostPath] && declaresHooks(file) {
@@ -437,17 +461,13 @@ func (run seedRun) dryRunWithHooks(
 	collected declarations, policy transfer.TransferPolicy, members []seedCandidate, hooks map[string]hookSelection,
 	raw []string, opts SeedOptions,
 ) ([]admittedTransfer, bool) {
-	snippets, err := run.reopenedSetupSnippets(policy)
-	if err != nil {
-		return nil, false
-	}
 	var decl declarations
 	decl.created, decl.hooks, decl.raw = collected.created, hooks, raw
 	for _, pattern := range raw {
 		compiled, _ := keypattern.Compile(pattern)
 		decl.patterns = append(decl.patterns, compiled)
 	}
-	return run.dryRunInstall(policy, members, snippets, decl, opts)
+	return run.dryRunInstall(policy, members, decl, opts)
 }
 
 // dryRunInstall reports what the seed would install, and whether it would, if
@@ -455,8 +475,12 @@ func (run seedRun) dryRunWithHooks(
 // admission, secret creation, and preconditions as the real run, with nothing
 // written.
 func (run seedRun) dryRunInstall(
-	policy transfer.TransferPolicy, members []seedCandidate, snippets []string, decl declarations, opts SeedOptions,
+	policy transfer.TransferPolicy, members []seedCandidate, decl declarations, opts SeedOptions,
 ) ([]admittedTransfer, bool) {
+	snippets, err := run.reopenedSetupSnippets(policy)
+	if err != nil {
+		return nil, false
+	}
 	run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
 	unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
 	if len(unit.refusals) > 0 || setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
@@ -503,15 +527,11 @@ func (run seedRun) offerMissingSecrets(
 func (run seedRun) installableWith(
 	policy transfer.TransferPolicy, members []seedCandidate, offerable []transfer.MissingSecret, opts SeedOptions,
 ) ([]transfer.MissingSecret, bool) {
-	snippets, err := run.reopenedSetupSnippets(policy)
-	if err != nil {
-		return nil, false
-	}
 	// Each pass either settles or drops at least one secret, so the loop ends.
 	for len(offerable) > 0 {
 		var decl declarations
 		decl.created = offerable
-		admitted, ok := run.dryRunInstall(policy, members, snippets, decl, opts)
+		admitted, ok := run.dryRunInstall(policy, members, decl, opts)
 		if !ok {
 			return nil, false
 		}
@@ -547,11 +567,14 @@ func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admi
 		len(run.existingCopies(policy)) == 0 && (!writesSecrets(admitted) || !run.secretFileIsLink())
 }
 
-// acceptEveryLaterOffer answers the omission and declare offers the way a user
-// who accepts all of them would, and makes no secret offer.
+// acceptEveryLaterOffer answers the plugin, omission and declare offers the way
+// a user who accepts all of them would, and makes no secret offer.
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 	// No policy offers both secrets and hooks, so a dry run selects none.
 	opts.CreateSecrets, opts.SelectHooks = nil, nil
+	if opts.SelectPlugin != nil {
+		opts.SelectPlugin = leaveOutPlugin
+	}
 	if opts.OmitEntries != nil {
 		opts.OmitEntries = func(OmitOffer) bool { return true }
 	}
@@ -965,16 +988,21 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.omit, run.hooks = decl.omit, decl.hooks
+	run.omit, run.hooks, run.plugins = decl.omit, decl.hooks, decl.plugins
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
 		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
 	}
+	if decl.stoppedAtPlugin != "" {
+		unit.refusals = append(unit.refusals, fmt.Sprintf(
+			"The import stopped at the plugin `%s`, which you neither imported nor left out.", decl.stoppedAtPlugin))
+	}
 	patterns := slices.Concat(loaded, decl.patterns)
 	var walked []transferredFile
 	var kept transfer.UnitWalk
-	for _, result := range run.walkSeedUnit(policy, members, patterns, declared) {
+	results := run.walkSeedUnit(policy, members, patterns, declared)
+	for _, result := range results {
 		if result.refusal != "" {
 			unit.refusals = append(unit.refusals, result.refusal)
 			continue
@@ -984,6 +1012,11 @@ func (run seedRun) transferSeedUnit(
 	}
 	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
 	if len(unit.refusals) > 0 {
+		if len(decl.refusingPlugins) > 0 && !changedSinceQuestions(results) {
+			unit.refusals = append([]string{fmt.Sprintf(
+				"The plugins you kept (`%s`) are one reason the import does not work. "+
+					"Run it again and leave them out.", strings.Join(decl.refusingPlugins, "`, `"))}, unit.refusals...)
+		}
 		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
 			"Existing managed config and secrets are unchanged."
 		var eligible []string
@@ -1013,6 +1046,16 @@ func (run seedRun) transferSeedUnit(
 		unit.acceptedPatterns = decl.raw
 	}
 	return unit
+}
+
+// changedSinceQuestions reports whether a member refuses because a setting the
+// questions covered changed after them.
+func changedSinceQuestions(results []seedMemberWalk) bool {
+	return slices.ContainsFunc(results, func(result seedMemberWalk) bool {
+		return slices.ContainsFunc(result.file.result.Refusals, func(refusal transfer.TransferRefusal) bool {
+			return refusal.Reason == transfer.ReasonOmittedEntryChanged
+		})
+	})
 }
 
 // saveAcceptedPatterns appends the unit's accepted patterns to the per-slug
@@ -1078,12 +1121,14 @@ func (run seedRun) walkSeedUnit(
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
 			OmitPaths: omittedPaths(run.omit), PruneHooks: "", KeptHooks: nil,
-			HookScripts: run.hookScripts.check,
+			HookScripts:  run.hookScripts.check,
+			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			request.Omit = run.omit[members[readable[position]].hostPath]
 			selection := run.hooks[members[readable[position]].hostPath]
 			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
+			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
 		},
 	})
 	for position, walked := range walk.Members {

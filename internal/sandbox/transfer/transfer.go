@@ -279,6 +279,10 @@ type TransferRequest struct {
 	// selected.
 	//exhaustruct:optional
 	KeptHooks []int
+	// PrunePlugins, when its Fingerprint is set, removes the plugin entries the
+	// user left out after ReviewPlugins.
+	//exhaustruct:optional
+	PrunePlugins PluginSelection
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
 }
@@ -458,6 +462,13 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}) {
 		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
 			!pruneHooks(document, req.HookScripts, req.KeptHooks)
+	}
+	if selection := req.PrunePlugins; selection.Fingerprint != "" {
+		if pluginFingerprint(document) == selection.Fingerprint {
+			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
+		}
 	}
 	if changed {
 		walk.refusals = []TransferRefusal{

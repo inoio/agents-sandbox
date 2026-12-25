@@ -194,7 +194,7 @@ func TestSeedNeverDropsASameNamedServerOfAnotherMember(t *testing.T) {
 // The omission runs before the declare offer, which then sees the reduced file.
 func TestSeedAcceptsTheOmissionAndTheDeclareOfferTogether(t *testing.T) {
 	var declared []string
-	document := `{"plugin":["a"],"mcp":{"servers":{"jira":{"type":"remote",` +
+	document := `{"command":{"run":{"template":"ask"}},"mcp":{"servers":{"jira":{"type":"remote",` +
 		`"url":"https://jira.example.com/m","headers":{"Cookie":"x"}}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -211,7 +211,7 @@ func TestSeedAcceptsTheOmissionAndTheDeclareOfferTogether(t *testing.T) {
 	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
-	require.Contains(t, managed, `"plugin"`)
+	require.Contains(t, managed, `"command"`)
 	require.NotContains(t, managed, "jira")
 }
 

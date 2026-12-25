@@ -590,8 +590,11 @@ func pluginSelectorAllowed(keyPath []string, node *configdecode.TransferValue, c
 
 func reviewedPluginList(node *configdecode.TransferValue) bool {
 	// The path is present and only an array has elements.
-	return len(node.Elements) == 1 &&
-		inSet(node.Elements[0], []string{froBotPlugin}).Disposition == Allow
+	return len(node.Elements) == 1 && reviewedPlugin(node.Elements[0])
+}
+
+func reviewedPlugin(item *configdecode.TransferValue) bool {
+	return inSet(item, []string{froBotPlugin}).Disposition == Allow
 }
 
 func invalidPluginSelector(item *configdecode.TransferValue) bool {

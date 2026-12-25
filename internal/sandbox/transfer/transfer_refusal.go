@@ -62,7 +62,7 @@ var reasonMeanings = map[TransferReason]string{
 		"inserts no secret",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
 	ReasonOmittedEntryReferenced: "a setting refers to an entry that is left out of the import",
-	ReasonOmittedEntryChanged:    "an entry you were asked about, or a script it calls, changed since",
+	ReasonOmittedEntryChanged:    "a setting the import asks about, or a script it calls, changed since",
 }
 
 // Highest returns the refusal whose reason ranks highest, the first of its
@@ -84,7 +84,7 @@ func Render(file, agentName string, direction Direction, refusals []TransferRefu
 	if !ok {
 		return ""
 	}
-	primary := renderPrimaryRefusal(file, agentName, direction, refusal)
+	primary := renderPrimaryRefusal(file, agentName, direction, refusal, refusals)
 	seen := map[string]bool{refusalDetail(refusal): true}
 	var details []string
 	for _, other := range refusals {
@@ -112,7 +112,9 @@ func refusalDetail(refusal TransferRefusal) string {
 	return reasonMeanings[refusal.Reason] + locationClause(refusal.Location)
 }
 
-func renderPrimaryRefusal(file, agentName string, direction Direction, refusal TransferRefusal) string {
+func renderPrimaryRefusal(
+	file, agentName string, direction Direction, refusal TransferRefusal, all []TransferRefusal,
+) string {
 	if direction == TransferWriteBack {
 		return renderWriteBack(file, refusal)
 	}
@@ -128,7 +130,7 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 		}
 		return "Did not copy `" + file + "` into this repo's agent config: it holds settings outside the " +
 			"reviewed transfer policy" + first + "." + unchanged + " Copy the settings you need into your user " +
-			"config's `" + agentName + "/` directory, or allow the paths with `learn.safe-key-patterns`."
+			"config's `" + agentName + "/` directory, or " + howToAllow(all)
 	case ReasonExcludedPath, ReasonCredentialUnclassified:
 		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
 			"secrets (`env.secret.yaml`), and no path pattern can admit it." + unchanged
@@ -156,6 +158,26 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 			"(`env.secret.yaml`)." + unchanged
 	}
 	return "Did not copy `" + file + "`: " + refusalDetail(refusal) + "." + unchanged
+}
+
+// howToAllow says how to import the unsupported paths among refusals.
+func howToAllow(refusals []TransferRefusal) string {
+	var perImport, byPattern bool
+	for _, refusal := range refusals {
+		if refusal.Reason == ReasonUnsupportedPath {
+			consented := ConsentedPerImport(refusal.Location)
+			perImport, byPattern = perImport || consented, byPattern || !consented
+		}
+	}
+	switch {
+	case !perImport:
+		return "allow the paths with `learn.safe-key-patterns`."
+	case !byPattern:
+		return "import in a terminal and answer the questions about them; a saved pattern does not import them."
+	default:
+		return "allow the paths with `learn.safe-key-patterns`, except `hooks`, `plugin` and `plugins`: import in a " +
+			"terminal and answer the questions about those; a saved pattern does not import them."
+	}
 }
 
 // renderWriteBack states why the managed file was not updated. It never
