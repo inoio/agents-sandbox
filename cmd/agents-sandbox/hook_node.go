@@ -21,6 +21,10 @@ import (
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="one bit of a file mode is no behaviour the launcher relies on"
 const projectDockerfileMode = 0o644
 
+// writeFileContent is the seam for a write that fails after the file exists,
+// which a test's filesystem cannot produce.
+var writeFileContent = (*os.File).Write
+
 // nodeAddition creates the project Dockerfile that adds node for imported
 // hooks: offered while the seed asks, written once the seed imported them. An
 // existing Dockerfile is the user's to change.
@@ -116,7 +120,7 @@ func createFile(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(content)
+	_, err = writeFileContent(file, content)
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="closing a file just written only fails on a failing disk"
 	err = errors.Join(err, file.Close())
 	if err != nil {

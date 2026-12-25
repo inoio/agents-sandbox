@@ -451,20 +451,16 @@ func TestWarnNodeNeededAddsToADockerfileTheRunDoesNotRead(t *testing.T) {
 
 func TestCreateFileRemovesAFileItCouldNotWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Dockerfile")
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-		t.Fatal(err)
-	}
-	// No file may grow: the file is created and its write fails.
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: limit.Max}); err != nil {
-		t.Fatal(err)
-	}
-	err := createFile(path, []byte("x"))
-	if restoreErr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); restoreErr != nil {
-		t.Fatal(restoreErr)
+	original := writeFileContent
+	t.Cleanup(func() { writeFileContent = original })
+	writeFileContent = func(file *os.File, content []byte) (int, error) {
+		written, err := original(file, content[:1])
+		return written, errors.Join(err, syscall.ENOSPC)
 	}
 
-	if !errors.Is(err, syscall.EFBIG) {
+	err := createFile(path, []byte("xy"))
+
+	if !errors.Is(err, syscall.ENOSPC) {
 		t.Fatalf("createFile = %v, want the failed write", err)
 	}
 	if _, statErr := os.Lstat(path); !errors.Is(statErr, fs.ErrNotExist) {
