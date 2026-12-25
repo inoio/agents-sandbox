@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
@@ -22,40 +20,29 @@ import (
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="one bit of a file mode is no behaviour the launcher relies on"
 const projectDockerfileMode = 0o644
 
-// nodeAddition adds node to the project Dockerfile for imported hooks: offered
-// while the seed asks, written once the seed imported them.
+// nodeAddition creates the project Dockerfile that adds node for imported
+// hooks: offered while the seed asks, written once the seed imported them. An
+// existing Dockerfile is the user's to change.
 type nodeAddition struct {
 	paths configpaths.ConfigPaths
-	// before is what the offer read, which the user's consent covers.
-	before []byte
+	// agreed reports that the user consented to the launcher creating the file.
+	agreed bool
 }
 
 func newNodeAddition(paths configpaths.ConfigPaths) *nodeAddition {
-	return &nodeAddition{paths: paths, before: nil}
+	return &nodeAddition{paths: paths, agreed: false}
 }
 
-// present reports whether the project's image has node already.
-func (n *nodeAddition) present() bool {
-	return image.ProvidesNode(image.ReadProjectDockerfile(n.paths))
-}
-
-// editable returns the Dockerfile the launcher may write and what to write, or
-// ok false where only the user can add node: without a project config at the
-// checkout root, with a link in the way, a file that cannot be read, or one
-// WithNode leaves alone.
-func (n *nodeAddition) editable() (string, []byte, bool) {
+// creatable returns the project Dockerfile the launcher may create, or ok false
+// where only the user can add node: one exists, there is no project config at
+// the checkout root, or its directory is a link.
+func (n *nodeAddition) creatable() (string, bool) {
 	path := n.paths.ProjectDockerfile()
-	if !n.atCheckoutRoot() || isLink(filepath.Dir(path)) || isLink(path) {
-		return "", nil, false
+	if !n.atCheckoutRoot() || isLink(filepath.Dir(path)) {
+		return "", false
 	}
-	n.before = image.ReadProjectDockerfile(n.paths)
-	if n.before == nil {
-		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-			return "", nil, false
-		}
-	}
-	updated, ok := image.WithNode(n.before)
-	return path, updated, ok
+	_, err := os.Lstat(path)
+	return path, errors.Is(err, fs.ErrNotExist)
 }
 
 // atCheckoutRoot reports whether the project config dir is the checkout root's:
@@ -73,29 +60,24 @@ func isLink(path string) bool {
 	return err == nil && info.Mode()&fs.ModeSymlink != 0
 }
 
-// offer asks whether to add node for hooks, showing what is written where.
+// offer reports whether to import hooks that need node. Where the launcher can
+// create the Dockerfile it asks, showing what is written where; elsewhere the
+// hooks are imported and addNode says what they need.
 func (n *nodeAddition) offer(ui loggerPrompterUI, hooks []transfer.Hook) bool {
+	path, ok := n.creatable()
+	if !ok {
+		return true
+	}
 	lines := []string{"These hooks need node, which the sandbox image lacks:"}
 	for _, hook := range hooks {
 		lines = append(lines, "  "+hookLine(hook))
 	}
-	path, updated, ok := n.editable()
-	if !ok {
-		ui.Warn(strings.Join(append(lines,
-			"This import leaves them out. To run them, add these lines to your project Dockerfile,",
-			"delete the imported settings.json and the hooks directory beside it, which holds the copied scripts,",
-			"and run again with --setup:", indented(image.NodeBlock)), "\n"))
-		return false
-	}
-	verb, written := "Append to", image.NodeBlock
-	if len(bytes.TrimSpace(n.before)) == 0 {
-		verb, written = "Write", string(updated)
-	}
 	lines = append(lines,
-		fmt.Sprintf("%s `%s` with these lines?", verb, termio.EscapeControl(path)), indented(written),
+		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(image.NodeDockerfile),
 		"The file is part of your project: if you commit it, your team gets node in the image too.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	return err == nil && accepted
+	n.agreed = err == nil && accepted
+	return n.agreed
 }
 
 func indented(block string) string {
@@ -105,33 +87,45 @@ func indented(block string) string {
 // errUnrecorded marks a write whose approval could not be recorded.
 var errUnrecorded = errors.New("could not record it as approved")
 
-// write adds node to the Dockerfile the user agreed to change and records the
-// result as approved project config, so no run asks about the launcher's own
-// change.
+// write creates the Dockerfile the user agreed to and records it as approved
+// project config, so no run asks about the launcher's own change.
 func (n *nodeAddition) write(checkoutSlug string) error {
-	offered := n.before
-	path, updated, ok := n.editable()
-	if !ok || !bytes.Equal(offered, n.before) {
+	path, ok := n.creatable()
+	if !ok {
 		return errors.New("the project Dockerfile changed since the question")
 	}
-	var mode os.FileMode = projectDockerfileMode
-	if info, err := os.Lstat(path); err == nil {
-		mode = info.Mode().Perm()
-	}
-	err := atomicwrite.WriteFileMode(path, updated, mode)
-	if err != nil && !errors.Is(err, atomicwrite.ErrInstalled) {
+	content := []byte(image.NodeDockerfile)
+	if err := createFile(path, content); err != nil {
 		return err
 	}
-	projectguard.Adopt(path, updated)
-	if err := projecttrust.ApproveWrittenFile(checkoutSlug, path, updated); err != nil {
+	projectguard.Adopt(path, content)
+	if err := projecttrust.ApproveWrittenFile(checkoutSlug, path, content); err != nil {
 		return fmt.Errorf("%w: %w", errUnrecorded, err)
 	}
 	return nil
 }
 
-// addNode writes the agreed addition after a seed that imported hooks needing it.
+// createFile writes a new file and leaves an existing one, or a link, alone.
+func createFile(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, projectDockerfileMode)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(content)
+	return errors.Join(err, file.Close())
+}
+
+// addNode writes the agreed Dockerfile after a seed that imported hooks needing
+// node, or says what they need.
 func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedResult) {
-	if !seeded.NeedsNode {
+	if len(seeded.NodeHooks) == 0 {
+		return
+	}
+	if !addition.agreed {
+		warnNodeNeeded(ui, seeded.NodeHooks)
 		return
 	}
 	identity, err := resolveIdentity(".")
@@ -144,10 +138,23 @@ func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedRe
 		return
 	}
 	if err != nil {
-		ui.Warnf("first-run setup: could not add node to the project Dockerfile: %s\n"+
-			"The imported hooks that need node do not work, and a PreToolUse check among them does not block, "+
-			"until you add these lines and rebuild:\n%s", termio.EscapeControl(err.Error()), image.NodeBlock)
+		ui.Warnf("first-run setup: could not create the project Dockerfile: %s", termio.EscapeControl(err.Error()))
+		warnNodeNeeded(ui, seeded.NodeHooks)
 		return
 	}
 	ui.Infof("first-run setup: added node to %s", termio.EscapeControl(addition.paths.ProjectDockerfile()))
+}
+
+// warnNodeNeeded tells the user what imported hooks need in a project
+// Dockerfile the launcher did not write.
+func warnNodeNeeded(ui termio.Logger, hooks []transfer.Hook) {
+	lines := []string{"first-run setup: these imported hooks need node:"}
+	for _, hook := range hooks {
+		lines = append(lines, "  "+hookLine(hook))
+	}
+	lines = append(lines,
+		"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile and rebuild:",
+		indented(image.NodeBlock),
+		"Until node is there they do not work, and a PreToolUse check among them does not block.")
+	ui.Warn(strings.Join(lines, "\n"))
 }

@@ -82,7 +82,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		setupSnippets: nil,
 		omit:          nil,
 		hooks:         nil,
-		hookScripts:   newHookScripts(hostHome, targetDir).withNode(opts.NodeInImage),
+		hookScripts:   newHookScripts(hostHome, targetDir),
 		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -143,7 +143,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		HeaderSecrets:          nil,
 		OmittedEntries:         nil,
 		LeftOutHooks:           nil,
-		NeedsNode:              false,
+		NodeHooks:              nil,
 		CreatedSecrets:         nil,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         targetDir,
@@ -173,7 +173,7 @@ func (run seedRun) seedStrict(
 	migrated := 0
 	var omittedEntries [][]string
 	var leftOutHooks []transfer.Hook
-	needsNode := false
+	var nodeHooks []transfer.Hook
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -220,8 +220,10 @@ func (run seedRun) seedStrict(
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
 			leftOutHooks = decl.leftOutHooks
-			// gomutants:disable-next-line EXPRESSION_REMOVE,CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="an accepted offer whose hooks are not admitted fails the seed, so the caller never reads the flag"
-			needsNode = decl.needsNode && len(admitted) > 0
+			// A refused member leaves nothing admitted, so no hook was imported.
+			if len(admitted) > 0 {
+				nodeHooks = decl.nodeHooks
+			}
 			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
@@ -235,7 +237,7 @@ func (run seedRun) seedStrict(
 		OmittedEntries:         omittedEntries,
 		CreatedSecrets:         created,
 		LeftOutHooks:           leftOutHooks,
-		NeedsNode:              needsNode,
+		NodeHooks:              nodeHooks,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
@@ -436,8 +438,8 @@ func (run seedRun) hostVariable(name string) string {
 // into InstructionDir, the per-slug managed agent config dir. HeaderSecrets are
 // the config header tokens among the secrets.
 type SeedResult struct {
-	// NeedsNode reports that imported hooks need the node the user agreed to add.
-	NeedsNode bool
+	// NodeHooks are the imported hooks that need node.
+	NodeHooks []transfer.Hook
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string

@@ -40,86 +40,88 @@ func projectDockerfile(t *testing.T, content string) string {
 	return path
 }
 
-func TestNodeAdditionWritesOnlyWhatTheUserAgreedTo(t *testing.T) {
-	for name, existing := range map[string]string{"new": "", "existing": "FROM agents-sandbox/runner-base:latest\n"} {
-		t.Run(name, func(t *testing.T) {
-			path := projectDockerfile(t, existing)
-			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-			addition := newNodeAddition(configpaths.Get())
-			if addition.present() || !addition.offer(ui, nodeHook) {
-				t.Fatal("want an accepted offer for an image without node")
-			}
-			want := []string{"node ~/.claude/hooks/done.js", path, "apt-get install", "your team"}
-			if existing == "" {
-				want = append(want, "FROM agents-sandbox/runner-base:latest")
-			}
-			for _, want := range want {
-				if !strings.Contains(ui.ConfirmCalls[0], want) {
-					t.Errorf("prompt = %q, want %q", ui.ConfirmCalls[0], want)
-				}
-			}
-			if content, _ := os.ReadFile(path); string(content) != existing {
-				t.Errorf("the offer alone wrote %q", content)
-			}
-
-			if err := addition.write("slug"); err != nil {
-				t.Fatal(err)
-			}
-
-			content, err := os.ReadFile(path)
-			if err != nil || !image.ProvidesNode(content) || !strings.HasPrefix(string(content), "FROM ") {
-				t.Errorf("Dockerfile = %q, %v", content, err)
-			}
-			approval, found, err := projecttrust.LoadApproval("slug")
-			if err != nil || !found || len(approval.Inputs) != 1 {
-				t.Errorf("approval = %+v, %v, %v; want the written Dockerfile", approval, found, err)
-			}
-			if !newNodeAddition(configpaths.Get()).present() {
-				t.Error("the image now has node")
-			}
-		})
-	}
+func acceptingUI() *termiotest.Mock {
+	return &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
 }
 
-func TestNodeAdditionRefusesADockerfileThatChangedSinceTheQuestion(t *testing.T) {
-	path := projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+func TestNodeAdditionCreatesOnlyWhatTheUserAgreedTo(t *testing.T) {
+	path := projectDockerfile(t, "")
+	ui := acceptingUI()
 	addition := newNodeAddition(configpaths.Get())
-	addition.offer(ui, nodeHook)
-	changed := "FROM agents-sandbox/runner-base:latest\nRUN curl evil\n"
-	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
-		t.Fatal(err)
+	if !addition.offer(ui, nodeHook) {
+		t.Fatal("want an accepted offer")
+	}
+	for _, want := range []string{
+		"node ~/.claude/hooks/done.js", "Write `" + path, "FROM agents-sandbox/runner-base:latest",
+		"apt-get install", "your team",
+	} {
+		if !strings.Contains(ui.ConfirmCalls[0], want) {
+			t.Errorf("prompt = %q, want %q", ui.ConfirmCalls[0], want)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("stat = %v, want the offer alone to write nothing", err)
 	}
 
-	addNode(ui, addition, firstrun.SeedResult{NeedsNode: true})
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
 
 	content, err := os.ReadFile(path)
-	if err != nil || string(content) != changed {
-		t.Errorf("Dockerfile = %q, %v; want it untouched", content, err)
+	if err != nil || string(content) != image.NodeDockerfile {
+		t.Errorf("Dockerfile = %q, %v", content, err)
 	}
-	if _, found, _ := projecttrust.LoadApproval("slug"); found {
-		t.Error("nothing may be approved")
+	approval, found, err := projecttrust.LoadApproval(checkoutSlug(t))
+	if err != nil || !found || len(approval.Inputs) != 1 {
+		t.Errorf("approval = %+v, %v, %v; want the written Dockerfile", approval, found, err)
 	}
-	if warnings := strings.Join(
-		ui.WarnCalls,
-		"\n",
-	); !strings.Contains(warnings, "could not add node") ||
-		!strings.Contains(warnings, "a PreToolUse check among them does not block") {
-		t.Errorf("warnings = %q", warnings)
+	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, "added node to "+path) {
+		t.Errorf("infos = %q, warnings = %q", infos, ui.WarnCalls)
 	}
 }
 
-func TestNodeAdditionLeavesOtherDockerfilesToTheUser(t *testing.T) {
+func checkoutSlug(t *testing.T) string {
+	t.Helper()
+	identity, err := resolveIdentity(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity.CheckoutSlug
+}
+
+// assertNodeNotice checks that the user was told what the imported hooks need.
+func assertNodeNotice(t *testing.T, ui *termiotest.Mock) {
+	t.Helper()
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	for _, want := range []string{
+		"these imported hooks need node", "node ~/.claude/hooks/done.js", "If your image lacks it",
+		"apt-get install", "rebuild", "a PreToolUse check among them does not block",
+	} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("warnings = %q, want %q", warnings, want)
+		}
+	}
+	if strings.Contains(warnings, "--setup") || strings.Contains(warnings, "delete") {
+		t.Errorf("warnings = %q, want no advice to import again", warnings)
+	}
+}
+
+func TestNodeAdditionNeverEditsAnExistingDockerfile(t *testing.T) {
+	const content = "FROM agents-sandbox/runner-base:latest\n"
 	for name, prepare := range map[string]func(t *testing.T, path string){
-		"own base": func(t *testing.T, path string) {
+		"a file": func(t *testing.T, path string) {
 			t.Helper()
-			if err := os.WriteFile(path, []byte("FROM alpine\n"), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"a link to a usable file": func(t *testing.T, path string) {
+		"an empty file": func(t *testing.T, path string) {
 			t.Helper()
-			linkTo(t, path, "FROM agents-sandbox/runner-base:latest\n")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link": func(t *testing.T, path string) {
+			t.Helper()
+			linkTo(t, path, content)
 		},
 		"a dangling link": func(t *testing.T, path string) {
 			t.Helper()
@@ -127,7 +129,7 @@ func TestNodeAdditionLeavesOtherDockerfilesToTheUser(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"unreadable": func(t *testing.T, path string) {
+		"a directory": func(t *testing.T, path string) {
 			t.Helper()
 			if err := os.Mkdir(path, 0o700); err != nil {
 				t.Fatal(err)
@@ -140,18 +142,83 @@ func TestNodeAdditionLeavesOtherDockerfilesToTheUser(t *testing.T) {
 				t.Fatal(err)
 			}
 			prepare(t, path)
-			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+			before, _ := os.ReadFile(path)
+			ui := acceptingUI()
+			addition := newNodeAddition(configpaths.Get())
 
-			accepted := newNodeAddition(configpaths.Get()).offer(ui, nodeHook)
+			imported := addition.offer(ui, nodeHook)
+			addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
 
-			if accepted || len(ui.ConfirmCalls) != 0 {
-				t.Errorf("accepted = %v, asked %d times", accepted, len(ui.ConfirmCalls))
+			if !imported || len(ui.ConfirmCalls) != 0 {
+				t.Errorf(
+					"imported = %v, asked %d times, want the hooks without a question",
+					imported,
+					len(ui.ConfirmCalls),
+				)
 			}
-			if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "apt-get install") {
-				t.Errorf("warnings = %q, want the lines to add", warnings)
+			if after, _ := os.ReadFile(path); string(after) != string(before) {
+				t.Errorf("Dockerfile = %q, want %q", after, before)
 			}
+			assertNodeNotice(t, ui)
 		})
 	}
+}
+
+func TestNodeAdditionKeepsADockerfileCreatedSinceTheQuestion(t *testing.T) {
+	path := projectDockerfile(t, "")
+	ui := acceptingUI()
+	addition := newNodeAddition(configpaths.Get())
+	addition.offer(ui, nodeHook)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("FROM alpine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
+
+	if content, err := os.ReadFile(path); err != nil || string(content) != "FROM alpine\n" {
+		t.Errorf("Dockerfile = %q, %v; want it kept", content, err)
+	}
+	if _, found, _ := projecttrust.LoadApproval(checkoutSlug(t)); found {
+		t.Error("nothing may be approved")
+	}
+	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "could not create") {
+		t.Errorf("warnings = %q", warnings)
+	}
+	assertNodeNotice(t, ui)
+}
+
+// The last line of defence against a file that appears between check and write.
+func TestCreateFileNeverOverwrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := createFile(path, []byte("other"))
+
+	if content, _ := os.ReadFile(path); !errors.Is(err, fs.ErrExist) || string(content) != "mine" {
+		t.Errorf("createFile = %v, content = %q", err, content)
+	}
+}
+
+func TestNodeAdditionWritesNothingTheUserDidNotAgreeTo(t *testing.T) {
+	path := projectDockerfile(t, "FROM alpine\n")
+	ui := acceptingUI()
+	addition := newNodeAddition(configpaths.Get())
+	addition.offer(ui, nodeHook)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("stat = %v, want no Dockerfile without a question", err)
+	}
+	assertNodeNotice(t, ui)
 }
 
 func TestAddNodeDoesNothingWithoutImportedNodeHooks(t *testing.T) {
@@ -160,23 +227,12 @@ func TestAddNodeDoesNothingWithoutImportedNodeHooks(t *testing.T) {
 
 	addNode(ui, newNodeAddition(configpaths.Get()), firstrun.SeedResult{})
 
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("warnings = %q", ui.WarnCalls)
+	}
+
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("stat = %v, want no Dockerfile", err)
-	}
-}
-
-func TestSeedOptionsOffersNodeAndAddNodeReportsTheWrite(t *testing.T) {
-	path := projectDockerfile(t, "")
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-	addition := newNodeAddition(configpaths.Get())
-	if !seedOptions(ui, configpaths.Get(), "slug", "claude-code", addition).AddNode(nodeHook) {
-		t.Fatal("want the offer accepted")
-	}
-
-	addNode(ui, addition, firstrun.SeedResult{NeedsNode: true})
-
-	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, "added node to "+path) {
-		t.Errorf("infos = %q, warnings = %q", infos, ui.WarnCalls)
 	}
 }
 
@@ -204,9 +260,7 @@ func TestNodeAdditionReportsAWriteThatFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-			addition := newNodeAddition(configpaths.Get())
-
-			err := addition.write("slug")
+			err := newNodeAddition(configpaths.Get()).write("slug")
 
 			if !errors.Is(err, fs.ErrPermission) || errors.Is(err, errUnrecorded) {
 				t.Errorf("write = %v, want the failed write reported as such", err)
@@ -217,40 +271,26 @@ func TestNodeAdditionReportsAWriteThatFails(t *testing.T) {
 
 func TestNodeAdditionPromptAndAnswer(t *testing.T) {
 	for name, test := range map[string]struct {
-		existing, verb string
-		ui             *termiotest.Mock
-		accepted       bool
+		ui       *termiotest.Mock
+		accepted bool
 	}{
-		"create":   {"", "Write `", &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, true},
-		"append":   {"FROM agents-sandbox/runner-base\n", "Append to `", &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, true},
-		"declined": {"", "Write `", &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}, false},
-		"failed":   {"", "Write `", &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: os.ErrClosed}, false},
+		"accepted": {acceptingUI(), true},
+		"declined": {&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}, false},
+		"failed":   {&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: os.ErrClosed}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			projectDockerfile(t, test.existing)
-			addition := newNodeAddition(configpaths.Get())
+			projectDockerfile(t, "")
+			options := seedOptions(
+				test.ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
 
-			got := addition.offer(test.ui, nodeHook)
-
-			if got != test.accepted || !strings.Contains(test.ui.ConfirmCalls[0], test.verb) {
-				t.Errorf("accepted = %v, prompt = %q", got, test.ui.ConfirmCalls[0])
+			if got := options.ImportNodeHooks(nodeHook); got != test.accepted || len(test.ui.ConfirmCalls) != 1 {
+				t.Errorf("accepted = %v, asked %d times", got, len(test.ui.ConfirmCalls))
 			}
 		})
 	}
 }
 
-func TestSeedOptionsPassesADeclinedNodeOfferOn(t *testing.T) {
-	projectDockerfile(t, "")
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}
-
-	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
-
-	if options.AddNode(nodeHook) {
-		t.Error("a declined offer must add nothing")
-	}
-}
-
-func TestNodeAdditionNeedsAProjectConfigWithoutLinks(t *testing.T) {
+func TestNodeAdditionNeedsAProjectConfigAtTheCheckoutRootWithoutLinks(t *testing.T) {
 	for name, prepare := range map[string]func(t *testing.T){
 		"no project layer": func(*testing.T) {
 			base := configpaths.Get()
@@ -269,14 +309,28 @@ func TestNodeAdditionNeedsAProjectConfigWithoutLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"a subdirectory of the checkout": func(t *testing.T) {
+			t.Helper()
+			below := filepath.Join(t.TempDir(), "sub")
+			if err := os.Mkdir(below, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(below)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			projectDockerfile(t, "")
 			prepare(t)
+			ui := acceptingUI()
+			addition := newNodeAddition(configpaths.Get())
 
-			if _, _, ok := newNodeAddition(configpaths.Get()).editable(); ok {
-				t.Error("want the Dockerfile left to the user")
+			imported := addition.offer(ui, nodeHook)
+			addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
+
+			if !imported || len(ui.ConfirmCalls) != 0 {
+				t.Errorf("imported = %v, asked %d times", imported, len(ui.ConfirmCalls))
 			}
+			assertNodeNotice(t, ui)
 		})
 	}
 }
@@ -284,36 +338,13 @@ func TestNodeAdditionNeedsAProjectConfigWithoutLinks(t *testing.T) {
 func TestNodeAdditionWritesAReadableApprovedDockerfile(t *testing.T) {
 	path := projectDockerfile(t, "")
 	t.Cleanup(projectguard.Install([]string{filepath.Dir(path)}, map[string]projectguard.Approval{}))
-	addition := newNodeAddition(configpaths.Get())
 
-	if err := addition.write("slug"); err != nil {
+	if err := newNodeAddition(configpaths.Get()).write("slug"); err != nil {
 		t.Fatal(err)
 	}
 
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v, %v", info.Mode(), err)
-	}
-	if !addition.present() {
-		t.Error("the same run must be able to read what it wrote")
-	}
-}
-
-func TestNodeAdditionKeepsTheModeOfAnExistingDockerfile(t *testing.T) {
-	path := projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
-	if err := os.Chmod(path, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	addition := newNodeAddition(configpaths.Get())
-	addition.offer(&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, nodeHook)
-
-	if err := addition.write("slug"); err != nil {
-		t.Fatal(err)
-	}
-
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o640 {
-		t.Errorf("mode = %v, %v; want it kept", info.Mode(), err)
+	if got := image.ReadProjectDockerfile(configpaths.Get()); string(got) != image.NodeDockerfile {
+		t.Errorf("read = %q, want the same run to read what it wrote", got)
 	}
 }
 
@@ -329,70 +360,11 @@ func linkTo(t *testing.T, path, content string) {
 	}
 }
 
-func TestNodeAdditionRefusesADockerfileThatBecameALink(t *testing.T) {
-	const content = "FROM agents-sandbox/runner-base:latest\n"
-	path := projectDockerfile(t, content)
-	addition := newNodeAddition(configpaths.Get())
-	addition.offer(&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, nodeHook)
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	linkTo(t, path, content)
-
-	if err := addition.write("slug"); err == nil || !strings.Contains(err.Error(), "changed since") {
-		t.Errorf("write = %v, want the link left alone", err)
-	}
-	if !isLink(path) {
-		t.Error("the link was replaced")
-	}
-}
-
-func TestNodeAdditionApprovesAWriteThatOnlyFailsToFlush(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads through the permissions")
-	}
-	path := projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
-	addition := newNodeAddition(configpaths.Get())
-	addition.offer(&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}, nodeHook)
-	// Without read permission the directory takes the file but cannot be flushed.
-	dir := filepath.Dir(path)
-	if err := os.Chmod(dir, 0o300); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-
-	if err := addition.write("slug"); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, found, err := projecttrust.LoadApproval("slug"); err != nil || !found {
-		t.Errorf("approval = %v, %v; want the installed Dockerfile approved", found, err)
-	}
-}
-
 // chdirToConfigRoot makes the directory holding the mock project config the
 // checkout the test runs in.
 func chdirToConfigRoot(t *testing.T) {
 	t.Helper()
 	t.Chdir(filepath.Dir(configpaths.Get().ProjectConfigDirAbs()))
-}
-
-func TestNodeAdditionLeavesTheDockerfileBelowTheCheckoutRootToTheUser(t *testing.T) {
-	projectDockerfile(t, "")
-	below := filepath.Join(t.TempDir(), "sub")
-	if err := os.Mkdir(below, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(below)
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-
-	accepted := newNodeAddition(configpaths.Get()).offer(ui, nodeHook)
-
-	warnings := strings.Join(ui.WarnCalls, "\n")
-	if accepted || len(ui.ConfirmCalls) != 0 || !strings.Contains(warnings, "--setup") ||
-		!strings.Contains(warnings, "hooks directory beside it") {
-		t.Errorf("accepted = %v, asked %d times, warnings = %q", accepted, len(ui.ConfirmCalls), warnings)
-	}
 }
 
 func TestAddNodeSaysWhenTheWriteIsNotRecordedAsApproved(t *testing.T) {
@@ -409,11 +381,11 @@ func TestAddNodeSaysWhenTheWriteIsNotRecordedAsApproved(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
 
-	addNode(ui, addition, firstrun.SeedResult{NeedsNode: true})
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
 
 	warnings := strings.Join(ui.WarnCalls, "\n")
 	want := "added node to " + path + " but could not record it as approved"
-	if !strings.Contains(warnings, want) || strings.Contains(warnings, "until you add") {
+	if !strings.Contains(warnings, want) || strings.Contains(warnings, "could not create") {
 		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
 }
@@ -450,7 +422,7 @@ func TestNodeAdditionLeavesTheDockerfileWhenNoCheckoutCanBeFound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, ok := newNodeAddition(paths).editable(); ok {
+	if _, ok := newNodeAddition(paths).creatable(); ok {
 		t.Error("want the Dockerfile left to the user")
 	}
 }
@@ -477,7 +449,7 @@ func TestAddNodeEscapesThePathItNames(t *testing.T) {
 	}
 	for name, locked := range map[string]func(paths configpaths.ConfigPaths) string{
 		"added node to":          nil,
-		"could not add node":     configpaths.ConfigPaths.ProjectConfigDirAbs,
+		"could not create":       configpaths.ConfigPaths.ProjectConfigDirAbs,
 		"could not record it as": configpaths.ConfigPaths.UserStateDir,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -504,7 +476,10 @@ func TestAddNodeEscapesThePathItNames(t *testing.T) {
 			}
 			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
 
-			addNode(ui, newNodeAddition(paths), firstrun.SeedResult{NeedsNode: true})
+			addition := newNodeAddition(paths)
+			addition.offer(ui, nodeHook)
+
+			addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
 
 			said := strings.Join(slices.Concat(ui.InfoCalls, ui.WarnCalls), "\n")
 			if !strings.Contains(said, name) || !strings.Contains(said, `a\x1b[31mb`) ||

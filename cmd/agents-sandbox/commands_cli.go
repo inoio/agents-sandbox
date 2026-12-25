@@ -226,8 +226,8 @@ func seedOptions(
 	}
 	options := firstrun.SeedOptions{
 		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, SelectHooks: nil, CreateSecrets: nil, LookupEnv: nil,
-		NodeInImage: node.present(), AddNode: nil,
-		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
+		ImportNodeHooks: nil,
+		OnLockWait:      func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
 		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
@@ -236,7 +236,7 @@ func seedOptions(
 		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
 			return leaveOutEntries(ui, offer)
 		}
-		options.AddNode = func(hooks []transfer.Hook) bool {
+		options.ImportNodeHooks = func(hooks []transfer.Hook) bool {
 			return node.offer(ui, hooks)
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
@@ -350,7 +350,7 @@ func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 		lines = append(lines, needLines(hook, needed)...)
 	}
 	if slices.Contains(offer.NeedsNode, hook) {
-		lines = append(lines, "    needs node, which the sandbox image lacks; you are asked about adding it next")
+		lines = append(lines, "    needs node, which the default sandbox image lacks")
 	}
 	return lines
 }

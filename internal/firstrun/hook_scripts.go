@@ -15,7 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
-// needsNodeReason is why a hook that needs node cannot run in the image.
+// needsNodeReason is why a hook is left out whose user turned node down.
 const needsNodeReason = "needs node, which the sandbox image lacks"
 
 // hookScriptMode lets a hook execute the copied script itself.
@@ -38,8 +38,6 @@ type hookScripts struct {
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
 	read      map[string]hookScript
-	// node reports that the image built for the project has node.
-	node bool
 }
 
 type hookScript struct {
@@ -48,14 +46,7 @@ type hookScript struct {
 }
 
 func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, node: false}
-}
-
-// withNode returns the same scripts, judged for an image with or without node.
-func (s *hookScripts) withNode(present bool) *hookScripts {
-	judged := *s
-	judged.node = present
-	return &judged
+	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}}
 }
 
 // check is the transfer.HookScripts of the host: why call's script cannot go
@@ -71,10 +62,18 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 		return "the managed config already holds a different script of that name"
 	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
 		return "the script has no shebang the sandbox can execute"
-	case !s.node && (call.Interpreter == hookcheck.Node || call.Direct && executable(script.content, nodeShebangs)):
-		return needsNodeReason
 	}
 	return ""
+}
+
+// needingNode are those of hooks that call a script node runs.
+func (s *hookScripts) needingNode(hooks []transfer.Hook) []transfer.Hook {
+	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
+		// A hook that calls no script yields an empty call, which needs nothing.
+		call, _ := hookcheck.Script(hook.Command)
+		return call.Interpreter != hookcheck.Node &&
+			(!call.Direct || !executable(s.load(hook.Script).content, nodeShebangs))
+	})
 }
 
 func leaksSecret(call hookcheck.ScriptCall, content []byte) bool {

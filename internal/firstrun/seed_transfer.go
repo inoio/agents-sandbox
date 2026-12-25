@@ -117,12 +117,9 @@ type SeedOptions struct {
 	// hooks path. Accepting none of a non-empty Runnable counts as declining.
 	// nil is non-interactive: hooks are not split.
 	SelectHooks func(HookOffer) ([]transfer.Hook, bool)
-	// NodeInImage reports that the project's image has node already.
-	NodeInImage bool
-	// AddNode offers to add node to the image for the selected hooks that need
-	// it, and reports whether the user accepted; the caller adds it. nil offers
-	// no hook that needs node.
-	AddNode func(hooks []transfer.Hook) bool
+	// ImportNodeHooks is told the selected hooks that need node, which the
+	// default image lacks, and reports whether to import them. nil imports them.
+	ImportNodeHooks func(hooks []transfer.Hook) bool
 	// CreateSecrets offers to create the secrets the config's {env:NAME}
 	// references lack, each filled from the host environment variable of that
 	// name, and reports whether the user accepted. nil is non-interactive: no
@@ -160,8 +157,8 @@ type HookOffer struct {
 	// Needs names, per runnable hook, what it uses that the sandbox will not
 	// have. A hook without an entry is not thereby known to work.
 	Needs map[transfer.Hook]hookcheck.Needs
-	// NeedsNode are the runnable hooks that run only once node is added, which
-	// is asked about after the selection.
+	// NeedsNode are the runnable hooks that need node, which the default image
+	// lacks.
 	NeedsNode []transfer.Hook
 }
 
@@ -212,8 +209,8 @@ type declarations struct {
 	leftOutHooks []transfer.Hook
 	// scripts are those the accepted hooks call.
 	scripts []string
-	// needsNode reports that an accepted hook needs node added to the image.
-	needsNode bool
+	// nodeHooks are the accepted hooks that need node.
+	nodeHooks []transfer.Hook
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
@@ -325,38 +322,33 @@ func (run seedRun) offerMemberHooks(
 	if !ok {
 		return
 	}
-	offered, nodeHooks := run.reviewWithNode(base.result.Original, review, opts)
 	// The unit has to install with all hooks that can run; leaving some of them
 	// out refuses nothing more.
-	hooks := map[string]hookSelection{member.hostPath: selectionOf(offered, offered.Runnable)}
-	offeredRaw, _ := hookAuthorization(offered.Runnable)
+	hooks := map[string]hookSelection{member.hostPath: selectionOf(review, review.Runnable)}
+	offeredRaw, _ := hookAuthorization(review.Runnable)
 	if !run.importableWithHooks(*collected, policy, members, hooks, offeredRaw, opts) {
 		return
 	}
 	offer := HookOffer{
-		Agent: run.agentName, HostPath: member.hostPath, Runnable: offered.Runnable, Blocked: offered.Blocked,
-		Needs: run.hookNeeds(base.result.Original, offered.Runnable), NeedsNode: nodeHooks,
+		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
+		Needs:     run.hookNeeds(base.result.Original, review.Runnable),
+		NeedsNode: run.hookScripts.needingNode(review.Runnable),
 	}
 	chosen, accepted := opts.SelectHooks(offer)
 	if !accepted {
 		return
 	}
 	var declined []transfer.Hook
-	addsNode := false
-	if needingNode := hooksAmong(chosen, nodeHooks); len(needingNode) > 0 {
-		if addsNode = opts.AddNode(needingNode); !addsNode {
-			chosen, declined = withoutHooks(chosen, needingNode), needingNode
-		}
+	nodeHooks := run.hookScripts.needingNode(chosen)
+	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
+		chosen, declined, nodeHooks = withoutHooks(chosen, nodeHooks), nodeHooks, nil
 	}
-	if len(chosen) == 0 && len(offered.Runnable) > 0 {
+	if len(chosen) == 0 && len(review.Runnable) > 0 {
 		return
 	}
-	if addsNode {
-		run.hookScripts.node = true
-	}
-	collected.hooks[member.hostPath] = selectionOf(offered, chosen)
-	collected.needsNode = addsNode
-	collected.leftOutHooks = append(collected.leftOutHooks, offered.Blocked...)
+	collected.hooks[member.hostPath] = selectionOf(review, chosen)
+	collected.nodeHooks = nodeHooks
+	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
 	for _, hook := range declined {
 		hook.Reason = needsNodeReason
 		collected.leftOutHooks = append(collected.leftOutHooks, hook)
@@ -394,13 +386,6 @@ func withoutHooks(hooks, others []transfer.Hook) []transfer.Hook {
 	})
 }
 
-// hooksAmong are those of hooks that are also in others.
-func hooksAmong(hooks, others []transfer.Hook) []transfer.Hook {
-	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
-		return !slices.Contains(others, hook)
-	})
-}
-
 // hookAuthorization is what accepting chosen authorizes: the write-back needs
 // the saved pattern only for hooks that are installed.
 func hookAuthorization(chosen []transfer.Hook) ([]string, []keypattern.Pattern) {
@@ -412,19 +397,6 @@ func hookAuthorization(chosen []transfer.Hook) ([]string, []keypattern.Pattern) 
 	return []string{hooksPattern}, []keypattern.Pattern{compiled}
 }
 
-// reviewWithNode reviews the hooks as an image with node added would run them,
-// and returns those that only it runs. Where node is there already, or cannot
-// be offered, none do.
-func (run seedRun) reviewWithNode(
-	document *configdecode.TransferDocument, review transfer.HookReview, opts SeedOptions,
-) (transfer.HookReview, []transfer.Hook) {
-	if opts.AddNode == nil {
-		return review, nil
-	}
-	withNode, _ := transfer.ReviewHooks(document, run.hookScripts.withNode(true).check)
-	return withNode, withoutHooks(withNode.Runnable, review.Runnable)
-}
-
 // hooksPattern authorizes the hooks table.
 const hooksPattern = "hooks.**"
 
@@ -432,7 +404,7 @@ const hooksPattern = "hooks.**"
 func underHooks(path []string) bool { return slices.Index(path, "hooks") == 0 }
 
 // importableWithHooks dry-runs the install as a user who accepts the hook
-// selection, node for it, and every later offer would get it.
+// selection and every later offer would get it.
 func (run seedRun) importableWithHooks(
 	collected declarations, policy transfer.TransferPolicy, members []seedCandidate, hooks map[string]hookSelection,
 	raw []string, opts SeedOptions,
@@ -441,7 +413,6 @@ func (run seedRun) importableWithHooks(
 	if err != nil {
 		return false
 	}
-	run.hookScripts = run.hookScripts.withNode(true)
 	var decl declarations
 	decl.created, decl.hooks, decl.raw = collected.created, hooks, raw
 	for _, pattern := range raw {

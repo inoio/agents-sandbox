@@ -112,18 +112,17 @@ A warning never leaves a hook out. The check reads the text and covers common ca
 sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
 can still fail.
 
-The sandbox image has no Node.js, unless your project Dockerfile visibly installs it. Hooks that need only that are
-listed with the others and marked. If you choose one, the import then asks whether to add it: it creates
-`.agents-sandbox/Dockerfile` in your project, or appends two lines to the one you have, and records your answer as
+The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
+that installs Node, and records your answer as
 [approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
-project, so if you commit it, your team gets Node in the image too. The next build installs Node unless the image already has it; with `--no-rebuild` the
-hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported. The import
-does not edit a Dockerfile with a base of your own or a `USER` instruction, or when you run it from a subdirectory of
-the checkout. It then shows the lines for you to add and leaves those hooks out, also when your Dockerfile already
-installs Node in a way the launcher does not recognize, such as through a script. To get them afterwards, add the lines
-(before a `USER` instruction, since they need root),
-delete the imported `settings.json` and the `hooks/` directory beside it, and run with `--setup` again. That directory
-holds the copied scripts; one that differs from your host's by then would keep its hook out.
+project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
+the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+
+The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
+checkout, the chosen Node hooks are imported without a question, and the launcher shows the lines that install Node.
+If your image lacks Node, add them to the Dockerfile (before a `USER` instruction, since they need root) and rebuild.
+Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
 Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,

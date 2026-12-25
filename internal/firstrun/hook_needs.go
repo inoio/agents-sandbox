@@ -11,9 +11,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// nodePrograms are those node in the image brings.
-var nodePrograms = []string{"node", "nodejs", "npm", "npx"}
-
 // hookNeeds names, per hook, what it uses that neither the image nor the
 // configured environment provides.
 func (run seedRun) hookNeeds(
@@ -32,11 +29,6 @@ func (run seedRun) hookNeeds(
 		needs.Variables = slices.DeleteFunc(needs.Variables, func(name string) bool {
 			return provided[name]
 		})
-		if run.hookScripts.node {
-			needs.Programs = slices.DeleteFunc(needs.Programs, func(name string) bool {
-				return slices.Contains(nodePrograms, name)
-			})
-		}
 		if len(needs.Variables)+len(needs.Programs) > 0 {
 			needed[hook] = needs
 		}

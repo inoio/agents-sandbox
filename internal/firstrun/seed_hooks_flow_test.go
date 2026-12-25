@@ -329,7 +329,7 @@ func TestStrictSeedRefusesAHookWhoseScriptAppearedWhileItAsked(t *testing.T) {
 			slugDir, result, err := claudeCodeStrictSeedIn(t, test.settings,
 				map[string]string{".claude/hooks/" + test.script: "#!/bin/sh\n"},
 				SeedOptions{
-					AddNode: func([]transfer.Hook) bool { return true },
+					ImportNodeHooks: func([]transfer.Hook) bool { return true },
 					SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
 						managed := filepath.Join(
 							configpaths.Get().UserSlugConfigDir("widget-abc"), "claude", "hooks", test.script)
@@ -341,7 +341,7 @@ func TestStrictSeedRefusesAHookWhoseScriptAppearedWhileItAsked(t *testing.T) {
 
 			require.ErrorContains(t, err, "or a script it calls, changed since")
 			require.NotContains(t, err.Error(), "hook script", "a refused unit copies none")
-			require.False(t, result.NeedsNode)
+			require.Empty(t, result.NodeHooks)
 			require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
 		})
 	}
@@ -429,7 +429,7 @@ func TestStrictSeedAsksAboutHooksOnlyIfTheInstallCanSucceed(t *testing.T) {
 					t.Error("asked about hooks")
 					return importAllHooks(offer)
 				},
-				AddNode: func([]transfer.Hook) bool { t.Error("asked about node"); return true },
+				ImportNodeHooks: func([]transfer.Hook) bool { t.Error("asked about node"); return true },
 			})
 
 			require.Error(t, err)
@@ -441,59 +441,30 @@ const nodeHooks = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
 	`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
 	`{"type":"command","command":"echo hi"}]}]}}`
 
-func TestStrictSeedImportsNodeHooksOnlyWithNodeInTheImage(t *testing.T) {
+func TestStrictSeedImportsNodeHooksUnlessTheyAreTurnedDown(t *testing.T) {
 	for name, test := range map[string]struct {
-		inImage, accept   bool
-		offered, imported bool
-		needsNode         bool
+		ask, accept, imported bool
 	}{
-		"added on request": {inImage: false, accept: true, offered: true, imported: true, needsNode: true},
-		"declined":         {inImage: false, accept: false, offered: true, imported: false, needsNode: false},
-		"already there":    {inImage: true, accept: false, offered: false, imported: true, needsNode: false},
+		"accepted":      {ask: true, accept: true, imported: true},
+		"turned down":   {ask: true, accept: false, imported: false},
+		"nobody to ask": {ask: false, accept: false, imported: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var offered []transfer.Hook
-
-			slugDir, result, err := claudeCodeStrictSeedIn(t, nodeHooks,
-				map[string]string{".claude/hooks/done.js": "x\n"},
-				SeedOptions{
-					NodeInImage: test.inImage,
-					AddNode:     func(hooks []transfer.Hook) bool { offered = hooks; return test.accept },
-					SelectHooks: importAllHooks,
-				})
-
-			require.NoError(t, err)
-			require.Equal(t, test.offered, len(offered) == 1, "only the hook that needs node: %v", offered)
-			require.Equal(t, test.needsNode, result.NeedsNode)
-			managed := managedClaudeSettings(t, slugDir)
-			require.Equal(t, test.imported, strings.Contains(managed, "done.js"), managed)
-			require.Contains(t, managed, "echo hi")
-		})
-	}
-}
-
-func TestStrictSeedOffersNodeOnlyWhereItCanHelp(t *testing.T) {
-	for name, test := range map[string]struct {
-		settings string
-		addNode  bool
-	}{
-		"no hook needs node":    {settings: `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`, addNode: true},
-		"nothing to offer with": {settings: nodeHooks, addNode: false},
-	} {
-		t.Run(name, func(t *testing.T) {
 			opts := SeedOptions{SelectHooks: importAllHooks}
-			if test.addNode {
-				opts.AddNode = func([]transfer.Hook) bool {
-					t.Error("node offered")
-					return true
-				}
+			if test.ask {
+				opts.ImportNodeHooks = func(hooks []transfer.Hook) bool { offered = hooks; return test.accept }
 			}
 
-			_, result, err := claudeCodeStrictSeedIn(t, test.settings,
+			slugDir, result, err := claudeCodeStrictSeedIn(t, nodeHooks,
 				map[string]string{".claude/hooks/done.js": "x\n"}, opts)
 
 			require.NoError(t, err)
-			require.False(t, result.NeedsNode)
+			require.Equal(t, test.ask, len(offered) == 1, "only the hook that needs node: %v", offered)
+			require.Equal(t, test.imported, len(result.NodeHooks) == 1, result.NodeHooks)
+			managed := managedClaudeSettings(t, slugDir)
+			require.Equal(t, test.imported, strings.Contains(managed, "done.js"), managed)
+			require.Contains(t, managed, "echo hi")
 		})
 	}
 }
@@ -503,8 +474,8 @@ func TestStrictSeedAsksForNodeOnlyIfTheImportCanHappen(t *testing.T) {
 		`{"enabledPlugins":{"x":true},`+strings.TrimPrefix(nodeHooks, "{"),
 		map[string]string{".claude/hooks/done.js": "x\n"},
 		SeedOptions{
-			AddNode:     func([]transfer.Hook) bool { t.Error("node offered for a refused import"); return true },
-			SelectHooks: importAllHooks,
+			ImportNodeHooks: func([]transfer.Hook) bool { t.Error("node offered for a refused import"); return true },
+			SelectHooks:     importAllHooks,
 		})
 
 	require.Error(t, err)
@@ -518,40 +489,28 @@ func TestStrictSeedNamesWhatImportedHooksNeedThatTheSandboxLacks(t *testing.T) {
 		`{"type":"command","command":"echo $FROM_ENV_FILE $FROM_SECRET"}]}]}}`
 	script := "#!/bin/sh\nprettier \"$FROM_SCRIPT\" \"$FROM_ENV_FILE\"\nnpx x\n"
 
-	for name, test := range map[string]struct {
-		node     bool
-		programs []string
-	}{
-		"without node": {node: false, programs: []string{"npx", "prettier"}},
-		"with node":    {node: true, programs: []string{"prettier"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			offers = nil
-			_, _, _ = claudeCodeStrictSeedIn(t, settings,
-				map[string]string{".claude/hooks/done.sh": script},
-				SeedOptions{
-					NodeInImage: test.node,
-					SelectHooks: recordOffers(&offers),
-					Declare: func(DeclareOffer) ([]string, bool) {
-						return []string{"env.FROM_SETTINGS"}, true
-					},
-				})
-
-			require.Len(t, offers, 1)
-			require.Len(t, offers[0].Runnable, 3)
-			needs := map[string]hookcheck.Needs{}
-			for hook, needed := range offers[0].Needs {
-				needs[hook.Shown] = needed
-			}
-			require.Equal(t, map[string]hookcheck.Needs{
-				"~/.claude/hooks/done.sh": {
-					Variables: []string{"FROM_ENV_FILE", "FROM_SCRIPT"}, Programs: test.programs,
-				},
-				"echo $FROM_COMMAND $FROM_SETTINGS": {Variables: []string{"FROM_COMMAND"}},
-				"echo $FROM_ENV_FILE $FROM_SECRET":  {Variables: []string{"FROM_ENV_FILE", "FROM_SECRET"}},
-			}, needs)
+	_, _, _ = claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.sh": script},
+		SeedOptions{
+			SelectHooks: recordOffers(&offers),
+			Declare: func(DeclareOffer) ([]string, bool) {
+				return []string{"env.FROM_SETTINGS"}, true
+			},
 		})
+
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Runnable, 3)
+	needs := map[string]hookcheck.Needs{}
+	for hook, needed := range offers[0].Needs {
+		needs[hook.Shown] = needed
 	}
+	require.Equal(t, map[string]hookcheck.Needs{
+		"~/.claude/hooks/done.sh": {
+			Variables: []string{"FROM_ENV_FILE", "FROM_SCRIPT"}, Programs: []string{"npx", "prettier"},
+		},
+		"echo $FROM_COMMAND $FROM_SETTINGS": {Variables: []string{"FROM_COMMAND"}},
+		"echo $FROM_ENV_FILE $FROM_SECRET":  {Variables: []string{"FROM_ENV_FILE", "FROM_SECRET"}},
+	}, needs)
 }
 
 func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
@@ -571,9 +530,8 @@ func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
 	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
 }
 
-// The warnings are shown before node is asked about, so they are about the
-// image as it is.
-func TestStrictSeedWarnsOfNodeProgramsBeforeNodeIsAdded(t *testing.T) {
+// The warnings are about the default image, whatever the answer about node.
+func TestStrictSeedMarksNodeHooksAndWarnsOfNodePrograms(t *testing.T) {
 	var offers []HookOffer
 	settings := `{"hooks":{"Stop":[{"hooks":[` +
 		`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
@@ -582,12 +540,12 @@ func TestStrictSeedWarnsOfNodeProgramsBeforeNodeIsAdded(t *testing.T) {
 	_, result, err := claudeCodeStrictSeedIn(t, settings,
 		map[string]string{".claude/hooks/done.js": "x\n", ".claude/hooks/done.sh": "#!/bin/sh\nnpx x\n"},
 		SeedOptions{
-			AddNode:     func([]transfer.Hook) bool { return true },
-			SelectHooks: recordOffers(&offers),
+			ImportNodeHooks: func([]transfer.Hook) bool { return true },
+			SelectHooks:     recordOffers(&offers),
 		})
 
 	require.NoError(t, err)
-	require.True(t, result.NeedsNode)
+	require.Len(t, result.NodeHooks, 1)
 	require.Len(t, offers, 1)
 	require.Len(t, offers[0].Runnable, 2)
 	require.Equal(t, []transfer.Hook{offers[0].Runnable[0]}, offers[0].NeedsNode)
@@ -677,7 +635,7 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 						chosen = true
 						return importHooksShown(test.selected...)(offer)
 					},
-					AddNode: func(hooks []transfer.Hook) bool {
+					ImportNodeHooks: func(hooks []transfer.Hook) bool {
 						require.True(t, chosen, "node is asked about after the selection")
 						for _, hook := range hooks {
 							asked = append(asked, hook.Shown)
@@ -687,7 +645,7 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 				})
 
 			require.Equal(t, test.asked, asked)
-			require.Equal(t, test.needsNode, result.NeedsNode)
+			require.Equal(t, test.needsNode, len(result.NodeHooks) > 0)
 			var leftOut []string
 			for _, hook := range result.LeftOutHooks {
 				leftOut = append(leftOut, hook.Shown)

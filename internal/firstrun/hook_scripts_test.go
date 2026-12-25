@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 func scriptsHome(t *testing.T, files map[string]string) string {
@@ -65,7 +66,7 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 		{"plain", true, "shebang"},
 		{"py", true, ""},
 		{"pl", true, "shebang"},
-		{"tool.js", true, "needs node"},
+		{"tool.js", true, ""},
 		{"tool.js", false, ""},
 		{"crlf.sh", true, "shebang"},
 		{"binary", false, "not a text file"},
@@ -151,17 +152,22 @@ func TestHookScriptsTreatAnythingButTheSameRegularFileAsOccupied(t *testing.T) {
 	}
 }
 
-func TestHookScriptCheckAdmitsNodeOnceTheImageHasIt(t *testing.T) {
-	home := scriptsHome(t, map[string]string{"tool.js": "#!/usr/bin/env node\n", "lib.js": "x\n"})
+func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
+	home := scriptsHome(t, map[string]string{
+		"tool.js": "#!/usr/bin/env node\n", "lib.js": "x\n", "done.sh": "#!/bin/sh\n",
+	})
 	scripts := newHookScripts(home, t.TempDir())
-	byName := hookcheck.ScriptCall{Path: "lib.js", Interpreter: "node"}
-	require.Contains(t, scripts.check(byName), "needs node")
+	byName := transfer.Hook{Command: "node ~/.claude/hooks/lib.js", Script: "lib.js"}
+	byShebang := transfer.Hook{Command: "~/.claude/hooks/tool.js", Script: "tool.js"}
 
-	withNode := scripts.withNode(true)
+	needing := scripts.needingNode([]transfer.Hook{
+		{Command: "echo hi"},
+		byName,
+		{Command: "~/.claude/hooks/done.sh", Script: "done.sh"},
+		byShebang,
+	})
 
-	require.Empty(t, withNode.check(byName))
-	require.Empty(t, withNode.check(hookcheck.ScriptCall{Path: "tool.js", Direct: true}))
-	require.Contains(t, scripts.check(byName), "needs node", "the original still judges the image without it")
+	require.Equal(t, []transfer.Hook{byName, byShebang}, needing)
 }
 
 func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {

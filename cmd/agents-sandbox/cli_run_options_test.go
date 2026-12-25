@@ -1833,12 +1833,12 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 			"unless the hook itself then exits with code 2 or denies the call.",
 		"Import this hook?\n  Stop: second",
 		"Import this hook?\n  Stop: third\n" +
-			"    needs node, which the sandbox image lacks; you are asked about adding it next",
+			"    needs node, which the default sandbox image lacks",
 	}
 	if !slices.Equal(ui.ConfirmCalls, want) {
 		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
 	}
-	if !strings.Contains(prompts[0], "you are asked about adding it next") {
+	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
 		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
 	}
 }
@@ -1908,6 +1908,20 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 }
 
 func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
+	for name, test := range map[string]struct{ existing, want, said string }{
+		"no Dockerfile": {existing: "", want: image.NodeDockerfile, said: "added node to "},
+		"a Dockerfile of the project": {
+			existing: "FROM alpine\n", want: "FROM alpine\n", said: "these imported hooks need node",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runFirstRunSeedWithNodeHook(t, test.existing, test.want, test.said)
+		})
+	}
+}
+
+func runFirstRunSeedWithNodeHook(t *testing.T, existing, want, said string) {
+	t.Helper()
 	initTestProjectDir(t)
 	enableLearnMode(t)
 	enableStrictConfigTransfer(t)
@@ -1928,6 +1942,14 @@ func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
 	testutil.WriteFile(t, hostConfigDir, "settings.json", `{"hooks":{`+
 		`"Stop":[{"hooks":[{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`)
 	chdirToConfigRoot(t)
+	if existing != "" {
+		path := configpaths.Get().ProjectDockerfile()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Dir(path), filepath.Base(path), existing)
+		approveProjectConfig(t)
+	}
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
@@ -1942,8 +1964,18 @@ func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
 	}
 
 	content, err := os.ReadFile(configpaths.Get().ProjectDockerfile())
-	if err != nil || !image.ProvidesNode(content) {
-		t.Errorf("Dockerfile = %q, %v; infos = %q, warnings = %q", content, err, ui.InfoCalls, ui.WarnCalls)
+	if err != nil || string(content) != want {
+		t.Errorf("Dockerfile = %q, %v, want %q", content, err, want)
+	}
+	if output := strings.Join(slices.Concat(ui.InfoCalls, ui.WarnCalls), "\n"); !strings.Contains(output, said) {
+		t.Errorf("output = %q, want %q", output, said)
+	}
+	seeded, _ := filepath.Glob(filepath.Join(configpaths.Get().UserSlugConfigDir("*"), "claude", "settings.json"))
+	if len(seeded) != 1 {
+		t.Fatalf("managed settings = %v", seeded)
+	}
+	if settings, err := os.ReadFile(seeded[0]); err != nil || !strings.Contains(string(settings), "done.js") {
+		t.Errorf("managed settings = %q, %v; want the node hook imported", settings, err)
 	}
 }
 

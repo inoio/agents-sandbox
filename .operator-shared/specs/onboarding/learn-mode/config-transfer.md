@@ -341,18 +341,14 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
   other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell, `python3` or `node` shebang. A script run by `node`, by name or shebang, is runnable only when the image has
-  node: the final stage of the project Dockerfile visibly brings it (`image.ProvidesNode`, by text), or the user
-  accepts the offer to add it (`SeedOptions.AddNode`). The text check sees `node` bases and `apt`/`apk` installs
-  only, and not a later removal; a miss costs the offer, since the added line does nothing where node exists. Where no
-  offer can be made (`image.WithNode`), a miss leaves the node hooks out until the user adds the shown lines, deletes
-  the imported `settings.json` and `hooks/`, and seeds again with `--setup`.
-  Such hooks are listed for selection and marked (`HookOffer.NeedsNode`); the offer follows the selection, only if a
-  selected hook needs node and the import would then succeed, and names those hooks. Declining drops them and keeps the
-  rest of the selection. Warnings shown before it describe the image without node.
-  It is made only for the project config dir at the checkout root, since one approval covers one dir. The launcher writes the file only after
-  the seed admitted the hooks and only if it still reads as offered, on a managed base without `USER`
-  (`image.WithNode`), never through a link, and approves exactly those bytes. The consent covers command and file, not content. Each script is read once, so the installed bytes
+  has a shell, `python3` or `node` shebang. The default image has no node, so hooks that run a script by `node` (name or
+  shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
+  selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
+  first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
+  does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
+  approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
+  lines to add (`image.NodeBlock`). The file is written only after the seed admitted the hooks, created exclusively, so
+  one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
   (`TransferRequest.PruneHooks` and `KeptHooks`, refused as `omitted-entry-changed` when the table changed since the
@@ -371,7 +367,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 - **Missing-needs warnings.** The hook offer names, per runnable hook, host variables and programs the sandbox will not
   have (`HookOffer.Needs`, `hookcheck.CommandNeeds`/`ScriptNeeds`). They are advisory, never exclude a hook, and carry
   names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
-  managed base and are read from shell scripts only (node's own are not named once the image has node), and a shell script that sources a file or
+  managed base and are read from shell scripts only, and a shell script that sources a file or
   calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule

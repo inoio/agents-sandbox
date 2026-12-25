@@ -67,7 +67,8 @@ const (
 	claudeSeedToolingWarnings = claudeSeedToolingCommand + "\n" +
 		"    reads HOOK_TOKEN, which the sandbox will not have\n" +
 		"    calls prettier, which the default sandbox image lacks\n"
-	// A hook that needs node, which the seed offers to add to the image.
+	// A hook that needs node, for which the seed offers to create the project
+	// Dockerfile.
 	claudeSeedNodeRelPath = ".claude/hooks/journeys-node.js"
 	claudeSeedNodeCommand = "node ~/" + claudeSeedNodeRelPath
 	claudeSeedNodeFile    = "journeys-node.txt"
@@ -172,8 +173,8 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // hook and declines one, which is not imported. A later session
 // against the stub shows that claude-code runs the imported hooks without
 // asking: a formatter on PostToolUse, a command guard on PreToolUse, a context
-// hook on SessionStart, a hook run by node, added to the project Dockerfile on
-// request, and notify-send on Stop, which reaches the host's notifier. The
+// hook on SessionStart, a hook run by node, for which a project Dockerfile is
+// created on request, and notify-send on Stop, which reaches the host's notifier. The
 // project's own settings add a PreToolUse check whose program is missing, which
 // must not block.
 var strictClaudeSeedJourney = Journey{
