@@ -61,8 +61,8 @@ var piReferenceToken = regexp.MustCompile(`\$\$|\$!|\$\{[A-Za-z_][A-Za-z0-9_]*\}
 // authSchemes are the words that may stand before a header's credential.
 var authSchemes = []string{"bearer", "basic", "token", "key", "apikey"}
 
-// piLiteralPart returns what a pi value holds beside its references and an
-// authorization scheme. It is empty for a "!" command, which pi runs.
+// piLiteralPart returns what a pi value holds beside its references. It is empty
+// for a "!" command, which pi runs.
 func piLiteralPart(value string) string {
 	if strings.HasPrefix(value, "!") {
 		return ""
@@ -73,11 +73,7 @@ func piLiteralPart(value string) string {
 		}
 		return ""
 	})
-	literal = strings.TrimSpace(literal)
-	if literal != value && slices.Contains(authSchemes, strings.ToLower(literal)) {
-		return ""
-	}
-	return literal
+	return strings.TrimSpace(literal)
 }
 
 // piIsReference reports whether pi reads value without it holding a literal.
