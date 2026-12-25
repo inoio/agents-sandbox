@@ -53,7 +53,15 @@ var (
 	// of the first two groups, and the text.
 	secretExpansion = regexp.MustCompile(`(?i)(?:\$\{([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*)` +
 		`|([A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*)=['"]?\$\{[A-Z0-9_]*)` +
-		`:?[-=+]['"]?([^$'"} \t\n][^'"} \t\n]*)`)
+		`:?[-=]['"]?([^$'"} \t\n][^'"} \t\n]*)`)
+	// secretAlternate is its counterpart for + and :+, whose operand commonly is a
+	// flag or a header built around a reference. It captures the whole operand.
+	secretAlternate = regexp.MustCompile(`(?i)(?:\$\{[A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*` +
+		`|[A-Z0-9_]*(?:password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?\$\{[A-Z0-9_]*)` +
+		`:?\+([^\n]*)`)
+	// tokenWord is a word long enough to be a token. References are not words:
+	// their "$" and "{" end one.
+	tokenWord = regexp.MustCompile(`\$\{?[A-Za-z0-9_]*|([A-Za-z0-9_+/=.-]{8,})`)
 	// secretLiteral is its counterpart for python and node, where only a quoted
 	// text is a literal: a variable, key, or argument set to one, directly or as
 	// the fallback of a lookup.
@@ -418,7 +426,20 @@ func CodeLeaksSecret(content []byte) bool {
 // holdsCredential covers the shapes notification hooks carry that the shared
 // secret rules miss: webhook URLs, opaque URL parts, and password assignments.
 func holdsCredential(text string) bool {
-	return secretAssignment.MatchString(text) || holdsExpansionSecret(text) || holdsWebhook(text)
+	return secretAssignment.MatchString(text) || holdsExpansionSecret(text) || holdsAlternateSecret(text) ||
+		holdsWebhook(text)
+}
+
+// holdsAlternateSecret reports whether a + or :+ operand of a secret holds what
+// looks like a literal token: a long word with a letter and a digit.
+func holdsAlternateSecret(text string) bool {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
+	return slices.ContainsFunc(secretAlternate.FindAllStringSubmatch(text, -1), func(operand []string) bool {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"
+		return slices.ContainsFunc(tokenWord.FindAllStringSubmatch(operand[1], -1), func(word []string) bool {
+			return strings.ContainsFunc(word[1], unicode.IsDigit) && strings.ContainsFunc(word[1], unicode.IsLetter)
+		})
+	})
 }
 
 // holdsExpansionSecret reports whether an expansion holds a literal secret. A
