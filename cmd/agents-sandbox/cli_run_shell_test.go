@@ -16,6 +16,7 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -29,6 +30,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -1227,6 +1229,41 @@ func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("cancelling the drain context did not cancel the registered task")
 			}
+		})
+	}
+}
+
+// TestDryRunReportsInterceptionOffWithSecrets pins that a preview ends in the
+// refusal a real run would end in, naming the agent's setting and the secret,
+// and that the variable it names for one run lifts it.
+func TestDryRunReportsInterceptionOffWithSecrets(t *testing.T) {
+	for _, command := range []string{cmdRun, cmdShell} {
+		t.Run(command, func(t *testing.T) {
+			initTestProjectDir(t)
+			testutil.UnsetEnv(t, "AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS")
+			preview := func() error {
+				root, _ := setupRunMocks(
+					t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, command, "--agent", "codex", "--dry-run",
+				)
+				dir := configpaths.Get().UserSlugConfigDir(effectiveConfigSlugForTest(t, mustIdentity(t, ".")))
+				testutil.WriteFile(t, dir, "config.yaml", "agents:\n  codex:\n    network:\n      intercept-tls: off\n")
+				testutil.WriteFile(
+					t,
+					dir,
+					"env.secret.yaml",
+					"API_KEY: {value: sk-never-shown, host: api.example.com}\n",
+				)
+				return root.Execute()
+			}
+
+			err := preview()
+			require.ErrorIs(t, err, network.ErrInterceptOffWithSecrets)
+			require.ErrorContains(t, err, "agents.codex.network.intercept-tls in ")
+			require.ErrorContains(t, err, "API_KEY from ")
+			require.NotContains(t, err.Error(), "sk-never-shown")
+
+			t.Setenv("AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS", "auto")
+			require.NoError(t, preview())
 		})
 	}
 }
