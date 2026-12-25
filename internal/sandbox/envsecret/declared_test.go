@@ -169,6 +169,7 @@ func TestSpecProvidesAcceptsAWiderHeaderScope(t *testing.T) {
 	require.True(t, SpecProvides(proposed, proposed), "the same")
 	require.True(t, SpecProvides(spec("Authorization", "cookie", "X-API-Key"), proposed), "superset")
 	require.False(t, SpecProvides(spec("authorization"), proposed), "subset")
+	require.True(t, SpecProvides(proposed, spec("x-api-key")), "one proposed header")
 	require.False(t, SpecProvides(proposed, spec()), "narrower than an unlimited proposal")
 	require.False(t, SpecProvides(SecretSpec{Value: "v", Host: "b.example"}, proposed), "another host")
 }

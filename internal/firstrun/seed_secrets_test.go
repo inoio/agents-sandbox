@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -59,4 +61,31 @@ func TestUsableSecretValue(t *testing.T) {
 			require.Equal(t, tc.usable, usableSecretValue(tc.value))
 		})
 	}
+}
+
+// TestOfferableSecretsLeavesOutANameTwoReferencesScopeDifferently: one secret
+// cannot serve two hosts or two header limits.
+func TestOfferableSecretsLeavesOutANameTwoReferencesScopeDifferently(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	//exhaustruct:ignore // the offer filter reads only the paths and the environment
+	run := seedRun{
+		paths: configpaths.Get(), slug: "widget-abc",
+		lookupEnv: hostEnvironment(map[string]string{"KEY": hostSecretValue}),
+	}
+	first := transfer.MissingSecret{
+		EnvVar:       "KEY",
+		Host:         "a.example.com",
+		HeaderFields: []string{"x-api-key"},
+		Path:         nil,
+	}
+	otherHost, otherHeaders := first, first
+	otherHost.Host = "b.example.com"
+	otherHeaders.HeaderFields = []string{"authorization"}
+	offer := func(second transfer.MissingSecret) []transfer.MissingSecret {
+		return run.offerableSecrets([]transfer.MissingSecret{first, second}, envsecret.TransferDeclarations{})
+	}
+
+	require.Equal(t, []transfer.MissingSecret{first}, offer(first))
+	require.Empty(t, offer(otherHost))
+	require.Empty(t, offer(otherHeaders))
 }
