@@ -1,6 +1,6 @@
 ---
-description: 'Plan for preparing the strict config transfer to become the default (#1227): decisions, order of work, open decisions.'
-read_if: 'Working on #1227 or #1447..#1456; releasing or defaulting `experimental.strict-config-transfer`; what harnesses without a policy do after the flip.'
+description: 'Plan for preparing the strict config transfer to become the default (#1227): decisions and order of work.'
+read_if: 'Working on #1227, #1447..#1456, #1458 or #1459; releasing or defaulting `experimental.strict-config-transfer`; what harnesses without a policy do after the flip.'
 ---
 
 # Preparing the strict transfer default (#1227)
@@ -8,6 +8,8 @@ read_if: 'Working on #1227 or #1447..#1456; releasing or defaulting `experimenta
 Date: 2026-12-25
 
 ## Where it stands
+
+Design of the selection: [per-setting selection](2026-12-26-per-setting-selection.md).
 
 The boundary is solid on safety. It is not ready to be the default: ordinary configs are refused with no way through,
 refusals often name no next step, and no release contains the switch yet (absent from v0.8.0 and v0.8.3). While
@@ -23,16 +25,21 @@ Policies exist for opencode2, claude-code and codex. Catalogue and policy rows d
 - `experimental.strict-config-transfer: false` keeps working with a warning for one minor release; then the heuristic is
   removed for harnesses that have a policy.
 - `bypassPermissions`, `auto` and `dontAsk` are offered in the import dialog with their effect named.
+- The user chooses per setting what an import takes over, with recommendations accepted in one step (#1458). One
+  unreviewed value no longer loses the whole import.
+- codex saves a session's config through the strict transfer, with the same selection as the other harnesses (#1459).
 - One release ships the strict transfer as opt-in; a later one changes the default.
 
 ## Before the opt-in release
 
 1. #1436 (PR #1446) and #1221 (PR #1442), so declarations do not change shape after users have them.
 2. The `claude-code/` directory name in seed refusals (part of #1449); the launcher reads `claude/`.
-3. #1452, fixtures of documented configs. First, because it measures the next two.
-4. #1448, common values with no way through, and #1447, opencode2's native `providers` form.
-5. The codex `env_key` secret offer (#1405; closes #873).
-6. #1449, every refusal names the setting and a next step.
+3. #1452, fixtures of documented configs. First, because it measures the steps after it.
+4. #1458, the import selection (steps 1 and 2 of its design). It comes before the next two because it takes over part of
+   their scope.
+5. #1448, common values with no way through, and #1447, opencode2's native `providers` form.
+6. The codex `env_key` secret offer (#1405; closes #873).
+7. #1449, every remaining refusal names the setting and a next step.
 
 Then release, announce the switch, and collect refusals from real use.
 
@@ -42,11 +49,13 @@ Then release, announce the switch, and collect refusals from real use.
    (probed). This is the main risk for existing users. Needs a safety review.
 2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
    (probed), and no journey asserts the save.
-3. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
-4. #1455, the learn journeys with the switch on, after #1450 and #1451. The codex ones assert a saved provider config
-   and are expected to fail (unverified).
-5. #1453, policies re-reviewed close to the flip.
-6. #1456, docs and stale specs, with the flip.
+3. #1459, the save selection, then codex's write-back. Needs #1450; the codex part needs a safety review.
+4. The rest of #1458: hooks in the summary, blocked hosts as `egress-deny` entries.
+5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
+6. #1455, the learn journeys with the switch on, after #1450, #1451 and #1459. The codex ones assert a saved provider
+   config, so they need its write-back.
+7. #1453, policies re-reviewed close to the flip.
+8. #1456, docs and stale specs, with the flip.
 
 The flip itself is then small: default on, a deprecation entry per
 [deprecation policy](../specs/conventions/deprecation-policy.md), a breaking-change fragment. The changelog also says
@@ -59,26 +68,7 @@ those harnesses, the specs drop the promise.
 
 ## Open decisions
 
-### Is it acceptable that codex saves no config after a session?
-
-With the switch on, "Learn by using it" learns only secrets and network rules for codex. A provider or model configured
-inside the VM stays in the home volume and is lost with it; the host copy never changes.
-
-- Keep it, and say so in the setup menu text. No new write path.
-- Build a strict TOML write-back before the flip. Sizeable work and a second boundary to review.
-
-Recommendation: keep it for the flip and build the write-back if users ask.
-
-### Whole file or nothing, or import the reviewed part?
-
-Today one unreviewed value, or one declined question, loses the whole import.
-
-- Keep whole-file and widen what can be left out: any unreviewed top-level setting not tied to permissions. A new
-  `statusLine`-like key is dropped on request, the rest imports.
-- Import reviewed settings only and list the rest. Fewer dead ends, but dropping a permission restriction the policy does
-  not know silently loosens the setup.
-
-Recommendation: the first.
+The open questions of the selection are in [its design](2026-12-26-per-setting-selection.md#open-questions).
 
 ## Also worth doing
 
