@@ -1,6 +1,8 @@
 package journeys
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,8 +24,14 @@ const messageType = "message"
 // toolUseType is the type of a tool_use content block, and its stop reason.
 const toolUseType = "tool_use"
 
-// stubToolUseID is the id of the stub's one tool_use block per turn.
-const stubToolUseID = "toolu_stub"
+// toolUseID is the id of call's tool_use block. Different calls need different
+// ids: claude-code drops a tool_use that repeats an id already in the
+// conversation, and its result with it.
+func toolUseID(call ToolCall) string {
+	digest := sha256.Sum256([]byte(call.Name + "\x00" + call.Arguments))
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="any length tells the ids of a journey apart"
+	return "toolu_stub_" + hex.EncodeToString(digest[:8])
+}
 
 // The Anthropic Messages wire types the stub writes.
 type (
@@ -91,14 +99,15 @@ func textMessage(reply string) messagesAnswer {
 // toolUseMessage is a tool call; its arguments are the tool input, so they must
 // be a JSON object.
 func toolUseMessage(call ToolCall) messagesAnswer {
+	id := toolUseID(call)
 	return messagesAnswer{
 		block: messagesBlock{
 			Type:  toolUseType,
-			ID:    stubToolUseID,
+			ID:    id,
 			Name:  call.Name,
 			Input: json.RawMessage(call.Arguments),
 		},
-		startBlock: messagesBlock{Type: toolUseType, ID: stubToolUseID, Name: call.Name, Input: json.RawMessage(`{}`)},
+		startBlock: messagesBlock{Type: toolUseType, ID: id, Name: call.Name, Input: json.RawMessage(`{}`)},
 		delta:      messagesDelta{Type: "input_json_delta", PartialJSON: call.Arguments},
 		stopReason: toolUseType,
 	}

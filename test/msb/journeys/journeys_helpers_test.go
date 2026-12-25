@@ -54,6 +54,8 @@ func (fakeStubProvider) Stop() {}
 
 func (fakeStubProvider) CAPEM() []byte { return nil }
 
+func (fakeStubProvider) SentToModel(string) bool { return false }
+
 // hostlessStub advertises an address that names no host.
 type hostlessStub struct{ fakeStubProvider }
 

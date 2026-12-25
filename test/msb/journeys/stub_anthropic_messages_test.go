@@ -150,3 +150,11 @@ func TestStubCountsTokensWithoutTakingATurn(t *testing.T) {
 		t.Errorf("the first real turn = %+v, want the still-armed tool call", turn)
 	}
 }
+
+func TestToolUseIDsDifferBetweenCalls(t *testing.T) {
+	first := toolUseID(ToolCall{Name: "Bash", Arguments: `{"command":"true"}`})
+	second := toolUseID(ToolCall{Name: "Bash", Arguments: `{"command":"false"}`})
+	if first == second {
+		t.Errorf("both calls got id %q", first)
+	}
+}

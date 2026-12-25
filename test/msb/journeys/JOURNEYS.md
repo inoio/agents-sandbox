@@ -240,7 +240,9 @@ Scenario: strict-claude-seed
   And the user stops the project VM
   And the launcher is configured with the harness's stub settings
   And the project holds no journeys-hook.txt left by a previous run
-  And the project holds no journeys-script.txt left by a previous run
+  And the project holds no journeys-allowed.txt left by a previous run
+  And the project holds no journeys-forbidden.txt left by a previous run
+  And the project's own settings check commands with a program the sandbox lacks
   And the project holds no journeys-node.txt left by a previous run
   And the project's image is built with the added node
   And the stub answers the next turn by writing "journeys-hook-turn.txt"
@@ -253,15 +255,33 @@ Scenario: strict-claude-seed
   When the user sends the prompt "journeys strict seed turn"
   Then the stub provider served the turn
   # check
+  And the model receives the session-start hook's context
+  # check
   And "journeys-hook-turn.txt" is in the project on the host, owned by the host user
   # check
   And "journeys-hook.txt" is in the project on the host, owned by the host user
   # check
-  And "journeys-script.txt" is in the project on the host, owned by the host user
-  # check
   And "journeys-node.txt" is in the project on the host, owned by the host user
   # check
   And the hook notifier shows "agents-sandbox: journeys-hook"
+  # check
+  And the harness shows the stub's reply
+  When the stub answers the next turn by running "touch journeys-forbidden.txt"
+  And the user sends the prompt "journeys forbidden command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the model receives the guard's refusal
+  # check
+  And the project holds no "journeys-forbidden.txt"
+  When the stub answers the next turn by running "touch journeys-allowed.txt"
+  And the user sends the prompt "journeys allowed command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-allowed.txt" is in the project on the host, owned by the host user
+  # check
+  And the missing program is reported
   When the user quits the harness and the launcher exits 0
 ```
 

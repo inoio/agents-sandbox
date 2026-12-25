@@ -108,10 +108,9 @@ Under each hook it offers, the dialog warns about what is likely to be missing i
 - common programs that a shell script calls and the default image lacks, such as `prettier`, `go` or `ssh`. Install
   them in your [project Dockerfile]({% link runner-image.md %}).
 
-A warning never leaves a hook out. A `PreToolUse` hook that fails for such a reason usually does not block the tool
-call, since [only exit code 2 blocks](https://code.claude.com/docs/en/hooks). The check reads the text and covers common cases only: it does not follow imports, sourced files
-or other programs, and it does not look into
-Python and Node scripts at all, so a hook without a warning can still fail.
+A warning never leaves a hook out. The check reads the text and covers common cases only: it does not follow imports,
+sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
+can still fail.
 
 The sandbox image has no Node.js, unless your project Dockerfile visibly installs it. When hooks need only that, the import shows them and asks whether to add it: it
 creates `.agents-sandbox/Dockerfile` in your project, or appends two lines to the one you have, and records your answer
@@ -131,7 +130,12 @@ command runs in the background, where it cannot block. A `PreToolUse` check that
 the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
 a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
 
-A `statusLine` is never imported together with the script it calls, even if you declare it.
+A `PreToolUse` check whose program is missing in the sandbox, whether imported, from a project's settings or from a
+copy made unchanged, does not block by itself: Claude Code reports the failed hook and runs the tool anyway. The call is
+blocked only if the hook still [exits with code 2](https://code.claude.com/docs/en/hooks) or denies it, for example
+because the script handles the missing program that way, or if the hook sets `onFailure: "block"`. The dialog does not
+offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine` is never imported together
+with the script it calls, even if you declare it.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are

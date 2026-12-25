@@ -349,11 +349,15 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   of the unit or the write-back. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
   `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the
   entry offers below. The offer is made only when the file would then import. `strict-claude-seed` imports the
-  runnable one of two hooks and shows that claude-code runs it in a later session without asking.
+  runnable hooks and shows in a later session that claude-code runs them without asking: a formatter on `PostToolUse`,
+  a command guard on `PreToolUse` that blocks, a context hook on `SessionStart` and `notify-send` on `Stop`. A
+  `PreToolUse` hook whose program is missing (exit 127) does not block; claude-code only reports it, unless the hook sets `onFailure: "block"`, which the review does not admit. The journey also
+  asserts the warnings on an offered hook.
 - **Missing-needs warnings.** The hook offer names, per runnable hook, host variables and programs the sandbox will not
   have (`HookOffer.Needs`, `hookcheck.CommandNeeds`/`ScriptNeeds`). They are advisory, never exclude a hook, and carry
   names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
-  managed base and are read from shell scripts only, and a shell script that sources a file or
+  managed base and are read from shell scripts only (node's own are not named once the image has node or the
+  user accepted to add it), and a shell script that sources a file or
   calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
