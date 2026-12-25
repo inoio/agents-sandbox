@@ -666,3 +666,98 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 		})
 	}
 }
+
+// An opaque token has no shape a script check could know: only the settings
+// that name it tell that the script holds a credential.
+func TestStrictSeedLeavesOutAScriptThatHoldsACredentialOfTheSettings(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	for name, script := range map[string]string{
+		"python": "#!/usr/bin/env python3\nclient(\"" + token + "\")\n",
+		"shell":  "#!/bin/sh\nclient " + token + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var offers []HookOffer
+			settings := `{"env":{"ANTHROPIC_AUTH_TOKEN":"` + token + `"},"hooks":{"Stop":[{"hooks":[` +
+				`{"type":"command","command":"~/.claude/hooks/done.sh"},` +
+				`{"type":"command","command":"echo finished"}]}]}}`
+
+			slugDir, result, err := claudeCodeStrictSeedIn(t, settings,
+				map[string]string{".claude/hooks/done.sh": script},
+				SeedOptions{SelectHooks: recordOffers(&offers)})
+
+			require.NoError(t, err)
+			require.Len(t, offers, 1)
+			require.Len(t, offers[0].Runnable, 1)
+			require.Len(t, offers[0].Blocked, 1)
+			require.Contains(t, offers[0].Blocked[0].Reason, "credential")
+			require.NotContains(t, offers[0].Blocked[0].Reason, token)
+			require.Len(t, result.LeftOutHooks, 1)
+			require.NotContains(t, managedClaudeSettings(t, slugDir), "done.sh")
+			require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+		})
+	}
+}
+
+// The token may reach the settings only while the question is open.
+func TestStrictSeedRefusesAScriptThatHoldsACredentialAddedWhileItAsked(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", scriptHooks)
+	writeHostFile(t, hostHome, ".claude/hooks/done.sh", "#!/bin/sh\nclient "+token+"\n")
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	_, err = SeedFromHost(
+		facts,
+		paths,
+		hostHome,
+		SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			writeHostFile(t, hostHome, ".claude/settings.json",
+				`{"env":{"ANTHROPIC_AUTH_TOKEN":"`+token+`"},`+strings.TrimPrefix(scriptHooks, "{"))
+			return importAllHooks(offer)
+		}},
+	)
+
+	require.ErrorContains(t, err, "credential")
+	require.NotContains(t, err.Error(), token)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+}
+
+// Turning the hooks down, and then the omission of the table, must not leave a
+// generic question that authorizes every handler of it.
+func TestStrictSeedNeverDeclaresHooksWhoseSelectionWasDeclined(t *testing.T) {
+	const blockedOnly = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+		`{"type":"command","command":"osascript -e beep"}]}]}}`
+	for name, test := range map[string]struct {
+		settings string
+		opts     SeedOptions
+	}{
+		"import none":     {settings: mixedHooks, opts: SeedOptions{SelectHooks: importNoHooks}},
+		"nothing can run": {settings: blockedOnly, opts: SeedOptions{SelectHooks: importNoHooks}},
+		"node declined": {settings: `{"hooks":{"Stop":[{"hooks":[` +
+			`{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`, opts: SeedOptions{
+			SelectHooks:     importAllHooks,
+			ImportNodeHooks: func([]transfer.Hook) bool { return false },
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := test.opts
+			opts.OmitEntries = func(OmitOffer) bool { return false }
+			opts.Declare = func(offer DeclareOffer) ([]string, bool) {
+				t.Errorf("declare offered for %v", offer.Paths)
+				return []string{"hooks.**"}, true
+			}
+
+			slugDir, _, err := claudeCodeStrictSeedIn(t, test.settings,
+				map[string]string{".claude/hooks/done.js": "x\n"}, opts)
+
+			require.Error(t, err)
+			require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+		})
+	}
+}

@@ -74,7 +74,8 @@ secret scoped to the endpoint's host and to the one header claude-code sends it 
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` refuses the
 file unless you agree in the dialog to leave that entry out and import the rest. `hooks`, `statusLine`, `mcpServers` and any other entry are refused unless you declare them in the import
 dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
-rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
+rest; decline that and it offers to declare it, except for `hooks` you already turned down in the
+[hook question](#claude-code-hooks). Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
 
 ### Claude Code hooks
 
@@ -94,7 +95,7 @@ A command that only calls a script of yours under `~/.claude/hooks/`, such as `~
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
 or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
 script of that name.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.

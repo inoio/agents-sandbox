@@ -182,13 +182,13 @@ func (run seedRun) seedStrict(
 	_, statErr := os.Lstat(run.targetDir)
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
-	createdNames, createdRefusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
+	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
-	case createdRefusal != "":
-		skips.refused = append(skips.refused, createdRefusal)
+	case secretRefusal != "":
+		skips.refused = append(skips.refused, secretRefusal)
 	case invalidSecretFile != nil:
 		// A session refuses to start on it, and which declaration wins is
 		// unknown until it is fixed.

@@ -38,6 +38,9 @@ type hookScripts struct {
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
 	read      map[string]hookScript
+	// credentials are the values the settings transfer classified, which no
+	// script may carry into the sandbox.
+	credentials []string
 }
 
 type hookScript struct {
@@ -46,7 +49,7 @@ type hookScript struct {
 }
 
 func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}}
+	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, credentials: nil}
 }
 
 // check is the transfer.HookScripts of the host: why call's script cannot go
@@ -56,6 +59,8 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 	switch {
 	case script.problem != "":
 		return script.problem
+	case s.holdsCredential(script.content):
+		return "the script holds a credential of your settings"
 	case leaksSecret(call, script.content):
 		return "the script looks like it holds a secret"
 	case s.holdsOther(call.Path, script.content):
@@ -64,6 +69,17 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 		return "the script has no shebang the sandbox can execute"
 	}
 	return ""
+}
+
+func (s *hookScripts) holdsCredential(content []byte) bool {
+	return slices.ContainsFunc(s.credentials, func(value string) bool {
+		return bytes.Contains(content, []byte(value))
+	})
+}
+
+// anyHoldsCredential reports whether one of the scripts at paths does.
+func (s *hookScripts) anyHoldsCredential(paths []string) bool {
+	return slices.ContainsFunc(paths, func(path string) bool { return s.holdsCredential(s.load(path).content) })
 }
 
 // needingNode are those of hooks that call a script node runs.

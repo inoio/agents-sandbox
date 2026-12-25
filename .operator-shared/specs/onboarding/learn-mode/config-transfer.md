@@ -338,10 +338,12 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   `prompt` and `agent` handlers run.
   A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
   the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too;
-  in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
+  a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
   other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell, `python3` or `node` shebang. The default image has no node, so hooks that run a script by `node` (name or
+  has a shell, `python3` or `node` shebang. A script holding the value of a credential the unit's settings classified is
+  refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses
+  the unit. The default image has no node, so hooks that run a script by `node` (name or
   shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
   selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
   first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
@@ -355,7 +357,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   (`TransferRequest.PruneHooks` and `KeptHooks`, refused as `omitted-entry-changed` when the table changed since the
   offer or a selected handler can no longer run). Write-back and later runs read only the managed copy, so a partial selection is held like any pruned table.
   Declining or a table of an unknown shape leaves the
-  entry offers below. The offer is made only when the install would then succeed, by the same dry run as the
+  entry offers below; after a declined selection no declare offer may authorize `hooks`. The offer is made only when the install would then succeed, by the same dry run as the
   secret offer (`dryRunInstall`, `installPreconditionsHold`). `strict-claude-seed` imports the
   runnable hooks and shows in a later session that claude-code runs them without asking: a formatter on `PostToolUse`,
   a command guard on `PreToolUse` that blocks, a context hook on `SessionStart` and `notify-send` on `Stop`. A
