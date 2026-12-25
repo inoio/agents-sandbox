@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -208,8 +209,8 @@ func (opencode2Profile) WorktreeResolveRequest(target string) guest.HTTPRequest 
 		Header:       opencode2BasicAuthHeader(),
 		Body:         nil,
 		Timeout:      30 * time.Second,
-		FailOnStatus: true,
-		Include:      false,
+		FailOnStatus: false,
+		Include:      true,
 	}
 }
 
@@ -246,8 +247,8 @@ func (opencode2Profile) WorktreeListRequest(project WorktreeProject) guest.HTTPR
 		Header:       opencode2BasicAuthHeader(),
 		Body:         nil,
 		Timeout:      30 * time.Second,
-		FailOnStatus: true,
-		Include:      false,
+		FailOnStatus: false,
+		Include:      true,
 	}
 }
 
@@ -304,9 +305,27 @@ func (opencode2Profile) WorktreeCreateRequest(spec WorktreeSpec, project Worktre
 		Header:       header,
 		Body:         body,
 		Timeout:      30 * time.Second,
-		FailOnStatus: true,
-		Include:      false,
+		FailOnStatus: false,
+		Include:      true,
 	}
+}
+
+// parseOpencode2WorktreeError decodes the message of a rejected worktree request:
+// v2's WorktreeError nests it under data, its other errors carry it at the top.
+// A body that does not decode leaves the message empty.
+func parseOpencode2WorktreeError(body string) string {
+	var rejection struct {
+		Message string `json:"message"`
+		Data    struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(body), &rejection)
+	return cmp.Or(rejection.Data.Message, rejection.Message)
+}
+
+func (opencode2Profile) WorktreeParseError(body string) string {
+	return parseOpencode2WorktreeError(body)
 }
 
 func (opencode2Profile) WorktreeParseDir(stdout string) (string, bool) {

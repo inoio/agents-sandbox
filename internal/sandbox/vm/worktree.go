@@ -68,20 +68,22 @@ var worktreeResolveDeadline = 15 * time.Second
 // test seam, so a test does not spend its budget sleeping.
 var worktreeResolveRetryDelay = 200 * time.Millisecond
 
-// isTransientResolveError reports whether a helper error means "the daemon is
-// not ready yet" rather than "the request is wrong": a connect failure, an HTTP
-// status rejection (which is what the daemon's 503 becomes), or a request
-// timeout. A 4xx also lands in ErrHTTPStatus, so it spends the whole deadline
-// before the deadline cause is appended to the daemon's message.
+// isTransientResolveError reports whether a request error means "the daemon is
+// not ready yet" rather than "the request is wrong": a connect failure, a
+// rejection (such as the daemon's 503), or a request timeout. A 4xx is a
+// rejection too, so it spends the whole deadline before the deadline cause is
+// appended to the daemon's message.
 func isTransientResolveError(err error) bool {
-	return errors.Is(err, guesthelper.ErrConnect) ||
-		errors.Is(err, guesthelper.ErrHTTPStatus) ||
+	_, rejected := errors.AsType[daemonRejectionError](err)
+	return rejected ||
+		errors.Is(err, guesthelper.ErrConnect) ||
 		errors.Is(err, guesthelper.ErrTimeout)
 }
 
-// isHelperFailure reports whether err came from a helper exit status rather than
-// an exec failure that kept the helper from running.
-func isHelperFailure(err error) bool {
+// isRequestFailure reports whether err came from a request that ran, a helper
+// exit status or the daemon's rejection, rather than from an exec failure that
+// kept the helper from running.
+func isRequestFailure(err error) bool {
 	return errors.Is(err, guesthelper.ErrFailed) || isTransientResolveError(err)
 }
 
@@ -148,10 +150,10 @@ func resolveCancellationError(target string, lastErr, cause error) error {
 func attemptWorktreeProjectResolve(
 	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, request guest.HTTPRequest, target string,
 ) (agent.WorktreeProject, error) {
-	out, err := guesthelper.Do(ctx, sb, request)
+	out, err := requestWorktreeDaemon(ctx, sb, provider, request)
 	if err != nil {
 		failure := fmt.Errorf("resolve project for %q: %w", target, err)
-		if isHelperFailure(err) {
+		if isRequestFailure(err) {
 			failure = fmt.Errorf("resolve project for %q failed: %w", target, err)
 		}
 		if isTransientResolveError(err) {
@@ -176,6 +178,29 @@ func worktreeDetachedNote(a agent.Resolved) string {
 		return ""
 	}
 	return " (detached HEAD; run `git switch -c <branch>` to keep your commits)"
+}
+
+// mayHaveSucceeded reports whether the daemon may have carried out a request that
+// failed for the launcher: it timed out, its connection was lost after
+// connecting, or its response was unreadable.
+func mayHaveSucceeded(err error) bool {
+	return errors.Is(err, guesthelper.ErrTimeout) ||
+		errors.Is(err, guesthelper.ErrFailed) ||
+		errors.Is(err, errUnreadableResponse)
+}
+
+// createWorktreeError describes a failed create and says when it leaves open
+// whether the daemon created the worktree.
+func createWorktreeError(name string, err error) error {
+	if mayHaveSucceeded(err) {
+		return fmt.Errorf(
+			"create worktree %q failed: %w (the daemon may still have created it)", name, err,
+		)
+	}
+	if isRequestFailure(err) {
+		return fmt.Errorf("create worktree %q failed: %w", name, err)
+	}
+	return fmt.Errorf("create worktree %q: %w", name, err)
 }
 
 // ResolveTarget returns the --dir target for attach. An empty spec → defaultDir.
@@ -211,13 +236,13 @@ func ResolveTarget(
 	}
 
 	ui.Verbosef("checking for an existing worktree %q", spec.Name)
-	listOut, err := guesthelper.Do(ctx, sb, provider.WorktreeListRequest(project))
+	listOut, err := requestWorktreeDaemon(ctx, sb, provider, provider.WorktreeListRequest(project))
 	if err != nil {
 		// A failed list must abort rather than fall through to create: silently
 		// treating it as "no worktrees" would abandon an existing worktree for a new
 		// server-suffixed one and hide a daemon route or field rename.
 		failure := fmt.Errorf("list worktrees for %q: %w", spec.Name, err)
-		if isHelperFailure(err) {
+		if isRequestFailure(err) {
 			failure = fmt.Errorf("list worktrees for %q failed: %w", spec.Name, err)
 		}
 		return "", failure
@@ -242,16 +267,9 @@ func ResolveTarget(
 
 	ui.Verbosef("creating worktree %q", spec.Name)
 	createSpec := agent.WorktreeSpec{Name: spec.Name, Base: spec.Base}
-	out, err := guesthelper.Do(ctx, sb, provider.WorktreeCreateRequest(createSpec, project))
+	out, err := requestWorktreeDaemon(ctx, sb, provider, provider.WorktreeCreateRequest(createSpec, project))
 	if err != nil {
-		if isHelperFailure(err) {
-			return "", fmt.Errorf(
-				"create worktree %q failed: %w (a timed-out request may still have created it)",
-				spec.Name,
-				err,
-			)
-		}
-		return "", fmt.Errorf("create worktree %q: %w", spec.Name, err)
+		return "", createWorktreeError(spec.Name, err)
 	}
 
 	dir, ok := provider.WorktreeParseDir(string(out))

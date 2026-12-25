@@ -103,7 +103,8 @@ type WorktreeProject struct {
 // routes are project-scoped: the resolve request turns the launch directory into
 // a project (an empty request URL for agents whose routes are global, which skip
 // the step), the list and create requests take that project, and each response
-// has its own parser.
+// has its own parser. Every request asks for the complete response (Include
+// without FailOnStatus), so a rejected one keeps the daemon's reason.
 type WorktreeProvider interface {
 	// WorktreeResolveRequest returns the request that resolves the launch
 	// directory to a project, or a zero request when the agent's routes are
@@ -125,6 +126,10 @@ type WorktreeProvider interface {
 	// WorktreeParseDir decodes the create response body into the created
 	// worktree directory.
 	WorktreeParseDir(stdout string) (string, bool)
+	// WorktreeParseError decodes the daemon's message from the body of a
+	// rejected request, or returns "" when the body carries none. The message
+	// is untrusted text.
+	WorktreeParseError(body string) string
 }
 
 // UpgradeChecker can resolve and compare releases.
