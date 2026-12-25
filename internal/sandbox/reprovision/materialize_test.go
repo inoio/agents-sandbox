@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestMaterializeWritesEveryFileGroup(t *testing.T) {
@@ -350,5 +354,52 @@ func TestMaterializeKeepsARetiredPathOnTheTarget(t *testing.T) {
 	}
 	if _, err := os.Stat(serviceFile); err != nil {
 		t.Errorf("Materialize removed the target's own %s: %v", serviceFile, err)
+	}
+}
+
+// TestMaterializeNeverDeletesAHostFile covers a target that reaches the host
+// home the drop-in copies from: removing a stale sibling there, or retracting
+// the main config, would destroy the host's own file.
+func TestMaterializeNeverDeletesAHostFile(t *testing.T) {
+	const sibling = "/home/dev/.config/opencode/opencode.json"
+	for name, targetFor := range map[string]func(t *testing.T, hostHome string) string{
+		"host home": func(_ *testing.T, hostHome string) string { return hostHome },
+		"symlink to the host home": func(t *testing.T, hostHome string) string {
+			link := filepath.Join(t.TempDir(), "link")
+			require.NoError(t, os.Symlink(hostHome, link))
+			return link
+		},
+		"symlinked config dir": func(t *testing.T, hostHome string) string {
+			target := t.TempDir()
+			require.NoError(t, os.Symlink(filepath.Join(hostHome, ".config"), filepath.Join(target, ".config")))
+			return target
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostHome := t.TempDir()
+			hostSibling := filepath.Join(hostHome, ".config", "opencode", "opencode.json")
+			hostMain := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
+			require.NoError(t, os.MkdirAll(filepath.Dir(hostSibling), 0o700))
+			testutil.WritePath(t, hostSibling, `{"model":"sibling"}`)
+			testutil.WritePath(t, hostMain, `{"model":"main"}`)
+			target := targetFor(t, hostHome)
+			cf := &ConfigFiles{
+				HostHome:       hostHome,
+				MergedPath:     opencodeMergedPath,
+				MergedBasePath: mainConfigBasePath(VMHomeDir, opencodeMergedPath),
+				Remove:         []string{sibling},
+			}
+			// A base equal to the live file and no launcher content retracts
+			// every key, which would remove the main config.
+			base := filepath.Join(target, ".local/state/agents-sandbox/config-base/.config/opencode/opencode.jsonc")
+			require.NoError(t, os.MkdirAll(filepath.Dir(base), 0o700))
+			testutil.WritePath(t, base, `{"model":"main"}`)
+
+			require.NoError(t, Materialize(cf, VMHomeDir, target))
+
+			require.FileExists(t, hostSibling)
+			require.FileExists(t, hostMain)
+			require.NoFileExists(t, base)
+		})
 	}
 }
