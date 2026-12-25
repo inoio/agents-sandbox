@@ -651,3 +651,17 @@ func TestCodexSeedRefusesACredentialThatIsEscapedInHooksJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexSeedLeavesOutAHookWhoseScriptTheProjectReplaces(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":    codexTOMLHooks,
+		".codex/hooks/guard.sh": codexGuard,
+	})
+	writeHostFile(t, host.paths.ProjectConfigDir(), "codex/hooks/guard.sh", "#!/bin/sh\nexit 1\n")
+
+	result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.NoError(t, err)
+	require.Zero(t, result.CodexHooks.Imported)
+	require.NoFileExists(t, host.managed("hooks/guard.sh"))
+}

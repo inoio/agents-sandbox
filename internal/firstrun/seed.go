@@ -70,6 +70,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		Dir:  scopeDir,
 	}.AgentConfigDir(dirNames[0])
 	candidates, unmergeable := seedCandidates(f, hostHome)
+	scopes := configpaths.ConfigScopes(paths, f.Slug)
 	run := seedRun{
 		agentName: f.Agent,
 		profile:   profile,
@@ -84,14 +85,14 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		omit:          nil,
 		hooks:         nil,
 		plugins:       nil,
-		hookScripts:   newHookScripts(hostHome, targetDir),
+		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
 		lookupEnv:     opts.LookupEnv,
 		withoutHooks:  false,
 	}
 	var codexHooks codexHookChoice
 	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
 		run.withoutHooks = true
-		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir)
+		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir, scopes)
 		codexHooks = run.chooseCodexHooks(hostHome, opts)
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
@@ -112,7 +113,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	defer release()
 	if f.reopenSetup {
-		run.setupSnippets, err = setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
+		run.setupSnippets, err = setupSeedSnippets(profile, scopes, policy)
 		if err != nil {
 			return SeedResult{}, err
 		}

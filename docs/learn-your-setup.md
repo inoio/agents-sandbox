@@ -95,8 +95,10 @@ A command that only calls a script of yours under `~/.claude/hooks/`, such as `~
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
 or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
-script of that name.
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, if the imported copy already holds a different
+script of that name, and if your project's `.agents-sandbox` config or a `home:` entry puts a different file at the
+script's path in the sandbox (or, for a script the command executes itself, a non-executable one), since that file takes
+the copy's place.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
