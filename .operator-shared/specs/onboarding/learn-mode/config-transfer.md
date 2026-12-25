@@ -327,21 +327,53 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
-  `ReviewHooks`): one question naming every handler, default no. Consent covers what that question showed: a handler or
-  matcher group with any other key, or a text that cannot be shown whole (too long, control characters, secret or
+  `ReviewHooks`): one question naming every handler and asking for all, none (the default), or hook by hook. The
+  selection is by the handler's position in the table (`Hook.Position`), so equal-looking handlers stay apart; choosing
+  none of a runnable set is declining. Consent covers what was shown and selected: a handler
+  may add `timeout`, `statusMessage` (a spinner label, not shown), `if`, and, on a command, `async`; the question shows
+  the last two, since they change when or whether the handler can block. One with `if` on an event claude-code never
+  evaluates it on is left out, since it never runs. A handler or
+  matcher group with any other key or another type of those, or a text that cannot be shown whole (too long, control characters, secret or
   webhook shaped), or that the walk would refuse on its own (`importRefusal`), never runs, a reason never repeats a hidden text, and a saved `hooks` pattern is ignored by every seed. The pattern is still saved, since
   the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
   not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.
   `prompt` and `agent` handlers run.
-  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`) is runnable when
-  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too), is not already in the managed scope with
+  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
+  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too;
+  a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
+  other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell shebang. The consent covers command and file, not content. Each script is read once, so the installed bytes
-  are those of the offer, and only an installed unit brings them; it lands in the managed scope's `hooks/` (0755), never over a different file, and is not part
-  of the unit or the write-back. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
-  `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the
-  entry offers below. The offer is made only when the file would then import. `strict-claude-seed` imports the
-  runnable one of two hooks and shows that claude-code runs it in a later session without asking.
+  has a shell, `python3` or `node` shebang. A script holding the value of a credential the unit's settings classified is
+  refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses
+  the unit. The default image has no node, so hooks that run a script by `node` (name or
+  shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
+  selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
+  first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
+  does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
+  approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
+  lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). The file is written only after the seed admitted the hooks,
+  created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
+  are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
+  written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
+  (`TransferRequest.PruneHooks` and `KeptHooks`, refused as `omitted-entry-changed` when the table changed since the
+  offer or a selected handler can no longer run). Write-back and later runs read only the managed copy, so a partial selection is held like any pruned table.
+  Declining or a table of an unknown shape leaves the
+  entry offers below; after a declined selection no declare offer may authorize `hooks`. The offer is made only when the install would then succeed, by the same dry run as the
+  secret offer (`dryRunInstall`, `installPreconditionsHold`). `strict-claude-seed` imports the
+  runnable hooks and shows in a later session that claude-code runs them without asking: a formatter on `PostToolUse`,
+  a command guard on `PreToolUse` that blocks, a context hook on `SessionStart` and `notify-send` on `Stop`. A
+  `PreToolUse` hook whose program is missing (exit 127) does not block; claude-code only reports it,
+  unless the hook sets `onFailure: "block"`, which the review does not admit. The journey also
+  asserts the warnings on an offered hook, chooses hook by hook, and declines one, which is neither imported nor run.
+  Only node is offered for the image: with `python3` it was the most used interpreter in a survey of 451 public
+  `settings.json` files. Offering another program would need the check to read the image that will be built, not the
+  default base.
+- **Missing-needs warnings.** The hook offer names, per runnable hook, host variables and programs the sandbox will not
+  have (`HookOffer.Needs`, `hookcheck.CommandNeeds`/`ScriptNeeds`). They are advisory, never exclude a hook, and carry
+  names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
+  managed base and are read from shell scripts only, and a shell script that sources a file or
+  calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
 - **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
   `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
   is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free

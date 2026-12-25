@@ -265,15 +265,24 @@ type TransferRequest struct {
 	// setting that refers to one refuses the file.
 	//exhaustruct:optional
 	Omit []OmitEntry
-	// OmitNames are the names of every entry the seed leaves out of the whole
+	// OmitPaths are the paths of every entry the seed leaves out of the whole
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
-	OmitNames []string
+	OmitPaths [][]string
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
-	// reviewed (ReviewHooks): the handlers that cannot run are removed before
-	// the walk, and a table that changed since refuses the file.
+	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
+	// the walk. A table that changed since, or a kept handler that can no longer
+	// run, refuses the file.
 	//exhaustruct:optional
 	PruneHooks string
+	// KeptHooks are the positions (Hook.Position) of the handlers the user
+	// selected.
+	//exhaustruct:optional
+	KeptHooks []int
+	// PrunePlugins, when its Fingerprint is set, removes the plugin entries the
+	// user left out after ReviewPlugins.
+	//exhaustruct:optional
+	PrunePlugins PluginSelection
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
 }
@@ -451,9 +460,14 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
 		return slices.Equal(path, []string{keyHooks})
 	}) {
-		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks
-		if !changed {
-			pruneHooks(document, req.HookScripts)
+		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
+			!pruneHooks(document, req.HookScripts, req.KeptHooks)
+	}
+	if selection := req.PrunePlugins; selection.Fingerprint != "" {
+		if pluginFingerprint(document) == selection.Fingerprint {
+			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
 		}
 	}
 	if changed {
@@ -462,11 +476,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		}
 		return walk
 	}
-	names := slices.Clone(req.OmitNames)
-	for _, path := range removed {
-		names = append(names, path[len(path)-1])
-	}
-	if referencesAny(document.Root, names) {
+	if ReferencesOmittedEntry(document, slices.Concat(req.OmitPaths, removed)) {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}

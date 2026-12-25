@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -41,6 +42,10 @@ type StubProvider interface {
 	Requests() []StubRequest
 	// CAPEM returns the test CA for an HTTPS stub, nil for HTTP.
 	CAPEM() []byte
+	// SentToModel reports whether the body of a turn request held text, so a
+	// journey can assert what reached the model. Text that JSON escapes does
+	// not match.
+	SentToModel(text string) bool
 	// Stop closes the listener. It is idempotent.
 	Stop()
 }
@@ -199,6 +204,7 @@ type stubProvider struct {
 	toolCall *ToolCall
 	failTurn bool
 	replies  []string
+	turns    bytes.Buffer
 }
 
 // Addr returns the advertised origin, scheme://host:port.
@@ -226,7 +232,11 @@ func (p *stubProvider) Stop() {
 // passing as a tool-less side request.
 func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	var completion chatRequest
-	decodeErr := json.NewDecoder(request.Body).Decode(&completion)
+	var body bytes.Buffer
+	read := io.TeeReader(request.Body, &body)
+	decodeErr := json.NewDecoder(read).Decode(&completion)
+	// The decoder stops at the end of the value; the rest belongs to the body.
+	_, _ = io.Copy(io.Discard, read)
 	if errors.Is(decodeErr, io.EOF) {
 		decodeErr = nil
 	}
@@ -252,6 +262,7 @@ func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Req
 			serveTurnFailure(response)
 			return
 		}
+		p.recordTurnBody(completion.side(), body.Bytes())
 		call, reply := p.answerFor(completion.side())
 		protocol.serve(response, completion, call, reply)
 		return
@@ -365,6 +376,23 @@ func serveTurnFailure(response http.ResponseWriter) {
 	_, _ = response.Write([]byte(mustJSON(map[string]any{
 		"error": map[string]string{"message": stubTurnFailureMessage, "type": "invalid_request_error"},
 	})))
+}
+
+// recordTurnBody keeps the body of a turn; a side request is not one.
+func (p *stubProvider) recordTurnBody(side bool, body []byte) {
+	if side {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, _ = p.turns.Write(body)
+}
+
+// SentToModel reports whether a turn's body held text.
+func (p *stubProvider) SentToModel(text string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return bytes.Contains(p.turns.Bytes(), []byte(text))
 }
 
 func (p *stubProvider) record(request StubRequest) {

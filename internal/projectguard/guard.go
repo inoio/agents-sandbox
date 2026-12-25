@@ -104,6 +104,17 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	return data, nil
 }
 
+// Adopt makes data the approved bytes of path, also of a path the approval
+// does not hold yet, for a file the user agreed the launcher writes.
+func Adopt(path string, data []byte) {
+	mutex.Lock()
+	defer mutex.Unlock()
+	// Without an approval every read passes already.
+	if current.reads != nil {
+		current.reads[absolute(path)] = ApprovalOf(data)
+	}
+}
+
 // Accept makes data the approved bytes of path, for a write the launcher made
 // itself. A path the approval does not hold stays unapproved.
 func Accept(path string, data []byte) {

@@ -83,7 +83,7 @@ form, `TransferResult.Dependencies` must include accepted references (else an of
 
 With the switch on, a changed `config.toml` yields one line: which file changed, that it was not saved, that it stays
 in this project's home volume, and where a setting for every project goes
-(`$XDG_CONFIG_HOME/agents-sandbox/codex/config.toml`, `~/.config` when unset). The line appears only if something besides hooks and dropped
+(`$XDG_CONFIG_HOME/agents-sandbox/codex/config.toml`, `~/.config` when unset). A per-project `<slug>/codex/config.toml` merges later, so a setting it already holds must be changed there. The line appears only if something besides hooks and dropped
 state changed (generalise `transfer.WithHooksOf`). The proposal to store a token typed inside the VM stays, and says
 that the managed file needs `env_key = "<NAME>"`.
 

@@ -194,6 +194,27 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 	require.False(t, containsSubstring(ui.InfoCalls, "secret"), "info messages = %v, want no secret note", ui.InfoCalls)
 }
 
+// TestFirstRunMenuNamesCopiedFilesWithUnreviewedFrontmatter pins that the seed
+// report names each such file and its keys, never a value, with the file name
+// escaped for the terminal.
+func TestFirstRunMenuNamesCopiedFilesWithUnreviewedFrontmatter(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writeFirstRunHostConfig(t, "claude/agents", "de\x1bploy.md",
+		"---\nhooks: {}\npermissionMode: bypassPermissions\n---\n")
+
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "learn-from-host", nil
+	}
+
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "claude-code")
+
+	require.NoError(t, err)
+	require.Contains(t, ui.InfoCalls, "first-run setup: agents/de\\x1bploy.md declares hooks, permissionMode in its "+
+		"frontmatter; it was copied unchanged and not reviewed")
+	require.False(t, containsSubstring(ui.InfoCalls, "bypassPermissions"), "info messages = %v", ui.InfoCalls)
+}
+
 // TestFirstRunMenuDoesNotRecordWhenNotOffered pins that a menu the user was not
 // shown leaves no decision behind: a non-interactive run that skips the prompt
 // must not record a first-run choice (which would suppress a future prompt).
@@ -281,7 +302,7 @@ func TestSeedOptionsWarnsByTheMalformedKey(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(paths.UserConfigDir(), "config.yaml"), []byte(content), 0o600))
 		ui := &termiotest.Mock{}
 
-		seedOptions(ui, paths, "widget-abc", "opencode2")
+		seedOptions(ui, paths, "widget-abc", "opencode2", newNodeAddition(configpaths.Get()))
 
 		require.Equal(t, []string{want}, ui.WarnCalls, content)
 	}
@@ -293,7 +314,7 @@ func TestSeedOptionsSaysWhyTheSeedWaits(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 
-	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2").OnLockWait()
+	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2", newNodeAddition(configpaths.Get())).OnLockWait()
 
 	require.Equal(t, []string{secretbinding.LockWaitNotice("widget-abc")}, ui.InfoCalls)
 }

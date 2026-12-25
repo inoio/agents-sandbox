@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
 // claudeWriteBack compares a session's settings.json against the baseline
@@ -318,4 +320,52 @@ func TestClaudeWriteBackNamesTheUnitItReads(t *testing.T) {
 func refusalReasonsOf(t *testing.T, settings string) []TransferReason {
 	t.Helper()
 	return refusalReasons(claudeWriteBack(t, settings, settings))
+}
+
+// The baseline of a partial hook selection is what was installed, so the hooks
+// left out on the host are a change like any other.
+func TestClaudeWriteBackHoldsAPartialHookSelection(t *testing.T) {
+	t.Parallel()
+	const (
+		host = `{"model":"sonnet","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo a"},` +
+			`{"type":"command","command":"echo b"}]}]}}`
+		selected = `"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo b"}]}]}`
+	)
+	review, ok := ReviewHooks(hooksDocument(t, host), nil)
+	require.True(t, ok)
+	allowHooks, err := keypattern.Compile("hooks.**")
+	require.NoError(t, err)
+	patterns := []keypattern.Pattern{allowHooks}
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	seeded := Transfer(TransferRequest{
+		Path: claudeSettingsPath, Content: []byte(host), Policy: policy, Direction: TransferSeed,
+		UserPatterns: patterns, PruneHooks: review.Fingerprint, KeptHooks: []int{1},
+	})
+	require.Empty(t, seeded.Refusals)
+	require.JSONEq(t, `{"model":"sonnet",`+selected+`}`, string(seeded.Content))
+	baseline, err := FingerprintEffect(policy, parsedEffect(t, string(seeded.Content)))
+	require.NoError(t, err)
+
+	for name, test := range map[string]struct {
+		candidate string
+		changes   [][]string
+		refused   bool
+	}{
+		"unchanged":         {candidate: string(seeded.Content)},
+		"another setting":   {candidate: `{"model":"opus",` + selected + `}`, changes: [][]string{{"model"}}},
+		"all hooks back":    {candidate: host, refused: true},
+		"the hooks dropped": {candidate: `{"model":"sonnet"}`, refused: true},
+	} {
+		result := WriteBack(WriteBackRequest{
+			Policy: policy, Baseline: baseline, UserPatterns: patterns,
+			Files: []UnitFile{{Path: claudeSettingsPath, Content: []byte(test.candidate)}},
+		})
+
+		require.Equal(t, test.refused, len(result.Refusals) > 0, name)
+		require.Equal(t, test.changes, result.Changes, name)
+		for _, refusal := range result.Refusals {
+			require.Equal(t, ReasonWriteBackChanged, refusal.Refusal.Reason, name)
+		}
+	}
 }

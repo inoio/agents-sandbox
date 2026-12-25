@@ -136,6 +136,8 @@ and 2 MiB. Free text is outside the structured credential walk, so a file is ref
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
 (`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
 skipped file, which names at most 10 paths per reason.
+A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
+and the report names it and those keys, never a value, as not reviewed.
 
 The seed is a one-time copy: later host edits do not follow. The managed copy is mirrored and so takes precedence over a
 drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed

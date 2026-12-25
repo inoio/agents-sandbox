@@ -208,9 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-24-claude-hooks-transfer-design.md`
-  - Description: Survey and open steps for transferring claude-code hooks: Dockerfile offer, `notify-send` bridge, hook scripts (#1374).
-  - Read If: Working on #1374; `hooks` in the strict claude-code seed; what a hook needs to run in the VM.
 - `plans/2026-12-25-codex-strict-transfer.md`
   - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
   - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	toml "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -202,4 +203,22 @@ func TestEncodeRefusesWhatTOMLCannotHold(t *testing.T) {
 
 		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)
 	}
+}
+
+func TestEncodeWritesYAMLScalarSpellingsAsTheirTOMLValues(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatYAML,
+		[]byte("upper: TRUE\ntitle: True\nlower: FALSE\nhex: 0x1E\noctal: 0o17\ngrouped: 1_000\n"), 1024)
+	require.NoError(t, err)
+	document.Format = configdecode.FormatTOML
+
+	encoded, err := configdecode.Encode(document)
+
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, toml.Unmarshal(encoded, &decoded))
+	require.Equal(t, map[string]any{
+		"upper": true, "title": true, "lower": false,
+		"hex": int64(30), "octal": int64(15), "grouped": int64(1000),
+	}, decoded)
 }

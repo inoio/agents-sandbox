@@ -106,6 +106,64 @@ func StepScriptWriteFile(name, content string) Step {
 	}}
 }
 
+// StepScriptShellCommand makes the stub answer the next turn with a Bash call of
+// claude-code running command.
+func StepScriptShellCommand(command string) Step {
+	name := "the stub answers the next turn by running " + strconv.Quote(command)
+	return Step{Name: name, Run: func(c *Context) error {
+		if c.Stub == nil {
+			return errors.New("no stub provider on the context; seed it first")
+		}
+		c.Stub.ScriptToolCall(ToolCall{Name: "Bash", Arguments: mustJSON(map[string]string{"command": command})})
+		return nil
+	}}
+}
+
+// StepAssertSentToModel waits until a turn's request held text, described by
+// what.
+func StepAssertSentToModel(what, text string) Step {
+	return stepAssertSentToModel(what, text, scaled(stubTurnTimeout))
+}
+
+func stepAssertSentToModel(what, text string, budget time.Duration) Step {
+	return AsCheck(Step{Name: "the model receives " + what, Run: func(c *Context) error {
+		if c.Stub == nil {
+			return errors.New("no stub provider on the context; seed it first")
+		}
+		return pollUntil(budget, stubPollInterval, func() (bool, error) {
+			return c.Stub.SentToModel(text), nil
+		}, func() error {
+			return fmt.Errorf("no turn held %q within %s", text, budget)
+		})
+	}})
+}
+
+// StepAssertNoProjectFile asserts the project does not hold name.
+func StepAssertNoProjectFile(name string) Step {
+	return AsCheck(Step{Name: "the project holds no " + strconv.Quote(name), Run: func(c *Context) error {
+		_, err := os.Stat(filepath.Join(c.ProjectDir(), name))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("%s exists in the project (stat: %w)", name, err)
+	}})
+}
+
+// StepAssertShown waits until the active client's screen held text, described by
+// what.
+func StepAssertShown(what, text string) Step {
+	return AsCheck(Step{Name: what, Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(text, scaled(stubTurnTimeout)); err != nil {
+			return fmt.Errorf("%q was not shown: %w\n%s", text, err, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
 // StepClearProjectFixture removes a previous run's fixture from the journey's
 // project, so a reused project cannot satisfy a later file assertion on its own.
 func StepClearProjectFixture(name string) Step {

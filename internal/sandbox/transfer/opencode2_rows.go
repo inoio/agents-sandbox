@@ -168,24 +168,42 @@ func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 	return !secretshape.LooksLikeSecretValue(keyPath[len(keyPath)-1]) && p.table().shownSegment(keyPath)
 }
 
-// OmittableEntries names the MCP servers of document, the whole entries an
-// import may leave out: mcp.<id> in the legacy spelling and mcp.servers.<id>.
+// OmittableEntries names the whole entries an import may leave out: the MCP
+// servers (mcp.<id> in the legacy spelling and mcp.servers.<id>) and the
+// formatter table.
 func (opencode2Policy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
-	mcp := lookupMember(document, keyMCP)
-	if mcp == nil {
-		return nil
-	}
 	var entries [][]string
-	for _, member := range mcp.Members {
-		if member.Key == keyMCPServers {
+	if mcp := lookupMember(document, keyMCP); mcp != nil {
+		for _, member := range mcp.Members {
+			if member.Key != keyMCPServers {
+				entries = appendEntry(entries, member, keyMCP)
+				continue
+			}
 			for _, server := range member.Value.Members {
 				entries = appendEntry(entries, server, keyMCP, keyMCPServers)
 			}
-			continue
 		}
-		entries = appendEntry(entries, member, keyMCP)
+	}
+	if onlyAddsFormatters(lookupMember(document, keyFormatter)) {
+		entries = append(entries, []string{keyFormatter})
 	}
 	return entries
+}
+
+// onlyAddsFormatters reports whether node is a formatter table that switches no
+// formatter off. Without a table opencode2 runs none, but another layer can
+// switch them on, and dropping a "disabled" entry would then run that one.
+func onlyAddsFormatters(node *configdecode.TransferValue) bool {
+	if node == nil || node.Kind != configdecode.TransferObject {
+		return false
+	}
+	return !slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
+		if member.Value.Kind != configdecode.TransferObject {
+			return true
+		}
+		disabled := lookupChildValue(member.Value, "disabled")
+		return disabled != nil && (disabled.Kind != configdecode.TransferBool || disabled.Scalar != jsonFalse)
+	})
 }
 
 // appendEntry adds the object member under parents unless its id is empty.

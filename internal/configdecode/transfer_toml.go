@@ -146,7 +146,12 @@ func transferTOMLValue(value *TransferValue) (any, error) {
 	case TransferString:
 		return value.Scalar, nil
 	case TransferBool:
-		return value.Scalar == "true", nil
+		// ParseBool reads every spelling YAML tags as a boolean.
+		boolean, err := strconv.ParseBool(value.Scalar)
+		if err != nil {
+			return nil, transferRefusal(TransferInvalidSyntax, value.Offset, nil)
+		}
+		return boolean, nil
 	case TransferNumber:
 		return transferTOMLNumber(value)
 	case TransferNull:
@@ -156,17 +161,20 @@ func transferTOMLValue(value *TransferValue) (any, error) {
 	}
 }
 
+// transferTOMLNumber reads a number in its JSON, TOML or YAML spelling. An
+// integer outside int64 refuses instead of losing precision as a float.
 func transferTOMLNumber(value *TransferValue) (any, error) {
-	var number any
-	var err error
+	// Base 0 reads the prefixed and grouped integers of YAML.
+	integer, err := strconv.ParseInt(value.Scalar, 0, 64)
+	if err == nil {
+		return integer, nil
+	}
 	if isTransferFloatText(value.Scalar) {
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="ParseFloat reads every bit size but 32 as 64"
-		number, err = strconv.ParseFloat(value.Scalar, 64)
-	} else {
-		number, err = strconv.ParseInt(value.Scalar, 10, 64)
+		number, floatErr := strconv.ParseFloat(value.Scalar, 64)
+		if floatErr == nil {
+			return number, nil
+		}
 	}
-	if err != nil {
-		return nil, transferRefusal(TransferInvalidSyntax, value.Offset, nil)
-	}
-	return number, nil
+	return nil, transferRefusal(TransferInvalidSyntax, value.Offset, nil)
 }

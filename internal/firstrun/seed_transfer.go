@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -106,19 +107,27 @@ type SeedOptions struct {
 	// another launcher holds, which a learn review may hold across its prompt;
 	// nil waits silently.
 	OnLockWait func()
-	// OmitEntries offers to leave out whole entries (MCP servers) that refuse
+	// OmitEntries offers to leave out whole entries (MCP servers, the formatter table) that refuse
 	// an otherwise importable file, and reports whether the user accepted. nil
 	// is non-interactive: nothing is left out.
 	OmitEntries func(OmitOffer) bool
 	// SelectHooks offers to import the hooks that can run in the sandbox and
-	// leave out the rest, and reports whether the user accepted; accepting also
-	// authorizes the hooks path. nil is non-interactive: hooks are not split.
-	SelectHooks func(HookOffer) bool
+	// leave out the rest. It returns those of the offer's Runnable the user
+	// selected, and whether the user accepted; accepting also authorizes the
+	// hooks path. Accepting none of a non-empty Runnable counts as declining.
+	// nil is non-interactive: hooks are not split.
+	SelectHooks func(HookOffer) ([]transfer.Hook, bool)
+	// ImportNodeHooks is told the selected hooks that need node, which the
+	// default image lacks, and reports whether to import them. nil imports them.
+	ImportNodeHooks func(hooks []transfer.Hook) bool
 	// CreateSecrets offers to create the secrets the config's {env:NAME}
 	// references lack, each filled from the host environment variable of that
 	// name, and reports whether the user accepted. nil is non-interactive: no
 	// secret is created.
 	CreateSecrets func(SecretOffer) bool
+	// SelectPlugin asks whether to import or leave out one plugin entry. nil is
+	// non-interactive: plugin lists are not split.
+	SelectPlugin func(PluginOffer) PluginDecision
 	// LookupEnv reads a host environment variable; nil reads the process's.
 	LookupEnv func(name string) (string, bool)
 }
@@ -148,6 +157,12 @@ type HookOffer struct {
 	HostPath string
 	Runnable []transfer.Hook
 	Blocked  []transfer.Hook
+	// Needs names, per runnable hook, what it uses that the sandbox will not
+	// have. A hook without an entry is not thereby known to work.
+	Needs map[transfer.Hook]hookcheck.Needs
+	// NeedsNode are the runnable hooks that need node, which the default image
+	// lacks.
+	NeedsNode []transfer.Hook
 }
 
 // SecretOffer asks the user to create secrets the host config references by
@@ -191,12 +206,27 @@ type declarations struct {
 	// omitted names them with their rendered locations.
 	omit    map[string][]transfer.OmitEntry
 	omitted []omittedEntry
-	// hooks are the fingerprints of the hooks tables the user agreed to import
-	// without what cannot run, per host file; leftOutHooks names those.
-	hooks        map[string]string
+	// hooks are the hooks the user agreed to import, per host file;
+	// leftOutHooks names those that cannot run.
+	hooks        map[string]hookSelection
 	leftOutHooks []transfer.Hook
+	// declinedHooks marks the host files whose hooks the user turned down: no
+	// later question may authorize them.
+	declinedHooks map[string]bool
+	// plugins pin the plugin lists reviewed and name the entries to leave out,
+	// per host file; leftOutPlugins names those.
+	plugins        map[string]transfer.PluginSelection
+	leftOutPlugins []string
+	// refusingPlugins names the plugins the user kept when the unit would
+	// import without them but not with them.
+	refusingPlugins []string
+	// stoppedAtPlugin names the plugin the user neither imported nor left out,
+	// which refuses the unit.
+	stoppedAtPlugin string
 	// scripts are those the accepted hooks call.
 	scripts []string
+	// nodeHooks are the accepted hooks that need node.
+	nodeHooks []transfer.Hook
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
@@ -234,6 +264,14 @@ func (run seedRun) offerLaterDeclarations(
 		run.offerHooks(collected, policy, members, opts)
 	}
 	run.hooks = collected.hooks
+	if opts.SelectPlugin != nil {
+		run.offerPlugins(collected, policy, members, declared, opts)
+	}
+	run.plugins = collected.plugins
+	if collected.stoppedAtPlugin != "" || len(collected.refusingPlugins) > 0 {
+		// No later answer could make the unit import.
+		return
+	}
 	if opts.OmitEntries != nil {
 		collected.omit, collected.omitted = run.offerOmissions(policy, members, declared, opts)
 		run.omit = collected.omit
@@ -254,9 +292,12 @@ func (run seedRun) offerDeclarations(
 		// offer below skips it.
 		file := run.transferMember(
 			policy, members, member, slices.Concat(opts.Patterns, collected.patterns), declared)
+		if refusesOverPlugins(policy, file) {
+			continue
+		}
 		offer, offered, undeclarable, ok := run.declareOffer(file)
 		collected.undeclarable += undeclarable
-		if !ok {
+		if !ok || collected.declinedHooks[member.hostPath] && declaresHooks(file) {
 			continue
 		}
 		patterns := slices.Concat(opts.Patterns, collected.patterns)
@@ -291,7 +332,7 @@ func (run seedRun) offerDeclarations(
 func (run seedRun) offerHooks(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) {
-	collected.hooks = map[string]string{}
+	collected.hooks, collected.declinedHooks = map[string]hookSelection{}, map[string]bool{}
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	for _, member := range members {
@@ -308,33 +349,85 @@ func (run seedRun) offerMemberHooks(
 	if !ok {
 		return
 	}
-	// The write-back needs the saved pattern only for hooks that are installed.
-	var raw []string
-	var accepted []keypattern.Pattern
-	if len(review.Runnable) > 0 {
-		// The literal is a valid pattern.
-		compiled, _ := keypattern.Compile(hooksPattern)
-		raw, accepted = []string{hooksPattern}, []keypattern.Pattern{compiled}
-	}
-	hooks := map[string]string{member.hostPath: review.Fingerprint}
-	if !run.importableWithHooks(*collected, policy, members, hooks, raw, opts) {
+	// The unit has to install with all hooks that can run; leaving some of them
+	// out refuses nothing more.
+	hooks := map[string]hookSelection{member.hostPath: selectionOf(review, review.Runnable)}
+	offeredRaw, _ := hookAuthorization(review.Runnable)
+	admitted, importable := run.dryRunWithHooks(*collected, policy, members, hooks, offeredRaw, opts)
+	if !importable {
 		return
 	}
+	// Only an admitted unit names its credentials, so the scripts are judged again.
+	run.hookScripts.credentials = credentialValues(admitted)
+	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
 	offer := HookOffer{
 		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
+		Needs:     run.hookNeeds(base.result.Original, review.Runnable),
+		NeedsNode: run.hookScripts.needingNode(review.Runnable),
 	}
-	if !opts.SelectHooks(offer) {
+	chosen, accepted := opts.SelectHooks(offer)
+	if !accepted {
+		collected.declinedHooks[member.hostPath] = true
 		return
 	}
-	collected.hooks[member.hostPath] = review.Fingerprint
+	var declined []transfer.Hook
+	nodeHooks := run.hookScripts.needingNode(chosen)
+	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
+		chosen, declined, nodeHooks = withoutHooks(chosen, nodeHooks), nodeHooks, nil
+	}
+	if len(chosen) == 0 && len(review.Runnable) > 0 {
+		collected.declinedHooks[member.hostPath] = true
+		return
+	}
+	collected.hooks[member.hostPath] = selectionOf(review, chosen)
+	collected.nodeHooks = nodeHooks
 	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
-	for _, hook := range review.Runnable {
+	for _, hook := range declined {
+		hook.Reason = needsNodeReason
+		collected.leftOutHooks = append(collected.leftOutHooks, hook)
+	}
+	for _, hook := range chosen {
 		if hook.Script != "" {
 			collected.scripts = append(collected.scripts, hook.Script)
 		}
 	}
+	raw, patterns := hookAuthorization(chosen)
 	collected.raw = append(collected.raw, raw...)
-	collected.patterns = append(collected.patterns, accepted...)
+	collected.patterns = append(collected.patterns, patterns...)
+}
+
+// hookSelection is what the user agreed to import of one hooks table.
+type hookSelection struct {
+	// fingerprint is that of the reviewed table.
+	fingerprint string
+	// kept are the positions of the selected handlers.
+	kept []int
+}
+
+func selectionOf(review transfer.HookReview, chosen []transfer.Hook) hookSelection {
+	var kept []int
+	for _, hook := range chosen {
+		kept = append(kept, hook.Position)
+	}
+	return hookSelection{fingerprint: review.Fingerprint, kept: kept}
+}
+
+// withoutHooks are those of hooks that are not in others.
+func withoutHooks(hooks, others []transfer.Hook) []transfer.Hook {
+	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
+		return slices.Contains(others, hook)
+	})
+}
+
+// hookAuthorization is what accepting chosen authorizes: the write-back needs
+// the saved pattern only for hooks that are installed.
+func hookAuthorization(chosen []transfer.Hook) ([]string, []keypattern.Pattern) {
+	if len(chosen) == 0 {
+		return nil, nil
+	}
+	// The literal is a valid pattern.
+	compiled, _ := keypattern.Compile(hooksPattern)
+	return []string{hooksPattern}, []keypattern.Pattern{compiled}
 }
 
 // hooksPattern authorizes the hooks table.
@@ -343,21 +436,59 @@ const hooksPattern = "hooks.**"
 // underHooks reports whether path lies in the hooks table.
 func underHooks(path []string) bool { return slices.Index(path, "hooks") == 0 }
 
-// importableWithHooks dry-runs the unit as a user who accepts the hook
+// declaresHooks reports whether declaring file's unreviewed paths would
+// authorize hooks.
+func declaresHooks(file transferredFile) bool {
+	return slices.ContainsFunc(file.result.Declarable, func(refused transfer.DeclarablePath) bool {
+		return underHooks(refused.Path)
+	})
+}
+
+// credentialValues are the values of the credentials the admitted files hold.
+func credentialValues(admitted []admittedTransfer) []string {
+	var values []string
+	for _, file := range admitted {
+		for _, credential := range file.result.Credentials {
+			values = append(values, credential.Value)
+		}
+	}
+	return values
+}
+
+// dryRunWithHooks dry-runs the install as a user who accepts the hook
 // selection and every later offer would get it.
-func (run seedRun) importableWithHooks(
-	collected declarations, policy transfer.TransferPolicy, members []seedCandidate, hooks map[string]string,
+func (run seedRun) dryRunWithHooks(
+	collected declarations, policy transfer.TransferPolicy, members []seedCandidate, hooks map[string]hookSelection,
 	raw []string, opts SeedOptions,
-) bool {
+) ([]admittedTransfer, bool) {
 	var decl declarations
 	decl.created, decl.hooks, decl.raw = collected.created, hooks, raw
 	for _, pattern := range raw {
 		compiled, _ := keypattern.Compile(pattern)
 		decl.patterns = append(decl.patterns, compiled)
 	}
+	return run.dryRunInstall(policy, members, decl, opts)
+}
+
+// dryRunInstall reports what the seed would install, and whether it would, if
+// the user accepted every offer after decl: the same offers, unit walk,
+// admission, secret creation, and preconditions as the real run, with nothing
+// written.
+func (run seedRun) dryRunInstall(
+	policy transfer.TransferPolicy, members []seedCandidate, decl declarations, opts SeedOptions,
+) ([]admittedTransfer, bool) {
+	snippets, err := run.reopenedSetupSnippets(policy)
+	if err != nil {
+		return nil, false
+	}
 	run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
 	unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
-	return len(unit.refusals) == 0
+	if len(unit.refusals) > 0 || setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
+		return nil, false
+	}
+	admitted, unbound := run.admitTransferred(unit.installs, unit.declared)
+	_, refusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
+	return admitted, unbound == "" && refusal == "" && run.installPreconditionsHold(policy, admitted)
 }
 
 // offerMissingSecrets offers to create the secrets the members' {env:NAME}
@@ -387,32 +518,21 @@ func (run seedRun) offerMissingSecrets(
 	return offerable
 }
 
-// installableWith dry-runs the install the seed would perform if the user
-// accepted every later offer: the same offers, unit walk, admission, and secret
-// creation as the real run, with nothing written. It returns the offered
-// secrets the unit still references, and false when the unit would be refused.
+// installableWith dry-runs the install with offerable created. It returns the
+// offered secrets the unit still references, and false when the unit would be
+// refused.
 // A secret is offered only then, so a user never consents to one a later
 // refusal makes useless, and a refusal rule added to the install is honoured
 // here by construction.
 func (run seedRun) installableWith(
 	policy transfer.TransferPolicy, members []seedCandidate, offerable []transfer.MissingSecret, opts SeedOptions,
 ) ([]transfer.MissingSecret, bool) {
-	snippets, err := run.reopenedSetupSnippets(policy)
-	if err != nil {
-		return nil, false
-	}
 	// Each pass either settles or drops at least one secret, so the loop ends.
 	for len(offerable) > 0 {
 		var decl declarations
 		decl.created = offerable
-		run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
-		unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
-		if len(unit.refusals) > 0 || unit.undeclarable > 0 ||
-			setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
-			return nil, false
-		}
-		admitted, unbound := run.admitTransferred(unit.installs, unit.declared)
-		if unbound != "" {
+		admitted, ok := run.dryRunInstall(policy, members, decl, opts)
+		if !ok {
 			return nil, false
 		}
 		referenced := slices.DeleteFunc(slices.Clone(offerable), func(secret transfer.MissingSecret) bool {
@@ -420,13 +540,11 @@ func (run seedRun) installableWith(
 				return slices.Contains(file.result.Dependencies, secret.EnvVar)
 			})
 		})
-		if len(referenced) != len(offerable) {
-			// An omission left a secret unreferenced: judge the unit on the rest.
-			offerable = referenced
-			continue
+		if len(referenced) == len(offerable) {
+			return offerable, true
 		}
-		_, refusal := run.addCreatedSecrets(offerable, admitted, unit.declared)
-		return offerable, refusal == "" && run.installPreconditionsHold(policy, admitted)
+		// An omission left a secret unreferenced: judge the unit on the rest.
+		offerable = referenced
 	}
 	return nil, false
 }
@@ -449,11 +567,14 @@ func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admi
 		len(run.existingCopies(policy)) == 0 && (!writesSecrets(admitted) || !run.secretFileIsLink())
 }
 
-// acceptEveryLaterOffer answers the omission and declare offers the way a user
-// who accepts all of them would, and makes no secret offer.
+// acceptEveryLaterOffer answers the plugin, omission and declare offers the way
+// a user who accepts all of them would, and makes no secret offer.
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 	// No policy offers both secrets and hooks, so a dry run selects none.
 	opts.CreateSecrets, opts.SelectHooks = nil, nil
+	if opts.SelectPlugin != nil {
+		opts.SelectPlugin = leaveOutPlugin
+	}
 	if opts.OmitEntries != nil {
 		opts.OmitEntries = func(OmitOffer) bool { return true }
 	}
@@ -516,6 +637,21 @@ func createdCredential(secret transfer.MissingSecret, value string) readback.Cre
 		Kind: readback.CredentialStatic, Source: "", Provider: "", EnvVar: secret.EnvVar, Field: secret.HeaderField,
 		Hosts: []string{secret.Host}, Value: value, Path: secret.Path,
 	}
+}
+
+// admitSecrets queues the created secrets and then refuses a unit whose hook
+// scripts would carry one of its credentials into the sandbox: the settings may
+// have named a new one since the offer.
+func (run seedRun) admitSecrets(
+	decl declarations, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
+) ([]string, string) {
+	names, refusal := run.addCreatedSecrets(decl.created, admitted, declared)
+	run.hookScripts.credentials = credentialValues(admitted)
+	if run.hookScripts.anyHoldsCredential(decl.scripts) {
+		refusal = "Did not copy the transfer unit: a hook script holds a credential of your settings, " +
+			"which would reach the sandbox with it; remove it from the script and run again."
+	}
+	return names, refusal
 }
 
 // addCreatedSecrets queues the offered secrets some admitted member still
@@ -650,7 +786,7 @@ type omittedEntry struct {
 }
 
 // offerOmissions offers, per member that refuses, to leave out the whole
-// entries (MCP servers) whose omission lets the member import, and returns the
+// entries (see transfer.OmittableEntries) whose omission lets the member import, and returns the
 // accepted entries per host file. A member the omission would not fix, or one
 // a remaining setting refers to a dropped entry of, is not offered.
 func (run seedRun) offerOmissions(
@@ -699,12 +835,12 @@ func undeclarable(file transferredFile) int {
 // setting that refers to an entry fixed leaves out: whatever else it refuses
 // for, the import would still refuse after the omission.
 func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCandidate, fixed seedRun) bool {
-	names := omittedNames(fixed.omit)
+	omitted := omittedPaths(fixed.omit)
 	for _, other := range members {
 		if other.hostPath == omitting.hostPath {
 			continue
 		}
-		if run.memberRefersTo(other, names) {
+		if run.memberRefersTo(other, omitted) {
 			return true
 		}
 	}
@@ -712,12 +848,12 @@ func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCan
 }
 
 // memberRefersTo reports whether a unit member, copied or not, holds a setting
-// that refers to one of names.
-func (run seedRun) memberRefersTo(member seedCandidate, names []string) bool {
+// that refers to an entry at one of the omitted paths.
+func (run seedRun) memberRefersTo(member seedCandidate, omitted [][]string) bool {
 	content, _ := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
 	format, _ := configdecode.FormatFor(member.path)
 	document, _ := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
-	return transfer.ReferencesOmittedEntry(document, names)
+	return transfer.ReferencesOmittedEntry(document, omitted)
 }
 
 // refusingEntry is a whole entry whose omission removes refusals.
@@ -727,15 +863,15 @@ type refusingEntry struct {
 	reason   string
 }
 
-// omittedNames returns the names of every entry left out, over all members.
-func omittedNames(omit map[string][]transfer.OmitEntry) []string {
-	var names []string
+// omittedPaths returns the path of every entry left out, over all members.
+func omittedPaths(omit map[string][]transfer.OmitEntry) [][]string {
+	var paths [][]string
 	for _, entries := range omit {
 		for _, entry := range entries {
-			names = append(names, entry.Path[len(entry.Path)-1])
+			paths = append(paths, entry.Path)
 		}
 	}
-	return names
+	return paths
 }
 
 func entriesOf(entries []refusingEntry) []transfer.OmitEntry {
@@ -759,7 +895,7 @@ func (run seedRun) refusingEntries(
 	unnamed := 0
 	for _, path := range transfer.OmittableEntries(policy, base.result.Original) {
 		// Selected hooks stay, and their pruned table has no fingerprint of the host's.
-		if run.hooks[member.hostPath] != "" && underHooks(path) {
+		if run.hooks[member.hostPath].fingerprint != "" && underHooks(path) {
 			continue
 		}
 		entry := transfer.OmitEntry{Path: path, Fingerprint: transfer.EntryFingerprint(base.result.Original, path)}
@@ -852,16 +988,21 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.omit, run.hooks = decl.omit, decl.hooks
+	run.omit, run.hooks, run.plugins = decl.omit, decl.hooks, decl.plugins
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
 		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
 	}
+	if decl.stoppedAtPlugin != "" {
+		unit.refusals = append(unit.refusals, fmt.Sprintf(
+			"The import stopped at the plugin `%s`, which you neither imported nor left out.", decl.stoppedAtPlugin))
+	}
 	patterns := slices.Concat(loaded, decl.patterns)
 	var walked []transferredFile
 	var kept transfer.UnitWalk
-	for _, result := range run.walkSeedUnit(policy, members, patterns, declared) {
+	results := run.walkSeedUnit(policy, members, patterns, declared)
+	for _, result := range results {
 		if result.refusal != "" {
 			unit.refusals = append(unit.refusals, result.refusal)
 			continue
@@ -871,6 +1012,11 @@ func (run seedRun) transferSeedUnit(
 	}
 	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
 	if len(unit.refusals) > 0 {
+		if len(decl.refusingPlugins) > 0 && !changedSinceQuestions(results) {
+			unit.refusals = append([]string{fmt.Sprintf(
+				"The plugins you kept (`%s`) are one reason the import does not work. "+
+					"Run it again and leave them out.", strings.Join(decl.refusingPlugins, "`, `"))}, unit.refusals...)
+		}
 		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
 			"Existing managed config and secrets are unchanged."
 		var eligible []string
@@ -900,6 +1046,16 @@ func (run seedRun) transferSeedUnit(
 		unit.acceptedPatterns = decl.raw
 	}
 	return unit
+}
+
+// changedSinceQuestions reports whether a member refuses because a setting the
+// questions covered changed after them.
+func changedSinceQuestions(results []seedMemberWalk) bool {
+	return slices.ContainsFunc(results, func(result seedMemberWalk) bool {
+		return slices.ContainsFunc(result.file.result.Refusals, func(refusal transfer.TransferRefusal) bool {
+			return refusal.Reason == transfer.ReasonOmittedEntryChanged
+		})
+	})
 }
 
 // saveAcceptedPatterns appends the unit's accepted patterns to the per-slug
@@ -964,12 +1120,15 @@ func (run seedRun) walkSeedUnit(
 			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
 			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
-			OmitNames: omittedNames(run.omit), PruneHooks: "",
-			HookScripts: run.hookScripts.check,
+			OmitPaths: omittedPaths(run.omit), PruneHooks: "", KeptHooks: nil,
+			HookScripts:  run.hookScripts.check,
+			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
 		},
 		Adjust: func(position int, request *transfer.TransferRequest) {
 			request.Omit = run.omit[members[readable[position]].hostPath]
-			request.PruneHooks = run.hooks[members[readable[position]].hostPath]
+			selection := run.hooks[members[readable[position]].hostPath]
+			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
+			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
 		},
 	})
 	for position, walked := range walk.Members {
@@ -1217,13 +1376,19 @@ func (run seedRun) secretFileIsLink() bool {
 	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
-// installTransferred writes every admitted member's new secrets, then every
-// managed copy, then the unit's accepted patterns. It snapshots the secret file, under the config read bound,
-// only when it writes a secret. A failure removes the copies this call wrote
+// errHookScript marks an install that failed on a script its hooks call.
+var errHookScript = errors.New("could not write the hook script")
+
+// installTransferred writes the scripts the unit's hooks call, so no hook is
+// ever installed without its script, then every admitted member's new secrets,
+// every managed copy, and the unit's accepted patterns. It snapshots the secret
+// file, under the config read bound, only when it writes a secret. A failure removes the copies this call wrote
 // and restores the secret file as it was, so the unit installs whole or not at
 // all and a failed seed leaves no declaration behind; the outcome names what
 // that rollback could not undo.
-func (run seedRun) installTransferred(admitted []admittedTransfer, unit *transferUnit) (installOutcome, error) {
+func (run seedRun) installTransferred(
+	admitted []admittedTransfer, unit *transferUnit, scripts []string,
+) (installOutcome, error) {
 	var outcome installOutcome
 	var secrets *fileSnapshot
 	if writesSecrets(admitted) {
@@ -1237,6 +1402,21 @@ func (run seedRun) installTransferred(admitted []admittedTransfer, unit *transfe
 	rollBack := func(cause error) (installOutcome, error) {
 		// A rolled-back write is no longer in place, so none is unconfirmed.
 		return run.rollBack(written, secrets), cause
+	}
+	if len(admitted) == 0 {
+		// A refused unit installs no hook that would call one.
+		scripts = nil
+	}
+	for _, path := range scripts {
+		target := run.hookScripts.target(path)
+		created, err := run.hookScripts.install(path)
+		if !outcome.installed(target, err) {
+			// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
+			return rollBack(fmt.Errorf("%w `%s`: %w", errHookScript, target, err))
+		}
+		if created {
+			written = append(written, managedCopy{path: target, content: run.hookScripts.load(path).content})
+		}
 	}
 	for _, file := range admitted {
 		for _, credential := range file.newBindings {

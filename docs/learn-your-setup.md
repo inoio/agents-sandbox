@@ -74,35 +74,74 @@ secret scoped to the endpoint's host and to the one header claude-code sends it 
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` refuses the
 file unless you agree in the dialog to leave that entry out and import the rest. `hooks`, `statusLine`, `mcpServers` and any other entry are refused unless you declare them in the import
 dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
-rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
+rest; decline that and it offers to declare it, except for `hooks` you already turned down in the
+[hook question](#claude-code-hooks). Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
 
 ### Claude Code hooks
 
-On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot,
-and asks once whether to import the first group, every time it imports. A command counts as runnable when the programs
-it calls are on a short list of shell builtins and tools of the
-[default runner image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path.
-`awk`, `sed`, `find`, scripts and `git` commands other than reading ones are not on it, and a command written with
-`${…}` or an `args` entry such as `text=Done` that reads as a credential assignment does not count, since the import would
-refuse it. `prompt` and `agent` hooks run
-as well. This is a filter over the command's text, not a proof: it does not run the command, it assumes the default base
-image, and it says nothing about what the command does, so read the list before you accept.
+This applies to Claude Code when `experimental.strict-config-transfer` is `true`.
+
+On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot, and
+asks which of the first group to import, every time it imports: all of them, none, or hook by hook, with one yes or no
+question each. Only the chosen hooks and their scripts are copied. A command counts as runnable when the programs it
+calls are on a short list of shell builtins and tools of the [default runner
+image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path. `awk`, `sed`, `find`,
+scripts and `git` commands other than reading ones are not on it, and a command written with `${…}` or an `args` entry
+such as `text=Done` that reads as a credential assignment does not count, since the import would refuse it. `prompt` and
+`agent` hooks run as well. This is a filter over the command's text, not a proof: it does not run the command, it
+assumes the default base image, and it says nothing about what the command does, so read the list before you choose.
 
 A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
-`bash $HOME/.claude/hooks/format.sh`, is runnable too, and accepting copies that script with the hook. A script the
-command executes itself needs a `sh` or `bash` shebang such as `#!/bin/bash` or `#!/usr/bin/env bash`. The dialog does not show what the script contains, and nothing
-checks which programs or files it uses, so a script that calls something the sandbox lacks fails there. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
+`python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
+script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
+or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, and if the imported copy already holds a different
 script of that name.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
-Left out are, with the reason shown: other scripts, programs the image lacks such as
-`node`, `python3` or `npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
-with settings beyond the command or prompt and a timeout, and anything too long to show or holding what looks like a
-secret or a webhook URL. A `PreToolUse` check that is left out protects nothing in
-the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
-a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
+Under each hook it offers, the dialog warns about what is likely to be missing in the sandbox, by name only:
+
+- environment variables that the command or shell script reads and that neither your `env` and `env.secret.yaml` files
+  nor the imported settings' `env` provide. Set them in your project's
+  `.agents-sandbox/env`, secrets in `.agents-sandbox/env.secret.yaml` (see
+  [Secrets]({% link configuration/secrets.md %}));
+- common programs that a shell script calls and the default image lacks, such as `prettier`, `go` or `ssh`. Install
+  them in your [project Dockerfile]({% link runner-image.md %}).
+
+A warning never leaves a hook out. The check reads the text and covers common cases only: it does not follow imports,
+sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
+can still fail.
+
+The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
+that installs Node, and records your answer as
+[approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
+project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
+the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+
+The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
+checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
+a Dockerfile and your image lacks Node, add the lines to its final stage, before a non-root `USER` instruction since
+they need root, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to
+create it.
+Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
+
+Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+`osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
+`timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
+runs those), and anything too long to show or holding what looks like a secret or a webhook URL. The dialog shows an
+`if` condition and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
+out, or that you do not choose, protects nothing in the sandbox. Choosing no hook brings back the choice to leave
+`hooks` out or to copy all of it unchanged. Hooks in a project's `.claude/settings.json` are part of the workspace and
+are not affected by any of this.
+
+A `PreToolUse` check whose program is missing in the sandbox, whether imported, from a project's settings or from a copy
+made unchanged, does not block by itself: Claude Code reports the failed hook and runs the tool anyway. The call is
+blocked only if the hook still [exits with code 2](https://code.claude.com/docs/en/hooks) or denies it, for example
+because the script handles the missing program that way, or if the hook sets `onFailure: "block"`. The dialog does not
+offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine`
+is never imported together with the script it calls, even if you declare it.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
@@ -154,13 +193,45 @@ created the agent directory, the seed does not copy your instruction files and r
 it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
 withheld; copying them in yourself creates the directory and has that effect.
 
-In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
-offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
-and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
-left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
-server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
-stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
-your host config, not of the managed copy.
+In an interactive run, when an MCP server or your `formatter` table is the only thing that refuses an otherwise
+importable config, agents-sandbox offers to import the rest without it. The prompt names each entry (a server id shows
+only when it is a plain lowercase name) and the reason, never a value; the entry stays in your host config and is not
+copied. Only whole MCP servers and the whole `formatter` table can be left out, because dropping a single header or
+permission rule could widen access. Without the table your formatters do not run in the sandbox, and the prompt says so.
+The table is not offered when it sets `disabled` for a formatter, or when another file of the config also sets
+`formatter`: leaving it out could then switch a formatter back on. If a remaining setting refers to what
+would be dropped (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and
+the import stays refused. A non-interactive run keeps refusing. The import does not offer the entry again later: it is
+part of your host config, not of the managed copy.
+
+Plugins are decided one by one. When the `plugin` or `plugins` list holds more than the reviewed plugin and the
+file would otherwise import, an interactive run asks about each entry, by name:
+
+- A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
+  and runs it in the sandbox. The reviewed plugin is kept without a question.
+- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
+  anyway. For a local plugin, copy the plugin file or directory into
+  `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
+  it. If the plugin imports npm packages, they must also be installed in the sandbox: see
+  [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
+- An entry that is no package name or path, is very long, or looks like a secret is shown as `entry N` and cannot be
+  imported.
+
+An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
+refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
+`learn.safe-key-patterns`. Declining to leave out an entry that cannot be imported stops the import.
+
+**A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
+The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
+`{file:…}` reference is not split: it refuses the import as before. Importing a plugin records `plugin.**` or
+`plugins.**` in the per-slug `learn.safe-key-patterns.opencode2`, which lets learn mode hold the list fixed. The import
+itself ignores such a pattern, also one you wrote yourself: every later interactive import asks about each plugin again,
+and a non-interactive one refuses the config. For `@mohak34/opencode-notifier`, the question points to the
+[session alerts]({% link configuration/notifications.md %}) agents-sandbox can raise itself once you turn them on.
+
+The plugins you keep can be what refuses the import, for example when you keep one in `plugin` and one in `plugins`, or
+one in each of two config files. The report then names them as one reason the import does not work; run it again and
+leave them out.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
@@ -190,7 +261,9 @@ It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, 
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
 and so is a file with a line such as `export OPENAI_API_KEY=...`. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. This is a one-time copy into the per-checkout config
+checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+`hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
+reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.
