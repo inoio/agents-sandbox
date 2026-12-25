@@ -290,6 +290,22 @@ func TestReviewShowsTheTimeoutOfAHook(t *testing.T) {
 	require.Equal(t, []string{"echo hi (times out after 1s)", "echo hi (times out after 30s)", "echo hi"}, shown)
 }
 
+func TestOrdinaryCodexSettingsNameNoCredential(t *testing.T) {
+	config := `model = "gpt-5-codex"
+notify = ["notify-send", "--app-name", "codex-notifications"]
+[mcp_servers.files]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/workspace/project", "--max-tokens", "100000000"]
+env = { LOG_LEVEL = "debugging", CORP = "${CORP_TOKEN}" }
+[mcp_servers.web]
+url = "https://mcp.example.com/mcp?api-version=2025-01-01"
+bearer_token_env_var = "CORP_API_TOKEN"
+env_http_headers = { Authorization = "CORP_API_TOKEN" }
+`
+
+	require.Empty(t, CodexCredentials([]byte(config)))
+}
+
 func TestCodexCredentialsAreWhatNoHookMayHold(t *testing.T) {
 	const config = `
 model = "gpt-5"

@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -450,6 +451,14 @@ func TestCodexSeedLeavesOutHooksThatHoldACredentialOfTheConfig(t *testing.T) {
 		"http header":   provider + "http_headers = { \"X-Corp\" = \"" + token + "\" }\n",
 		"bearer header": provider + "http_headers = { Authorization = \"Bearer " + token + "\" }\n",
 		"mcp env":       "[mcp_servers.corp]\ncommand = \"corp\"\nenv = { CORP = \"" + token + "\" }\n",
+		"mcp env list":  "[mcp_servers.corp]\ncommand = \"corp\"\nenv = { CORP = [\"" + token + "\"] }\n",
+		"flag value":    mcpArgs(`"--api-key", "` + token + `"`),
+		"joined flag":   mcpArgs(`"--api-key=` + token + `"`),
+		"header flag":   mcpArgs(`"--header", "Authorization: Bearer ` + token + `"`),
+		"key list":      "[mcp_servers.corp]\ncommand = \"corp\"\napi_keys = [\"" + token + "\"]\n",
+		"url query":     "[mcp_servers.corp]\nurl = \"https://mcp.corp.example/mcp?api_key=" + token + "\"\n",
+		"url password":  "[mcp_servers.corp]\nurl = \"https://bob:" + token + "@mcp.corp.example/mcp\"\n",
+		"key scheme":    provider + "http_headers = { Authorization = \"Key " + token + "\" }\n",
 	} {
 		for place, hook := range map[string]string{
 			"script":  `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
@@ -480,6 +489,11 @@ func TestCodexSeedLeavesOutHooksThatHoldACredentialOfTheConfig(t *testing.T) {
 			})
 		}
 	}
+}
+
+// mcpArgs is a config with an MCP server started with args.
+func mcpArgs(args string) string {
+	return "[mcp_servers.corp]\ncommand = \"corp\"\nargs = [" + args + "]\n"
 }
 
 // Short values of a config's tables are no credential a script could be searched for.
@@ -569,4 +583,38 @@ func TestCodexSeedNamesAScriptItCannotRemoveAgain(t *testing.T) {
 
 	require.Len(t, result.CodexHooks.Problems, 1)
 	require.Contains(t, result.CodexHooks.Problems[0], "delete "+host.managed("hooks/guard.sh")+" yourself")
+}
+
+// quoted is text as a JSON string.
+func quoted(t *testing.T, text string) string {
+	t.Helper()
+	encoded, err := json.Marshal(text)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+// The hooks.json holds a credential in its escaped form only.
+func TestCodexSeedRefusesACredentialThatIsEscapedInHooksJSON(t *testing.T) {
+	const token = `opaque"gateway\value<without>a&shape`
+	for place, hook := range map[string]string{
+		"status message": `{"type":"command","command":"echo hi","statusMessage":` + quoted(t, token) + `}`,
+		"command":        `{"type":"command","command":` + quoted(t, "echo '"+token+"'") + `}`,
+	} {
+		t.Run(place, func(t *testing.T) {
+			host := newCodexHost(t, map[string]string{
+				".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` + hook + `]}]}}`,
+			})
+
+			result, _ := host.seed(t, true, SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+				writeHostFile(t, host.home, ".codex/config.toml",
+					"[model_providers.corp]\nexperimental_bearer_token = '"+token+"'\n")
+				return importAllHooks(offer)
+			}})
+
+			require.Zero(t, result.CodexHooks.Imported)
+			require.Len(t, result.CodexHooks.Problems, 1)
+			require.Contains(t, result.CodexHooks.Problems[0], "holds a credential")
+			require.NoFileExists(t, host.managed("hooks.json"))
+		})
+	}
 }

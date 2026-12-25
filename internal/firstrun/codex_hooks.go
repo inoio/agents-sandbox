@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -164,7 +165,7 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 	review, _ := transfer.ReviewCodexHooks(document, run.hookScripts.check)
 	content, runnable := transfer.CodexHooksFile(document, run.hookScripts.check, choice.selection.kept)
 	// The file also holds what no prompt shows, such as a status message.
-	if run.holdsCredential(string(content)) || run.hookScripts.anyHoldsCredential(choice.selected.scripts) {
+	if run.holdsDecodedCredential(content) || run.hookScripts.anyHoldsCredential(choice.selected.scripts) {
 		return refused("left out the codex hooks: a hook or its script holds a credential of your config, " +
 			"which would reach the sandbox with it; remove it, delete the codex config this import wrote " +
 			"and run with --setup.")
@@ -209,6 +210,33 @@ func codexCredentials(hostHome string) []string {
 
 func (run seedRun) holdsCredential(text string) bool {
 	return run.hookScripts.holdsCredential([]byte(text))
+}
+
+// holdsDecodedCredential reports whether a string of the JSON content holds a
+// credential, which the encoded text may spell with escapes.
+func (run seedRun) holdsDecodedCredential(content []byte) bool {
+	// No content, of hooks that can no longer run, holds nothing.
+	var document any
+	_ = json.Unmarshal(content, &document)
+	return slices.ContainsFunc(stringsOf(document), run.holdsCredential)
+}
+
+// stringsOf are the strings of a decoded JSON value, object keys included.
+func stringsOf(node any) []string {
+	var found []string
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			found = append(append(found, key), stringsOf(child)...)
+		}
+	case []any:
+		for _, child := range typed {
+			found = append(found, stringsOf(child)...)
+		}
+	case string:
+		found = []string{typed}
+	}
+	return found
 }
 
 // presentCodexHooks returns a hooks.json the launcher already provides to codex,

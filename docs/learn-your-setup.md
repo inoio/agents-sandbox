@@ -175,7 +175,9 @@ secrets in them included, whatever you chose, unless agents-sandbox provides a `
 writes none when your file holds only hooks or is refused.
 
 A hook whose command, matcher or script holds a key, token or other secret value of your `config.toml`, such as an
-`experimental_bearer_token` or an `http_headers` entry, is left out. Tokens of `~/.codex/auth.json` are not compared.
+`experimental_bearer_token`, an `http_headers` entry, a token among an MCP server's `args` or a password in a URL, is left
+out. Values shorter than eight characters outside the provider and environment credentials are not compared, and neither is
+an encoded form of a value. Tokens of `~/.codex/auth.json` are not compared.
 
 What differs from Claude Code:
 

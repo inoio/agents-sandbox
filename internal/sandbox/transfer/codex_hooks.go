@@ -125,8 +125,8 @@ func WithHooksOf(session, managed []byte) ([]byte, bool, error) {
 const minSearchedSecretRunes = 8
 
 // CodexCredentials are the values of a codex config.toml that no hook may carry
-// into the sandbox: the credentials the import classifies, and what it would
-// refuse to copy as a raw secret, each also without its scheme word.
+// into the sandbox: the credentials the import classifies, and the literal
+// secrets of the settings (secretshape.SearchedValues), these without a scheme word.
 func CodexCredentials(content []byte) []string {
 	var values []string
 	for _, credential := range readback.InlineCredentialsIn(codexConfigName, content) {
@@ -135,13 +135,14 @@ func CodexCredentials(content []byte) []string {
 	// A config that does not decode holds nothing that can be told apart.
 	settings, _ := configdecode.Decode(configdecode.FormatTOML, content)
 	delete(settings, keyHooks)
-	for _, value := range secretshape.LeakedValues(settings) {
+	for _, value := range secretshape.SearchedValues(settings) {
 		_, credential := mcpSplitScheme(value)
 		if utf8.RuneCountInString(credential) >= minSearchedSecretRunes {
 			values = append(values, credential)
 		}
 	}
-	return slices.DeleteFunc(values, func(value string) bool { return value == "" })
+	slices.Sort(values)
+	return slices.DeleteFunc(slices.Compact(values), func(value string) bool { return value == "" })
 }
 
 // TurnsOffCodexHooks reports whether the trust codex keeps in the hooks setting
