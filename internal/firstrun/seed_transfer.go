@@ -155,14 +155,19 @@ type OmittedEntry struct {
 type HookOffer struct {
 	Agent    string
 	HostPath string
-	Runnable []transfer.Hook
-	Blocked  []transfer.Hook
+	// MoreHostPaths are further files the hooks come from.
+	MoreHostPaths []string
+	Runnable      []transfer.Hook
+	Blocked       []transfer.Hook
 	// Needs names, per runnable hook, what it uses that the sandbox will not
 	// have. A hook without an entry is not thereby known to work.
 	Needs map[transfer.Hook]hookcheck.Needs
 	// NeedsNode are the runnable hooks that need node, which the default image
 	// lacks.
 	NeedsNode []transfer.Hook
+	// TurnedOffOnHost reports that the host turns some hook off, which the
+	// import does not keep.
+	TurnedOffOnHost bool
 }
 
 // SecretOffer asks the user to create secrets the host config references by
@@ -361,39 +366,71 @@ func (run seedRun) offerMemberHooks(
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
 	offer := HookOffer{
-		Agent: run.agentName, HostPath: member.hostPath, Runnable: review.Runnable, Blocked: review.Blocked,
-		Needs:     run.hookNeeds(base.result.Original, review.Runnable),
-		NeedsNode: run.hookScripts.needingNode(review.Runnable),
+		Agent:           run.agentName,
+		HostPath:        member.hostPath,
+		MoreHostPaths:   nil,
+		Runnable:        review.Runnable,
+		Blocked:         review.Blocked,
+		Needs:           run.hookNeeds(base.result.Original, review.Runnable),
+		NeedsNode:       run.hookScripts.needingNode(review.Runnable),
+		TurnedOffOnHost: false,
 	}
-	chosen, accepted := opts.SelectHooks(offer)
+	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {
 		collected.declinedHooks[member.hostPath] = true
 		return
 	}
-	var declined []transfer.Hook
-	nodeHooks := run.hookScripts.needingNode(chosen)
-	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
-		chosen, declined, nodeHooks = withoutHooks(chosen, nodeHooks), nodeHooks, nil
-	}
-	if len(chosen) == 0 && len(review.Runnable) > 0 {
-		collected.declinedHooks[member.hostPath] = true
-		return
-	}
-	collected.hooks[member.hostPath] = selectionOf(review, chosen)
-	collected.nodeHooks = nodeHooks
-	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
-	for _, hook := range declined {
-		hook.Reason = needsNodeReason
-		collected.leftOutHooks = append(collected.leftOutHooks, hook)
-	}
-	for _, hook := range chosen {
-		if hook.Script != "" {
-			collected.scripts = append(collected.scripts, hook.Script)
-		}
-	}
-	raw, patterns := hookAuthorization(chosen)
+	collected.hooks[member.hostPath] = selectionOf(review, selected.chosen)
+	collected.nodeHooks = selected.nodeHooks
+	collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
+	collected.scripts = append(collected.scripts, selected.scripts...)
+	raw, patterns := hookAuthorization(selected.chosen)
 	collected.raw = append(collected.raw, raw...)
 	collected.patterns = append(collected.patterns, patterns...)
+}
+
+// selectedHooks is the user's answer to a hook offer: the hooks to import, the
+// scripts they call, those among them that need node, and the hooks that stay
+// out because they cannot run.
+type selectedHooks struct {
+	chosen    []transfer.Hook
+	leftOut   []transfer.Hook
+	scripts   []string
+	nodeHooks []transfer.Hook
+}
+
+// selectHooks asks which hooks of the offer to import and, for those that need
+// it, whether to import them without node in the default image. It reports
+// false when the user imports none although some can run.
+func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks, bool) {
+	//exhaustruct:ignore // the zero selection imports nothing
+	none := selectedHooks{}
+	chosen, accepted := opts.SelectHooks(offer)
+	if !accepted {
+		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
+		return none, false
+	}
+	leftOut := slices.Clone(offer.Blocked)
+	nodeHooks := run.hookScripts.needingNode(chosen)
+	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
+		chosen = withoutHooks(chosen, nodeHooks)
+		for _, hook := range nodeHooks {
+			hook.Reason = needsNodeReason
+			leftOut = append(leftOut, hook)
+		}
+		nodeHooks = nil
+	}
+	if len(chosen) == 0 && len(offer.Runnable) > 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
+		return none, false
+	}
+	var scripts []string
+	for _, hook := range chosen {
+		if hook.Script != "" {
+			scripts = append(scripts, hook.Script)
+		}
+	}
+	return selectedHooks{chosen: chosen, leftOut: leftOut, scripts: scripts, nodeHooks: nodeHooks}, true
 }
 
 // hookSelection is what the user agreed to import of one hooks table.
@@ -1407,16 +1444,9 @@ func (run seedRun) installTransferred(
 		// A refused unit installs no hook that would call one.
 		scripts = nil
 	}
-	for _, path := range scripts {
-		target := run.hookScripts.target(path)
-		created, err := run.hookScripts.install(path)
-		if !outcome.installed(target, err) {
-			// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
-			return rollBack(fmt.Errorf("%w `%s`: %w", errHookScript, target, err))
-		}
-		if created {
-			written = append(written, managedCopy{path: target, content: run.hookScripts.load(path).content})
-		}
+	written, err := run.installScripts(scripts, &outcome)
+	if err != nil {
+		return rollBack(err)
 	}
 	for _, file := range admitted {
 		for _, credential := range file.newBindings {
@@ -1442,6 +1472,24 @@ func (run seedRun) installTransferred(
 		return rollBack(errPatternsUnsaved)
 	}
 	return outcome, nil
+}
+
+// installScripts copies the hook scripts at paths, stopping at the first that
+// fails, and returns the copies it created.
+func (run seedRun) installScripts(paths []string, outcome *installOutcome) ([]managedCopy, error) {
+	var written []managedCopy
+	for _, path := range paths {
+		target := run.hookScripts.target(path)
+		created, err := run.hookScripts.install(path)
+		if !outcome.installed(target, err) {
+			// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
+			return written, fmt.Errorf("%w `%s`: %w", errHookScript, target, err)
+		}
+		if created {
+			written = append(written, managedCopy{path: target, content: run.hookScripts.load(path).content})
+		}
+	}
+	return written, nil
 }
 
 // managedCopy is a copy this install wrote.

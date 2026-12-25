@@ -2248,3 +2248,171 @@ func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
 		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
 	}
 }
+
+func TestSelectRunnableHooksSaysWhenCodexRunsTheHooks(t *testing.T) {
+	guard := transfer.Hook{Event: "PreToolUse", Shown: "~/.codex/hooks/check.sh", Script: "check.sh"}
+	blocking := transfer.Hook{Event: "PreToolUse", Shown: "go (blocks when it fails)", BlocksOnFailure: true}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "codex", HostPath: "/h/.codex/hooks.json", MoreHostPaths: []string{"/h/.codex/config.toml"},
+		Runnable: []transfer.Hook{guard, blocking},
+		Needs: map[transfer.Hook]hookcheck.Needs{
+			guard: {Variables: []string{"A"}}, blocking: {Programs: []string{"go"}},
+		},
+	})
+
+	for _, want := range []string{
+		"`/h/.codex/hooks.json` and `/h/.codex/config.toml` define hooks for codex.\n",
+		"The scripts they call are copied from ~/.codex/hooks/. ",
+		"    reads A, which the sandbox will not have\n" +
+			"    If the check fails for lack of it, the tool call still runs, unless the hook itself then denies the call " +
+			"or exits with code 2 and a message on stderr.\n",
+		"    calls go, which the default sandbox image lacks\n" +
+			"    If the check fails for lack of it, codex blocks the tool call.\n",
+		"Import these hooks? codex asks you to review them when it first starts in the sandbox. " +
+			"They do not run until you trust them there.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+	if strings.Contains(prompt, "without asking") {
+		t.Errorf("prompt = %q, want nothing of claude-code's behaviour", prompt)
+	}
+}
+
+func TestSelectRunnableHooksSaysThatTurnedOffHooksAreImportedAsActive(t *testing.T) {
+	const note = "Some hooks are turned off on your host; the import does not keep that.\n"
+	for turnedOff := range map[bool]struct{}{true: {}, false: {}} {
+		prompt := hookOfferPrompt(t, firstrun.HookOffer{
+			Agent: "codex", Runnable: []transfer.Hook{{Event: "Stop", Shown: "true"}}, TurnedOffOnHost: turnedOff,
+		})
+
+		if strings.Contains(prompt, note) != turnedOff {
+			t.Errorf("prompt = %q, turned off = %v", prompt, turnedOff)
+		}
+	}
+}
+
+func TestRunFirstRunSeedReportsTheCodexHooks(t *testing.T) {
+	const imported = "first-run setup: imported 1 codex hook(s). When codex shows \"Hooks need review\", choose " +
+		"\"Trust all and continue\", or review them with /hooks. Until then they do not run."
+	const declined = "first-run setup: no codex hooks were imported; they stay in your host config. " +
+		"Hooks of an earlier import still run in the sandbox: delete ~/.codex/hooks.json there or reset the " +
+		"home volume."
+	for answer, want := range map[string]string{importAllHooks: imported, importNoHooks: declined} {
+		t.Run(answer, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+			hostHome, err := configpaths.Get().UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".codex")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "hooks.json",
+				`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`)
+			testutil.WriteFile(t, hostConfigDir, "config.toml", "hooks = 1\nmodel = \"gpt-5\"\n")
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = true
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				if strings.Contains(prompt, "Import these hooks?") {
+					return answer, nil
+				}
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if !slices.Contains(ui.InfoCalls, want) {
+				t.Errorf("info lines = %q, want %q", ui.InfoCalls, want)
+			}
+			if slices.Contains(ui.InfoCalls, imported) == slices.Contains(ui.InfoCalls, declined) {
+				t.Errorf("info lines = %q, want one outcome", ui.InfoCalls)
+			}
+			warning := "first-run setup: left out the hooks in " + filepath.Join(hostConfigDir, "config.toml") +
+				": it has a form the import does not know"
+			if !slices.Contains(ui.WarnCalls, warning) {
+				t.Errorf("warnings = %q, want %q", ui.WarnCalls, warning)
+			}
+		})
+	}
+}
+
+func TestReportCodexHooksEscapesPaths(t *testing.T) {
+	ui := &termiotest.Mock{}
+
+	reportCodexHooks(ui, firstrun.HookImport{Problems: []string{"kept /a\x1b[31mb"}})
+
+	if len(ui.WarnCalls) != 1 || strings.Contains(ui.WarnCalls[0], "\x1b") || len(ui.InfoCalls) != 0 {
+		t.Errorf("warnings = %q, infos = %q", ui.WarnCalls, ui.InfoCalls)
+	}
+}
+
+func TestSelectRunnableHooksNamesASingleSource(t *testing.T) {
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "claude-code", HostPath: "/h/.claude/settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Shown: "true"}},
+	})
+
+	if want := "`/h/.claude/settings.json` defines hooks for claude-code."; !strings.Contains(prompt, want) {
+		t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+	}
+}
+
+func TestRunFirstRunSeedLeavesTheDockerfileToTheUserForCodexNodeHooks(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".codex")
+	if err := os.MkdirAll(filepath.Join(hostConfigDir, "hooks"), 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "hooks.json",
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node ~/.codex/hooks/done.js"}]}]}}`)
+	testutil.WriteFile(t, filepath.Join(hostConfigDir, "hooks"), "done.js", "process.exit(0)\n")
+	chdirToConfigRoot(t)
+	dockerfile := configpaths.Get().ProjectDockerfile()
+	if err := os.MkdirAll(filepath.Dir(dockerfile), 0o700); err != nil {
+		t.Fatalf("create project config dir: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Dir(dockerfile), filepath.Base(dockerfile), "FROM alpine\n")
+	approveProjectConfig(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Import these hooks?") {
+			return importAllHooks, nil
+		}
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if content, err := os.ReadFile(dockerfile); err != nil || string(content) != "FROM alpine\n" {
+		t.Errorf("Dockerfile = %q, %v, want it unchanged", content, err)
+	}
+	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "these imported hooks need node") {
+		t.Errorf("warnings = %q, want the node advice", warnings)
+	}
+	script := filepath.Join(configpaths.Get().UserSlugConfigDir(effectiveConfigSlugForTest(t, mustIdentity(t, "."))),
+		"codex", "hooks", "done.js")
+	if _, err := os.Stat(script); err != nil {
+		t.Errorf("the hook must be imported with its script: %v", err)
+	}
+}

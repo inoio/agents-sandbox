@@ -28,52 +28,54 @@ var absentPrograms = strings.Fields(`
 	xdotool yarn zsh
 `)
 
-// sandboxVariables are those the sandbox, its shell, or claude-code sets for a
-// hook (https://code.claude.com/docs/en/hooks).
+// sandboxVariables are those the sandbox or its shell sets for a hook.
 var sandboxVariables = strings.Fields(`
 	HOME PATH PWD OLDPWD USER LOGNAME SHELL TERM HOSTNAME LANG TZ
 	GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 	BASH BASHOPTS BASHPID BASH_COMMAND BASH_REMATCH BASH_SOURCE BASH_SUBSHELL BASH_VERSINFO BASH_VERSION COLUMNS COPROC
 	DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID FUNCNAME GROUPS HOSTTYPE IFS LINENO LINES MACHTYPE MAPFILE OPTARG OPTIND
-	OSTYPE PIPESTATUS PPID RANDOM REPLY SECONDS SHELLOPTS SHLVL SRANDOM UID
-	CLAUDECODE CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_REMOTE CLAUDE_EFFORT CLAUDE_ENV_FILE CLAUDE_PLUGIN_DATA
-	CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR _
+	OSTYPE PIPESTATUS PPID RANDOM REPLY SECONDS SHELLOPTS SHLVL SRANDOM UID _
 `)
 
-// sandboxPrefixes begin the names of further variables of that kind.
-var sandboxPrefixes = []string{"LC_", "CLAUDE_PLUGIN_OPTION_"}
+// localePrefix begins the names of further variables of that kind.
+const localePrefix = "LC_"
 
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // CommandNeeds reads the variables of a hook's shell command. Its programs are
 // left to Command, which refuses a command that calls a missing one.
-func CommandNeeds(command string) Needs {
-	needs := shellNeeds(command)
+func (agent Agent) CommandNeeds(command string) Needs {
+	needs := agent.shellNeeds(command)
 	needs.Programs = nil
 	return needs
 }
 
 // ScriptNeeds reads content, the script that command calls. It reads shell
 // scripts only.
-func ScriptNeeds(command string, content []byte) Needs {
-	if call, _ := Script(command); !call.Shell(content) {
+func (agent Agent) ScriptNeeds(command string, content []byte) Needs {
+	if call, _ := agent.Script(command); !call.Shell(content) {
 		// gomutants:disable-next-line RETURN_ZERO reason="no needs is the zero value; exhaustruct requires spelling it out"
 		return Needs{Variables: nil, Programs: nil}
 	}
-	return shellNeeds(string(content))
+	return agent.shellNeeds(string(content))
 }
 
 // missingVariables are those read that nothing is known to set.
-func missingVariables(read, assigned map[string]bool) []string {
+func (agent Agent) missingVariables(read, assigned map[string]bool) []string {
 	var missing []string
 	for _, name := range slices.Sorted(maps.Keys(read)) {
-		if assigned[name] || slices.Contains(sandboxVariables, name) || slices.ContainsFunc(sandboxPrefixes,
-			func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
-			continue
+		if !assigned[name] && !slices.Contains(sandboxVariables, name) && !strings.HasPrefix(name, localePrefix) &&
+			!agent.sets(name) {
+			missing = append(missing, name)
 		}
-		missing = append(missing, name)
 	}
 	return missing
+}
+
+// sets reports whether the agent sets the variable for its hooks.
+func (agent Agent) sets(name string) bool {
+	return slices.Contains(agent.variables, name) || slices.ContainsFunc(agent.prefixes,
+		func(prefix string) bool { return strings.HasPrefix(name, prefix) })
 }
 
 // shellUse is what a shell program reads, sets, calls, and defines.
@@ -84,7 +86,7 @@ type shellUse struct {
 	sources bool
 }
 
-func shellNeeds(text string) Needs {
+func (agent Agent) shellNeeds(text string) Needs {
 	none := Needs{Variables: nil, Programs: nil}
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
 	// gomutants:disable-next-line BRANCH_IF reason="a failed parse yields nothing to read either way"
@@ -101,7 +103,7 @@ func shellNeeds(text string) Needs {
 		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value; exhaustruct requires spelling it out"
 		return none
 	}
-	needs := Needs{Variables: missingVariables(use.read, use.assigned), Programs: nil}
+	needs := Needs{Variables: agent.missingVariables(use.read, use.assigned), Programs: nil}
 	// A changed PATH may hold anything.
 	if use.assigned["PATH"] {
 		return needs

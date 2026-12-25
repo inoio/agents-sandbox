@@ -124,3 +124,16 @@ func TestScriptThatChangesThePathStillNeedsItsVariables(t *testing.T) {
 
 	require.Equal(t, hookcheck.Needs{Variables: []string{"TOKEN"}}, needs)
 }
+
+func TestCodexSetsNoVariableOfClaudeCode(t *testing.T) {
+	t.Parallel()
+	const command = `echo $CLAUDE_EFFORT $CLAUDE_PLUGIN_OPTION_URL $HOME $LC_ALL`
+
+	require.Equal(
+		t,
+		[]string{"CLAUDE_EFFORT", "CLAUDE_PLUGIN_OPTION_URL"},
+		hookcheck.Codex.CommandNeeds(command).Variables,
+	)
+	require.Equal(t, []string{"CLAUDE_PROJECT_DIR"},
+		hookcheck.Codex.ScriptNeeds("~/.codex/hooks/x.sh", []byte("cd $CLAUDE_PROJECT_DIR\n")).Variables)
+}

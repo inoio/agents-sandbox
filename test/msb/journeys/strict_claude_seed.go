@@ -77,7 +77,7 @@ const (
 		"', '" + claudeSeedNodeContent + "')\n"
 	// The questions, each complete once its last words show.
 	claudeSeedNodeQuestion = "your team gets node in the image too."
-	claudeSeedHookQuestion = "Import these hooks?"
+	hookQuestion           = "Import these hooks?"
 )
 
 // A hook the user declines when asked hook by hook, so it is neither imported
@@ -196,7 +196,7 @@ var strictClaudeSeedJourney = Journey{
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
 		Then(StepAssertHookOffer()),
-		When(StepChooseHooksOneByOne()),
+		When(StepChooseHooksOneByOne(claudeSeedRunnableHooks, claudeSeedDeclinedCommand)),
 		Then(StepAssertNodeOffer()),
 		When(StepAcceptNodeOffer()),
 		And(StepExitHarnessSetup()),
@@ -342,7 +342,7 @@ func StepAssertHookOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(claudeSeedHookQuestion, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(hookQuestion, scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the hook offer was not asked: %w", err)
 		}
 		if err := hookOfferProblem(driver.StripANSI(ses.Output())); err != nil {
@@ -373,15 +373,16 @@ func hookOfferProblem(prompt string) error {
 	return nil
 }
 
-// StepChooseHooksOneByOne has the user decide hook by hook, and decline one.
-func StepChooseHooksOneByOne() Step {
+// StepChooseHooksOneByOne has the user decide on each of the runnable hooks, and
+// decline the one that runs declinedCommand.
+func StepChooseHooksOneByOne(runnable int, declinedCommand string) Step {
 	return Step{Name: "the user imports all hooks but one, asked one by one", Run: func(c *Context) error {
 		ses, err := session(c)
 		if err != nil {
 			return err
 		}
 		answer := "c"
-		for range claudeSeedRunnableHooks {
+		for range runnable {
 			asked := len(ses.Output())
 			if err := writeLine(c, answer); err != nil {
 				return err
@@ -389,15 +390,15 @@ func StepChooseHooksOneByOne() Step {
 			if _, err := waitForFirstMarker(ses, []string{"[y/N]"}, asked, scaled(secretOfferTimeout)); err != nil {
 				return fmt.Errorf("a hook was not asked about: %w", err)
 			}
-			answer = hookAnswer(string(ses.Output()[asked:]))
+			answer = hookAnswer(string(ses.Output()[asked:]), declinedCommand)
 		}
 		return writeLine(c, answer)
 	}}
 }
 
 // hookAnswer is the user's answer to the question about one hook.
-func hookAnswer(question string) string {
-	if strings.Contains(driver.StripANSI([]byte(question)), claudeSeedDeclinedCommand) {
+func hookAnswer(question, declinedCommand string) string {
+	if strings.Contains(driver.StripANSI([]byte(question)), declinedCommand) {
 		return "n"
 	}
 	return "y"

@@ -136,11 +136,6 @@ hooks should import even when the strict parser refuses the config).
 - Step 2 calls the hook install once in `SeedFromHost`, after `seedStrict`, whose cleanup removes an empty agent
   directory.
 
-**Gap to close when #1404 is rebased onto #1374 (#1412):** the codex hook import must compare hook scripts against the
-credentials of `config.toml`. #1412 refuses a hook script that holds a credential the config import classified, but
-`chooseCodexHooks` runs before any codex config is read, so a token from `config.toml` inside a codex hook script passes
-unless its shape gives it away.
-
 ## Tests
 
 - Policy table: one positive and one negative case per row. Whole configs: minimal, custom provider, a realistic one

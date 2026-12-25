@@ -193,6 +193,7 @@ func seedSetupFromHost(
 	for _, hook := range seeded.LeftOutHooks {
 		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
 	}
+	reportCodexHooks(ui, seeded.CodexHooks)
 	for _, plugin := range seeded.LeftOutPlugins {
 		ui.Infof("first-run setup: left out the plugin `%s`", plugin)
 	}
@@ -215,6 +216,21 @@ func seedSetupFromHost(
 	for _, file := range seeded.UnreviewedInstructions {
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
+	}
+}
+
+func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {
+	for _, problem := range hooks.Problems {
+		ui.Warnf("first-run setup: %s", termio.EscapeControl(problem))
+	}
+	if hooks.Imported > 0 {
+		ui.Infof("first-run setup: imported %d codex hook(s). When codex shows \"Hooks need review\", choose "+
+			"\"Trust all and continue\", or review them with /hooks. Until then they do not run.", hooks.Imported)
+	}
+	if hooks.Declined {
+		ui.Info("first-run setup: no codex hooks were imported; they stay in your host config. " +
+			"Hooks of an earlier import still run in the sandbox: delete ~/.codex/hooks.json there or reset the " +
+			"home volume.")
 	}
 }
 
@@ -344,6 +360,13 @@ func pluginRefusal(offer firstrun.PluginOffer) (string, string) {
 	}
 }
 
+// codexAgent is the agent whose hooks have their own review.
+const codexAgent = "codex"
+
+// failureBlocksCall is hookTexts.failedCheck for a hook that blocks on failure,
+// which only codex's review admits.
+const failureBlocksCall = "codex blocks the tool call."
+
 // The answers to the hook question.
 const (
 	importAllHooks = "a"
@@ -355,7 +378,8 @@ const (
 // import. It names every hook, so consent covers the commands shown and nothing
 // else. Where none can run, it asks whether to import the file without them.
 func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transfer.Hook, bool) {
-	lines := []string{fmt.Sprintf("`%s` defines hooks for %s.", offer.HostPath, offer.Agent)}
+	texts := hookTextsOf(offer.Agent)
+	lines := []string{hookSources(offer)}
 	if len(offer.Blocked) > 0 {
 		lines = append(lines, "These cannot run in the sandbox and are left out:")
 		guards := false
@@ -384,11 +408,14 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 	}
 	lines = append(lines, needHints(needs)...)
 	if scripts {
-		lines = append(lines, "The scripts they call are copied from ~/.claude/hooks/. "+
+		lines = append(lines, "The scripts they call are copied from ~/"+texts.scriptsDir+"/. "+
 			"Their content is not shown, and only common needs of shell scripts are checked: "+
 			"no warning does not mean a script works there.")
 	}
-	lines = append(lines, "Import these hooks? The agent runs them in the sandbox without asking.")
+	if offer.TurnedOffOnHost {
+		lines = append(lines, "Some hooks are turned off on your host; the import does not keep that.")
+	}
+	lines = append(lines, "Import these hooks? "+texts.consent)
 	answer, err := ui.Select(strings.Join(lines, "\n"), []termio.Choice{
 		{Key: importAllHooks, Label: "Import all", Description: "every hook that can run there"},
 		{Key: chooseHooks, Label: "Choose", Description: "decide hook by hook"},
@@ -405,6 +432,40 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 		return chosen, len(chosen) > 0
 	}
 	return nil, false
+}
+
+func hookSources(offer firstrun.HookOffer) string {
+	if len(offer.MoreHostPaths) == 0 {
+		return fmt.Sprintf("`%s` defines hooks for %s.", offer.HostPath, offer.Agent)
+	}
+	paths := append([]string{offer.HostPath}, offer.MoreHostPaths...)
+	return fmt.Sprintf("`%s` define hooks for %s.", strings.Join(paths, "` and `"), offer.Agent)
+}
+
+// hookTexts are the parts of the hook question that depend on the agent.
+type hookTexts struct {
+	scriptsDir string
+	// consent says when an imported hook runs.
+	consent string
+	// failedCheck says what happens to a tool call whose check cannot do its work.
+	failedCheck string
+}
+
+func hookTextsOf(agentName string) hookTexts {
+	if agentName == codexAgent {
+		return hookTexts{
+			scriptsDir: hookcheck.Codex.ScriptsDir,
+			consent: "codex asks you to review them when it first starts in the sandbox. " +
+				"They do not run until you trust them there.",
+			failedCheck: "the tool call still runs, unless the hook itself then denies the call or exits with code 2 " +
+				"and a message on stderr.",
+		}
+	}
+	return hookTexts{
+		scriptsDir:  hookcheck.ClaudeCode.ScriptsDir,
+		consent:     "The agent runs them in the sandbox without asking.",
+		failedCheck: "the tool call still runs, unless the hook itself then exits with code 2 or denies the call.",
+	}
 }
 
 // chooseEachHook asks about one runnable hook at a time. A question that fails
@@ -428,7 +489,7 @@ func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Ho
 func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 	lines := []string{"  " + hookLine(hook)}
 	if needed, found := offer.Needs[hook]; found {
-		lines = append(lines, needLines(hook, needed)...)
+		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
 	}
 	if slices.Contains(offer.NeedsNode, hook) {
 		lines = append(lines, "    needs node, which the default sandbox image lacks")
@@ -445,7 +506,7 @@ func hookLine(hook transfer.Hook) string {
 }
 
 // needLines say under a hook what it uses that the sandbox will not have.
-func needLines(hook transfer.Hook, needs hookcheck.Needs) []string {
+func needLines(hook transfer.Hook, needs hookcheck.Needs, texts hookTexts) []string {
 	var lines []string
 	if len(needs.Variables) > 0 {
 		lines = append(lines, "    reads "+termio.EscapeControl(strings.Join(needs.Variables, ", "))+
@@ -456,8 +517,11 @@ func needLines(hook transfer.Hook, needs hookcheck.Needs) []string {
 			", which the default sandbox image lacks")
 	}
 	if hook.Event == "PreToolUse" && !hook.Background {
-		lines = append(lines, "    If the check fails for lack of it, the tool call still runs, "+
-			"unless the hook itself then exits with code 2 or denies the call.")
+		consequence := texts.failedCheck
+		if hook.BlocksOnFailure {
+			consequence = failureBlocksCall
+		}
+		lines = append(lines, "    If the check fails for lack of it, "+consequence)
 	}
 	return lines
 }

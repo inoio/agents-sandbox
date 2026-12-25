@@ -469,16 +469,27 @@ type sentStub struct {
 
 func (s sentStub) SentToModel(text string) bool { return text == s.sent }
 
-func TestStepScriptShellCommandArmsABashCall(t *testing.T) {
-	stub := &armingStub{}
-	if err := StepScriptShellCommand("touch x").Run(&Context{TB: t, Stub: stub}); err != nil {
-		t.Fatal(err)
+func TestStepScriptShellCommandArmsTheHarnesssShellCall(t *testing.T) {
+	for agentName, want := range map[string]ToolCall{
+		claudeCodeAgentName: {Name: "Bash", Arguments: `{"command":"touch x"}`},
+		codexAgentName:      {Name: "exec_command", Arguments: `{"cmd":"touch x"}`},
+	} {
+		stub := &armingStub{}
+		c := &Context{TB: t, Stub: stub, Harness: Harnesses[agentName]}
+		if err := StepScriptShellCommand("touch x").Run(c); err != nil {
+			t.Fatal(err)
+		}
+		if stub.call != want {
+			t.Errorf("%s: call = %+v, want %+v", agentName, stub.call, want)
+		}
 	}
-	if stub.call.Name != "Bash" || stub.call.Arguments != `{"command":"touch x"}` {
-		t.Errorf("call = %+v, want a Bash call of the command", stub.call)
-	}
-	if err := StepScriptShellCommand("touch x").Run(&Context{TB: t}); err == nil {
-		t.Error("without a stub: want an error")
+	for name, c := range map[string]*Context{
+		"no stub":       {TB: t, Harness: claudeCodeHarness},
+		"no shell call": {TB: t, Stub: &armingStub{}},
+	} {
+		if err := StepScriptShellCommand("touch x").Run(c); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
 	}
 }
 

@@ -174,10 +174,13 @@ func TestClaudeSeedHostConfigReportsAnAdapterFileItCannotDecode(t *testing.T) {
 
 func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
 	declined := "Import this hook?\r\n  PostToolUse [Write]: " + claudeSeedDeclinedCommand + " [y/N]: "
-	if got := hookAnswer(declined); got != "n" {
+	if got := hookAnswer(declined, claudeSeedDeclinedCommand); got != "n" {
 		t.Errorf("answer = %q, want n", got)
 	}
-	if got := hookAnswer("Import this hook?\r\n  Stop: " + claudeSeedNotifyCommand + " [y/N]: "); got != "y" {
+	if got := hookAnswer(
+		"Import this hook?\r\n  Stop: "+claudeSeedNotifyCommand+" [y/N]: ",
+		claudeSeedDeclinedCommand,
+	); got != "y" {
 		t.Errorf("answer = %q, want y", got)
 	}
 }

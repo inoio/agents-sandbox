@@ -106,15 +106,18 @@ func StepScriptWriteFile(name, content string) Step {
 	}}
 }
 
-// StepScriptShellCommand makes the stub answer the next turn with a Bash call of
-// claude-code running command.
+// StepScriptShellCommand makes the stub answer the next turn with the
+// harness's tool call that runs command, through the adapter's ShellCall.
 func StepScriptShellCommand(command string) Step {
 	name := "the stub answers the next turn by running " + strconv.Quote(command)
 	return Step{Name: name, Run: func(c *Context) error {
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
-		c.Stub.ScriptToolCall(ToolCall{Name: "Bash", Arguments: mustJSON(map[string]string{"command": command})})
+		if c.Harness.Drive.ShellCall == nil {
+			return fmt.Errorf("the %s adapter declares no ShellCall", c.Agent)
+		}
+		c.Stub.ScriptToolCall(c.Harness.Drive.ShellCall(command))
 		return nil
 	}}
 }

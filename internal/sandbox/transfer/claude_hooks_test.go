@@ -167,6 +167,8 @@ func TestReviewHooksShowsWhatChangesWhenOrHowAHandlerRuns(t *testing.T) {
 		`{"type":"command","command":"echo","if":"Bash(git *)"}`:           "echo (only if Bash(git *))",
 		`{"type":"command","command":"echo","if":"Edit(*.ts)","async":true}`: "echo (only if Edit(*.ts)) " +
 			"(in the background, cannot block)",
+		`{"type":"command","command":"echo","if":"Edit(*.go)","timeout":5}`: "echo (only if Edit(*.go)) " +
+			"(times out after 5s)",
 		`{"type":"prompt","prompt":"ok","if":"Bash(rm *)","statusMessage":"x"}`: "prompt: ok (only if Bash(rm *))",
 		`{"type":"agent","prompt":"ok","statusMessage":"x"}`:                    "agent: ok",
 	} {

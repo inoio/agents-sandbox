@@ -34,6 +34,7 @@ var nodeShebangs = []string{"#!/usr/bin/node", "#!/usr/bin/env node"}
 // hookScripts reads the host scripts the imported hooks call. Each is read
 // once, so what is installed is what the offer was made for.
 type hookScripts struct {
+	agent    hookcheck.Agent
 	hostHome string
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
@@ -49,7 +50,13 @@ type hookScript struct {
 }
 
 func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, credentials: nil}
+	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir)
+}
+
+func newAgentHookScripts(agent hookcheck.Agent, hostHome, targetDir string) *hookScripts {
+	return &hookScripts{
+		agent: agent, hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, credentials: nil,
+	}
 }
 
 // check is the transfer.HookScripts of the host: why call's script cannot go
@@ -86,7 +93,7 @@ func (s *hookScripts) anyHoldsCredential(paths []string) bool {
 func (s *hookScripts) needingNode(hooks []transfer.Hook) []transfer.Hook {
 	return slices.DeleteFunc(slices.Clone(hooks), func(hook transfer.Hook) bool {
 		// A hook that calls no script yields an empty call, which needs nothing.
-		call, _ := hookcheck.Script(hook.Command)
+		call, _ := s.agent.Script(hook.Command)
 		return call.Interpreter != hookcheck.Node &&
 			(!call.Direct || !executable(s.load(hook.Script).content, nodeShebangs))
 	})
@@ -110,7 +117,7 @@ func executable(content []byte, shebangs []string) bool {
 
 // target is where the script at path goes.
 func (s *hookScripts) target(path string) string {
-	return filepath.Join(s.targetDir, filepath.Base(filepath.FromSlash(hookcheck.ScriptsDir)), filepath.FromSlash(path))
+	return filepath.Join(s.targetDir, filepath.Base(filepath.FromSlash(s.agent.ScriptsDir)), filepath.FromSlash(path))
 }
 
 // holdsOther reports whether something else than a regular file with content
@@ -144,7 +151,7 @@ func (s *hookScripts) readScript(path string) hookScript {
 	// An unresolvable home is empty, so everything under it counts as outside.
 	home, _ := filepath.EvalSymlinks(s.hostHome)
 	walker := &instructionWalker{home: home, visited: nil, escapingLinks: nil}
-	scriptsDir, _, found := walker.resolve(filepath.Join(s.hostHome, filepath.FromSlash(hookcheck.ScriptsDir)))
+	scriptsDir, _, found := walker.resolve(filepath.Join(s.hostHome, filepath.FromSlash(s.agent.ScriptsDir)))
 	// gomutants:disable-next-line BRANCH_IF reason="without a directory the script is not found either"
 	if found != pathResolved {
 		return refused("the script is missing")
