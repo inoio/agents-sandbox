@@ -350,8 +350,9 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
   mode counts as `default`); the finding names them and asks
   as a whole, defaulting to Skip. An `env` credential that holds the entry's own `${NAME}` placeholder, declared as a
-  literal-placeholder secret whose scope covers the key's host, is an authorized reference on write-back (the seed
-  wrote it); any other reference refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
+  literal-placeholder secret whose scope covers the key's host and, when it is limited to header fields, the header
+  claude-code sends the key in, is an authorized reference on write-back (the seed wrote it); any other reference
+  refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
   refuses the unit, like the seed.
 - `agent.ReadBackPaths` declares `.claude/settings.json` so the strict write-back sees the session change it; the
   read-back never classifies it (`readback.SkipsInlineCredentials`) and the heuristic write-back skips it.

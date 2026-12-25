@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 const claudeSettingsPath = ".claude/settings.json"
@@ -434,6 +435,54 @@ func TestClaudePermissionRuleListIsAFlatArrayOfStringsInTheWalkedDocument(t *tes
 	require.Equal(t, Refuse, decide(`{"permissions":{"allow":[["a"]]}}`, "allow", true).Disposition, "a nested list")
 }
 
+func TestClaudePlaceholderOfAHeaderBoundSecretIsAuthorizedOnlyInItsOwnHeader(t *testing.T) {
+	t.Parallel()
+	for name, testCase := range map[string]struct {
+		envVar string
+		scope  envsecret.HeaderScope
+		reason TransferReason
+	}{
+		"the key's header": {
+			keyAnthropicAPIKey, envsecret.HeaderScope{Hosts: []string{claudeCodeAPIHost}, Fields: []string{"X-Api-Key"}}, "",
+		},
+		"the token's header": {
+			keyAnthropicAuthToken,
+			envsecret.HeaderScope{Hosts: []string{claudeCodeAPIHost}, Fields: []string{"authorization"}},
+			"",
+		},
+		"among other headers": {
+			keyAnthropicAPIKey,
+			envsecret.HeaderScope{Hosts: []string{claudeCodeAPIHost}, Fields: []string{"authorization", "x-api-key"}},
+			"",
+		},
+		"another header": {
+			keyAnthropicAPIKey,
+			envsecret.HeaderScope{Hosts: []string{claudeCodeAPIHost}, Fields: []string{"authorization"}},
+			ReasonUnauthorizedReference,
+		},
+		"another host": {
+			keyAnthropicAPIKey,
+			envsecret.HeaderScope{Hosts: []string{"llm.example.com"}, Fields: []string{"x-api-key"}},
+			ReasonWriteBackChanged,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := parsedEffect(t, `{"env":{"`+testCase.envVar+`":"${`+testCase.envVar+`}"}}`)
+
+			decision := claudeCodeTransferPolicy().Decides(
+				[]string{"env", testCase.envVar}, lookupMember(document, "env", testCase.envVar), &PolicyContext{
+					Direction: TransferWriteBack, Document: document, DeclaredEnvVars: nil,
+					HeaderScopes:        map[string]envsecret.HeaderScope{testCase.envVar: testCase.scope},
+					LiteralPlaceholders: map[string]bool{testCase.envVar: true},
+				})
+
+			require.Equal(t, testCase.reason, decision.Reason)
+			require.Equal(t, testCase.reason == "", decision.Disposition == AuthorizedReference)
+		})
+	}
+}
+
 func TestClaudePlaceholderIsAuthorizedOnlyForTheEntrysOwnCoveredSecretOnWriteBack(t *testing.T) {
 	t.Parallel()
 	document := parsedEffect(t, `{"env":{"ANTHROPIC_API_KEY":"${ANTHROPIC_API_KEY}"}}`)
@@ -448,14 +497,14 @@ func TestClaudePlaceholderIsAuthorizedOnlyForTheEntrysOwnCoveredSecretOnWriteBac
 		return ctx
 	}
 	reasonFor := func(value *configdecode.TransferValue, ctx *PolicyContext, envVar string) TransferReason {
-		return claudePlaceholderDecision(value, ctx, envVar).Reason
+		return claudePlaceholderDecision(value, ctx, envVar, claudeAPIKeyHeader).Reason
 	}
 	unchanged := func(*PolicyContext) {}
 
 	require.Equal(
 		t,
 		AuthorizedReference,
-		claudePlaceholderDecision(node, context(unchanged), keyAnthropicAPIKey).Disposition,
+		claudePlaceholderDecision(node, context(unchanged), keyAnthropicAPIKey, claudeAPIKeyHeader).Disposition,
 	)
 	require.Equal(t, ReasonUnauthorizedReference,
 		reasonFor(node, context(func(c *PolicyContext) { c.Direction = TransferSeed }), keyAnthropicAPIKey))

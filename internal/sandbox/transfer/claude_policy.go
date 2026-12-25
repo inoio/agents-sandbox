@@ -297,7 +297,7 @@ func claudeCredentialDecision(
 	case node.Scalar == "":
 		return allow()
 	case holdsReference(node.Scalar):
-		return claudePlaceholderDecision(node, ctx, envVar)
+		return claudePlaceholderDecision(node, ctx, envVar, header)
 	}
 	host, ok := claudeKeyHost(ctx.Document)
 	if !ok {
@@ -310,12 +310,14 @@ func claudeCredentialDecision(
 }
 
 // claudePlaceholderDecision authorizes the `${NAME}` placeholder of the entry's
-// own declared secret in a write-back, when the declaration covers the host the
-// key is sent to; any other reference is unauthorized.
-func claudePlaceholderDecision(node *configdecode.TransferValue, ctx *PolicyContext, envVar string) Decision {
+// own declared secret in a write-back, when the declaration covers the host and
+// the header the key is sent to; any other reference is unauthorized.
+func claudePlaceholderDecision(
+	node *configdecode.TransferValue, ctx *PolicyContext, envVar, header string,
+) Decision {
 	// A value that is no authorizable reference yields no name, which no entry owns.
 	form, name, _ := authorizableReference(node.Scalar)
-	scopes, declared := ctx.DeclaredEnvVars[name]
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, header)
 	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
 		!declared || !ctx.LiteralPlaceholders[name] {
 		return refuse(ReasonUnauthorizedReference)
@@ -329,7 +331,7 @@ func claudePlaceholderDecision(node *configdecode.TransferValue, ctx *PolicyCont
 		return refuse(ReasonWriteBackChanged)
 	}
 	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: claudeCodeProvider, EnvVar: name, Hosts: covering, Host: host, Prefix: "", HeaderField: "",
+		Provider: claudeCodeProvider, EnvVar: name, Hosts: covering, Host: host, Prefix: "", HeaderField: header,
 	}}
 }
 
