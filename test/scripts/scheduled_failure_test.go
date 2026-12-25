@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v4"
 )
 
 func TestScheduledFailureReport(t *testing.T) {
@@ -77,23 +79,30 @@ func TestScheduledFailureCoversEveryScheduledWorkflow(t *testing.T) {
 	}
 	listed := strings.Split(match[1], ", ")
 
-	paths, err := filepath.Glob(filepath.Join(dir, "*.yml"))
-	if err != nil {
-		t.Fatalf("list workflows: %v", err)
+	var paths []string
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		matched, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			t.Fatalf("list workflows: %v", err)
+		}
+		paths = append(paths, matched...)
 	}
-	schedule := regexp.MustCompile(`(?m)^  schedule:`)
-	name := regexp.MustCompile(`(?m)^name: (.+)$`)
 	var scheduled []string
 	for _, path := range paths {
-		content := readText(t, path)
-		if !schedule.MatchString(content) {
+		var workflow struct {
+			Name string         `yaml:"name"`
+			On   map[string]any `yaml:"on"`
+		}
+		if err := yaml.Unmarshal([]byte(readText(t, path)), &workflow); err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		if _, ok := workflow.On["schedule"]; !ok {
 			continue
 		}
-		found := name.FindStringSubmatch(content)
-		if found == nil {
+		if workflow.Name == "" {
 			t.Fatalf("%s has a schedule but no name", path)
 		}
-		scheduled = append(scheduled, found[1])
+		scheduled = append(scheduled, workflow.Name)
 	}
 
 	slices.Sort(listed)
