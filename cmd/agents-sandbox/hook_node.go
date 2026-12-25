@@ -117,8 +117,9 @@ func createFile(path string, content []byte) error {
 		return err
 	}
 	_, err = file.Write(content)
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="closing a file just written only fails on a failing disk"
-	if err = errors.Join(err, file.Close()); err != nil {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="closing a file just written only fails on a failing disk"
+	err = errors.Join(err, file.Close())
+	if err != nil {
 		// O_EXCL made this file, and a partial one would block the retry.
 		return errors.Join(err, os.Remove(path))
 	}

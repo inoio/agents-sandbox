@@ -484,6 +484,7 @@ func TestScriptLeaksSecretReadsTheOperandsOfParameterExpansions(t *testing.T) {
 		`n="${MAX_TOKENS:-4096}${API_TOKEN:-hunter}"`:    true,
 		`t="${API_TOKEN:-123456}"`:                       true,
 		`API_TOKEN="${LIMIT:-4096}"`:                     true,
+		`API_TOKEN="${MAX:-4096}"`:                       true,
 	} {
 		require.Equal(t, want, ScriptLeaksSecret([]byte("#!/bin/sh\n"+content+"\n")), content)
 		require.Equal(t, want, shownText(content) == hiddenHook, content)
