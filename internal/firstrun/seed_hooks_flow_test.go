@@ -681,13 +681,16 @@ func TestStrictSeedLeavesOutAScriptThatHoldsACredentialOfTheSettings(t *testing.
 				`{"type":"command","command":"~/.claude/hooks/done.sh"},` +
 				`{"type":"command","command":"echo finished"}]}]}}`
 
+			settings = strings.Replace(settings, `"hooks":[`, `"hooks":[{"type":"command",`+
+				`"command":"~/.claude/hooks/clean.sh"},`, 1)
+
 			slugDir, result, err := claudeCodeStrictSeedIn(t, settings,
-				map[string]string{".claude/hooks/done.sh": script},
+				map[string]string{".claude/hooks/done.sh": script, ".claude/hooks/clean.sh": "#!/bin/sh\n"},
 				SeedOptions{SelectHooks: recordOffers(&offers)})
 
 			require.NoError(t, err)
 			require.Len(t, offers, 1)
-			require.Len(t, offers[0].Runnable, 1)
+			require.Len(t, offers[0].Runnable, 2)
 			require.Len(t, offers[0].Blocked, 1)
 			require.Contains(t, offers[0].Blocked[0].Reason, "credential")
 			require.NotContains(t, offers[0].Blocked[0].Reason, token)
@@ -760,4 +763,25 @@ func TestStrictSeedNeverDeclaresHooksWhoseSelectionWasDeclined(t *testing.T) {
 			require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
 		})
 	}
+}
+
+// Only the hooks are closed to the declare offer: what else the file holds can
+// still be declared once the table is left out.
+func TestStrictSeedDeclaresOtherSettingsBesideDeclinedHooks(t *testing.T) {
+	var offered [][][]string
+
+	slugDir, _, err := claudeCodeStrictSeedWith(t, `{"enabledPlugins":{"x":true},`+strings.TrimPrefix(mixedHooks, "{"),
+		SeedOptions{
+			SelectHooks: importNoHooks,
+			OmitEntries: func(OmitOffer) bool { return true },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				offered = append(offered, offer.Paths)
+				return []string{"enabledPlugins.**"}, true
+			},
+		})
+
+	require.NoError(t, err)
+	require.Len(t, offered, 1)
+	require.Len(t, offered[0], 1, "the plugins only: %v", offered[0])
+	require.NotContains(t, managedClaudeSettings(t, slugDir), "echo finished")
 }

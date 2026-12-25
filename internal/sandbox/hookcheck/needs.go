@@ -224,6 +224,7 @@ func (use *shellUse) call(words []*syntax.Word) {
 	}
 	// "command -v" only looks a program up. What the script calls after it
 	// counts, since nothing tells that the lookup guards the call.
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="an option alone names no program either way"
 	if name == "command" && len(arguments) > 0 && (arguments[0] == "-v" || arguments[0] == "-V") {
 		return
 	}

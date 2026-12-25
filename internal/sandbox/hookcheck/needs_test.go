@@ -87,6 +87,8 @@ func TestShellScriptNeedsProgramsTheImageLacks(t *testing.T) {
 		`command -v prettier && prettier x`:                   {"prettier"},
 		`command -V gh >/dev/null; gh pr list`:                {"gh"},
 		`command -v gh >/dev/null || exit 0`:                  nil,
+		`command -V gh >/dev/null || exit 0`:                  nil,
+		`cargo -v build; gh -V`:                               {"cargo", "gh"},
 		`if which ruff >/dev/null; then ruff check; fi`:       {"ruff"},
 		`type -p black && black .; hash mypy && mypy`:         {"black", "mypy"},
 		`source ~/.nvm/nvm.sh; npx x`:                         nil,

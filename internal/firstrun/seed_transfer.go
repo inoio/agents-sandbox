@@ -624,7 +624,7 @@ func (run seedRun) admitSecrets(
 ) ([]string, string) {
 	names, refusal := run.addCreatedSecrets(decl.created, admitted, declared)
 	run.hookScripts.credentials = credentialValues(admitted)
-	if refusal == "" && run.hookScripts.anyHoldsCredential(decl.scripts) {
+	if run.hookScripts.anyHoldsCredential(decl.scripts) {
 		refusal = "Did not copy the transfer unit: a hook script holds a credential of your settings, " +
 			"which would reach the sandbox with it; remove it from the script and run again."
 	}
