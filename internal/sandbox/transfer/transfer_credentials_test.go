@@ -301,3 +301,11 @@ func TestCredentialReferenceBoundByAHeaderLimitedSecret(t *testing.T) {
 	require.False(t, elsewhere.BoundBy(nil, headers, nil))
 	require.False(t, outsideHeader.BoundBy(nil, headers, nil), "a provider key is no header")
 }
+
+func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
+	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
+	require.False(t, hostScopeCovers("*.example.com", "example.com"))
+}

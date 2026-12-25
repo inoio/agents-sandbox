@@ -1105,14 +1105,6 @@ func TestOpencode2EndpointHostFallsBackPastAnUnusableBaseURL(t *testing.T) {
 	require.Empty(t, host(`"http://[::1"`), "an unparsable baseURL names no host")
 }
 
-func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
-	t.Parallel()
-
-	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
-	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
-	require.False(t, hostScopeCovers("*.example.com", "example.com"))
-}
-
 func TestOpencode2PluginListIsLeftToTheUserTierAsAWhole(t *testing.T) {
 	t.Parallel()
 
