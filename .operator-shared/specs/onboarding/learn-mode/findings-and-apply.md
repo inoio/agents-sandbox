@@ -391,6 +391,13 @@ plain text in the home volume is the weaker outcome.
   nothing, since the reuse is decided under it. A finding whose writes are all project-scope or only render text
   takes no per-slug lock: the
   trust approvals gate a project write, and holding the two lock kinds in an unbounded order would risk a deadlock.
+- **A saved secret warns while interception is off** for the session agent in this checkout: with `intercept-tls: off`
+  the agent's next ordinary run is refused
+  ([interception](../../network-and-secrets/interception-and-proxy.md#networkintercept-tls)), which the learning session
+  hides because its overlay turns interception on. The prompt of a finding that stores a secret carries the warning;
+  Save all logs it once after its writes; the UC4 seed logs it after storing a secret. The applier judges the policy
+  configured at that moment, so a lock accepted earlier in the review, which writes `intercept-tls: on`, silences it.
+  It is a warning only: the save goes ahead, and other clones and agents are left to the refusal at launch.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

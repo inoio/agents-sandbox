@@ -80,6 +80,10 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 - `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± docker, plus the curl-less opencode2 helper acceptance test and the helper-ancestor normalization test). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). The integration builds adopt the production build-CA bundle, assembled from the runtime's published CAs, so the suite runs inside an intercepted agents-sandbox VM as well as on a plain host; the Fedora fixtures install that bundle in the project body because the launcher trusts it only in its tool stages (see `specs/runner-image/image-composition.md`). A user's own Dockerfile that downloads over HTTPS still needs a [CA-trusting base](../../docs/recipes/docker-ca-trust.md).
 - Custom-base requirements (shadow-utils, a POSIX login shell, tar, no curl, df, chmod, chown, mkdir, or ln needed for launcher HTTP/SSE, disk-probe, filesystem setup, and link opening because the guest helper covers them; `mkdir` is still needed for `msb-trust chrome`; docker prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
 
+### `interceptconflict/` — Explains `intercept-tls: off` beside a secret
+
+- `interceptconflict.go` — `Launch.Validate` (the launch refusal: setting, secret files, ways out) and `Launch.SavedSecretWarning` (the learn-apply and first-run-seed warning).
+
 ### `keepalive/` — Shared VM `Touch` keeper
 
 - `keepalive.go` — `KeepAlive` (asynchronous loop) and `Start` (synchronous first touch), the shared keeper holding a VM against the runtime idle timer, used by `vm`'s ensure reconciliation hold, `prepare`'s startup hold, and `session`'s serve-only and directory-load keepers (`specs/vm/startup-keepalive.md`).

@@ -58,8 +58,7 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	}
 	// Resolve the process-wide factories once, at the entry point.
 	paths := configpaths.Get()
-	// The preview refuses a secret file a real run would refuse.
-	if err = envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
+	if err = previewSecrets(paths, opts); err != nil {
 		return Preview{}, err
 	}
 	dclient := docker.Get()
@@ -108,4 +107,18 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 		HomeVolume:            homeVolume,
 		CreateHome:            createHome,
 	}, nil
+}
+
+// previewSecrets refuses what a real run would refuse about its secrets: a
+// secret file it cannot parse, and a network policy that cannot be applied
+// beside them. A learning run turns interception on for its session, so its
+// policy is not judged.
+func previewSecrets(paths configpaths.ConfigPaths, opts options.RunOptions) error {
+	env, err := envsecret.LoadEnvAndSecrets(
+		termio.DiscardLogger(), configpaths.ConfigScopes(paths, opts.ConfigSlug), nil,
+	)
+	if err != nil || opts.Learn {
+		return err
+	}
+	return validateNetworkWithSecrets(paths, opts, env.Secrets)
 }

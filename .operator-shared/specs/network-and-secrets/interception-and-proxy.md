@@ -28,6 +28,21 @@ whenever a secret is configured, so a nil TLS field does not disable it. The lau
 `off`-with-secrets with an actionable error naming the limitation rather than claiming to disable it and silently
 leaving interception on. `off` without secrets is accepted.
 
+`network.Policy.ValidateWithSecrets` owns the rule; `internal/sandbox/interceptconflict` explains it, for a real run, a
+`--dry-run`, and the save-time warnings ([findings and apply](../onboarding/learn-mode/findings-and-apply.md#applying)):
+
+- The refusal names the agent, each secret (never its value) with every file that declares it and who shares that file,
+  and the setting in effect. A per-slug secret file is shared by every clone and agent, so the secret may have come from
+  another checkout.
+- The setting is the environment variable, else the key and file that `NetworkFor` resolves, including the rule that a
+  shared key in a higher layer clears an agent's own (`viperconfig.FindInterceptOff`). When it cannot be determined, the
+  possible keys are named, never a guessed file.
+- The remedy is "set it to `auto`", not "remove it": a lower layer may hold `off` too. The variable set to `auto`
+  overrides every layer for one run.
+- `--dry-run --learn` is not refused, because the learning session's overlay turns interception on. A learning run whose
+  observation channel fails to start has no overlay and is refused.
+- Narrower secret scopes, starting without the secrets, and switching interception automatically were rejected (#1171).
+
 ### `network.tls-bypass`
 
 A list of hosts whose traffic is **not** intercepted: an exact host, or a `*.suffix` covering its subdomains.
