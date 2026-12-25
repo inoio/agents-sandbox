@@ -332,6 +332,23 @@ func httpsHostGateway(document *configdecode.TransferDocument, provider string) 
 	return err == nil && endpoint.Scheme == schemeHTTPS && strings.EqualFold(endpoint.Hostname(), opencode2HostGateway)
 }
 
+// seedsForUninterceptedPort reports whether a seed reads a credential for the
+// URL at the member path that is an https one with an explicit port other than
+// 443. The runtime intercepts only port 443, so it substitutes no secret there.
+// A write-back is exempt: a literal the user keeps in the managed config must
+// not block saving other settings. So is a local host, which gets no
+// substitution on port 443 either.
+func seedsForUninterceptedPort(ctx *PolicyContext, path ...string) bool {
+	address := lookupMember(ctx.Document, path...)
+	if ctx.Direction != TransferSeed || address == nil {
+		return false
+	}
+	endpoint, err := url.Parse(address.Scalar)
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="both callers refuse a URL that does not parse before they ask"
+	return err == nil && endpoint.Scheme == schemeHTTPS && endpoint.Port() != "" && endpoint.Port() != "443" &&
+		!localEndpointHost(endpoint.Hostname())
+}
+
 // localEndpointHost reports whether host is loopback or the host gateway.
 func localEndpointHost(host string) bool {
 	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, opencode2HostGateway) {
@@ -358,6 +375,8 @@ func (p opencode2Policy) apiKeyDecision(
 	}
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
+	// A literal yields no name, which nothing declares.
+	scopes, declared := ctx.DeclaredEnvVars[name]
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -367,12 +386,13 @@ func (p opencode2Policy) apiKeyDecision(
 		// The host-gateway HTTPS route delivers the placeholder unsubstituted,
 		// so a migrated key would never authenticate there.
 		return refuse(ReasonCredentialUnclassified)
+	case !declared && seedsForUninterceptedPort(ctx, providerKey(), keyPath[1], keyOptions, keyBaseURL):
+		return refuse(ReasonCredentialEndpointPort)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
 			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
 		}}
 	}
-	scopes, declared := ctx.DeclaredEnvVars[name]
 	covering := coveringScopes(scopes, host)
 	switch {
 	case !declared && p.providerBaseURLRefused(keyPath, ctx):
@@ -1136,11 +1156,14 @@ func (opencode2Policy) mcpHeaderDecision(
 		Provider: "mcp-" + name, EnvVar: "", Hosts: []string{host}, Host: host,
 		Prefix: prefix, HeaderField: strings.ToLower(header),
 	}
+	neverSubstituted := seedsForUninterceptedPort(ctx, append(slices.Clone(server), "url")...)
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:
 		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
 		switch {
+		case !declared && neverSubstituted:
+			return refuse(ReasonCredentialEndpointPort)
 		case !declared:
 			binding.EnvVar = envVar
 			return missingSecret(ctx, form, binding)
@@ -1157,6 +1180,8 @@ func (opencode2Policy) mcpHeaderDecision(
 	case ctx.Direction != TransferSeed, token == "", holdsReference(token),
 		strings.ContainsFunc(token, unicode.IsSpace):
 		return refuse(ReasonMCPHeaderUnsupported)
+	case neverSubstituted:
+		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.EnvVar = mcpHeaderEnvVar(name, header)
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding, ChildrenDecided: false}

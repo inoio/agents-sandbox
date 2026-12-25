@@ -9,7 +9,7 @@ The strict opencode2 seed refuses a reference nothing declares (`dependency-miss
 create the declaration instead.
 
 - **What is offered.** A seeded `{env:NAME}` reference (provider `apiKey`, or an MCP `Authorization`/`X-API-Key`-style
-  header) that no scope declares yields a `transfer.MissingSecret`: the name, the host the reference's endpoint implies,
+  header) that no scope declares, for an endpoint without an explicit port other than 443, yields a `transfer.MissingSecret`: the name, the host the reference's endpoint implies,
   and the one header it is limited to (empty for a provider key). `${NAME}` references, write-backs, and a name two
   references scope differently are never offered, nor is a name from the system-variable list in the transfer policy (`PATH`, `HOME`, `LC_*`, `XDG_*`, `DOCKER_*`, every variable a profile or the runner image sets in the guest, and similar): the secret would replace that variable in the guest.
 - **Consent and source.** Only the named variable is read from the host environment, and only when it is set to a
@@ -29,7 +29,8 @@ create the declaration instead.
 - **Order.** The secret offer runs before the declare offer, so a file with a missing secret and an unreviewed path gets both.  A reference under a path nothing authorizes is offered too, and the path is then offered for declaring.
 - **Install.** The accepted secrets count as declared for the walk, so the reference authorizes against the host and
   header the dialog named. They are written with the unit's other new secrets and roll back with it. A secret no
-  admitted member still references is not written.
+  admitted member still references is not written. An accepted name counts as declared everywhere in the unit, so a
+  reference to it for the same host on another port, which alone would refuse, is copied too.
 - **Under the lock.** The variable is read again; one no longer set refuses the unit. A reference that moved to another
   host or header no longer matches the declared scope and refuses.
 - **Scope of the secret.** It is stored in the per-slug `env.secret.yaml`, with the default placeholder; the managed config

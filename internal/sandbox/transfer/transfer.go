@@ -46,6 +46,10 @@ const (
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
 	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
+	// ReasonCredentialEndpointPort marks a credential for an https endpoint on
+	// a port the runtime substitutes no secret on.
+	//nolint:gosec // G101: a reason code, not a credential
+	ReasonCredentialEndpointPort TransferReason = "credential-endpoint-port"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialConflict    TransferReason = "credential-conflict"
 	ReasonDependencyMissing     TransferReason = "dependency-missing"

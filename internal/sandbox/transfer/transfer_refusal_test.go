@@ -21,6 +21,7 @@ func TestRefusalPrecedence(t *testing.T) {
 		{
 			ReasonExcludedPath, ReasonCredentialUnclassified, ReasonUnauthorizedReference,
 			ReasonCredentialConflict, ReasonDependencyMissing, ReasonMCPHeaderUnsupported,
+			ReasonCredentialEndpointPort,
 		},
 		{ReasonWriteBackChanged, ReasonBaselineMissing},
 		{ReasonValueOutsideDomain},
@@ -111,6 +112,18 @@ func TestRenderAnUnauthorizedReferenceNeitherCallsItACredentialNorOffersAPattern
 	require.Contains(t, text, "(at `<key 1>`)")
 	require.NotContains(t, text, "credential")
 	require.NotContains(t, text, "learn.safe-key-patterns")
+}
+
+func TestRenderACredentialForAnotherPortNamesTheWayOut(t *testing.T) {
+	t.Parallel()
+	refusals := []TransferRefusal{refusal(ReasonCredentialEndpointPort, "provider", "<key 1>", "options", "apiKey")}
+
+	require.Equal(t, "Did not copy `~/.config/opencode/opencode.jsonc`: the credential (at "+
+		"`provider.<key 1>.options.apiKey`) is for an endpoint on a port other than 443. The sandbox inserts "+
+		"secrets only into HTTPS requests on port 443, so it would never authenticate there. Use an endpoint on "+
+		"port 443, or remove the credential. Your host file is unchanged.",
+		Render(refusedFile, "opencode2", TransferSeed, refusals))
+	require.Empty(t, RenderBaseline("opencode2", ReasonCredentialEndpointPort))
 }
 
 func TestRenderAnUnsupportedHarness(t *testing.T) {
