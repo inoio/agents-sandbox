@@ -101,6 +101,23 @@ func TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader(t *testing.T) {
 	}
 }
 
+// TestDecideRefusesANarrowerLimitForAProposalNamingHeaders pins that a proposal
+// naming headers is not served by a declaration that lacks one of them.
+func TestDecideRefusesANarrowerLimitForAProposalNamingHeaders(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	declared := proposedSpec()
+	declared.HeaderFields = []string{"authorization"}
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
+	narrower := request(paths)
+	narrower.Spec.HeaderFields = []string{"authorization", "x-api-key"}
+
+	decision, err := Decide(narrower)
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+}
+
 // TestDecideRefusesADifferentDeclaration pins that a declaration in either user
 // scope that differs from the proposed binding is a conflict, with a reason
 // that names the binding but not a value.
