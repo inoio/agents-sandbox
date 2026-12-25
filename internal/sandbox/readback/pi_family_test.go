@@ -1,0 +1,201 @@
+package readback
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// harmlessHeaderToken is a token no shape rule recognises, so only its place
+// in the document can mark it as a credential.
+const harmlessHeaderToken = "q7Rk2mVx9TzLp4Ws"
+
+// classified is the part of a credential the pi-family tests compare.
+type classified struct {
+	EnvVar, Field, Value string
+	Hosts                []string
+}
+
+func classify(source, document string) []classified {
+	var result []classified
+	for _, credential := range InlineCredentialsIn(source, []byte(document)) {
+		result = append(result, classified{
+			EnvVar: credential.EnvVar, Field: credential.Field, Value: credential.Value, Hosts: credential.Hosts,
+		})
+	}
+	return result
+}
+
+func TestPiModelsHeadersAreScopedToTheirEndpoint(t *testing.T) {
+	document := `{
+  // pi reads models.json with comments
+  "providers": {
+    "acme": {
+      "baseUrl": "https://api.acme.example/v1",
+      "headers": {"X-Trace": "` + harmlessHeaderToken + `", "User-Agent": "my-long-agent-name"},
+      "models": [
+        {"id": "a", "headers": {"X-Model": "model-token-123456"}},
+        {"id": "b", "baseUrl": "https://eu.acme.example", "headers": {"Authorization": "Bearer eu-token-123456"}}
+      ],
+      "modelOverrides": {"a": {"headers": {"X-Override": "override-token-1"}}},
+      "imageModelOverrides": {"a": {"headers": {"X-Image": "image-token-12345"}}},
+      "classifierModelOverrides": {"a": {"headers": {"X-Class": "class-token-12345"}}}
+    },
+    "builtin": {"headers": {"X-Other": "other-token-12345"}}
+  }
+}`
+	acme, eu := []string{"api.acme.example"}, []string{"eu.acme.example"}
+
+	require.ElementsMatch(t, []classified{
+		{"ACME_X_TRACE", "x-trace", harmlessHeaderToken, acme},
+		{"ACME_X_MODEL", "x-model", "model-token-123456", acme},
+		{"ACME_AUTHORIZATION", "authorization", "eu-token-123456", eu},
+		{"ACME_X_OVERRIDE", "x-override", "override-token-1", acme},
+		{"ACME_X_IMAGE", "x-image", "image-token-12345", acme},
+		{"ACME_X_CLASS", "x-class", "class-token-12345", acme},
+		{"BUILTIN_X_OTHER", "x-other", "other-token-12345", nil},
+	}, classify(".pi/agent/models.json", document))
+}
+
+func TestPiMCPCredentialsAreScopedToTheServer(t *testing.T) {
+	document := `{"mcpServers": {
+  "remote": {
+    "url": "https://mcp.example.com/mcp",
+    "headers": {"X-Session": "` + harmlessHeaderToken + `"},
+    "oauth": {"clientId": "public-client-id", "clientSecret": "client-secret-12345"},
+    "auth": {"provider": "anthropic"}
+  },
+  "local": {
+    "command": "server",
+    "env": {"GREETING": "` + harmlessHeaderToken + `", "LOG_LEVEL": "debugging", "HOME_URL": "https://example.com/x"}
+  }
+}}`
+	host := []string{"mcp.example.com"}
+
+	require.ElementsMatch(t, []classified{
+		{"MCP_REMOTE_X_SESSION", "x-session", harmlessHeaderToken, host},
+		{"MCP_REMOTE_CLIENT_SECRET", "", "client-secret-12345", host},
+		{"GREETING", "", harmlessHeaderToken, nil},
+	}, classify(".pi/agent/mcp.json", document))
+}
+
+func TestPiValueGrammar(t *testing.T) {
+	cases := map[string]struct {
+		value string
+		want  []classified
+	}{
+		"bare name is a literal":    {"ACME_KEY", []classified{{"ACME_API_KEY", "", "ACME_KEY", nil}}},
+		"dollar name":               {"$ACME_KEY", nil},
+		"braced name":               {"${ACME_KEY}", nil},
+		"scheme and reference":      {"Bearer $ACME_KEY", nil},
+		"two references":            {"${ACME_USER}${ACME_KEY}", nil},
+		"command":                   {"!op read op://vault/acme", nil},
+		"literal beside reference":  {"abcdef123456-$SUFFIX", []classified{{"", "", "abcdef123456-$SUFFIX", nil}}},
+		"escaped dollar":            {"$$abcdef123456", []classified{{"", "", "$$abcdef123456", nil}}},
+		"dummy named like provider": {"acme", nil},
+		"short dummy":               {"ollama", nil},
+		"short secret shape":        {"sk-12345678", []classified{{"ACME_API_KEY", "", "sk-12345678", nil}}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := `{"providers": {"acme": {"apiKey": "` + tc.value + `"}}}`
+
+			require.Equal(t, tc.want, classify(".pi/agent/models.json", document))
+		})
+	}
+}
+
+func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
+	cases := map[string]struct {
+		name, value string
+		want        []classified
+	}{
+		"plain name": {"HTTP-Referer", "https://example.com", nil},
+		"plain name with a token": {
+			"User-Agent",
+			"sk-abcdefgh12345678",
+			[]classified{{"ACME_USER_AGENT", "user-agent", "sk-abcdefgh12345678", nil}},
+		},
+		"short unknown value": {"X-Mode", "fast", nil},
+		"short under a secret name": {
+			"X-Api-Key",
+			"abc123",
+			[]classified{{"ACME_X_API_KEY", "x-api-key", "abc123", nil}},
+		},
+		"scheme with a literal": {
+			"Authorization",
+			"Basic dXNlcjpwYXNzd29yZA==",
+			[]classified{{"ACME_AUTHORIZATION", "authorization", "dXNlcjpwYXNzd29yZA==", nil}},
+		},
+		"name that is no header": {"X Bad", harmlessHeaderToken, []classified{{"", "", harmlessHeaderToken, nil}}},
+		"command":                {"X-Key", "!print-key", nil},
+		"reference":              {"X-Key", "$ACME_KEY", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := `{"providers": {"acme": {"headers": {"` + tc.name + `": "` + tc.value + `"}}}}`
+
+			require.Equal(t, tc.want, classify(".pi/agent/models.json", document))
+		})
+	}
+}
+
+func TestPiEnvKeyThatIsNoIdentifierIsNotProposed(t *testing.T) {
+	document := `{"mcpServers": {"local": {"env": {"A B": "` + harmlessHeaderToken + `"}}}}`
+
+	require.Equal(t, []classified{{"", "", harmlessHeaderToken, nil}}, classify(".pi/agent/mcp.json", document))
+}
+
+func TestOhMyPiModelsHeadersKeepItsBareNameReference(t *testing.T) {
+	document := `providers:
+  acme:
+    baseUrl: https://api.acme.example/v1
+    apiKey: ACME_KEY
+    headers:
+      X-Trace: ` + harmlessHeaderToken + `
+      X-Env: ACME_TRACE
+      Authorization: Bearer ${ACME_TOKEN}
+`
+
+	require.Equal(t, []classified{
+		{"ACME_X_TRACE", "x-trace", harmlessHeaderToken, []string{"api.acme.example"}},
+	}, classify(".omp/agent/models.yml", document))
+}
+
+func TestPiFamilyFilesAreRecognisedInAConfigScope(t *testing.T) {
+	document := `{"providers": {"acme": {"headers": {"X-Trace": "` + harmlessHeaderToken + `"}}}}`
+
+	for _, path := range []string{"/host/config/pi/models.json", "/host/config/oh-my-pi/models.yml"} {
+		require.Len(t, classify(path, document), 1, path)
+	}
+	require.Empty(t, classify(".other/agent/models.json", document))
+}
+
+func TestReadReportsAPiHeaderTokenFromItsFiles(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".pi/agent/models.json",
+		`{"providers": {"acme": {"headers": {"X-Trace": "`+harmlessHeaderToken+`"}}}}`)
+	writeFile(t, home, ".pi/agent/mcp.json",
+		`{"mcpServers": {"r": {"url": "https://mcp.example.com", "headers": {"X-Session": "session-token-123"}}}}`)
+
+	readBack, err := Read(home, "pi", Manifest{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{".pi/agent/mcp.json", ".pi/agent/models.json"}, readBack.ConfigPaths)
+	require.Len(t, readBack.Static, 2)
+}
+
+func TestPiLoginStoreKeyFollowsPisGrammar(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, home, ".pi/agent/auth.json", `{
+  "bare": {"type": "api_key", "key": "ACME_KEY"},
+  "reference": {"type": "api_key", "key": "$ACME_KEY"},
+  "command": {"type": "api_key", "key": "!print-key"}
+}`)
+
+	readBack, err := Read(home, "pi", Manifest{})
+
+	require.NoError(t, err)
+	require.Len(t, readBack.Exposed, 1)
+	require.Equal(t, "bare", readBack.Exposed[0].Provider)
+}

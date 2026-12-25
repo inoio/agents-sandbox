@@ -282,6 +282,17 @@ var safeHeaderNames = []string{
 	"anthropic-version", "openai-beta", "x-request-id", "cache-control", "content-length",
 }
 
+// IsPlainHeaderName reports whether a header is known to carry no credential.
+func IsPlainHeaderName(name string) bool {
+	return keyIsOneOf(name, safeHeaderNames)
+}
+
+// IsConfigEnvEntry reports whether an env-table entry is configuration rather
+// than a credential, by the env-table rule.
+func IsConfigEnvEntry(key, value string) bool {
+	return envEntryIsSafe(key, value)
+}
+
 func keyIsOneOf(key string, names []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(key, name) })
 }

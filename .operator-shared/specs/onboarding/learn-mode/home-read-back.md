@@ -79,6 +79,23 @@ withhold it for the same reason, and more strictly: it is also excluded from the
 and the first-run host seed (`readback.SkipsInlineCredentials`), because it carries credentials in values whose key
 names no secret (custom auth headers, a proxy URL with userinfo, hook commands, `apiKeyHelper`).
 
+`pi` declares `models.json` and `mcp.json`, and `oh-my-pi` its `models.yml`. Their headers carry a token under any
+name, so these files have their own walk in place of the provider walk above:
+
+- In a models file, `apiKey` and every `headers` table below a provider (models and override maps included) are
+  classified, scoped to the nearest `baseUrl` above them. In `mcp.json`, a server's `headers`, `env` and
+  `oauth.clientSecret` are scoped to its `url` host; a stdio server has none.
+- A literal header value is a credential unless the header is on a short plain list; an `env` entry follows the
+  env-table rule. A value under eight characters, or one naming its own provider, is a setting or dummy key unless its
+  name or shape marks a secret.
+- References follow the harness: pi reads `$NAME` and `${NAME}` as references, a bare `NAME` as a literal, and a
+  leading `!` as a command; oh-my-pi also reads a bare upper-case `NAME` as a reference. A literal mixed with
+  references has no env-var name, so nothing is proposed for it and a copy holding it is refused.
+
+A server's `url` (userinfo, query), `command` and `args`, and pi's `samplingParams*` are not classified. Neither
+harness merges these files, so the write-back never copies them; their classified values only feed secret proposals
+and keep them out of the settings copy.
+
 An agent whose profile declares no read-back — unknown, or a harness whose layout is not yet verified — yields an empty
 manifest and an empty read-back, never an error and never a false "no credentials" result.
 

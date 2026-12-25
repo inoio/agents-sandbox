@@ -211,7 +211,7 @@ func providerAPIKey(entry any) (string, bool) {
 		return "", false
 	}
 	value, ok := plainTextKey(fields, "key")
-	if !ok || secretshape.IsReferenceValue(value) {
+	if !ok || piIsReference(value) {
 		return "", false
 	}
 	return value, true

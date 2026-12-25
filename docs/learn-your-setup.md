@@ -447,7 +447,10 @@ so every clone of it shares the same settings. It proposes:
   host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
   lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
   through only if it lists the host;
-- a static secret for each credential it can attribute to a destination;
+- a static secret for each credential it can attribute to a destination. In pi's `models.json` and `mcp.json` and in
+  oh-my-pi's `models.yml`, this covers header values under any name, because a token can sit under a harmless one. A
+  value of fewer than eight characters, or the headers `Accept`, `User-Agent`, `HTTP-Referer`, `X-Title` and a few
+  like them, count as settings unless they look like a key;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
   `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a

@@ -1238,3 +1238,42 @@ func TestCodexSessionConfigIsStillWrittenBackWithoutTheSwitch(t *testing.T) {
 	require.Len(t, findings, 1)
 	require.Equal(t, session, string(findings[0].Writes[0].ManagedConfig().Content))
 }
+
+// TestManagedConfigNeverCarriesAPiHeaderToken: a token pi sends under a header
+// name that marks no secret is classified, so no file of the session that holds
+// it is written back, and its provider and MCP files are never copied.
+func TestManagedConfigNeverCarriesAPiHeaderToken(t *testing.T) {
+	const token = "q7Rk2mVx9TzLp4Ws"
+	cases := map[string]struct {
+		settings string
+		want     []string
+	}{
+		"settings without the token": {`{"theme":"dark"}`, []string{"settings.json"}},
+		"settings holding the token": {`{"shellCommandPrefix":"export T=` + token + `;"}`, nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			writeManagedConfig(t, home, ".pi/agent/settings.json", tc.settings)
+			writeManagedConfig(t, home, ".pi/agent/models.json",
+				`{"providers":{"acme":{"baseUrl":"https://api.acme.example","headers":{"X-Trace":"`+token+`"}}}}`)
+			writeManagedConfig(t, home, ".pi/agent/mcp.json",
+				`{"mcpServers":{"r":{"url":"https://mcp.example.com","headers":{"X-Session":"`+token+`"}}}}`)
+			readBack, err := readback.Read(home, "pi", readback.Manifest{})
+			require.NoError(t, err)
+
+			findings := managedConfigFindings(t, ManagedConfigFacts{
+				Home: home, Agent: "pi", ReadBack: readBack,
+				SecretEnvVars: []string{"ACME_X_TRACE", "MCP_R_X_SESSION"},
+			})
+
+			var written []string
+			for _, finding := range findings {
+				config := finding.Writes[0].ManagedConfig()
+				written = append(written, config.Name)
+				require.NotContains(t, string(config.Content), token)
+			}
+			require.Equal(t, tc.want, written)
+		})
+	}
+}
