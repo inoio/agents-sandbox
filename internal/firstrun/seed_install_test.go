@@ -204,6 +204,10 @@ func TestRollBackKeepsASecretFileEditedAfterTheSeedWroteIt(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.Remove(path))
 	}
+	empty := func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+	}
 	tests := []struct {
 		name     string
 		existing string
@@ -218,6 +222,7 @@ func TestRollBackKeepsASecretFileEditedAfterTheSeedWroteIt(t *testing.T) {
 		{name: "existing file edited", existing: "OLD: {value: v, hosts: [h]}\n", change: edit, want: operatorEdit},
 		{name: "existing file removed", existing: "OLD: {value: v, hosts: [h]}\n", change: remove, wantAbsent: true},
 		{name: "edited before the first write", atSecret: 1, change: edit, want: "OPERATOR"},
+		{name: "empty file created before the first write", atSecret: 1, change: empty, want: "A_API_KEY"},
 		{name: "edited between two writes", atSecret: 2, change: edit, want: "OPERATOR"},
 	}
 	for _, test := range tests {
@@ -278,6 +283,44 @@ func TestRollBackRestoresASecretFileOnlyTheSeedWrote(t *testing.T) {
 	content, readErr := os.ReadFile(run.secretFile())
 	require.NoError(t, readErr)
 	require.Equal(t, existing, string(content))
+}
+
+func TestRollBackLeavesASecretFileTheSeedNeverWrote(t *testing.T) {
+	restoreSecret := writeTransferSecret
+	t.Cleanup(func() { writeTransferSecret = restoreSecret })
+	scopeDir := t.TempDir()
+	run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
+	writeTransferSecret = func(string, readback.Credential) (envsecret.SecretEdit, error) {
+		require.NoError(t, os.WriteFile(run.secretFile(), []byte("mine"), 0o600))
+		return envsecret.SecretEdit{}, errors.New("disk full")
+	}
+
+	outcome, err := run.installTransferred(
+		[]admittedTransfer{fileBinding("A_API_KEY")}, &transferUnit{}, nil)
+
+	require.Error(t, err)
+	require.Empty(t, outcome.changedSecretFile)
+	require.Empty(t, outcome.unrestoredSecretFile)
+	require.FileExists(t, run.secretFile())
+}
+
+func TestRollBackSaysNothingAboutACreatedSecretFileThatIsGone(t *testing.T) {
+	restoreCopy := writeManagedCopy
+	t.Cleanup(func() { writeManagedCopy = restoreCopy })
+	scopeDir := t.TempDir()
+	run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
+	writeManagedCopy = func(string, []byte, os.FileMode) error {
+		require.NoError(t, os.Remove(run.secretFile()))
+		return errors.New("disk full")
+	}
+
+	outcome, err := run.installTransferred(
+		[]admittedTransfer{fileBinding("A_API_KEY")}, &transferUnit{}, nil)
+
+	require.Error(t, err)
+	require.Empty(t, outcome.changedSecretFile)
+	require.Empty(t, outcome.unrestoredSecretFile)
+	require.NoFileExists(t, run.secretFile())
 }
 
 // fileBinding is an admitted member that binds a secret per name.

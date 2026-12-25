@@ -852,9 +852,9 @@ func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 func writeSeedSecret(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
 	edit, err := envsecret.EditSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
 	if err != nil {
-		return edit, fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+		err = fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
 	}
-	return edit, nil
+	return edit, err
 }
 
 // placeholderStaticValues replaces every static credential value in content with

@@ -359,8 +359,8 @@ type fileSnapshot struct {
 func snapshotFile(path string) (*fileSnapshot, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="restore removes a file that did not exist, so its mode is never read"
 		return &fileSnapshot{
+			// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="restore removes a file that did not exist, so its mode is never read"
 			path: path, existed: false, data: nil, mode: 0,
 			wrote: false, lastWritten: nil, overwroteForeign: false,
 		}, nil
