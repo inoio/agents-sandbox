@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -41,6 +42,9 @@ type SessionFacts struct {
 	ReadBack    readback.ReadBack
 	Observation channel.Observation
 	Current     network.Policy // the effective policy, for the never-widen diff
+	// StrictTransfer is the strict config transfer switch, under which an agent
+	// without a write-back has its secrets named in the launcher config by hand.
+	StrictTransfer bool
 	// ConfiguredSecrets maps an env-var name to the secret the session ran with. A
 	// name it lacks is never scoped by attribution.
 	ConfiguredSecrets map[string]ConfiguredSecret
@@ -578,15 +582,29 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 		if len(hosts) == 0 {
 			continue
 		}
-		findings = append(findings, secretFinding(
+		finding := secretFinding(
 			name,
 			secret.provider,
 			hosts,
 			sortedUnique(secret.headerNames),
 			secret.attributed,
-		))
+		)
+		if s.namedByHand(name) {
+			finding.Writes[0].Text += fmt.Sprintf(" Your launcher config needs %s = %q for the provider, "+
+				"in place of the literal token.", nativeEnvIndirectionKey(s.Agent), name)
+		}
+		findings = append(findings, finding)
 	}
 	return findings
+}
+
+// namedByHand reports whether the secret replaces a literal token in a config
+// file that is not written back, so the launcher config must name it by hand.
+func (s SessionFacts) namedByHand(envVar string) bool {
+	policy, seedOnly := seedOnlyPolicy(s.Agent, s.StrictTransfer)
+	return seedOnly && slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
+		return credential.EnvVar == envVar && policy.FileSupported(credential.Source)
+	})
 }
 
 // staticEnvVars returns the env-var names the static credentials claim with a

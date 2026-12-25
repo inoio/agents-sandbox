@@ -195,9 +195,13 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 - A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
-The policy covers the import only. After a learning session, changes to `config.toml` are saved with the default copy,
-except for hooks and their trust. The default copy takes a setting with `token` in its name for a credential, so it
-saves no change to a `config.toml` that holds `tool_output_token_limit`, with or without the strict switch.
+After a learning session, agents-sandbox saves no change to `config.toml`. When the file holds other settings than the
+ones agents-sandbox provides, hooks and codex's own records aside, one line says that the change is not saved. It stays
+in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
+`$XDG_CONFIG_HOME` when set). A setting that `<slug>/codex/config.toml` beside it already holds merges later, so change
+it there. The line also appears when `provision-host-config` or a `home:` mapping provides the file instead. If you
+typed a token into the file inside the sandbox, learn mode still proposes to store it as a secret; name it with
+`env_key` in your own `config.toml`, in place of the token.
 
 ### Codex hooks
 

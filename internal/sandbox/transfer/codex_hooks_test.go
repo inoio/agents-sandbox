@@ -171,53 +171,29 @@ func TestMergedCodexHooksInstallOnlyWhatIsKept(t *testing.T) {
 		"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo pre"}]}]}}`, string(content))
 }
 
-func TestWithHooksOfKeepsTheManagedHooks(t *testing.T) {
+func TestSameSettingsIgnoresCodexsStateAndHooks(t *testing.T) {
 	t.Parallel()
-	const trust = "[hooks.state.x]\ntrusted_hash = \"h\"\n"
-	const managedHook = "[[hooks.Stop]]\nmatcher = \"mine\"\n"
+	policy, ok := PolicyFor("codex")
+	require.True(t, ok)
+	const state = "[projects.\"/workspace\"]\ntrust_level = \"trusted\"\n[notice]\nhide_x = true\n" +
+		"[tui.model_availability_nux]\ngpt = 1\n[hooks.state.x]\ntrusted_hash = \"h\"\n"
 	for name, test := range map[string]struct {
-		session, managed string
-		want             map[string]any
+		session, launcher string
+		same              bool
 	}{
-		"only trust":                  {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
-		"only trust, nothing managed": {session: trust},
-		"the last setting removed":    {session: trust, managed: "model = \"a\"\n", want: map[string]any{}},
-		"trust and a change":          {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: map[string]any{"model": "b"}},
-		"no managed config":           {session: "model = \"b\"\n" + trust, want: map[string]any{"model": "b"}},
-		"managed hooks": {
-			session: "model = \"b\"\n" + trust, managed: managedHook,
-			want: map[string]any{
-				"model": "b", "hooks": map[string]any{"Stop": []any{map[string]any{"matcher": "mine"}}},
-			},
-		},
-		"managed hooks the changed session lost": {
-			session: "model = \"b\"\n", managed: managedHook,
-			want: map[string]any{
-				"model": "b", "hooks": map[string]any{"Stop": []any{map[string]any{"matcher": "mine"}}},
-			},
-		},
-		"managed hooks the session lost": {session: "model = \"a\"\n", managed: "model = \"a\"\n" + managedHook},
+		"only state":                {session: "model = \"a\"\n" + state, launcher: "model = \"a\"\n", same: true},
+		"only state, no launcher":   {session: state, same: true},
+		"empty":                     {same: true},
+		"another order and comment": {session: "# x\nb = 1\na = 2\n", launcher: "a = 2\nb = 1\n", same: true},
+		"hooks on either side":      {session: "model = \"a\"\n", launcher: "model = \"a\"\n[[hooks.Stop]]\n", same: true},
+		"a changed setting":         {session: "model = \"b\"\n" + state, launcher: "model = \"a\"\n"},
+		"a removed setting":         {session: state, launcher: "model = \"a\"\n"},
+		"another tui setting":       {session: "[tui]\nanimations = false\n" + state},
+		"not TOML":                  {session: "model =", launcher: "model ="},
+		"broken launcher":           {launcher: "model ="},
 	} {
-		content, changed, err := WithHooksOf([]byte(test.session), []byte(test.managed))
-		require.NoError(t, err, name)
-		require.Equal(t, test.want != nil, changed, name)
-		if changed {
-			settings, err := configdecode.Decode(configdecode.FormatTOML, content)
-			require.NoError(t, err, name)
-			require.Equal(t, test.want, settings, name)
-		}
-	}
-
-	const plain = "# mine\nmodel = \"b\"\n"
-	content, changed, err := WithHooksOf([]byte(plain), nil)
-	require.NoError(t, err)
-	require.True(t, changed)
-	require.Equal(t, plain, string(content), "a config without hooks keeps its bytes")
-
-	for _, broken := range [][2]string{{"model =", ""}, {plain, "model ="}} {
-		_, changed, err = WithHooksOf([]byte(broken[0]), []byte(broken[1]))
-		require.Error(t, err)
-		require.False(t, changed)
+		same := SameSettings(policy, configdecode.FormatTOML, []byte(test.session), []byte(test.launcher))
+		require.Equal(t, test.same, same, name)
 	}
 }
 
