@@ -21,8 +21,9 @@ type hookInput struct {
 	AgentID         string `json:"agent_id"`
 	Cwd             string `json:"cwd"`
 	BackgroundTasks []struct {
-		Type   string `json:"type"`
-		Status string `json:"status"`
+		Type      string `json:"type"`
+		AgentType string `json:"agent_type"`
+		Status    string `json:"status"`
 	} `json:"background_tasks"`
 }
 
@@ -51,7 +52,7 @@ func runNotifyHook(args []string, stdin io.Reader) int {
 		for _, task := range input.BackgroundTasks {
 			switch {
 			case task.Status != "running":
-			case task.Type == "subagent":
+			case task.Type == "subagent", task.AgentType != "":
 				subagents++
 			default:
 				commands++

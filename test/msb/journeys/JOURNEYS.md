@@ -695,14 +695,14 @@ Scenario: docker-in-sandbox
 
 ## notify
 
-Runs on: opencode2, claude-code, mistral-vibe
+Runs on: opencode2, claude-code, mistral-vibe, qwen-code
 
 Network profile: `host`
 
 Not yet:
 
 - codex: codex has no signal for a failed turn; notify-without-error covers it
-- goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the agent has no session alerts yet (#1401)
+- goose, grok-build, hermes, kimi-code, oh-my-pi, pi: the agent has no session alerts yet (#1401)
 
 ```gherkin
 Scenario: notify
@@ -754,8 +754,8 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, mistral-vibe, opencode2: it reports failed turns, which notify covers
-- goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the agent has no session alerts yet (#1401)
+- claude-code, mistral-vibe, opencode2, qwen-code: it reports failed turns, which notify covers
+- goose, grok-build, hermes, kimi-code, oh-my-pi, pi: the agent has no session alerts yet (#1401)
 
 ```gherkin
 Scenario: notify-without-error
@@ -856,13 +856,13 @@ Scenario: curl-less-worktree-session
 
 ## curl-less-notify
 
-Runs on: opencode2, claude-code
+Runs on: opencode2, claude-code, qwen-code
 
 Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- codex, goose, grok-build, hermes, kimi-code, oh-my-pi, pi: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
 - mistral-vibe: it exits on a base without CA certificates, which the fixture lacks
 
 ```gherkin

@@ -146,10 +146,10 @@ func (codexProfile) InstructionPaths() []string {
 func (codexProfile) ReportingHooks() HookFile {
 	// Marshalling maps of strings and ints cannot fail.
 	hooks, _ := toml.Marshal(map[string]any{hooksKey: map[string]any{
-		"Stop":              reportGroup(guest.EventDone, ""),
-		"PermissionRequest": reportGroup(guest.EventInput, ""),
+		hookStop:              reportGroup(guest.EventDone, ""),
+		hookPermissionRequest: reportGroup(guest.EventInput, ""),
 		// The question tool asks for no permission.
-		"PreToolUse": reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
+		hookPreToolUse: reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
 	}})
 	config := strings.Join(codexSystemConfigLines, "\n") + "\n\n" + string(hooks)
 	return HookFile{Path: codexSystemConfigPath, Content: []byte(config)}

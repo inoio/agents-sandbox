@@ -28,6 +28,12 @@ func TestNotifyHookReportsTheEvent(t *testing.T) {
 				`{"type":"monitor","status":"running"},{"type":"shell","status":"completed"}]}`,
 			map[string]any{"event": "done", "subagents": 1.0, "commands": 2.0},
 		},
+		// qwen-code lists its subagents only and gives them no type.
+		"done with qwen-code subagents left": {
+			[]string{"done"},
+			`{"background_tasks":[{"agent_type":"Explore","status":"running"},{"agent_type":"unknown","status":"paused"}]}`,
+			map[string]any{"event": "done", "subagents": 1.0, "commands": 0.0},
+		},
 		"unreadable input": {
 			[]string{"done"},
 			"not json",

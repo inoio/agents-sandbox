@@ -339,11 +339,15 @@ func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 	}
 }
 
-func TestCodexAndVibeAskThroughTheirQuestionTools(t *testing.T) {
-	for tool, harness := range map[string]Harness{"request_user_input": codexHarness, "ask_user_question": vibeHarness} {
-		call := harness.Drive.QuestionCall("Proceed?")
+func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
+	for name, tool := range map[string]string{
+		codexAgentName:       "request_user_input",
+		mistralVibeAgentName: "ask_user_question",
+		qwenAgentName:        "ask_user_question",
+	} {
+		call := Harnesses[name].Drive.QuestionCall("Proceed?")
 		if call.Name != tool || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
-			t.Errorf("%s: call = %+v", tool, call)
+			t.Errorf("%s: call = %+v", name, call)
 		}
 	}
 }

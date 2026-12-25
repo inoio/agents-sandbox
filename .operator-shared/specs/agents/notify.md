@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the notify event watcher on opencode2 - the agent owns the harness JSON via `EventStreamSpec.Parse`/`SessionListSpec`, `notify` keeps only SSE framing; a session''s own state is live from busy to settle, a subagent (`parentID` non-empty) never notifies except for input, and a top-level `session.execution.succeeded` is classified by subtree-wide pending reasons (`subagents`, `commands`) that gate the done alert.'
-read_if: 'Changing claude-code, codex, or mistral-vibe session alerts (`agent.HookReporter`, the baked hook files, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
+read_if: 'Changing claude-code, codex, mistral-vibe, or qwen-code session alerts (`agent.HookReporter`, the baked hook files, `notify-hook`), `notify-send` forwarding from the VM (guest shim, notification spool, `notify.NewRelay`), changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
 ---
 
 # notify: opencode2 event stream and subtree-aware done
@@ -179,6 +179,20 @@ counts no running work, because neither hook input carries `background_tasks`.
   `notification` hooks: `turn_completed` is done, `turn_failed` error, `approval_requested` and `question_asked` input.
   Turn notifications cover the main agent only, and an interrupted turn raises none. vibe drops a hook whose name is
   taken, and managed files are read first, so the names carry an `agents-sandbox-` prefix.
+
+## qwen-code: events through hooks
+
+`qwen-code` (checked on 0.31.1; system hooks exist and hook timeouts are seconds from 0.24.1, older versions ignore them)
+is an `agent.HookReporter` too. The hooks sit in the system settings file the launcher already owns
+(`QWEN_CODE_SYSTEM_SETTINGS_PATH`), next to the switched-off update check. qwen loads system hooks without folder trust
+and runs them beside the user's; no scope replaces another.
+
+- `Stop` is done, `StopFailure` error, `PermissionRequest` input. `PermissionRequest` also covers
+  `ask_user_question`, also in yolo mode. A subagent ends with `SubagentStop`, so it reports no done.
+- `background_tasks` lists subagents only, without a `type`, so the helper counts a task with an `agent_type` as a
+  subagent. Running background commands are not in the input.
+- Limits: `disableAllHooks` turns the hooks off; a background subagent's `PermissionRequest` runs before qwen
+  denies the call unasked, and its input does not say so; a headless `qwen -p` reports too.
 
 ## Invariants
 

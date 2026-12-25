@@ -220,3 +220,16 @@ const continueFlag = "--continue"
 func writeToolArguments(pathKey, guestPath, content string) string {
 	return jsonObject(map[string]string{pathKey: guestPath, "content": content})
 }
+
+// questionToolArguments renders a question tool's JSON arguments: question with
+// a header and two options.
+func questionToolArguments(question string) string {
+	return mustJSON(map[string]any{"questions": []map[string]any{{
+		"question": question,
+		"header":   "Choice",
+		"options": []map[string]any{
+			{"label": "Yes", "description": "go on"},
+			{"label": "No", "description": "stop"},
+		},
+	}}})
+}

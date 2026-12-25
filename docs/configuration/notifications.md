@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. `opencode2`, `claude-code`, `codex` and `mistral-vibe` raise these alerts. Every agent can also notify you through
-[`notify-send` in the sandbox](#notify-send-in-the-sandbox).
+audio notifications. `opencode2`, `claude-code`, `codex`, `mistral-vibe` and `qwen-code` raise these alerts. Every agent can also
+notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -101,6 +101,24 @@ versions do not read managed hooks.
 A done alert does not count work that is still running, and it names no session. Each alert is shown once, by one of the
 attached clients that has a channel on. With a hook of yours that calls `notify-send` for one of these events, you are
 notified twice.
+
+### qwen-code
+
+The runner image carries [hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks) in qwen's system
+settings file, `/opt/agents-sandbox/qwen-code/system-settings.json`, that report a finished turn, a failed turn, and a
+request for your input (an approval or a question). Your own settings and hooks stay as they are, and besides a channel
+nothing needs to be configured. A VM that predates the hooks reports nothing until it is recreated from a rebuilt image.
+You need `qwen-code` 0.24.1 or newer: older versions ignore hooks in the system settings.
+
+A done alert counts the subagents that are still running, but not background commands, and it names no session. Each
+alert is shown once, by one of the attached clients that has a channel on.
+
+- `disableAllHooks` in your settings turns the alerts off too.
+- A background subagent that would need an approval raises the input alert, although `qwen-code` denies the call without
+  asking you: the hook runs before that.
+- A `Stop` hook of yours that makes `qwen-code` continue gives a done alert each time it stops.
+- A `qwen -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
 ## notify-send in the sandbox
 

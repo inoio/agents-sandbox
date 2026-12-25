@@ -525,7 +525,7 @@ version/upgrade checks. Beyond that base, coverage differs by agent:
 | Version + upgrade check | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Serve/attach daemon | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
 | Worktree sessions | ✅ | ✖ | ✖ | ✖ | ✖ | ◐ | ✖ | ◐ | ✖ | ◐ | ◐ |
-| Session alerts | ✅ | ✖ | ✅ | ✅ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ✅ |
+| Session alerts | ✅ | ✖ | ✅ | ✅ | ◐ | ◐ | ◐ | ✅ | ◐ | ◐ | ✅ |
 | `notify-send` forwarding | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 `codex` alerts on input and done only, because it reports no failed turn. See
