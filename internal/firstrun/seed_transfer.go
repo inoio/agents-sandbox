@@ -365,35 +365,60 @@ func (run seedRun) offerMemberHooks(
 		Needs:     run.hookNeeds(base.result.Original, review.Runnable),
 		NeedsNode: run.hookScripts.needingNode(review.Runnable),
 	}
-	chosen, accepted := opts.SelectHooks(offer)
+	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {
 		collected.declinedHooks[member.hostPath] = true
 		return
 	}
-	var declined []transfer.Hook
-	nodeHooks := run.hookScripts.needingNode(chosen)
-	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
-		chosen, declined, nodeHooks = withoutHooks(chosen, nodeHooks), nodeHooks, nil
-	}
-	if len(chosen) == 0 && len(review.Runnable) > 0 {
-		collected.declinedHooks[member.hostPath] = true
-		return
-	}
-	collected.hooks[member.hostPath] = selectionOf(review, chosen)
-	collected.nodeHooks = nodeHooks
-	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
-	for _, hook := range declined {
-		hook.Reason = needsNodeReason
-		collected.leftOutHooks = append(collected.leftOutHooks, hook)
-	}
-	for _, hook := range chosen {
-		if hook.Script != "" {
-			collected.scripts = append(collected.scripts, hook.Script)
-		}
-	}
-	raw, patterns := hookAuthorization(chosen)
+	collected.hooks[member.hostPath] = selectionOf(review, selected.chosen)
+	collected.nodeHooks = selected.nodeHooks
+	collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
+	collected.scripts = append(collected.scripts, selected.scripts...)
+	raw, patterns := hookAuthorization(selected.chosen)
 	collected.raw = append(collected.raw, raw...)
 	collected.patterns = append(collected.patterns, patterns...)
+}
+
+// selectedHooks is the user's answer to a hook offer: the hooks to import, the
+// scripts they call, those among them that need node, and the hooks that stay
+// out because they cannot run.
+type selectedHooks struct {
+	chosen    []transfer.Hook
+	leftOut   []transfer.Hook
+	scripts   []string
+	nodeHooks []transfer.Hook
+}
+
+// selectHooks asks which hooks of the offer to import and, for those that need
+// it, whether to import them without node in the default image. It reports
+// false when the user imports none although some can run.
+func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks, bool) {
+	//exhaustruct:ignore // the zero selection imports nothing
+	none := selectedHooks{}
+	chosen, accepted := opts.SelectHooks(offer)
+	if !accepted {
+		return none, false
+	}
+	leftOut := slices.Clone(offer.Blocked)
+	nodeHooks := run.hookScripts.needingNode(chosen)
+	if len(nodeHooks) > 0 && opts.ImportNodeHooks != nil && !opts.ImportNodeHooks(nodeHooks) {
+		chosen = withoutHooks(chosen, nodeHooks)
+		for _, hook := range nodeHooks {
+			hook.Reason = needsNodeReason
+			leftOut = append(leftOut, hook)
+		}
+		nodeHooks = nil
+	}
+	if len(chosen) == 0 && len(offer.Runnable) > 0 {
+		return none, false
+	}
+	var scripts []string
+	for _, hook := range chosen {
+		if hook.Script != "" {
+			scripts = append(scripts, hook.Script)
+		}
+	}
+	return selectedHooks{chosen: chosen, leftOut: leftOut, scripts: scripts, nodeHooks: nodeHooks}, true
 }
 
 // hookSelection is what the user agreed to import of one hooks table.
