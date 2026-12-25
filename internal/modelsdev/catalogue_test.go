@@ -149,3 +149,19 @@ func TestParseAcceptsAProviderRecordNamingAnyOneField(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyHeadersForCoversOnlyReviewedPackages pins which providers' imported
+// keys are limited to authentication headers: an unreviewed package may send
+// its key elsewhere, so its secret stays unlimited.
+func TestKeyHeadersForCoversOnlyReviewedPackages(t *testing.T) {
+	t.Parallel()
+	catalogue := Pin()
+
+	for _, provider := range []string{"openai", "anthropic", "google", "azure", "openrouter", "opencode", "minimax", "local"} {
+		require.Equal(t, []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
+			catalogue.KeyHeadersFor(provider), provider)
+	}
+	for _, provider := range []string{"amazon-bedrock", "perplexity", "cloudflare-ai-gateway", "venice"} {
+		require.Empty(t, catalogue.KeyHeadersFor(provider), provider)
+	}
+}

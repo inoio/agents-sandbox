@@ -73,8 +73,8 @@ host/header scope are not checked against the config's use; only the declaration
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
 `secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the
 finding is planned under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
-(`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag; a legacy
-line without a host still declares its name and is never compatible); then the
+(`envsecret.SpecProvides`: value, placeholder, case-folded host set, header fields at least those proposed, none meaning
+all, no any-host flag; a legacy line without a host still declares its name and is never compatible); then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
 or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
 references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any

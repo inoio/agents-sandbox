@@ -18,8 +18,8 @@ func TestWithCreatedSecretsScopesEachSecretAsOfferedAndLeavesTheInputUntouched(t
 	}
 
 	result := withCreatedSecrets(declared, []transfer.MissingSecret{
-		{EnvVar: "TOKEN", Host: "b.example.com", HeaderField: "authorization", Path: nil},
-		{EnvVar: "KEY", Host: "a.example.com", HeaderField: "", Path: nil},
+		{EnvVar: "TOKEN", Host: "b.example.com", HeaderFields: []string{"authorization"}, Path: nil},
+		{EnvVar: "KEY", Host: "a.example.com", HeaderFields: nil, Path: nil},
 	})
 
 	require.Equal(t, map[string][]string{"OLD": {"old.example.com"}, "KEY": {"a.example.com"}}, result.Hosts)

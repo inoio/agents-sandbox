@@ -90,14 +90,15 @@ func replaceStaticCredentials(
 func credentialForNode(static staticLocation, source string) readback.Credential {
 	//exhaustruct:ignore // the rest of a credential is read-back state
 	return readback.Credential{
-		Field:    static.binding.HeaderField,
-		Kind:     readback.CredentialStatic,
-		Source:   source,
-		Provider: secretshape.NormalizeToken(static.binding.Provider),
-		EnvVar:   static.binding.EnvVar,
-		Hosts:    slices.Clone(static.binding.Hosts),
-		Value:    static.value,
-		Path:     slices.Clone(static.path),
+		Field:        static.binding.HeaderField,
+		HeaderFields: static.binding.HeaderFields(),
+		Kind:         readback.CredentialStatic,
+		Source:       source,
+		Provider:     secretshape.NormalizeToken(static.binding.Provider),
+		EnvVar:       static.binding.EnvVar,
+		Hosts:        slices.Clone(static.binding.Hosts),
+		Value:        static.value,
+		Path:         slices.Clone(static.path),
 	}
 }
 
@@ -161,17 +162,17 @@ func cloneTransferValue(node *configdecode.TransferValue) *configdecode.Transfer
 }
 
 // scopesFor returns the host scopes under which the declaration of name reaches
-// header, which is empty outside a header; declared is false when no usable
-// declaration does.
+// one of wanted, which is empty for a value that may be sent in any header;
+// declared is false when no usable declaration does.
 func scopesFor(
-	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name, header string,
+	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name string, wanted []string,
 ) ([]string, bool) {
 	if scopes, declared := hosts[name]; declared {
 		return scopes, true
 	}
 	bound := headers[name]
-	if header == "" || !slices.ContainsFunc(bound.Fields, func(field string) bool {
-		return strings.EqualFold(field, header)
+	if !slices.ContainsFunc(bound.Fields, func(field string) bool {
+		return slices.ContainsFunc(wanted, func(header string) bool { return strings.EqualFold(field, header) })
 	}) {
 		return nil, false
 	}

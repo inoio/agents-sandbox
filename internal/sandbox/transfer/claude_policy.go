@@ -317,7 +317,7 @@ func claudePlaceholderDecision(
 ) Decision {
 	// A value that is no authorizable reference yields no name, which no entry owns.
 	form, name, _ := authorizableReference(node.Scalar)
-	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, header)
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{header})
 	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
 		!declared || !ctx.LiteralPlaceholders[name] {
 		return refuse(ReasonUnauthorizedReference)

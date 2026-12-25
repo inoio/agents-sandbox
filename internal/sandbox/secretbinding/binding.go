@@ -89,9 +89,13 @@ func Decide(request Request) (Decision, error) {
 		}
 		for _, spec := range specs {
 			declared = true
-			if !envsecret.SpecsCompatible(spec, request.Spec) {
-				return conflict("%s is already declared in %s with a different value, placeholder, or host scope; "+
-					"it is not overwritten", request.EnvVar, scope.Dir), nil
+			if !envsecret.SpecProvides(spec, request.Spec) {
+				return conflict(
+					"%s is already declared in %s with a different value, placeholder, host, or header scope; "+
+						"it is not overwritten",
+					request.EnvVar,
+					scope.Dir,
+				), nil
 			}
 		}
 	}

@@ -165,6 +165,11 @@ legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
 
+A provider API key that agents-sandbox imports from your opencode2 config, or moves out of codex's or claude-code's
+login store, is limited to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key`. A provider whose SDK package has not been reviewed for the header
+it uses, such as `perplexity`, gets no limit. If a client sends the key in another header, add that header to
+`header_fields`. A declaration you already have is not rewritten.
+
 ## Registry and Basic authentication
 
 You can authenticate to a Docker registry, or any service that uses HTTP Basic authentication, with the placeholder

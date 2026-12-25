@@ -80,6 +80,19 @@ func SpecsCompatible(existing, proposed SecretSpec) bool {
 		slices.Equal(foldedSet("", existing.HeaderFields), foldedSet("", proposed.HeaderFields))
 }
 
+// SpecProvides reports whether an existing declaration serves the proposed
+// binding: it is compatible, or differs only in substituting into more headers,
+// an absent list meaning all of them.
+func SpecProvides(existing, proposed SecretSpec) bool {
+	declared := foldedSet("", existing.HeaderFields)
+	missing := func(header string) bool { return !slices.Contains(declared, header) }
+	wanted := foldedSet("", proposed.HeaderFields)
+	if len(wanted) > 0 && (len(declared) == 0 || !slices.ContainsFunc(wanted, missing)) {
+		existing.HeaderFields = proposed.HeaderFields
+	}
+	return SpecsCompatible(existing, proposed)
+}
+
 // foldedSet returns first and rest, lower-cased, sorted, and without empty or
 // repeated entries: hosts and header field names compare case-insensitively.
 func foldedSet(first string, rest []string) []string {

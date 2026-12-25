@@ -106,6 +106,19 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// KeyHeaders are the headers a key outside a header is limited to, empty
+	// for any.
+	//exhaustruct:optional
+	KeyHeaders []string
+}
+
+// HeaderFields returns the headers the binding's secret is limited to, empty
+// for any.
+func (b CredentialBinding) HeaderFields() []string {
+	if b.HeaderField != "" {
+		return []string{b.HeaderField}
+	}
+	return b.KeyHeaders
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -315,9 +328,9 @@ type CredentialReference struct {
 	Hosts    []string
 	Host     string
 	Form     ReferenceForm
-	// HeaderField is the header the reference sits in, empty outside a header.
+	// HeaderFields are the headers the reference is sent in, empty for any.
 	//exhaustruct:optional
-	HeaderField string
+	HeaderFields []string
 }
 
 // BoundBy reports whether the declarations still bind the reference the way the
@@ -329,7 +342,7 @@ func (r CredentialReference) BoundBy(
 	hosts map[string][]string, headers map[string]envsecret.HeaderScope, literal map[string]bool,
 ) bool {
 	// An undeclared name has no scopes, so none covers the host.
-	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderField)
+	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderFields)
 	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(scopes, r.Host)) > 0
 }
 
@@ -362,13 +375,13 @@ type TransferResult struct {
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
-// the env-var name, the host it would be sent to, the one header it would be
+// the env-var name, the host it would be sent to, the headers it would be
 // limited to (empty for any), and the path of the reference.
 type MissingSecret struct {
-	EnvVar      string
-	Host        string
-	HeaderField string
-	Path        []string
+	EnvVar       string
+	Host         string
+	HeaderFields []string
+	Path         []string
 }
 
 // DeclarablePath is an unreviewed path the walk refused: its decoded key path,
@@ -673,7 +686,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		if decision.Binding != nil {
 			v.walk.missing = append(v.walk.missing, MissingSecret{
 				EnvVar: decision.Binding.EnvVar, Host: decision.Binding.Host,
-				HeaderField: decision.Binding.HeaderField, Path: slices.Clone(decoded),
+				HeaderFields: decision.Binding.HeaderFields(), Path: slices.Clone(decoded),
 			})
 		}
 		v.refuse(decision.Reason, rendered, node.Offset)
@@ -715,7 +728,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
+			Host: binding.Host, Form: form, HeaderFields: binding.HeaderFields(),
 		})
 		return
 	case Refuse, Allow, Unreviewed:

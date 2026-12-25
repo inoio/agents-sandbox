@@ -155,3 +155,20 @@ func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {
 
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }
+
+// TestSpecProvidesAcceptsAWiderHeaderScope: a declaration reaching every
+// proposed header, or all headers, provides the proposed binding.
+func TestSpecProvidesAcceptsAWiderHeaderScope(t *testing.T) {
+	t.Parallel()
+	spec := func(headers ...string) SecretSpec {
+		return SecretSpec{Value: "v", Host: "a.example", HeaderFields: headers}
+	}
+	proposed := spec("authorization", "x-api-key")
+
+	require.True(t, SpecProvides(spec(), proposed), "unlimited")
+	require.True(t, SpecProvides(proposed, proposed), "the same")
+	require.True(t, SpecProvides(spec("Authorization", "cookie", "X-API-Key"), proposed), "superset")
+	require.False(t, SpecProvides(spec("authorization"), proposed), "subset")
+	require.False(t, SpecProvides(proposed, spec()), "narrower than an unlimited proposal")
+	require.False(t, SpecProvides(SecretSpec{Value: "v", Host: "b.example"}, proposed), "another host")
+}

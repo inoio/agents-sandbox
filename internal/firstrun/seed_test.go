@@ -1262,25 +1262,18 @@ func readFileString(t *testing.T, path string) string {
 	return string(content)
 }
 
-func TestSeedSecretSpecLimitsOnlyAConfigHeaderToItsField(t *testing.T) {
+// TestSeedSecretSpecNarrowsToTheNamedHeadersOnly: a dotenv key's field is a
+// hint and narrows nothing.
+func TestSeedSecretSpecNarrowsToTheNamedHeadersOnly(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		path   []string
-		field  string
-		fields []string
-	}{
-		"a config header":          {[]string{"mcp", "headers", "Authorization"}, "authorization", []string{"authorization"}},
-		"a one-segment path":       {[]string{"Authorization"}, "authorization", []string{"authorization"}},
-		"a dotenv hint":            {nil, "authorization", nil},
-		"a config value no header": {[]string{"provider", "x", "options", "apiKey"}, "", nil},
-	} {
-		spec := seedSecretSpec(readback.Credential{
-			Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v",
-			Path: test.path, Field: test.field,
-		})
-
-		require.Equal(t, test.fields, spec.HeaderFields, name)
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v", Field: "authorization",
 	}
+
+	require.Empty(t, seedSecretSpec(credential).HeaderFields)
+
+	credential.HeaderFields = []string{"x-api-key"}
+	require.Equal(t, []string{"x-api-key"}, seedSecretSpec(credential).HeaderFields)
 }
 
 func TestSeedCandidatesLetOnlyTheUnitsOwnPathPastTheCredentialSkip(t *testing.T) {

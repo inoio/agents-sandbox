@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -1881,14 +1882,14 @@ func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
 	envProvider := provider("{env:K}")
 	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
 	require.Equal(t, &CredentialBinding{
-		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"},
+		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"}, KeyHeaders: modelsdev.KeyHeaders(),
 		Host: "api.example.com",
 	}, envProvider.Binding)
 	envHeader := header("Bearer {env:K}")
 	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)
 	require.Equal(t, "K", envHeader.Binding.EnvVar)
 	require.Equal(t, "mcp.example.com", envHeader.Binding.Host)
-	require.Equal(t, "authorization", envHeader.Binding.HeaderField)
+	require.Equal(t, []string{"authorization"}, envHeader.Binding.HeaderFields())
 
 	require.Nil(t, provider("${K}").Binding)
 	require.Nil(t, header("${K}").Binding)
@@ -1905,9 +1906,12 @@ func TestTransferListsTheSecretsAnEnvReferenceLacks(t *testing.T) {
 		`"headers":{"Authorization":"Bearer {env:J}"}}}}}`, "mcp.servers.jira.**")
 
 	require.ElementsMatch(t, []MissingSecret{
-		{EnvVar: "K", Host: "api.example.com", HeaderField: "", Path: []string{"provider", "p", "options", "apiKey"}},
 		{
-			EnvVar: "J", Host: "mcp.example.com", HeaderField: "authorization",
+			EnvVar: "K", Host: "api.example.com", HeaderFields: modelsdev.KeyHeaders(),
+			Path: []string{"provider", "p", "options", "apiKey"},
+		},
+		{
+			EnvVar: "J", Host: "mcp.example.com", HeaderFields: []string{"authorization"},
 			Path: []string{"mcp", "servers", "jira", "headers", "Authorization"},
 		},
 	}, result.Missing)
@@ -2188,4 +2192,39 @@ func TestReviewedMCPAdmitsSeveralReviewedServersInTheLegacySpellingToo(t *testin
 	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{}}`), "mcp")))
 	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{"GitHub":`+github+`}}`), "mcp")))
 	require.Empty(t, reviewedMCPEndpoints(lookupMember(parsedEffect(t, `{"mcp":{"github":{}}}`), "mcp")))
+}
+
+// TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders: a reviewed
+// package's key is substituted in authentication headers only; an unreviewed
+// package's stays unlimited.
+func TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
+	t.Parallel()
+
+	reviewed := opencode2Seed(t, `{"provider":{"openai":{"options":{"apiKey":"sk-openai-literal"}}}}`)
+	unreviewed := opencode2Seed(t, `{"provider":{"perplexity":{"options":{"apiKey":"sk-perplexity-literal"}}}}`)
+
+	require.Len(t, reviewed.Credentials, 1)
+	require.Equal(t, modelsdev.KeyHeaders(), reviewed.Credentials[0].HeaderFields)
+	require.Empty(t, reviewed.Credentials[0].Field, "a provider key sits in no config header")
+	require.Len(t, unreviewed.Credentials, 1)
+	require.Empty(t, unreviewed.Credentials[0].HeaderFields)
+}
+
+// TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret: a declaration
+// limited to one of the headers a provider's key is sent in covers its
+// reference, and one limited to other headers does not.
+func TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret(t *testing.T) {
+	t.Parallel()
+	document := `{"provider":{"openai":{"options":{"apiKey":"{env:K}"}}}}`
+	decide := func(header string) Decision {
+		ctx := &PolicyContext{HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"api.openai.com"}, Fields: []string{header}},
+		}}
+		return opencode2DecideWith(t, document, ctx, "provider", "openai", "options", "apiKey")
+	}
+
+	covered := decide("Authorization")
+	require.Equal(t, AuthorizedReference, covered.Disposition)
+	require.Equal(t, modelsdev.KeyHeaders(), covered.Binding.HeaderFields())
+	require.Equal(t, Refuse, decide("x-custom").Disposition)
 }

@@ -374,8 +374,9 @@ func (p opencode2Policy) apiKeyDecision(
 	}
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
+	keyHeaders := p.catalogue.KeyHeadersFor(keyPath[1])
 	// A literal yields no name, which nothing declares.
-	scopes, declared := ctx.DeclaredEnvVars[name]
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, keyHeaders)
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -390,6 +391,7 @@ func (p opencode2Policy) apiKeyDecision(
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
 			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
+			KeyHeaders: keyHeaders,
 		}}
 	}
 	covering := coveringScopes(scopes, host)
@@ -401,7 +403,7 @@ func (p opencode2Policy) apiKeyDecision(
 		return refuse(ReasonDependencyMissing)
 	case !declared:
 		return missingSecret(ctx, form, CredentialBinding{
-			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host,
+			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, KeyHeaders: keyHeaders,
 		})
 	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
 		return refuse(ReasonUnauthorizedReference)
@@ -412,7 +414,7 @@ func (p opencode2Policy) apiKeyDecision(
 		return refuse(ReasonCredentialConflict)
 	}
 	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host,
+		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host, KeyHeaders: keyHeaders,
 	}}
 }
 
@@ -1039,7 +1041,7 @@ func (opencode2Policy) mcpHeaderDecision(
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:
-		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
+		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderFields())
 		switch {
 		case !declared && neverSubstituted:
 			return refuse(ReasonCredentialEndpointPort)
