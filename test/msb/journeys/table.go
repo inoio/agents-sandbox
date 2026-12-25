@@ -105,23 +105,25 @@ var Exemptions = map[string]map[string]string{
 		strictSeedJourney,
 		"the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)",
 		map[string]string{
-			codexAgentName: "codex has no reviewed seed policy (#873); strict-codex-seed covers its hooks",
+			codexAgentName: "strict-codex-seed drives codex's seed",
 		},
 	),
 	strictClaudeSeedJourney.Name: exemptionsFor(
 		strictClaudeSeedJourney,
-		"the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)",
+		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
+			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
 		nil,
 	),
 	strictClaudeSubscriptionSeedJourney.Name: exemptionsFor(
 		strictClaudeSubscriptionSeedJourney,
-		"the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)",
+		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
+			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
 		nil,
 	),
 	strictCodexSeedJourney.Name: exemptionsFor(
 		strictCodexSeedJourney,
-		"the journey drives the import of codex's hooks apart from its config; claude-code's travel in its settings "+
-			"(strict-claude-seed), and the other harnesses' hooks are not imported",
+		"the journey drives the import of codex's hooks and config; claude-code's travel in its settings "+
+			"(strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)",
 		nil,
 	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),

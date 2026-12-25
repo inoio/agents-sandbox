@@ -47,18 +47,10 @@ const (
 )
 
 var (
-	claudeModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
 	// claudeSecretRun is an assignment followed by a long token, which a
 	// permission rule has no reason to carry.
-	// claudeEndpointHost is a plain lowercase DNS name with at least two labels
-	// and a top label that starts with a letter, so a bare label and an address
-	// never match.
-	claudeEndpointHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
-	claudeSecretRun    = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
-	// claudeOpaqueModel is a model name that is one long hex or base64 run
-	// rather than a model id (ids carry hyphens or dots).
-	claudeOpaqueModel = regexp.MustCompile(`^[A-Za-z0-9+/]{32,}$`)
-	claudeThemeName   = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
+	claudeSecretRun = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
+	claudeThemeName = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
 	// claudeDefaultModes are the permission modes a seed may carry:
 	// bypassPermissions is left to the user tier.
 	claudeDefaultModes = []string{"default", "acceptEdits", "plan"}
@@ -141,8 +133,8 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
-	row(valueRow(claudeModelDecision), named("model")),
-	row(valueRow(claudeThemeDecision), named("theme")),
+	row(valueRow(modelNameDecision), named("model")),
+	row(matchingRow(claudeThemeName), named("theme")),
 	row(boolRow, named("includeCoAuthoredBy", "verbose")),
 	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")),
 
@@ -202,21 +194,6 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
-func claudeModelDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeModelName.MatchString(node.Scalar) &&
-		!claudeOpaqueModel.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
-func claudeThemeDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeThemeName.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
 // claudePermissionRuleDecision admits the rule lists and their printable rule
 // strings; a rule's content is shape-checked like any value.
 func claudePermissionRuleDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -260,7 +237,7 @@ func claudeBaseURLDecision(node *configdecode.TransferValue) Decision {
 // address would never authenticate.
 func claudeEndpointHostOf(node *configdecode.TransferValue) (string, bool) {
 	endpoint, err := url.Parse(node.Scalar)
-	if err != nil || !claudeEndpointHost.MatchString(endpoint.Hostname()) {
+	if err != nil || !plainDNSName.MatchString(endpoint.Hostname()) {
 		return "", false
 	}
 	// A non-string node has no scalar and parses to no host. Rebuilding the URL
@@ -317,7 +294,7 @@ func claudePlaceholderDecision(
 ) Decision {
 	// A value that is no authorizable reference yields no name, which no entry owns.
 	form, name, _ := authorizableReference(node.Scalar)
-	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{header})
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{header})
 	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
 		!declared || !ctx.LiteralPlaceholders[name] {
 		return refuse(ReasonUnauthorizedReference)
@@ -326,13 +303,9 @@ func claudePlaceholderDecision(
 	if !ok {
 		return refuse(ReasonCredentialUnclassified)
 	}
-	covering := coveringScopes(scopes, host)
-	if len(covering) == 0 {
-		return refuse(ReasonWriteBackChanged)
-	}
-	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: claudeCodeProvider, EnvVar: name, Hosts: covering, Host: host, Prefix: "", HeaderField: header,
-	}}
+	return declaredReference(ctx, CredentialBinding{
+		Provider: claudeCodeProvider, EnvVar: name, Hosts: nil, Host: host, Prefix: "", HeaderField: header, Form: form,
+	})
 }
 
 // claudeKeyHost is the host a key of the document is scoped to: its base URL's,

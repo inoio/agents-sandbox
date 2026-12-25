@@ -38,6 +38,11 @@ const (
 	codexSeedDeclinedCommand = "printf declined-hook-ran > " + guestWorkspace + "/" + codexSeedDeclinedFile
 	codexSeedHostCommand     = "osascript -e beep"
 
+	// codexSeedServer is an MCP server the user leaves out, and codexSeedProject
+	// a project codex trusts on the host.
+	codexSeedServer  = "journeys-docs"
+	codexSeedProject = "/home/journeys/trusted"
+
 	// codexSeedRunnableHooks counts the hooks the user is asked about.
 	codexSeedRunnableHooks = 3
 )
@@ -88,17 +93,25 @@ matcher = "Bash"
 [[hooks.PreToolUse.hooks]]
 type = "command"
 command = %q
-`, codexSeedGuardCommand),
+
+[projects.%q]
+trust_level = "trusted"
+
+[mcp_servers.%s]
+command = "journeys-docs-server"
+`, codexSeedGuardCommand, codexSeedProject, codexSeedServer),
 		".codex/hooks/" + codexSeedNoteScript:  codexSeedNote,
 		".codex/hooks/" + codexSeedGuardScript: codexSeedGuard,
 	}, nil
 }
 
-// strictCodexSeedJourney drives the first-run import of codex's hooks (#1404) in
-// a real VM: with experimental.strict-config-transfer on, "Learn from my host
+// strictCodexSeedJourney drives the first-run import of codex's hooks (#1404)
+// and config (#1405) in a real VM: with experimental.strict-config-transfer on, "Learn from my host
 // setup" offers the hooks of the host's hooks.json and config.toml that can run
 // in the sandbox, and the user declines one. The scope gets the chosen hooks
-// with their scripts, and a config.toml without hooks. codex asks to review the
+// with their scripts. The config.toml it gets holds the provider and lacks the
+// hooks, the host's trusted projects and the MCP server the user leaves out.
+// codex asks to review the
 // hooks at its first start; trusted there, one leaves its file and the guard
 // refuses a command. Saving the session keeps the trust out of the scope, and
 // the home volume keeps it, so codex runs the hooks after a restart without
@@ -124,6 +137,8 @@ var strictCodexSeedJourney = Journey{
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
 		Then(StepAssertCodexHookOffer()),
 		When(StepChooseHooksOneByOne(codexSeedRunnableHooks, codexSeedDeclinedCommand)),
+		Then(StepAssertOmissionOffer("the MCP server", "mcp_servers."+codexSeedServer)),
+		When(StepAcceptOmission("the MCP server")),
 		And(StepTrustCodexHooks()),
 		Then(StepWaitReady()),
 		And(StepAssertCodexSeedScope()),
@@ -201,11 +216,11 @@ func StepTrustCodexHooks() Step {
 }
 
 // StepAssertCodexSeedScope asserts what the scope holds of the host's codex
-// setup: the chosen hooks and their scripts, and a config with neither hooks nor
-// trust.
+// setup: the chosen hooks and their scripts, and a config with the provider and
+// without hooks, trust or the MCP server.
 func StepAssertCodexSeedScope() Step {
 	return AsCheck(Step{
-		Name: "the per-slug scope holds the chosen hooks, and a config without hooks or trust",
+		Name: "the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server",
 		Run: func(c *Context) error {
 			dir, err := journeyScopeDir(c)
 			if err != nil {
@@ -245,6 +260,11 @@ func codexSeedScopeProblem(dir string) error {
 	}
 	if _, found := settings["hooks"]; found || settings["model"] != stubProviderModel {
 		return fmt.Errorf("want the managed config with the model and without hooks:\n%s", config)
+	}
+	for _, absent := range []string{codexSeedServer, codexSeedProject} {
+		if strings.Contains(string(config), absent) {
+			return fmt.Errorf("the managed config holds %q:\n%s", absent, config)
+		}
 	}
 	return nil
 }

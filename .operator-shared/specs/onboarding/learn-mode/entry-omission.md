@@ -9,14 +9,12 @@ One unsupported entry refuses the whole transfer unit. In an interactive seed th
 
 - **What may be left out.** Only whole entries the policy names (`transfer.OmittableEntries`): for opencode2 the MCP servers,
   `mcp.<id>` or `mcp.servers.<id>`, and the `formatter` table; for claude-code the credential helpers and `env.ANTHROPIC_CUSTOM_HEADERS` (refused
-  outright) and `hooks`, `statusLine` and each `mcpServers.<id>` (left to the user tier). Nothing smaller: dropping one header, a permission rule, or any restriction could widen
+  outright) and `hooks`, `statusLine` and each `mcpServers.<id>` (left to the user tier); for codex `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`. Nothing smaller: dropping one header, a permission rule, or any restriction could widen
   access. opencode2's plugin lists are not omittable as a whole; their entries are chosen one by one (below).
 - **Formatter table.** It is offered only as a whole and only when no formatter in it sets `disabled` (to anything but
   `false`) and every member is an object. opencode2 runs no formatter without a `formatter` key, so the omission only
   takes programs away; with another layer switching them on, a dropped `disabled` entry would run that formatter again.
-  Another unit member that sets `formatter` counts as a reference and blocks the offer; the word in a name or text
-  does not, since `formatter` is a config key and nothing refers to it. The prompt says that the formatters do not run
-  in the sandbox.
+  The prompt says that the formatters do not run in the sandbox.
 - **Finding them.** For each refused member, an entry is offered when omitting it alone removes at least one of its refusals, whether or not a user
   pattern could clear it, and omitting all offered entries leaves only refusals the declare offer can still clear. An entry
   that only needs declaring is therefore offered both ways: the omission comes first, and declining it leaves the declare offer. A member the omission
@@ -24,7 +22,11 @@ One unsupported entry refuses the whole transfer unit. In an interactive seed th
 - **Walk.** `TransferRequest.Omit` removes the entries from the parsed document before the walk, so the installed copy
   (re-encoded from the tree) lacks them. A key or string value that holds a dropped entry's name as a whole word (`jira_*`,
   `jira`, text mentioning it) refuses the file, in every member of the unit, copied or not, with the reason `omitted-entry-referenced`; only keys and string values count: matching ignores case and reads any character outside
-  `a-z0-9_` as `_`, as a tool name does (a character outside the basic plane counts as two, as in a UTF-16 harness; both spellings are checked). A setting that may refer to a dropped server keeps the import refused. An empty id is
+  `a-z0-9_` as `_`, as a tool name does (a character outside the basic plane counts as two, as in a UTF-16 harness; both spellings are checked). A setting that may refer to a dropped server keeps the import refused.
+  A dropped top-level setting (`formatter`, `hooks`, `statusLine`) is a config key that nothing refers to, so only the
+  same key in another unit member counts as a reference; its word in a name, a rule or text does not. For codex, a
+  server id counts only in values no policy row decides (those of the user tier, other servers included, but not their
+  ids), since a reviewed setting or a provider id refers to no server. An empty id is
   never omittable. Each offered entry shows the reason of the refusals its own omission clears; an entry whose omission only leaves a reference refusing is not offered. The result reports omissions only when the import installed something. An omission names one host file's entry; a same-named server in another file is not dropped with it.
 - **Prompt.** `SeedOptions.OmitEntries` (interactive only) lists each entry by location and reason, never a value; an id shows
   only when it fits the server-name grammar and does not read as a secret. Declining or a non-interactive run refuses as

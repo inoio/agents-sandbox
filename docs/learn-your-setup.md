@@ -60,7 +60,7 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session; except for claude-code and [codex's hooks](#codex-hooks) every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
@@ -161,10 +161,49 @@ run, or you left `hooks` out), also list `hooks.**` under `learn.safe-key-patter
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration); without it learn mode saves no setting
 change from that file.
 
+### Codex config
+
+This applies to codex when `experimental.strict-config-transfer` is `true`. The first-run copy of `~/.codex/config.toml`
+then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
+
+- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
+  `approval_policy` with `on-request` or `untrusted`, the theme and a few display switches, and `model_providers`
+  entries. Comments are not copied.
+- Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
+  `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
+  `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and
+  `default_mode_request_user_input`. Any other one could reduce an approval prompt or load code, or has not been
+  reviewed.
+- What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`) is left out, and the
+  import says so. Your `hooks` have [their own import](#codex-hooks).
+- For each MCP server, and for `notify`, `plugins`, `marketplaces` and `otel`, the dialog offers to leave the entry out
+  and import the rest. Decline that and it offers to declare the entry, which copies it unchanged. A declared MCP server
+  that reads a token from a variable (`bearer_token_env_var`) needs that variable as an
+  [env secret]({% link configuration/secrets.md %}), which you add by hand.
+- Any other setting, `approval_policy = "never"` included, is refused unless you declare it in the dialog.
+
+A provider needs a `base_url` with `https` and a host name, or one that points to your own machine, and a path of
+`/v1`, `/openai/v1`, `/api/v1` or none; you can declare another path. Its key is handled like this:
+
+- A literal `experimental_bearer_token` becomes a secret in `env.secret.yaml` for the provider's host, limited to the
+  `authorization` header, and the copy names it with `env_key`. This needs port 443.
+- A provider on your own machine (`localhost`, a loopback address or `host.microsandbox.internal`) cannot have a key:
+  the sandbox substitutes no secret there, so `experimental_bearer_token` and `env_key` refuse the file, even with a
+  declared secret. Remove the key from the provider to import it.
+- An `env_key` is kept when `env.secret.yaml` declares that variable for the provider's host, with no `header_fields` or
+  a list that includes `authorization`. If the variable is not declared, the import refuses the file and names the
+  variable and the host. Declare the secret, then import again with `--setup`.
+- A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
+  `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
+
+The policy covers the import only. After a learning session, changes to `config.toml` are saved with the default copy,
+except for hooks and their trust. The default copy takes a setting with `token` in its name for a credential, so it
+saves no change to a `config.toml` that holds `tool_output_token_limit`, with or without the strict switch.
+
 ### Codex hooks
 
-This applies to codex when `experimental.strict-config-transfer` is `true`. `~/.codex/config.toml` is then copied
-without its `hooks`, and the import reviews those and the ones in `~/.codex/hooks.json` as described for
+This applies to codex when `experimental.strict-config-transfer` is `true`. The import leaves the `hooks` of
+`~/.codex/config.toml` out of the [config copy](#codex-config) and reviews those and the ones in `~/.codex/hooks.json` as described for
 [Claude Code](#claude-code-hooks): you choose which of the hooks that can run in the sandbox to import, and get the same
 warnings and the same offer to add Node.js. The chosen hooks go to `~/.config/agents-sandbox/<slug>/codex/hooks.json`,
 and the scripts they call from `~/.codex/hooks/` to the `hooks/` directory beside it. Without a terminal, no hook is
@@ -178,7 +217,7 @@ script it calls: if you import a changed script under the same command, codex ru
 
 With `provision-host-config: true`, your host's `config.toml` reaches the sandbox unchanged, hooks, trust and any
 secrets in them included, whatever you chose, unless agents-sandbox provides a `config.toml` of its own. The import
-writes none when your file holds only hooks or is refused.
+writes none when your file holds only hooks and codex's own records, or is refused.
 
 A hook whose command, matcher, status message or script holds a key, token or other secret value of your `config.toml`, such as an
 `experimental_bearer_token`, an `http_headers` entry, a token among an MCP server's `args` or a password in a URL, is left

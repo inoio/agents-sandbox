@@ -52,7 +52,7 @@ func (run seedRun) offerOmissions(
 		fixed := run
 		fixed.omit = map[string][]transfer.OmitEntry{member.hostPath: entriesOf(culprits)}
 		after := fixed.transferMember(policy, members, member, opts.Patterns, declared)
-		if undeclarable(after) > 0 || run.unitRefersToOmitted(members, member, fixed) {
+		if undeclarable(after) > 0 || run.unitRefersToOmitted(policy, members, member, fixed) {
 			continue
 		}
 		offer := OmitOffer{Agent: run.agentName, HostPath: member.hostPath, Entries: nil}
@@ -83,13 +83,15 @@ func undeclarable(file transferredFile) int {
 // unitRefersToOmitted reports whether a member other than omitting holds a
 // setting that refers to an entry fixed leaves out: whatever else it refuses
 // for, the import would still refuse after the omission.
-func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCandidate, fixed seedRun) bool {
+func (run seedRun) unitRefersToOmitted(
+	policy transfer.TransferPolicy, members []seedCandidate, omitting seedCandidate, fixed seedRun,
+) bool {
 	omitted := omittedPaths(fixed.omit)
 	for _, other := range members {
 		if other.hostPath == omitting.hostPath {
 			continue
 		}
-		if run.memberRefersTo(other, omitted) {
+		if run.memberRefersTo(policy, other, omitted) {
 			return true
 		}
 	}
@@ -98,11 +100,13 @@ func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCan
 
 // memberRefersTo reports whether a unit member, copied or not, holds a setting
 // that refers to an entry at one of the omitted paths.
-func (run seedRun) memberRefersTo(member seedCandidate, omitted [][]string) bool {
+func (run seedRun) memberRefersTo(
+	policy transfer.TransferPolicy, member seedCandidate, omitted [][]string,
+) bool {
 	content, _ := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
 	format, _ := configdecode.FormatFor(member.path)
 	document, _ := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
-	return transfer.ReferencesOmittedEntry(document, omitted)
+	return transfer.ReferencesOmittedEntry(policy, document, omitted)
 }
 
 // refusingEntry is a whole entry whose omission removes refusals.

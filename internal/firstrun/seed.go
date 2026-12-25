@@ -87,11 +87,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		plugins:       nil,
 		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
 		lookupEnv:     opts.LookupEnv,
-		withoutHooks:  false,
 	}
 	var codexHooks codexHookChoice
 	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
-		run.withoutHooks = true
 		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir, scopes)
 		codexHooks = run.chooseCodexHooks(hostHome, opts)
 	}
@@ -118,28 +116,39 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 			return SeedResult{}, err
 		}
 	}
+	var result SeedResult
+	var skips seedSkips
 	if strict {
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
 		f.HostFiles = refreshUnitMembers(f.HostFiles, profile, hostHome)
 		candidates, unmergeable = seedCandidates(f, hostHome)
-		return run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
+		result, skips, err = run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
+		if err != nil {
+			return SeedResult{}, err
+		}
+	} else {
+		result, skips = run.seedHeuristic(hostHome, candidates, unmergeable)
 	}
-	return run.seedHeuristic(hostHome, candidates, unmergeable, codexHooks)
+	// The strict seed removes a new agent directory it leaves empty, so the
+	// hooks are written after it.
+	codexHooks = run.installCodexHooks(hostHome, codexHooks)
+	result.CodexHooks = codexHooks.outcome
+	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
+	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
+	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
+	return result, skips.err()
 }
 
 // seedHeuristic seeds an agent without a reviewed transfer policy: each config
-// file on its own, and codex's hooks as codexHooks chose them.
+// file on its own.
 func (run seedRun) seedHeuristic(
-	hostHome string, candidates []seedCandidate, unmergeable []string, codexHooks codexHookChoice,
-) (SeedResult, error) {
+	hostHome string, candidates []seedCandidate, unmergeable []string,
+) (SeedResult, seedSkips) {
 	var unseedable []string
 	var prepared []preparedFile
 	for _, candidate := range candidates {
 		file, err := run.prepareHostFile(candidate)
-		if errors.Is(err, errOnlyHooks) {
-			continue
-		}
 		if err != nil {
 			unseedable = append(unseedable, candidate.hostPath)
 			continue
@@ -154,28 +163,27 @@ func (run seedRun) seedHeuristic(
 	admitted, unbound := run.admit(prepared)
 	migrated, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
-	codexHooks = run.installCodexHooks(hostHome, codexHooks)
 	instructions := run.seedInstructions(run.profile, hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{
 		unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing,
-		unconfirmedWrites: codexHooks.unconfirmed,
 	}
 	skips.addInstructions(instructions)
 	result := SeedResult{
 		Secrets:                migrated,
 		HeaderSecrets:          nil,
 		OmittedEntries:         nil,
-		LeftOutHooks:           codexHooks.selected.leftOut,
-		CodexHooks:             codexHooks.outcome,
+		DroppedState:           nil,
+		LeftOutHooks:           nil,
+		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         nil,
-		NodeHooks:              codexHooks.selected.nodeHooks,
+		NodeHooks:              nil,
 		CreatedSecrets:         nil,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 	}
-	return result, skips.err()
+	return result, skips
 }
 
 // seedStrict seeds a harness with a reviewed transfer policy: its transfer
@@ -185,21 +193,22 @@ func (run seedRun) seedHeuristic(
 func (run seedRun) seedStrict(
 	policy transfer.TransferPolicy, profile agent.Agent, hostHome string,
 	candidates []seedCandidate, unmergeable []string, loaded []keypattern.Pattern, decl declarations,
-) (SeedResult, error) {
+) (SeedResult, seedSkips, error) {
 	var skips seedSkips
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
 	if err := setupSnippetConflict(policy, run.setupSnippets, installedDocuments(unit.installs)); err != nil {
-		return SeedResult{}, err
+		//exhaustruct:ignore // an aborted seed reports only its error
+		return SeedResult{}, seedSkips{}, err
 	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var omittedEntries [][]string
-	var leftOutHooks []transfer.Hook
-	var nodeHooks []transfer.Hook
+	var droppedState []string
+	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins []string
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
@@ -246,6 +255,7 @@ func (run seedRun) seedStrict(
 		} else {
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
+			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
 			leftOutPlugins = decl.leftOutPlugins
 			// A refused member leaves nothing admitted, so no hook was imported.
@@ -263,16 +273,17 @@ func (run seedRun) seedStrict(
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
 		OmittedEntries:         omittedEntries,
+		DroppedState:           droppedState,
 		CreatedSecrets:         created,
 		LeftOutHooks:           leftOutHooks,
-		CodexHooks:             HookImport{}, //exhaustruct:ignore // only codex has this import
+		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         leftOutPlugins,
 		NodeHooks:              nodeHooks,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 	}
-	return result, skips.err()
+	return result, skips, nil
 }
 
 // seedStrictInstructions copies the instruction files after the unit's install,
@@ -454,8 +465,6 @@ type seedRun struct {
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)
-	// withoutHooks removes codex's hooks from the config copy (transfer.SeparatesHooks).
-	withoutHooks bool
 }
 
 // hostVariable reads a host environment variable through the seam, else the
@@ -481,6 +490,9 @@ type SeedResult struct {
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string
+	// DroppedState names the settings the import left out because the agent
+	// records its own use in them.
+	DroppedState []string
 	// LeftOutHooks are the hooks the import left out because they cannot run in
 	// the sandbox, as the user accepted.
 	LeftOutHooks []transfer.Hook
@@ -645,9 +657,6 @@ type admittedFile struct {
 	newBindings []readback.Credential
 }
 
-// errOnlyHooks reports a config that is empty without its hooks.
-var errOnlyHooks = errors.New("the config holds nothing but hooks")
-
 // prepareHostFile reads one host config file under the read-back cap,
 // classifies it, and substitutes every classified value, refusing — with an
 // error — a file it cannot sanitize, so a raw value never reaches the managed
@@ -656,15 +665,6 @@ func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error
 	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
 	if !ok {
 		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
-	}
-	if run.withoutHooks {
-		// A config that does not decode is refused below.
-		if rest, _, err := transfer.SplitCodexConfig(content); err == nil {
-			content = rest
-		}
-		if content == nil {
-			return preparedFile{}, errOnlyHooks
-		}
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a known-format decode failure is refused identically downstream: SanitizeConfig retains the value and leaves the file unseeded either way"
 	if _, _, err := readback.ClassifyConfigContent(candidate.path, content, run.agentName); err != nil {

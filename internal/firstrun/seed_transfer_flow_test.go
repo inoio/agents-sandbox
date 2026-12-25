@@ -2220,6 +2220,16 @@ func TestStrictSeedMakesNoDeclareOfferForAnEntryTheUserLeftOut(t *testing.T) {
 	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
 }
 
+// The word in a permission rule is a path, not a reference to the setting.
+func TestStrictSeedLeavesOutASettingWhoseWordARuleHolds(t *testing.T) {
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"permissions":{"deny":["Edit(.claude/statusLine/**)"]},"statusLine":{"type":"command","command":"x"}}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { return true }})
+
+	require.NoError(t, err)
+	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+}
+
 func TestStrictSeedKeepsRefusingWhenARuleNamesALeftOutClaudeCodeServer(t *testing.T) {
 	offered := false
 	_, result, err := claudeCodeStrictSeedWith(t,

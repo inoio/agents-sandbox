@@ -4,6 +4,7 @@ package transfer
 
 import (
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 
@@ -63,6 +64,31 @@ func inSet(node *configdecode.TransferValue, values []string) Decision {
 		return allow()
 	}
 	return refuseNonString(node)
+}
+
+var (
+	modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
+	// opaqueModelName is a model name that is one long hex or base64 run
+	// rather than a model id (ids carry hyphens or dots).
+	opaqueModelName = regexp.MustCompile(`^[A-Za-z0-9+/]{32,}$`)
+	// plainDNSName is a lowercase DNS name with at least two labels and a top
+	// label that starts with a letter, so a bare label and an address never match.
+	plainDNSName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
+)
+
+// matches admits a string pattern matches.
+func matches(node *configdecode.TransferValue, pattern *regexp.Regexp) Decision {
+	if node.Kind == configdecode.TransferString && pattern.MatchString(node.Scalar) {
+		return allow()
+	}
+	return refuseNonString(node)
+}
+
+func modelNameDecision(node *configdecode.TransferValue) Decision {
+	if opaqueModelName.MatchString(node.Scalar) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	return matches(node, modelName)
 }
 
 func objectOnly(node *configdecode.TransferValue) Decision {

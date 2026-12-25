@@ -2348,6 +2348,51 @@ func TestRunFirstRunSeedReportsTheCodexHooks(t *testing.T) {
 	}
 }
 
+func TestRunFirstRunSeedReportsTheStateItLeavesOut(t *testing.T) {
+	const report = "first-run setup: left out what codex recorded about its own use on your host: "
+	for state, want := range map[string]string{
+		"": "",
+		"[projects.\"/w\"]\ntrust_level = \"trusted\"\n":                     report + "projects",
+		"[projects.\"/w\"]\ntrust_level = \"trusted\"\n[notice]\nx = true\n": report + "projects, notice",
+	} {
+		t.Run(want, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+			hostHome, err := configpaths.Get().UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".codex")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "config.toml",
+				"model = \"gpt-5\"\n"+state)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			var got string
+			for _, line := range ui.InfoCalls {
+				if strings.HasPrefix(line, report) {
+					got = line
+				}
+			}
+			if got != want {
+				t.Errorf("state line = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestReportCodexHooksEscapesPaths(t *testing.T) {
 	ui := &termiotest.Mock{}
 

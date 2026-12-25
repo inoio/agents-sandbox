@@ -190,6 +190,10 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
 			strings.Join(location, "."))
 	}
+	if len(seeded.DroppedState) > 0 {
+		ui.Infof("first-run setup: left out what %s recorded about its own use on your host: %s",
+			facts.Agent, strings.Join(seeded.DroppedState, ", "))
+	}
 	for _, hook := range seeded.LeftOutHooks {
 		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
 	}

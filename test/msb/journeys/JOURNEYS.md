@@ -173,7 +173,7 @@ Runs on: opencode2
 Not yet:
 
 - claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)
-- codex: codex has no reviewed seed policy (#873); strict-codex-seed covers its hooks
+- codex: strict-codex-seed drives codex's seed
 
 ```gherkin
 Scenario: strict-config-seed
@@ -194,7 +194,7 @@ Scenario: strict-config-seed
   Then the seed asks about the plugin and says what leaving it out loses
   When the user leaves the plugin out
   # check
-  Then the seed offers to leave out the formatter table and says what is lost
+  Then the seed offers to leave out the formatter table ("Your formatters do not run in the sandbox")
   When the user imports the rest without the formatter table
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
@@ -214,7 +214,7 @@ Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own (strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)
 
 ```gherkin
 Scenario: strict-claude-seed
@@ -304,7 +304,7 @@ Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; the other harnesses have no reviewed seed policy (#873)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own (strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)
 
 ```gherkin
 Scenario: strict-claude-subscription-seed
@@ -335,7 +335,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives the import of codex's hooks apart from its config; claude-code's travel in its settings (strict-claude-seed), and the other harnesses' hooks are not imported
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives the import of codex's hooks and config; claude-code's travel in its settings (strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)
 
 ```gherkin
 Scenario: strict-codex-seed
@@ -356,10 +356,13 @@ Scenario: strict-codex-seed
   # check
   Then the seed offers the hooks of both codex files
   When the user imports all hooks but one, asked one by one
+  # check
+  Then the seed offers to leave out the MCP server ("mcp_servers.journeys-docs")
+  When the user imports the rest without the MCP server
   And codex asks to review the hooks, and the user trusts them
   Then the harness TUI comes up
   # check
-  And the per-slug scope holds the chosen hooks, and a config without hooks or trust
+  And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
   When the stub answers the next turn by running "touch journeys-codex-allowed.txt"
   And the user sends the prompt "journeys codex allowed command turn"
   # check
@@ -381,7 +384,7 @@ Scenario: strict-codex-seed
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   # check
-  Then the per-slug scope holds the chosen hooks, and a config without hooks or trust
+  Then the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
   When the user stops the project VM
   And the project holds no journeys-codex-hook.txt left by a previous run
   And the stub answers the next turn by running "touch journeys-codex-restarted.txt"

@@ -42,8 +42,8 @@ var refusalRank = map[TransferReason]int{
 //nolint:gosec // G101: refusal texts, not credentials
 var reasonMeanings = map[TransferReason]string{
 	ReasonUnsupportedFormat:  "its format has no strict parser",
-	ReasonInvalidSyntax:      "it does not parse as strict JSON or YAML",
-	ReasonAmbiguousDocument:  "it is ambiguous (a duplicate key, both spellings of one setting, or a YAML anchor, alias, or tag)",
+	ReasonInvalidSyntax:      "it does not parse as strict JSON, YAML or TOML",
+	ReasonAmbiguousDocument:  "it is ambiguous (a duplicate key, both spellings of one setting, a YAML anchor, alias, or tag, or a TOML date, inf or nan)",
 	ReasonSplitMCPServer:     "more than one config file gives an MCP server a `type` or `url`",
 	ReasonUnsupportedFile:    "it is outside the files the transfer copies",
 	ReasonValueOutsideDomain: "a value is outside what the transfer policy admits",
@@ -157,8 +157,14 @@ func renderPrimaryRefusal(
 	case ReasonSplitMCPServer:
 		return "Did not copy `" + file + "`: " + reasonMeanings[ReasonSplitMCPServer] +
 			"; declare each server in one file." + unchanged
+	case ReasonDependencyMissing:
+		if lacks := refusal.Lacks; lacks != nil {
+			return "Did not copy `" + file + "`: `" + strings.Join(refusal.Location, ".") + "` names the environment " +
+				"variable `" + lacks.EnvVar + "`, which the sandbox does not have. Declare it as a secret for the host `" +
+				lacks.Host + "` in `env.secret.yaml` and import again." + unchanged
+		}
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
-		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
+		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonWriteBackChanged,
 		ReasonOmittedEntryReferenced, ReasonOmittedEntryChanged,
 		ReasonBaselineMissing, ReasonLimitExceeded:
 	case ReasonUnauthorizedReference:
