@@ -74,9 +74,6 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 var learnBlockers = map[string]string{
 	"claude-code": "learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login " +
 		"store and withholds settings.json, which only the strict first-run seed reviews (#821)",
-	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
-		"learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, " +
-		"which does not exist yet (#873)",
 	"pi": "learn mode on this harness waits for the product: its read-back withholds models.json, where a " +
 		"custom provider's key lives, until provider headers are classified (#1356)",
 }
