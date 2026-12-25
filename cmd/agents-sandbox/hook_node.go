@@ -153,7 +153,8 @@ func warnNodeNeeded(ui termio.Logger, hooks []transfer.Hook) {
 		lines = append(lines, "  "+hookLine(hook))
 	}
 	lines = append(lines,
-		"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile and rebuild:",
+		"If your image lacks it, add these lines to your project's .agents-sandbox/Dockerfile,",
+		"in its final stage and before a non-root USER instruction, and rebuild:",
 		indented(image.NodeBlock),
 		"Until node is there they do not work, and a PreToolUse check among them does not block.")
 	ui.Warn(strings.Join(lines, "\n"))

@@ -93,7 +93,8 @@ func assertNodeNotice(t *testing.T, ui *termiotest.Mock) {
 	warnings := strings.Join(ui.WarnCalls, "\n")
 	for _, want := range []string{
 		"these imported hooks need node", "node ~/.claude/hooks/done.js", "If your image lacks it",
-		"apt-get install", "rebuild", "a PreToolUse check among them does not block",
+		"apt-get install", "in its final stage and before a non-root USER instruction", "rebuild",
+		"a PreToolUse check among them does not block",
 	} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warnings = %q, want %q", warnings, want)

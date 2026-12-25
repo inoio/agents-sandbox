@@ -347,7 +347,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
   does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
   approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
-  lines to add (`image.NodeBlock`). The file is written only after the seed admitted the hooks, created exclusively, so
+  lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`. The file is written only after the seed admitted the hooks, created exclusively, so
   one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk

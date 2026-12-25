@@ -121,7 +121,8 @@ the hooks fail until you rebuild. Answer no and those hooks stay out, while the 
 
 The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
 checkout, the chosen Node hooks are imported without a question, and the launcher shows the lines that install Node.
-If your image lacks Node, add them to the Dockerfile (before a `USER` instruction, since they need root) and rebuild.
+If your image lacks Node, add them to the final stage of the Dockerfile, before a non-root `USER` instruction since they
+need root, and rebuild.
 Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
 
 Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
