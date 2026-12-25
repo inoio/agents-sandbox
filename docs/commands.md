@@ -565,7 +565,7 @@ config dirs (primary):
 
 One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading its legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
 
-Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings, or one of its removed siblings) or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
+Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings), `skipped` (a file of the config-file family, not copied because snippets exist), or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
 
 #### config provision [name]
 
@@ -573,6 +573,8 @@ Materialize the agent's provisioned config into a host directory instead of a VM
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
 copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
 a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
+If the target reaches your own home, the command still writes into it but does not delete your agent config files
+there.
 
 ```console
 agents-sandbox config provision --target /home/dev
