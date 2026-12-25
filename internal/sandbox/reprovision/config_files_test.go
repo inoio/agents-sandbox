@@ -657,13 +657,19 @@ func TestHostFilesFromProvisioner(t *testing.T) {
 	}
 	testutil.WriteFile(t, ocConfig, "opencode.json", `{"a":1}`)
 	testutil.WriteFile(t, ocConfig, "other.json", `{"host":1}`)
+	testutil.WriteFile(t, ocConfig, "opencode.jsonc", `{"a":1}`)
 
 	mergedPath := filepath.Join(vmHome, ".config", "opencode", "opencode.jsonc")
 	cf := &ConfigFiles{HasSnippets: true, MergedPath: mergedPath}
 	files := resolveConfigSubject(agent.Resolve(a), vmHome).hostFilesFromProvisioner(hostHome, cf)
 
-	if len(files) != 2 {
-		t.Fatalf("hostFilesFromProvisioner = %+v, want 2 files", files)
+	if len(files) != 3 {
+		t.Fatalf("hostFilesFromProvisioner = %+v, want 3 files", files)
+	}
+	for _, f := range files {
+		if f.VMPath == mergedPath {
+			require.True(t, f.Skipped && !f.Merged, "%+v", f)
+		}
 	}
 	var configFile, otherFile *HostFile
 	for i := range files {
