@@ -10,7 +10,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/inoio/agents-sandbox/internal/configmerge"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -38,7 +42,9 @@ type hookScripts struct {
 	hostHome string
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
-	read      map[string]hookScript
+	// scopes are the config scopes whose files a session provisions too.
+	scopes []configpaths.ConfigScope
+	read   map[string]hookScript
 	// credentials are the values the settings transfer classified, which no
 	// script may carry into the sandbox.
 	credentials []string
@@ -49,13 +55,16 @@ type hookScript struct {
 	problem string
 }
 
-func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir)
+func newHookScripts(hostHome, targetDir string, scopes []configpaths.ConfigScope) *hookScripts {
+	return newAgentHookScripts(hookcheck.ClaudeCode, hostHome, targetDir, scopes)
 }
 
-func newAgentHookScripts(agent hookcheck.Agent, hostHome, targetDir string) *hookScripts {
+func newAgentHookScripts(
+	agent hookcheck.Agent, hostHome, targetDir string, scopes []configpaths.ConfigScope,
+) *hookScripts {
 	return &hookScripts{
-		agent: agent, hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, credentials: nil,
+		agent: agent, hostHome: hostHome, targetDir: targetDir, scopes: scopes,
+		read: map[string]hookScript{}, credentials: nil,
 	}
 }
 
@@ -75,7 +84,45 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
 		return "the script has no shebang the sandbox can execute"
 	}
+	return s.shadowProblem(call, script.content)
+}
+
+// shadowProblem is why a session would not run content as call expects, or "":
+// a home: entry and the project's agent dir both win over the managed copy,
+// with their mode.
+func (s *hookScripts) shadowProblem(call hookcheck.ScriptCall, content []byte) string {
+	vmPath := filepath.Join(mounts.VMHomeDir, filepath.FromSlash(s.agent.ScriptsDir), filepath.FromSlash(call.Path))
+	homeFiles, _, _, err := homeconfig.BuildHomeFilesWithModes(
+		configpaths.ScopeDirs(s.scopes), mounts.VMHomeDir, nil,
+	)
+	if err != nil {
+		return "your home: entries cannot be read, so what runs there is unknown"
+	}
+	const shadowed = "your project config or a home: entry supplies a different or non-executable file there"
+	differs := func(supplied []byte, mode os.FileMode) bool {
+		return !bytes.Equal(supplied, content) || call.Direct && mode&0o100 == 0
+	}
+	if file, supplied := homeFiles[vmPath]; supplied && differs(file.Data, file.Mode) {
+		return shadowed
+	}
+	agentDir := filepath.Join(mounts.VMHomeDir, filepath.Dir(filepath.FromSlash(s.agent.ScriptsDir)))
+	for _, file := range configmerge.ScanMirror("", nil, s.projectAgentDirs(), agentDir) {
+		if file.VMPath == vmPath && differs(file.Data, file.Mode) {
+			return shadowed
+		}
+	}
 	return ""
+}
+
+// projectAgentDirs is the project scope's config dir of the agent, if any.
+func (s *hookScripts) projectAgentDirs() []string {
+	var dirs []string
+	for _, scope := range s.scopes {
+		if scope.Kind == configpaths.ScopeProject {
+			dirs = append(dirs, scope.AgentConfigDir(filepath.Base(s.targetDir)))
+		}
+	}
+	return dirs
 }
 
 func (s *hookScripts) holdsCredential(content []byte) bool {

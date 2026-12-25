@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -47,7 +48,7 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 	require.NoError(t, os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(home, ".claude", "hooks", "link.sh")))
 	require.NoError(t, os.Symlink("ok.sh", filepath.Join(home, ".claude", "hooks", "inner.sh")))
-	scripts := newHookScripts(home, t.TempDir())
+	scripts := newHookScripts(home, t.TempDir(), nil)
 
 	for _, test := range []struct {
 		path   string
@@ -85,7 +86,11 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 			require.Contains(t, problem, test.want, test.path)
 		}
 	}
-	require.Contains(t, newHookScripts(t.TempDir(), t.TempDir()).check(hookcheck.ScriptCall{Path: "ok.sh"}), "missing")
+	require.Contains(
+		t,
+		newHookScripts(t.TempDir(), t.TempDir(), nil).check(hookcheck.ScriptCall{Path: "ok.sh"}),
+		"missing",
+	)
 }
 
 func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
@@ -97,7 +102,7 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(target, "hooks", "same.sh"), []byte("same\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(target, "hooks", "other.sh"), []byte("managed\n"), 0o600))
 	require.NoError(t, os.Symlink("nowhere", filepath.Join(target, "hooks", "dangling.sh")))
-	scripts := newHookScripts(home, target)
+	scripts := newHookScripts(home, target, nil)
 	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "new.sh"}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".claude", "hooks", "new.sh"), []byte("changed\n"), 0o600))
 
@@ -125,7 +130,7 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 
 func TestHookScriptsInstallAnEmptyScript(t *testing.T) {
 	target := t.TempDir()
-	scripts := newHookScripts(scriptsHome(t, map[string]string{"empty.sh": ""}), target)
+	scripts := newHookScripts(scriptsHome(t, map[string]string{"empty.sh": ""}), target, nil)
 
 	_, err := scripts.install("empty.sh")
 
@@ -145,7 +150,7 @@ func TestHookScriptsTreatAnythingButTheSameRegularFileAsOccupied(t *testing.T) {
 	for name, target := range map[string]string{"a link to the same content": linked, "no directory": blocked} {
 		require.Contains(
 			t,
-			newHookScripts(home, target).check(hookcheck.ScriptCall{Path: "x.sh"}),
+			newHookScripts(home, target, nil).check(hookcheck.ScriptCall{Path: "x.sh"}),
 			"already holds",
 			name,
 		)
@@ -156,7 +161,7 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 	home := scriptsHome(t, map[string]string{
 		"tool.js": "#!/usr/bin/env node\n", "lib.js": "x\n", "done.sh": "#!/bin/sh\n",
 	})
-	scripts := newHookScripts(home, t.TempDir())
+	scripts := newHookScripts(home, t.TempDir(), nil)
 	byName := transfer.Hook{Command: "node ~/.claude/hooks/lib.js", Script: "lib.js"}
 	byShebang := transfer.Hook{Command: "~/.claude/hooks/tool.js", Script: "tool.js"}
 
@@ -176,7 +181,7 @@ func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {
 	home := scriptsHome(t, map[string]string{
 		"reads.py": "token=os.environ['X']\n", "holds.py": "password = \"hunter2\"\n", "reads.sh": "token=abc\n",
 	})
-	scripts := newHookScripts(home, t.TempDir())
+	scripts := newHookScripts(home, t.TempDir(), nil)
 
 	for _, test := range []struct {
 		path, interpreter string
@@ -189,5 +194,98 @@ func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {
 		problem := scripts.check(hookcheck.ScriptCall{Path: test.path, Interpreter: test.interpreter})
 
 		require.Equal(t, test.refused, strings.Contains(problem, "holds a secret"), "%s: %s", test.path, problem)
+	}
+}
+
+func TestHookScriptCheckRefusesAScriptSomethingElseSuppliesAtItsPath(t *testing.T) {
+	const reviewed = "#!/bin/sh\necho reviewed\n"
+	const other = "#!/bin/sh\necho other\n"
+	for name, test := range map[string]struct {
+		user, project map[string]string
+		direct        bool
+		// modes are those of the user and project files that are not 0600.
+		modes map[string]os.FileMode
+		want  string
+	}{
+		"nothing":               {},
+		"the same project file": {project: map[string]string{"claude/hooks/sub/f.sh": reviewed}},
+		"other files in the project's agent dir": {
+			project: map[string]string{"claude/hooks/g.sh": other},
+		},
+		"the same project file, not executable, called directly": {
+			project: map[string]string{"claude/hooks/sub/f.sh": reviewed},
+			direct:  true, want: "non-executable",
+		},
+		"the same executable project file, called directly": {
+			project: map[string]string{"claude/hooks/sub/f.sh": reviewed},
+			direct:  true, modes: map[string]os.FileMode{"claude/hooks/sub/f.sh": 0o700},
+		},
+		"the same home: entry, not executable, called directly": {
+			user: map[string]string{
+				"config.yaml": "home:\n  .claude/hooks/sub/f.sh: same\n", "same": reviewed,
+			},
+			direct: true, want: "non-executable",
+		},
+		"the same executable home: entry, called directly": {
+			user: map[string]string{
+				"config.yaml": "home:\n  .claude/hooks/sub/f.sh: same\n", "same": reviewed,
+			},
+			direct: true, modes: map[string]os.FileMode{"same": 0o700},
+		},
+		"a project file only others may execute, called directly": {
+			project: map[string]string{"claude/hooks/sub/f.sh": reviewed},
+			direct:  true, modes: map[string]os.FileMode{"claude/hooks/sub/f.sh": 0o601}, want: "non-executable",
+		},
+		"another project file": {
+			project: map[string]string{"claude/hooks/sub/f.sh": other}, want: "different or non-executable",
+		},
+		"another file of the user scope's agent dir, which the copy overrides": {
+			user: map[string]string{"claude/hooks/sub/f.sh": other},
+		},
+		"the same home: entry": {user: map[string]string{
+			"config.yaml": "home:\n  .claude/hooks/sub/f.sh: same\n", "same": reviewed,
+		}},
+		"another home: entry of a user scope": {user: map[string]string{
+			"config.yaml": "home:\n  ./.claude/hooks/sub/f.sh: other\n", "other": other,
+		}, want: "different or non-executable"},
+		"another home: entry of the project": {project: map[string]string{
+			"config.yaml": "home:\n  .claude/hooks/sub/f.sh: other\n", "other": other,
+		}, want: "different or non-executable"},
+		"unreadable home: entries": {
+			user: map[string]string{"config.yaml": "home: nonsense\n"}, want: "cannot be read",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			user, project := t.TempDir(), t.TempDir()
+			for path, content := range test.user {
+				writeHostFile(t, user, path, content)
+			}
+			for path, content := range test.project {
+				writeHostFile(t, project, path, content)
+			}
+			for path, mode := range test.modes {
+				root := project
+				if _, inUser := test.user[path]; inUser {
+					root = user
+				}
+				require.NoError(t, os.Chmod(filepath.Join(root, path), mode))
+			}
+			scripts := newHookScripts(
+				scriptsHome(t, map[string]string{"sub/f.sh": reviewed}),
+				filepath.Join(t.TempDir(), "claude"),
+				[]configpaths.ConfigScope{
+					{Kind: configpaths.ScopeGenericUser, Dir: user},
+					{Kind: configpaths.ScopeProject, Dir: project},
+				},
+			)
+
+			problem := scripts.check(hookcheck.ScriptCall{Path: "sub/f.sh", Direct: test.direct})
+
+			if test.want == "" {
+				require.Empty(t, problem)
+			} else {
+				require.Contains(t, problem, test.want)
+			}
+		})
 	}
 }

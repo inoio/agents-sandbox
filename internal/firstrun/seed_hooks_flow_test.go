@@ -519,7 +519,7 @@ func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
 	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
 	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml",
 		"FROM_SECRET:\n  value: x\n  host: example.com\n")
-	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir())}
+	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir(), nil)}
 	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET $MISSING"}
 	provided := transfer.Hook{Command: "echo $FROM_ENV_FILE"}
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
@@ -784,4 +784,22 @@ func TestStrictSeedDeclaresOtherSettingsBesideDeclinedHooks(t *testing.T) {
 	require.Len(t, offered, 1)
 	require.Len(t, offered[0], 1, "the plugins only: %v", offered[0])
 	require.NotContains(t, managedClaudeSettings(t, slugDir), "echo finished")
+}
+
+func TestStrictSeedLeavesOutAClaudeCodeHookWhoseScriptTheProjectReplaces(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home := t.TempDir()
+	writeHostFile(t, home, ".claude/settings.json",
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh ~/.claude/hooks/f.sh"}]}]}}`)
+	writeHostFile(t, home, ".claude/hooks/f.sh", "echo reviewed\n")
+	writeHostFile(t, paths.ProjectConfigDir(), "claude/hooks/f.sh", "echo other\n")
+	facts, err := BuildFacts("claude-code", "widget-abc", home, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	result, err := SeedFromHost(facts, paths, home, SeedOptions{SelectHooks: importAllHooks})
+
+	require.NoError(t, err)
+	require.Len(t, result.LeftOutHooks, 1)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "hooks", "f.sh"))
 }
