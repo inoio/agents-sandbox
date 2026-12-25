@@ -85,6 +85,9 @@ type Driving struct {
 	// WriteFileCall is the harness's tool call that writes content to the
 	// guest's absolute path, which the stub answers a turn with.
 	WriteFileCall func(guestPath, content string) ToolCall
+	// ShellCall is the harness's tool call that runs a shell command line, which
+	// the stub answers a turn with; nil where no journey needs one.
+	ShellCall func(command string) ToolCall
 	// QuestionCall is the harness's tool call that asks the user question and
 	// waits for the answer, which the stub answers a turn with.
 	QuestionCall func(question string) ToolCall

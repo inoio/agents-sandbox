@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -1153,4 +1155,84 @@ func TestReadManagedFile(t *testing.T) {
 		require.False(t, ok)
 		require.Nil(t, content)
 	})
+}
+
+func TestManagedConfigLeavesCodexsHooksAndTheirTrustInTheSandbox(t *testing.T) {
+	const configPath = ".codex/config.toml"
+	const trust = "[hooks.state.\"/x:stop:0:0\"]\ntrusted_hash = \"sha256:abc\"\n"
+	for name, test := range map[string]struct {
+		session, managed string
+		switchOff        bool
+		// emptied says that the proposed config holds nothing any more.
+		emptied bool
+		want    string
+		warning string
+	}{
+		"only trust changed": {session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n"},
+		"another change":     {session: "model = \"b\"\n" + trust, managed: "model = \"a\"\n", want: "model = 'b'\n"},
+		"the last setting removed": {
+			session: trust, managed: "model = \"a\"\n[hooks]\n", want: "[hooks]\n",
+		},
+		"the only setting removed": {session: trust, managed: "model = \"a\"\n", emptied: true},
+		"no managed config":        {session: "model = \"b\"\n" + trust, want: "model = 'b'\n"},
+		"switch off": {
+			session: "model = \"a\"\n" + trust, managed: "model = \"a\"\n", switchOff: true,
+			want: "model = \"a\"\n" + trust,
+		},
+		"over-cap managed config": {
+			session: "model = \"b\"\n",
+			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes) + "\n[[hooks.Stop]]\n",
+			warning: "cannot read",
+		},
+		"managed config at the cap": {
+			session: "model = \"b\"\n", want: "model = \"b\"\n",
+			managed: "#" + strings.Repeat("x", readback.MaxHashedBytes-2) + "\n",
+		},
+		"broken managed config": {session: "model = \"a\"\n", managed: "model =", warning: "is not valid TOML"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			home := t.TempDir()
+			writeManagedConfig(t, home, configPath, test.session)
+			if test.managed != "" {
+				writeManagedConfig(t, paths.UserSlugConfigDir("slug"), "codex/config.toml", test.managed)
+			}
+			logger := &termiotest.Mock{}
+
+			findings := managedConfigFindings(t, ManagedConfigFacts{
+				Paths: paths, Slug: "slug", Home: home, Agent: "codex", Logger: logger,
+				StrictTransfer: !test.switchOff, ReadBack: changedConfigBack(configPath),
+			})
+
+			if test.want == "" && !test.emptied {
+				require.Empty(t, findings)
+			} else {
+				require.Len(t, findings, 1)
+				require.Equal(t, test.want, string(findings[0].Writes[0].ManagedConfig().Content))
+			}
+			require.Contains(t, strings.Join(logger.WarnCalls, "\n"), test.warning)
+		})
+	}
+}
+
+func TestManagedConfigSkipsCodexWhenTheManagedConfigCannotBeRead(t *testing.T) {
+	original := readManagedContent
+	t.Cleanup(func() { readManagedContent = original })
+	readManagedContent = func(io.Reader) ([]byte, error) { return nil, errors.New("i/o fault") }
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home := t.TempDir()
+	writeManagedConfig(t, home, ".codex/config.toml", "model = \"b\"\n")
+	slugDir := paths.UserSlugConfigDir("slug")
+	writeManagedConfig(t, slugDir, "codex/config.toml", "model = \"a\"\n")
+	logger := &termiotest.Mock{}
+
+	findings := managedConfigFindings(t, ManagedConfigFacts{
+		Paths: paths, Slug: "slug", Home: home, Agent: "codex", Logger: logger,
+		StrictTransfer: true, ReadBack: changedConfigBack(".codex/config.toml"),
+	})
+
+	require.Empty(t, findings)
+	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "cannot read")
 }

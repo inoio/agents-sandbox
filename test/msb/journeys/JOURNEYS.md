@@ -172,7 +172,8 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)
+- codex: codex has no reviewed seed policy (#873); strict-codex-seed covers its hooks
 
 ```gherkin
 Scenario: strict-config-seed
@@ -324,6 +325,78 @@ Scenario: strict-claude-subscription-seed
   And the VM holds no copy of the host's login
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
+```
+
+## strict-codex-seed
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives the import of codex's hooks apart from its config; claude-code's travel in its settings (strict-claude-seed), and the other harnesses' hooks are not imported
+
+```gherkin
+Scenario: strict-codex-seed
+  Given the journey runs on a project of its own (strictcodexseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  And the project holds no journeys-codex-hook.txt left by a previous run
+  And the project holds no journeys-codex-declined.txt left by a previous run
+  And the project holds no journeys-codex-allowed.txt left by a previous run
+  And the project holds no journeys-codex-forbidden.txt left by a previous run
+  And the project holds no journeys-codex-restarted.txt left by a previous run
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the seed offers the hooks of both codex files
+  When the user imports all hooks but one, asked one by one
+  And codex asks to review the hooks, and the user trusts them
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the chosen hooks, and a config without hooks or trust
+  When the stub answers the next turn by running "touch journeys-codex-allowed.txt"
+  And the user sends the prompt "journeys codex allowed command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-codex-allowed.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-codex-hook.txt" is in the project on the host, owned by the host user
+  When the stub answers the next turn by running "touch journeys-codex-forbidden.txt"
+  And the user sends the prompt "journeys codex forbidden command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the model receives the guard's refusal
+  # check
+  And the project holds no "journeys-codex-forbidden.txt"
+  # check
+  And the project holds no "journeys-codex-declined.txt"
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug scope holds the chosen hooks, and a config without hooks or trust
+  When the user stops the project VM
+  And the project holds no journeys-codex-hook.txt left by a previous run
+  And the stub answers the next turn by running "touch journeys-codex-restarted.txt"
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys codex turn after the restart"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-codex-restarted.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-codex-hook.txt" is in the project on the host, owned by the host user
+  # check
+  And codex does not ask to review the hooks again
+  And the user quits the harness and the launcher exits 0
 ```
 
 ## core-session

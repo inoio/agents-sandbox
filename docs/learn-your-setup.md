@@ -60,7 +60,7 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session; every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session; except for claude-code and [codex's hooks](#codex-hooks) every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
@@ -131,7 +131,7 @@ Left out are, with the reason shown: other scripts, programs the image lacks suc
 `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
 `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
 runs those), and anything too long to show or holding what looks like a secret or a webhook URL. The dialog shows an
-`if` condition and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
+`if` condition, a configured timeout, and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
 out, or that you do not choose, protects nothing in the sandbox. Choosing no hook brings back the choice to leave
 `hooks` out or to copy all of it unchanged. Hooks in a project's `.claude/settings.json` are part of the workspace and
 are not affected by any of this.
@@ -159,7 +159,53 @@ run, or you left `hooks` out), also list `hooks.**` under `learn.safe-key-patter
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration); without it learn mode saves no setting
 change from that file.
 
-The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
+### Codex hooks
+
+This applies to codex when `experimental.strict-config-transfer` is `true`. `~/.codex/config.toml` is then copied
+without its `hooks`, and the import reviews those and the ones in `~/.codex/hooks.json` as described for
+[Claude Code](#claude-code-hooks): you choose which of the hooks that can run in the sandbox to import, and get the same
+warnings and the same offer to add Node.js. The chosen hooks go to `~/.config/agents-sandbox/<slug>/codex/hooks.json`,
+and the scripts they call from `~/.codex/hooks/` to the `hooks/` directory beside it. Without a terminal, no hook is
+imported. A hook you turned off on your host (`enabled = false` under `[hooks.state]`) is imported as an active one.
+
+codex does not run an imported hook until you trust it. When it first starts in the sandbox it shows "Hooks need
+review": choose "Trust all and continue", or review them one by one with `/hooks`. The trust stays in the home volume of the
+sandbox, so codex asks again only for a new or changed hook, or in a new home volume. Neither your host's trust nor the
+sandbox's is copied, and saving a learning session saves no hook change. The trust covers a hook's definition, not the
+script it calls: if you import a changed script under the same command, codex runs it under the earlier trust.
+
+With `provision-host-config: true`, your host's `config.toml` reaches the sandbox unchanged, hooks, trust and any
+secrets in them included, whatever you chose, unless agents-sandbox provides a `config.toml` of its own. The import
+writes none when your file holds only hooks or is refused.
+
+A hook whose command, matcher, status message or script holds a key, token or other secret value of your `config.toml`, such as an
+`experimental_bearer_token`, an `http_headers` entry, a token among an MCP server's `args` or a password in a URL, is left
+out. Values shorter than eight characters outside the provider and environment credentials are not compared, and neither is
+an encoded form of a value. A value of upper-case letters, digits and underscores that starts with a letter is also
+taken for a variable name, and not compared, when it is the value of a secret-named setting such as
+`experimental_bearer_token`, or of a secret-named flag or `NAME=value` argument, even if it is a literal secret. Tokens of `~/.codex/auth.json` are not compared.
+
+What differs from Claude Code:
+
+- `prompt` and `agent` hooks are left out, since codex does not run them, and so is a hook on an event codex does not
+  have, such as `Notification`.
+- `onFailure` is accepted. With `"block"`, codex blocks the tool call when the check fails, for example because its
+  program is missing, and the dialog marks the hook with "blocks when it fails". Without it, the tool call still runs
+  unless the hook denies it or exits with code 2 and a message on stderr.
+- A command with a shell expansion that carries its own text, such as `${NAME:-text}`, is left out.
+- A script that a hook calls by its absolute path in your `~/.codex/hooks/` is called from `$HOME` in the copy.
+- codex sets no `CLAUDE_…` variables, so the dialog warns about a hook that reads one.
+
+A `hooks.json` that agents-sandbox already provides to codex is kept, and your host's hooks are then not imported. To choose
+again later, delete the imported `hooks.json`, `config.toml` and `hooks/`, and run with `--setup`.
+
+Deleting the imported files does not remove the hooks from the sandbox: `~/.codex/hooks.json`, `~/.codex/hooks/` and
+codex's trust stay on the home volume, and the hooks keep running. To stop them, also delete `~/.codex/hooks.json` in the
+sandbox, or reset the home volume.
+
+### opencode2 MCP servers and plugins
+
+The opencode2 copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
 `oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
 include the remote GitHub server (`https://api.githubcopilot.com/mcp/` or its `/readonly` variant, with
 `type: "remote"`, `oauth: false`, and an `Authorization` header as the only header) under `mcp.servers.github` or the

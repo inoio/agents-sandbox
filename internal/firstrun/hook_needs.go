@@ -22,9 +22,9 @@ func (run seedRun) hookNeeds(
 		var needs hookcheck.Needs
 		// The command of a script call holds literal words only.
 		if hook.Script != "" {
-			needs = hookcheck.ScriptNeeds(hook.Command, run.hookScripts.load(hook.Script).content)
+			needs = run.hookScripts.agent.ScriptNeeds(hook.Command, run.hookScripts.load(hook.Script).content)
 		} else {
-			needs = hookcheck.CommandNeeds(hook.Command)
+			needs = run.hookScripts.agent.CommandNeeds(hook.Command)
 		}
 		needs.Variables = slices.DeleteFunc(needs.Variables, func(name string) bool {
 			return provided[name]

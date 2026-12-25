@@ -406,6 +406,10 @@ literal `experimental_bearer_token` cannot take a placeholder. When the first-ru
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
 from the provider id (`corp` becomes `CORP_API_KEY`).
 
+If you added keys to such a table inside the VM and then removed its snippet, your keys stay behind. Codex does not start
+with a provider table that has no `name`, so delete the leftover `[model_providers.<id>]` table from
+`~/.codex/config.toml`, for example in `agents-sandbox shell --agent codex`.
+
 ### Kimi Code login
 
 **API key:** declare the key as an [env secret]({% link configuration/secrets.md %}) for the provider's API host, and

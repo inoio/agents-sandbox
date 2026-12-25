@@ -103,6 +103,9 @@ var claudeCodeHarness = Harness{
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "Write", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},
+		ShellCall: func(command string) ToolCall {
+			return ToolCall{Name: "Bash", Arguments: jsonObject(map[string]string{"command": command})}
+		},
 		ResumeArgs: []string{continueFlag},
 	},
 }

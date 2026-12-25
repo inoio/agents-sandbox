@@ -50,9 +50,9 @@ var codexHarness = Harness{
 	Drive: Driving{
 		// codex writes through its exec_command tool, a shell command line.
 		WriteFileCall: func(guestPath, content string) ToolCall {
-			command := "printf %s " + shellQuote(content) + " > " + shellQuote(guestPath)
-			return ToolCall{Name: "exec_command", Arguments: jsonObject(map[string]string{"cmd": command})}
+			return codexShellCall("printf %s " + shellQuote(content) + " > " + shellQuote(guestPath))
 		},
+		ShellCall:  codexShellCall,
 		ResumeArgs: []string{"resume", "--last"},
 		QuestionCall: func(question string) ToolCall {
 			return ToolCall{Name: "request_user_input", Arguments: mustJSON(map[string]any{
@@ -93,6 +93,11 @@ var codexHarness = Harness{
 // codexMCPSnippet is the launcher snippet that declares the login journey's
 // MCP server in codex's config.toml.
 const codexMCPSnippet = "config-journeys-mcp.toml"
+
+// codexShellCall is codex's tool call that runs command.
+func codexShellCall(command string) ToolCall {
+	return ToolCall{Name: "exec_command", Arguments: jsonObject(map[string]string{"cmd": command})}
+}
 
 // codexStubConfig renders the config.toml fragment that selects the stub
 // provider at addr, with providerLines added to the provider's table. Go's %q stands in for TOML string escaping, which holds for

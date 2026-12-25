@@ -78,6 +78,11 @@ func launcherReadyTimeouts(inheritedByName map[string]string) []string {
 	return overrides
 }
 
+// HomeDir is the isolated HOME directory of the run at homeBase.
+func HomeDir(homeBase string) string {
+	return filepath.Join(homeBase, homeDirName)
+}
+
 // IsolatedEnv builds the child environment from inherited: it keeps only the
 // allowlisted variables (defaulting TERM when it is absent, empty, or "dumb"),
 // appends the launcher readiness-timeout overrides the suite was given, then a

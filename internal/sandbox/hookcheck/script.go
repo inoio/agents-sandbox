@@ -10,9 +10,6 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// ScriptsDir is the home-relative directory whose scripts a hook may call.
-const ScriptsDir = ".claude/hooks"
-
 // interpreters are those a hook may name before its script. The managed base
 // image has all but Node.
 var interpreters = []string{"bash", Node, python, "sh"}
@@ -22,10 +19,10 @@ const Node = "node"
 
 const python = "python3"
 
-// scriptName is a path below ScriptsDir that needs no quoting.
+// scriptName is a path below an agent's ScriptsDir that needs no quoting.
 var scriptName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-// ScriptCall is a command that runs one script below ScriptsDir: Path is
+// ScriptCall is a command that runs one script below an agent's ScriptsDir: Path is
 // relative to it, Direct is whether the command executes the file itself, and
 // Interpreter the program it names to run it otherwise.
 type ScriptCall struct {
@@ -44,10 +41,10 @@ func (call ScriptCall) Shell(content []byte) bool {
 	return !strings.Contains(runner, python) && !strings.Contains(runner, Node)
 }
 
-// Script reads command as the plain call of a script below ScriptsDir in the
-// home, optionally through an interpreter, with arguments that name nothing of the
+// Script reads command as the plain call of a script below the agent's
+// ScriptsDir in the home, optionally through an interpreter, with arguments that name nothing of the
 // host. It says nothing about what the script does.
-func Script(command string) (ScriptCall, bool) {
+func (agent Agent) Script(command string) (ScriptCall, bool) {
 	none := ScriptCall{Path: "", Direct: false, Interpreter: ""}
 	words, plain := plainCall(command)
 	if !plain {
@@ -62,7 +59,7 @@ func Script(command string) (ScriptCall, bool) {
 		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
 		return none, false
 	}
-	script, ok := homeScript(words[0])
+	script, ok := agent.homeScript(words[0])
 	if !ok || slices.ContainsFunc(words[1:], func(word *syntax.Word) bool {
 		_, literal := literalText(word)
 		return !literal || outside(word)
@@ -71,6 +68,27 @@ func Script(command string) (ScriptCall, bool) {
 		return none, false
 	}
 	return ScriptCall{Path: script, Direct: direct, Interpreter: interpreter}, true
+}
+
+// FromHome returns command with the script it calls spelled from $HOME, when it
+// names one below the agent's ScriptsDir by its absolute path in hostHome.
+func (agent Agent) FromHome(command, hostHome string) string {
+	words, _ := plainCall(command)
+	if len(words) == 0 {
+		return command
+	}
+	name, literal := literalText(words[0])
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="an interpreter alone names no script, so skipping it or not returns the command"
+	if slices.Contains(interpreters, name) && len(words) > 1 {
+		words = words[1:]
+		name, literal = literalText(words[0])
+	}
+	script, below := strings.CutPrefix(name, path.Join(hostHome, agent.ScriptsDir)+"/")
+	if !literal || !below || !isScriptName(script) {
+		return command
+	}
+	return command[:words[0].Pos().Offset()] + `"$HOME/` + agent.ScriptsDir + "/" + script + `"` +
+		command[words[0].End().Offset():]
 }
 
 // plainCall returns the words of a command that is one call and nothing else.
@@ -88,7 +106,7 @@ func plainCall(command string) ([]*syntax.Word, bool) {
 }
 
 // homeScript reads word as a path below ScriptsDir, spelled from "~" or $HOME.
-func homeScript(word *syntax.Word) (string, bool) {
+func (agent Agent) homeScript(word *syntax.Word) (string, bool) {
 	parts := word.Parts
 	quoted := false
 	var text strings.Builder
@@ -115,12 +133,15 @@ func homeScript(word *syntax.Word) (string, bool) {
 	}
 	spelled := text.String()
 	for _, home := range []string{"~/", "$HOME/"} {
-		if rest, found := strings.CutPrefix(spelled, home+ScriptsDir+"/"); found {
-			return rest, scriptName.MatchString(rest) && filepath.IsLocal(rest) && path.Clean(rest) == rest &&
-				rest != "."
+		if rest, found := strings.CutPrefix(spelled, home+agent.ScriptsDir+"/"); found {
+			return rest, isScriptName(rest)
 		}
 	}
 	return "", false
+}
+
+func isScriptName(name string) bool {
+	return scriptName.MatchString(name) && filepath.IsLocal(name) && path.Clean(name) == name && name != "."
 }
 
 // isHome reports whether expansion is $HOME or ${HOME} without any operator.
