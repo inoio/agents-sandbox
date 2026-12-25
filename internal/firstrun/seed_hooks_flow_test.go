@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 const mixedHooks = `{"model":"claude-sonnet-4-5","hooks":{` +
@@ -292,4 +293,77 @@ func TestStrictSeedReportsAScriptThatAppearedWhileItAsked(t *testing.T) {
 		}})
 
 	require.ErrorContains(t, err, "its hook runs what is there")
+}
+
+const nodeHooks = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
+	`{"type":"command","command":"node ~/.claude/hooks/done.js"},` +
+	`{"type":"command","command":"echo hi"}]}]}}`
+
+func TestStrictSeedImportsNodeHooksOnlyWithNodeInTheImage(t *testing.T) {
+	for name, test := range map[string]struct {
+		inImage, accept   bool
+		offered, imported bool
+		needsNode         bool
+	}{
+		"added on request": {inImage: false, accept: true, offered: true, imported: true, needsNode: true},
+		"declined":         {inImage: false, accept: false, offered: true, imported: false, needsNode: false},
+		"already there":    {inImage: true, accept: false, offered: false, imported: true, needsNode: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var offered []transfer.Hook
+
+			slugDir, result, err := claudeCodeStrictSeedIn(t, nodeHooks,
+				map[string]string{".claude/hooks/done.js": "x\n"},
+				SeedOptions{
+					NodeInImage: test.inImage,
+					AddNode:     func(hooks []transfer.Hook) bool { offered = hooks; return test.accept },
+					SelectHooks: func(HookOffer) bool { return true },
+				})
+
+			require.NoError(t, err)
+			require.Equal(t, test.offered, len(offered) == 1, "only the hook that needs node: %v", offered)
+			require.Equal(t, test.needsNode, result.NeedsNode)
+			managed := managedClaudeSettings(t, slugDir)
+			require.Equal(t, test.imported, strings.Contains(managed, "done.js"), managed)
+			require.Contains(t, managed, "echo hi")
+		})
+	}
+}
+
+func TestStrictSeedOffersNodeOnlyWhereItCanHelp(t *testing.T) {
+	for name, test := range map[string]struct {
+		settings string
+		addNode  bool
+	}{
+		"no hook needs node":    {settings: `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`, addNode: true},
+		"nothing to offer with": {settings: nodeHooks, addNode: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := SeedOptions{SelectHooks: func(HookOffer) bool { return true }}
+			if test.addNode {
+				opts.AddNode = func([]transfer.Hook) bool {
+					t.Error("node offered")
+					return true
+				}
+			}
+
+			_, result, err := claudeCodeStrictSeedIn(t, test.settings,
+				map[string]string{".claude/hooks/done.js": "x\n"}, opts)
+
+			require.NoError(t, err)
+			require.False(t, result.NeedsNode)
+		})
+	}
+}
+
+func TestStrictSeedAsksForNodeOnlyIfTheImportCanHappen(t *testing.T) {
+	_, _, err := claudeCodeStrictSeedIn(t,
+		`{"enabledPlugins":{"x":true},`+strings.TrimPrefix(nodeHooks, "{"),
+		map[string]string{".claude/hooks/done.js": "x\n"},
+		SeedOptions{
+			AddNode:     func([]transfer.Hook) bool { t.Error("node offered for a refused import"); return true },
+			SelectHooks: func(HookOffer) bool { return true },
+		})
+
+	require.Error(t, err)
 }

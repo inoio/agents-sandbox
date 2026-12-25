@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -85,7 +86,7 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, ok := transfer.ReviewHooks(document, func(string, bool) string { return "" })
+	review, ok := transfer.ReviewHooks(document, func(hookcheck.ScriptCall) string { return "" })
 	if !ok {
 		t.Fatalf("no hooks to review in %s", files[claudeSeedSettingsRelPath])
 	}
@@ -95,6 +96,7 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 	}
 	slices.Sort(runnable)
 	if want := []string{
+		claudeSeedNodeCommand,
 		claudeSeedNotifyCommand,
 		claudeSeedHookCommand,
 		claudeSeedScriptCommand,

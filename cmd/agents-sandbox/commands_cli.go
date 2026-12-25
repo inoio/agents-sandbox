@@ -165,7 +165,8 @@ func seedSetupFromHost(
 	hostHome string,
 	opts options.RunOptions,
 ) {
-	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
+	node := newNodeAddition(paths)
+	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:
 		ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
@@ -177,6 +178,7 @@ func seedSetupFromHost(
 	case seeded.Secrets > 0:
 		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 	}
+	addNode(ui, node, seeded)
 	for _, secret := range seeded.HeaderSecrets {
 		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
 			strings.Join(secret.Path, "."), secret.Host)
@@ -209,13 +211,16 @@ func seedSetupFromHost(
 // seedOptions loads the user path tier the first-run seed applies and, on an
 // interactive terminal, offers to authorize the unreviewed paths that refuse a
 // host file. A tier entry that authorizes nothing is reported by scope.
-func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
+func seedOptions(
+	ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string, node *nodeAddition,
+) firstrun.SeedOptions {
 	tier := learnpatterns.Load(paths, slug, agentName)
 	for _, diagnostic := range tier.Diagnostics {
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
 		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, SelectHooks: nil, CreateSecrets: nil, LookupEnv: nil,
+		NodeInImage: node.present(), AddNode: nil,
 		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
@@ -224,6 +229,9 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		}
 		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
 			return leaveOutEntries(ui, offer)
+		}
+		options.AddNode = func(hooks []transfer.Hook) bool {
+			return node.offer(ui, hooks)
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) bool {
 			return selectRunnableHooks(ui, offer)

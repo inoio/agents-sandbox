@@ -33,10 +33,24 @@ var handlerKeys = map[string][]string{
 }
 
 // webhookHosts are endpoints whose URL is itself the credential.
-var webhookHosts = []string{"hooks.slack.com", "discord.com/api/webhooks", "api.telegram.org/bot"}
+var webhookHosts = []string{"hooks.slack.com", "hooks.zapier.com", "/api/webhooks/", "api.telegram.org/bot"}
 
 var (
 	secretAssignment = regexp.MustCompile(`(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?[^$'" ]`)
+	// secretLiteral is its counterpart for python and node, where only a quoted
+	// text is a literal: a variable, key, or argument set to one, directly or as
+	// the fallback of a lookup.
+	secretLiteral = regexp.MustCompile("(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*['\"]?\\]?" +
+		`([ \t]*:[ \t]*(Optional\[)?str(ing)?\b[^=,;\n]*)?\s*[=:]\s*` +
+		`([^,;\n]*?(\|\||\?\?|\bget(env)?\([^,()\n]*,)\s*)?` +
+		"[bfru]{0,2}['\"`][^'\"`${\\s]")
+	// quotedOrReference matches a string or comment of python and node, as its
+	// group, or a secret-named variable set to a name or lookup, which the shared
+	// rules would take for a literal token.
+	quotedOrReference = regexp.MustCompile(`(?i)((?s:""".*?"""|'''.*?'''|/\*.*?\*/)|(?:#|//)[^\n]*` +
+		`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'` + "|`[^`]*`)" +
+		`|(?:password|passwd|token|secret|api_?key)\w*[ \t]*[=:][ \t]*` +
+		`[a-z_]+(?:\.\w+)*[ \t\r]*(?m:[,;()\[\]}|?]|$)`)
 	// opaqueURLPart is a long URL segment holding a digit, the shape of a token.
 	opaqueURLPart = regexp.MustCompile(`https?://[^\s'"]*[/=?&:][A-Za-z_-]*[0-9][A-Za-z0-9_-]*`)
 	urlSegment    = regexp.MustCompile(`[^/=?&:.]+`)
@@ -50,10 +64,9 @@ const (
 	maxShownHookRune = 200
 )
 
-// HookScripts returns why the script a hook calls (its path below
-// hookcheck.ScriptsDir, and whether the file is executed itself) cannot go into
-// the sandbox, or "" when it goes there with the hook. nil means no script does.
-type HookScripts func(path string, direct bool) string
+// HookScripts returns why the script a hook calls cannot go into the sandbox,
+// or "" when it goes there with the hook. nil means no script does.
+type HookScripts func(call hookcheck.ScriptCall) string
 
 // Hook is one hook handler of a claude-code settings file. Shown is what a
 // prompt may print of it, and Reason why it cannot run in the sandbox, "" when
@@ -271,7 +284,7 @@ func reviewCommand(hook *Hook, handler *configdecode.TransferValue, scripts Hook
 		}
 		hook.Reason = hookcheck.Exec(command, words[1:])
 	} else if call, isScript := hookcheck.Script(command); isScript && scripts != nil {
-		hook.Script, hook.Reason = call.Path, scripts(call.Path, call.Direct)
+		hook.Script, hook.Reason = call.Path, scripts(call)
 	} else {
 		hook.Reason = hookcheck.Command(command)
 	}
@@ -300,11 +313,22 @@ func ScriptLeaksSecret(content []byte) bool {
 	return secretshape.TextLeaksSecret(content) || holdsCredential(string(content))
 }
 
+// CodeLeaksSecret is ScriptLeaksSecret for a python or node script, whose
+// assignments read differently.
+func CodeLeaksSecret(content []byte) bool {
+	withoutReferences := quotedOrReference.ReplaceAll(content, []byte("${1}"))
+	return secretshape.TextLeaksSecret(withoutReferences) || secretLiteral.Match(content) ||
+		holdsWebhook(string(content))
+}
+
 // holdsCredential covers the shapes notification hooks carry that the shared
 // secret rules miss: webhook URLs, opaque URL parts, and password assignments.
 func holdsCredential(text string) bool {
-	if secretAssignment.MatchString(text) ||
-		slices.ContainsFunc(webhookHosts, func(host string) bool { return strings.Contains(text, host) }) {
+	return secretAssignment.MatchString(text) || holdsWebhook(text)
+}
+
+func holdsWebhook(text string) bool {
+	if slices.ContainsFunc(webhookHosts, func(host string) bool { return strings.Contains(text, host) }) {
 		return true
 	}
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit means all matches"

@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -1755,11 +1756,17 @@ func TestSeedOptionsOffersHooksOnlyInteractively(t *testing.T) {
 	_, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
-	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code")
+	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
 	if options.SelectHooks == nil || !options.SelectHooks(firstrun.HookOffer{}) || len(ui.ConfirmCalls) != 1 {
 		t.Errorf("confirm calls = %d, want the interactive seed to ask about hooks", len(ui.ConfirmCalls))
 	}
-	if seedOptions(&termiotest.Mock{}, configpaths.Get(), "slug", "claude-code").SelectHooks != nil {
+	if seedOptions(
+		&termiotest.Mock{},
+		configpaths.Get(),
+		"slug",
+		"claude-code",
+		newNodeAddition(configpaths.Get()),
+	).SelectHooks != nil {
 		t.Error("a non-interactive seed must not offer hooks")
 	}
 }
@@ -1802,6 +1809,43 @@ func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
 		if !strings.Contains(infos, want) {
 			t.Errorf("info lines = %q, want %q", infos, want)
 		}
+	}
+}
+
+func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "claude-code",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".claude")
+	if err := os.MkdirAll(filepath.Join(hostConfigDir, "hooks"), 0o755); err != nil {
+		t.Fatalf("create host hook dir: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Join(hostConfigDir, "hooks"), "done.js", "process.exit(0)\n")
+	testutil.WriteFile(t, hostConfigDir, "settings.json", `{"hooks":{`+
+		`"Stop":[{"hooks":[{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`)
+	chdirToConfigRoot(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	content, err := os.ReadFile(configpaths.Get().ProjectDockerfile())
+	if err != nil || !image.ProvidesNode(content) {
+		t.Errorf("Dockerfile = %q, %v; infos = %q, warnings = %q", content, err, ui.InfoCalls, ui.WarnCalls)
 	}
 }
 

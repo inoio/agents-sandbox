@@ -114,6 +114,11 @@ type SeedOptions struct {
 	// leave out the rest, and reports whether the user accepted; accepting also
 	// authorizes the hooks path. nil is non-interactive: hooks are not split.
 	SelectHooks func(HookOffer) bool
+	// NodeInImage reports that the project's image has node already.
+	NodeInImage bool
+	// AddNode offers to add node to the image for the hooks that need it, and
+	// reports whether the user accepted; the caller adds it. nil leaves them out.
+	AddNode func(hooks []transfer.Hook) bool
 	// CreateSecrets offers to create the secrets the config's {env:NAME}
 	// references lack, each filled from the host environment variable of that
 	// name, and reports whether the user accepted. nil is non-interactive: no
@@ -197,6 +202,8 @@ type declarations struct {
 	leftOutHooks []transfer.Hook
 	// scripts are those the accepted hooks call.
 	scripts []string
+	// needsNode reports that an accepted hook needs node added to the image.
+	needsNode bool
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
@@ -308,16 +315,13 @@ func (run seedRun) offerMemberHooks(
 	if !ok {
 		return
 	}
-	// The write-back needs the saved pattern only for hooks that are installed.
-	var raw []string
-	var accepted []keypattern.Pattern
-	if len(review.Runnable) > 0 {
-		// The literal is a valid pattern.
-		compiled, _ := keypattern.Compile(hooksPattern)
-		raw, accepted = []string{hooksPattern}, []keypattern.Pattern{compiled}
+	importable := func(review transfer.HookReview) bool {
+		raw, _ := hookAuthorization(review)
+		hooks := map[string]string{member.hostPath: review.Fingerprint}
+		return run.importableWithHooks(*collected, policy, members, hooks, raw, opts)
 	}
-	hooks := map[string]string{member.hostPath: review.Fingerprint}
-	if !run.importableWithHooks(*collected, policy, members, hooks, raw, opts) {
+	review, addsNode := run.offerNode(base.result.Original, review, importable, opts)
+	if !importable(review) {
 		return
 	}
 	offer := HookOffer{
@@ -327,14 +331,49 @@ func (run seedRun) offerMemberHooks(
 		return
 	}
 	collected.hooks[member.hostPath] = review.Fingerprint
+	collected.needsNode = addsNode
 	collected.leftOutHooks = append(collected.leftOutHooks, review.Blocked...)
 	for _, hook := range review.Runnable {
 		if hook.Script != "" {
 			collected.scripts = append(collected.scripts, hook.Script)
 		}
 	}
+	raw, patterns := hookAuthorization(review)
 	collected.raw = append(collected.raw, raw...)
-	collected.patterns = append(collected.patterns, accepted...)
+	collected.patterns = append(collected.patterns, patterns...)
+}
+
+// hookAuthorization is what accepting review authorizes: the write-back needs
+// the saved pattern only for hooks that are installed.
+func hookAuthorization(review transfer.HookReview) ([]string, []keypattern.Pattern) {
+	if len(review.Runnable) == 0 {
+		return nil, nil
+	}
+	// The literal is a valid pattern.
+	compiled, _ := keypattern.Compile(hooksPattern)
+	return []string{hooksPattern}, []keypattern.Pattern{compiled}
+}
+
+// offerNode offers to add node to the image when hooks need only that and the
+// import would then succeed, and returns the review under the answer, and
+// whether node is to be added.
+func (run seedRun) offerNode(
+	document *configdecode.TransferDocument, review transfer.HookReview,
+	importable func(transfer.HookReview) bool, opts SeedOptions,
+) (transfer.HookReview, bool) {
+	if run.hookScripts.node || opts.AddNode == nil {
+		return review, false
+	}
+	run.hookScripts.node = true
+	withNode, _ := transfer.ReviewHooks(document, run.hookScripts.check)
+	added := slices.DeleteFunc(slices.Clone(withNode.Runnable), func(hook transfer.Hook) bool {
+		return slices.Contains(review.Runnable, hook)
+	})
+	if len(added) > 0 && importable(withNode) && opts.AddNode(added) {
+		return withNode, true
+	}
+	run.hookScripts.node = false
+	return review, false
 }
 
 // hooksPattern authorizes the hooks table.

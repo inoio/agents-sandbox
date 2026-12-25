@@ -281,7 +281,7 @@ func TestSeedOptionsWarnsByTheMalformedKey(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(paths.UserConfigDir(), "config.yaml"), []byte(content), 0o600))
 		ui := &termiotest.Mock{}
 
-		seedOptions(ui, paths, "widget-abc", "opencode2")
+		seedOptions(ui, paths, "widget-abc", "opencode2", newNodeAddition(configpaths.Get()))
 
 		require.Equal(t, []string{want}, ui.WarnCalls, content)
 	}
@@ -293,7 +293,7 @@ func TestSeedOptionsSaysWhyTheSeedWaits(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 
-	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2").OnLockWait()
+	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2", newNodeAddition(configpaths.Get())).OnLockWait()
 
 	require.Equal(t, []string{secretbinding.LockWaitNotice("widget-abc")}, ui.InfoCalls)
 }

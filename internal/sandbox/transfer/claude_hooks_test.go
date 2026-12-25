@@ -9,6 +9,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 )
 
 func hooksDocument(t *testing.T, content string) *configdecode.TransferDocument {
@@ -332,9 +333,9 @@ func TestReviewHooksLetsTheLoaderDecideAScriptCall(t *testing.T) {
 		`{"type":"command","command":"~/.claude/hooks/ok.sh"},`+
 		`{"type":"command","command":"bash ~/.claude/hooks/gone.sh"}]}]}}`)
 	asked := map[string]bool{}
-	scripts := func(path string, direct bool) string {
-		asked[path] = direct
-		if path == "gone.sh" {
+	scripts := func(call hookcheck.ScriptCall) string {
+		asked[call.Path] = call.Direct
+		if call.Path == "gone.sh" {
 			return "the script is missing"
 		}
 		return ""
@@ -358,7 +359,7 @@ func TestReviewHooksAsksTheLoaderOnlyAboutScriptCalls(t *testing.T) {
 	plain := hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`)
 
 	without, _ := ReviewHooks(script, nil)
-	with, _ := ReviewHooks(plain, func(string, bool) string { return "asked" })
+	with, _ := ReviewHooks(plain, func(hookcheck.ScriptCall) string { return "asked" })
 
 	require.Len(t, without.Blocked, 1, "without a loader no script travels")
 	require.Len(t, with.Runnable, 1)
@@ -373,5 +374,64 @@ func TestScriptLeaksSecretCoversWhatACommandMayNotShow(t *testing.T) {
 		"PASSWORD=hunter2\n":                                      true,
 	} {
 		require.Equal(t, want, ScriptLeaksSecret([]byte(content)), content)
+	}
+}
+
+func TestCodeLeaksSecretReadsPythonAndNodeAssignments(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]bool{
+		`password = "hunter2"`:                                   true,
+		`PASSWORD='letmein'`:                                     true,
+		`os.environ['API_TOKEN'] = 'abc'`:                        true,
+		`os.environ["API_TOKEN"]="abc"`:                          true,
+		`const secretValue = ` + "`abc`":                         true,
+		`connect(password=b"hunter2")`:                           true,
+		`{token: 'abc'}`:                                         true,
+		`{"api-key": 1, "apiKey" : "abc"}`:                       true,
+		`post("https://hooks.slack` + `.com/services")`:          true,
+		`x = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"`:         true,
+		`token = os.environ.get("X", "hunter2")`:                 true,
+		`token = os.getenv("X", 'hunter2')`:                      true,
+		`const token = process.env.TOKEN || "hunter2"`:           true,
+		`const token = process.env.TOKEN ?? 'hunter2'`:           true,
+		`token: str = "hunter2"`:                                 true,
+		`def f(token: str | None = "hunter2"):`:                  true,
+		`token: Optional[str] = "hunter2"`:                       true,
+		`cmd = "curl -H 'Authorization: Bearer abcd1234efgh'"`:   true,
+		`cmd = "psql password=letmein"`:                          true,
+		`post("https://hooks.zapier` + `.com/hooks/catch/1/ab")`: true,
+		`post("https://discordapp` + `.com/api/webhooks/1/ab")`:  true,
+		`token = os.environ.get("X", "")`:                        false,
+		`token = os.environ.get("X", default)`:                   false,
+		`const token = process.env.TOKEN || ""`:                  false,
+		`token: str = os.environ["X"]`:                           false,
+		"if token:\n    name = 'abc'":                            false,
+		`api_key=os.environ["API_KEY"]`:                          false,
+		`client = Client(api_key=args.api_key)`:                  false,
+		`connect(user, password=password, port=1)`:               false,
+		`const password=process.env.PASSWORD2||''`:               false,
+		"# Authorization: abcdefghijklmnop":                      true,
+		"x = 1  # token=abcdefghijklmnopqrstuvwxyz":              true,
+		"// api_key: abcdefghijklmnop":                           true,
+		"/*\napi_key=abcdefghijklmnop\n*/":                       true,
+		`header = "api_key=abcdefghijklmnop"`:                    true,
+		`header = 'it\'s api_key=abcdefghijklmnop'`:              true,
+		"\"\"\"\napi_key=abcdefghijklmnop\n\"\"\"":               true,
+		"'''\napi_key=abcdefghijklmnop\n'''":                     true,
+		"const header = `\napi_key=abcdefghijklmnop\n`":          true,
+		`Client("it's", api_key=args.api_key)`:                   false,
+		`api_key=load_api_key() # don't log`:                     false,
+		"api_key=settings.api_key\r\nx = 1":                      false,
+		`token=os.environ['X']`:                                  false,
+		`token = os.environ["API_TOKEN"]`:                        false,
+		`const token=process.env.TOKEN`:                          false,
+		`num_tokens=0`:                                           false,
+		`tokens=line.split()`:                                    false,
+		`if token == "x" or token != 'y': pass`:                  false,
+		`token = ""`:                                             false,
+		"token = `${process.env.TOKEN}`":                         false,
+		`name = "abc"`:                                           false,
+	} {
+		require.Equal(t, want, CodeLeaksSecret([]byte(content)), content)
 	}
 }

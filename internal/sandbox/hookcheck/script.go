@@ -13,32 +13,50 @@ import (
 // ScriptsDir is the home-relative directory whose scripts a hook may call.
 const ScriptsDir = ".claude/hooks"
 
-// shells are the interpreters a hook may name before its script.
-var shells = []string{"bash", "sh"}
+// interpreters are those a hook may name before its script. The managed base
+// image has all but Node.
+var interpreters = []string{"bash", Node, python, "sh"}
+
+// Node is the interpreter the managed base image lacks.
+const Node = "node"
+
+const python = "python3"
 
 // scriptName is a path below ScriptsDir that needs no quoting.
 var scriptName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 // ScriptCall is a command that runs one script below ScriptsDir: Path is
-// relative to it, and Direct is whether the command executes the file itself.
+// relative to it, Direct is whether the command executes the file itself, and
+// Interpreter the program it names to run it otherwise.
 type ScriptCall struct {
-	Path   string
-	Direct bool
+	Path        string
+	Direct      bool
+	Interpreter string
+}
+
+// Shell reports whether the script with content is a shell script, rather than
+// one that python3 or node runs, by name or by shebang.
+func (call ScriptCall) Shell(content []byte) bool {
+	runner := call.Interpreter
+	if call.Direct {
+		runner, _, _ = strings.Cut(string(content), "\n")
+	}
+	return !strings.Contains(runner, python) && !strings.Contains(runner, Node)
 }
 
 // Script reads command as the plain call of a script below ScriptsDir in the
-// home, optionally through a shell, with arguments that name nothing of the
+// home, optionally through an interpreter, with arguments that name nothing of the
 // host. It says nothing about what the script does.
 func Script(command string) (ScriptCall, bool) {
-	none := ScriptCall{Path: "", Direct: false}
+	none := ScriptCall{Path: "", Direct: false, Interpreter: ""}
 	words, plain := plainCall(command)
 	if !plain {
 		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
 		return none, false
 	}
-	direct := true
-	if name, literal := literalText(words[0]); literal && slices.Contains(shells, name) {
-		words, direct = words[1:], false
+	direct, interpreter := true, ""
+	if name, literal := literalText(words[0]); literal && slices.Contains(interpreters, name) {
+		words, direct, interpreter = words[1:], false, name
 	}
 	if len(words) == 0 {
 		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
@@ -52,7 +70,7 @@ func Script(command string) (ScriptCall, bool) {
 		// gomutants:disable-next-line RETURN_ZERO reason="the refused call is the zero value; exhaustruct requires spelling it out"
 		return none, false
 	}
-	return ScriptCall{Path: script, Direct: direct}, true
+	return ScriptCall{Path: script, Direct: direct, Interpreter: interpreter}, true
 }
 
 // plainCall returns the words of a command that is one call and nothing else.

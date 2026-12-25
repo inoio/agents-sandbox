@@ -331,10 +331,17 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
   not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.
   `prompt` and `agent` handlers run.
-  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`) is runnable when
-  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too), is not already in the managed scope with
+  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
+  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
+  other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell shebang. The consent covers command and file, not content. Each script is read once, so the installed bytes
+  has a shell or `python3` shebang. A script run by `node`, by name or shebang, is runnable only when the image has
+  node: the final stage of the project Dockerfile visibly brings it (`image.ProvidesNode`, by text), or the user accepts the offer to add it (`SeedOptions.AddNode`). The text check sees `node` bases, `apt`/`apk` installs, nodejs.org archives and a
+  copied `/bin/node`, no version manager or called script; a miss only costs the offer, since the added line does nothing where node exists.
+  The offer comes before the hook consent, only if the import would then succeed, and names the hooks that need node.
+  It is made only for the project config dir at the checkout root, since one approval covers one dir. The launcher writes the file only after
+  the seed admitted the hooks and only if it still reads as offered, on a managed base without `USER`
+  (`image.WithNode`), never through a link, and approves exactly those bytes. The consent covers command and file, not content. Each script is read once, so the installed bytes
   are those of the offer, and only an installed unit brings them; it lands in the managed scope's `hooks/` (0755), never over a different file, and is not part
   of the unit or the write-back. Accepting prunes the rest before the walk (`TransferRequest.PruneHooks`, refused as
   `omitted-entry-changed` when the table changed since the offer). Declining or a table of an unknown shape leaves the

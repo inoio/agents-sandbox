@@ -1,13 +1,16 @@
 package journeys
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 
@@ -43,6 +46,16 @@ const (
 	claudeSeedScriptContent = "imported-script-ran"
 	claudeSeedScript        = "#!/bin/sh\nprintf " + claudeSeedScriptContent +
 		" > " + guestWorkspace + "/" + claudeSeedScriptFile + "\n"
+	// A hook that needs node, which the seed offers to add to the image.
+	claudeSeedNodeRelPath = ".claude/hooks/journeys-node.js"
+	claudeSeedNodeCommand = "node ~/" + claudeSeedNodeRelPath
+	claudeSeedNodeFile    = "journeys-node.txt"
+	claudeSeedNodeContent = "imported-node-hook-ran"
+	claudeSeedNodeScript  = "require('fs').writeFileSync('" + guestWorkspace + "/" + claudeSeedNodeFile +
+		"', '" + claudeSeedNodeContent + "')\n"
+	// The questions, each complete once its last words show.
+	claudeSeedNodeQuestion = "your team gets node in the image too."
+	claudeSeedHookQuestion = "Import these hooks?"
 )
 
 // The file the later session's turn writes, which triggers the imported hook.
@@ -54,10 +67,6 @@ const (
 
 // claudeSeedNotifyClient labels the fake notifier of the later session.
 const claudeSeedNotifyClient = "hook"
-
-// hookOfferClosing ends the seed's hook question, so once it shows the whole
-// question has arrived.
-const hookOfferClosing = "[y/N]"
 
 // claudeSeedHostConfig is the host settings the claude-code adapter declares,
 // with the journey's two hooks added.
@@ -79,6 +88,7 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 			"hooks": []any{
 				map[string]any{"type": "command", "command": claudeSeedHookCommand},
 				map[string]any{"type": "command", "command": claudeSeedScriptCommand},
+				map[string]any{"type": "command", "command": claudeSeedNodeCommand},
 			},
 		}},
 		"Notification": hook("", claudeSeedHostCommand),
@@ -86,6 +96,7 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 	}
 	files[claudeSeedSettingsRelPath] = mustJSON(settings)
 	files[claudeSeedScriptRelPath] = claudeSeedScript
+	files[claudeSeedNodeRelPath] = claudeSeedNodeScript
 	return files, nil
 }
 
@@ -99,7 +110,8 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // (#1374): the seed offers the three that can run in the sandbox, one of them
 // with its script, and leaves out
 // the one that needs the host desktop. A later session against the stub shows
-// that claude-code runs the imported hooks without asking, and that notify-send
+// that claude-code runs the imported hooks without asking, that node, added to the
+// project Dockerfile on request, runs one of them, and that notify-send
 // in one of them reaches the host's notifier.
 var strictClaudeSeedJourney = Journey{
 	Name:      "strict-claude-seed",
@@ -109,7 +121,8 @@ var strictClaudeSeedJourney = Journey{
 	// the real Anthropic API.
 	Network: hostNetwork,
 	Steps: []Step{
-		Given(StepOwnProject("strictclaudeseed")),
+		Given(stepClearNodeDockerfile("strictclaudeseed")),
+		And(StepOwnProject("strictclaudeseed")),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
@@ -118,6 +131,8 @@ var strictClaudeSeedJourney = Journey{
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		Then(StepAssertNodeOffer()),
+		When(StepAcceptNodeOffer()),
 		Then(StepAssertHookOffer()),
 		When(StepAcceptHookOffer()),
 		And(StepExitHarnessSetup()),
@@ -132,6 +147,10 @@ var strictClaudeSeedJourney = Journey{
 		And(StepConfigureLauncherEnv()),
 		And(StepClearProjectFixture(claudeSeedHookFile)),
 		And(StepClearProjectFixture(claudeSeedScriptFile)),
+		And(StepClearProjectFixture(claudeSeedNodeFile)),
+		// The journey launches with --no-rebuild, which would keep the image
+		// without node.
+		And(stepBuildProjectImage()),
 		And(StepScriptWriteFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepFakeDesktopNotifier(claudeSeedNotifyClient)),
 		When(StepLaunch("run", "--notify", "desktop")),
@@ -145,9 +164,75 @@ var strictClaudeSeedJourney = Journey{
 		And(StepAssertProjectFile(claudeSeedTurnFile, claudeSeedTurnContent)),
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
 		And(StepAssertProjectFile(claudeSeedScriptFile, claudeSeedScriptContent)),
+		And(StepAssertProjectFile(claudeSeedNodeFile, claudeSeedNodeContent)),
 		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
 		When(StepQuitToExit()),
 	},
+}
+
+// stepClearNodeDockerfile removes the Dockerfile an earlier run's accepted node
+// offer left in the journey's reused project.
+func stepClearNodeDockerfile(label string) Step {
+	name := "the project holds no Dockerfile left by a previous run"
+	return Step{Name: name, Run: func(c *Context) error {
+		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
+		if _, err := os.Stat(project); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return clearProjectFixture(
+			c.Root,
+			project,
+			filepath.Join(configpaths.ProjectConfigDir, configpaths.DockerFileName),
+		)
+	}}
+}
+
+const imageBuildTimeout = 10 * time.Minute
+
+// stepBuildProjectImage builds the project's runner image as a run without
+// --no-rebuild would.
+func stepBuildProjectImage() Step {
+	return Step{Name: "the project's image is built with the added node", Run: func(c *Context) error {
+		ctx, cancel := context.WithTimeout(context.Background(), scaled(imageBuildTimeout))
+		defer cancel()
+		argv := commandArgv(c.Binary, []string{"build"}, c.Agent)
+		build := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		build.Dir = c.ProjectDir()
+		//testenv:allow the journey launcher runs under the host environment it isolates from
+		build.Env = commandEnv(c, os.Environ())
+		if output, err := build.CombinedOutput(); err != nil {
+			return fmt.Errorf("build the project image: %w\n%s", err, output)
+		}
+		return nil
+	}}
+}
+
+// StepAssertNodeOffer waits for the question to add node to the image and
+// checks that it names the hook that needs it.
+func StepAssertNodeOffer() Step {
+	return AsCheck(Step{Name: "the seed offers to add node to the image", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(claudeSeedNodeQuestion, scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("adding node was not offered: %w", err)
+		}
+		if !strings.Contains(driver.StripANSI(ses.Output()), claudeSeedNodeCommand) {
+			return fmt.Errorf("the offer does not name %q:\n%s", claudeSeedNodeCommand, ses.OutputTail())
+		}
+		return nil
+	}})
+}
+
+// StepAcceptNodeOffer answers that question with yes.
+func StepAcceptNodeOffer() Step {
+	return Step{Name: "the user adds node to the image", Run: func(c *Context) error {
+		if _, err := session(c); err != nil {
+			return err
+		}
+		return writeLine(c, "y")
+	}}
 }
 
 // StepAssertHookOffer waits for the seed's hook question and checks that it
@@ -158,7 +243,7 @@ func StepAssertHookOffer() Step {
 		if err != nil {
 			return err
 		}
-		if err := ses.WaitForMarker(hookOfferClosing, scaled(secretOfferTimeout)); err != nil {
+		if err := ses.WaitForMarker(claudeSeedHookQuestion, scaled(secretOfferTimeout)); err != nil {
 			return fmt.Errorf("the hook offer was not asked: %w", err)
 		}
 		if err := hookOfferProblem(driver.StripANSI(ses.Output())); err != nil {

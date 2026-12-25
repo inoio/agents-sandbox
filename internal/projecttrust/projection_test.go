@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
@@ -819,5 +820,37 @@ func TestManifestEntriesRenderDetachedAndOrderOnlyWhenSet(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("manifestEntries = %q, want %q", got, want)
+	}
+}
+
+// A config dir that appears after the gate, on a checkout reached through a
+// link, is guarded like one that existed.
+func TestGuardCoversAConfigDirCreatedLaterOnALinkedCheckout(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	projectDir := filepath.Join(link, configpaths.ProjectConfigDir)
+	t.Cleanup(projectguard.Install(nil, nil))
+	Guard(Projection{}, projectDir)
+	if err := os.Mkdir(projectDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(projectDir, configpaths.DockerFileName)
+	if err := os.WriteFile(planted, []byte("FROM evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := projectguard.ReadFile(planted, os.ReadFile)
+
+	if !errors.Is(err, projectguard.ErrNotApproved) {
+		t.Errorf("read = %v, want ErrNotApproved", err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectguard.ReadFile(outside, os.ReadFile); err != nil {
+		t.Errorf("read outside the config dir = %v", err)
 	}
 }

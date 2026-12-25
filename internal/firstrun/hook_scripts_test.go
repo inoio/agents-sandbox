@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -29,6 +30,8 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 		"ok.sh":     "#!/usr/bin/env bash\necho ok\n",
 		"plain":     "echo ok\n",
 		"py":        "#!/usr/bin/env python3\n",
+		"pl":        "#!/usr/bin/env perl\n",
+		"tool.js":   "#!/usr/bin/env node\n",
 		"crlf.sh":   "#!/bin/sh\r\necho ok\r\n",
 		"binary":    "#!/bin/sh\n\x00",
 		"secret.sh": "#!/bin/sh\nexport TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz\n",
@@ -54,16 +57,19 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 	}{
 		{"ok.sh", true, ""},
 		{"args.sh", true, ""},
-		{"env.sh", true, "not a shell script"},
-		{"crargs.sh", true, "not a shell script"},
+		{"env.sh", true, "shebang"},
+		{"crargs.sh", true, "shebang"},
 		{"slack.sh", false, "secret"},
 		{"pass.sh", false, "secret"},
 		{"sub/in.sh", true, ""},
 		{"inner.sh", true, ""},
 		{"plain", false, ""},
-		{"plain", true, "not a shell script"},
-		{"py", true, "not a shell script"},
-		{"crlf.sh", true, "not a shell script"},
+		{"plain", true, "shebang"},
+		{"py", true, ""},
+		{"pl", true, "shebang"},
+		{"tool.js", true, "needs node"},
+		{"tool.js", false, ""},
+		{"crlf.sh", true, "shebang"},
 		{"binary", false, "not a text file"},
 		{"secret.sh", false, "secret"},
 		{"big.sh", false, "too large"},
@@ -72,7 +78,7 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 		{"latin1.sh", false, "not a text file"},
 		{"link.sh", false, "links out"},
 	} {
-		problem := scripts.check(test.path, test.direct)
+		problem := scripts.check(hookcheck.ScriptCall{Path: test.path, Direct: test.direct})
 
 		if test.want == "" {
 			require.Empty(t, problem, test.path)
@@ -80,7 +86,7 @@ func TestHookScriptCheckNamesWhyAScriptStaysOut(t *testing.T) {
 			require.Contains(t, problem, test.want, test.path)
 		}
 	}
-	require.Contains(t, newHookScripts(t.TempDir(), t.TempDir()).check("ok.sh", false), "missing")
+	require.Contains(t, newHookScripts(t.TempDir(), t.TempDir()).check(hookcheck.ScriptCall{Path: "ok.sh"}), "missing")
 }
 
 func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
@@ -93,7 +99,7 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(target, "hooks", "other.sh"), []byte("managed\n"), 0o600))
 	require.NoError(t, os.Symlink("nowhere", filepath.Join(target, "hooks", "dangling.sh")))
 	scripts := newHookScripts(home, target)
-	require.Empty(t, scripts.check("new.sh", false))
+	require.Empty(t, scripts.check(hookcheck.ScriptCall{Path: "new.sh"}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".claude", "hooks", "new.sh"), []byte("changed\n"), 0o600))
 
 	failed := scripts.install([]string{"new.sh", "same.sh", "other.sh", "dangling.sh"}, atomicwrite.WriteFileMode)
@@ -104,7 +110,7 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	same, err := os.Stat(filepath.Join(target, "hooks", "same.sh"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o755), same.Mode().Perm(), "an identical file becomes executable")
-	require.Contains(t, scripts.check("other.sh", false), "already holds a different")
+	require.Contains(t, scripts.check(hookcheck.ScriptCall{Path: "other.sh"}), "already holds a different")
 	written, err := os.ReadFile(filepath.Join(target, "hooks", "new.sh"))
 	require.NoError(t, err)
 	require.Equal(t, "new\n", string(written), "the reviewed content, not a later one")
@@ -135,6 +141,44 @@ func TestHookScriptsTreatAnythingButTheSameRegularFileAsOccupied(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(blocked, "hooks"), []byte("a file"), 0o600))
 
 	for name, target := range map[string]string{"a link to the same content": linked, "no directory": blocked} {
-		require.Contains(t, newHookScripts(home, target).check("x.sh", false), "already holds", name)
+		require.Contains(
+			t,
+			newHookScripts(home, target).check(hookcheck.ScriptCall{Path: "x.sh"}),
+			"already holds",
+			name,
+		)
+	}
+}
+
+func TestHookScriptCheckAdmitsNodeOnceTheImageHasIt(t *testing.T) {
+	home := scriptsHome(t, map[string]string{"tool.js": "#!/usr/bin/env node\n", "lib.js": "x\n"})
+	scripts := newHookScripts(home, t.TempDir())
+	byName := hookcheck.ScriptCall{Path: "lib.js", Interpreter: "node"}
+	require.Contains(t, scripts.check(byName), "needs node")
+
+	withNode := scripts.withNode(true)
+
+	require.Empty(t, withNode.check(byName))
+	require.Empty(t, withNode.check(hookcheck.ScriptCall{Path: "tool.js", Direct: true}))
+	require.Contains(t, scripts.check(byName), "needs node", "the original still judges the image without it")
+}
+
+func TestHookScriptCheckReadsSecretsInTheScriptsLanguage(t *testing.T) {
+	home := scriptsHome(t, map[string]string{
+		"reads.py": "token=os.environ['X']\n", "holds.py": "password = \"hunter2\"\n", "reads.sh": "token=abc\n",
+	})
+	scripts := newHookScripts(home, t.TempDir())
+
+	for _, test := range []struct {
+		path, interpreter string
+		refused           bool
+	}{
+		{"reads.py", "python3", false},
+		{"holds.py", "python3", true},
+		{"reads.sh", "sh", true},
+	} {
+		problem := scripts.check(hookcheck.ScriptCall{Path: test.path, Interpreter: test.interpreter})
+
+		require.Equal(t, test.refused, strings.Contains(problem, "holds a secret"), "%s: %s", test.path, problem)
 	}
 }

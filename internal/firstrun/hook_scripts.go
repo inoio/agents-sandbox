@@ -19,11 +19,15 @@ import (
 // hookScriptMode lets a hook execute the copied script itself.
 const hookScriptMode = 0o755
 
-// shellShebangs are the first lines of a script a hook may execute itself: the
-// sandbox is known to have these shells.
-var shellShebangs = []string{
-	"#!/bin/sh", "#!/bin/bash", "#!/usr/bin/sh", "#!/usr/bin/bash", "#!/usr/bin/env sh", "#!/usr/bin/env bash",
+// shebangs are the first lines of a script a hook may execute itself: the
+// managed base image is known to have these interpreters.
+var shebangs = []string{
+	"#!/bin/sh", "#!/bin/bash", "#!/usr/bin/sh", "#!/usr/bin/bash", "#!/usr/bin/python3",
+	"#!/usr/bin/env sh", "#!/usr/bin/env bash", "#!/usr/bin/env python3",
 }
+
+// nodeShebangs are those of a script that needs node.
+var nodeShebangs = []string{"#!/usr/bin/node", "#!/usr/bin/env node"}
 
 // hookScripts reads the host scripts the imported hooks call. Each is read
 // once, so what is installed is what the offer was made for.
@@ -32,6 +36,8 @@ type hookScripts struct {
 	// targetDir is the managed config dir the mirror copies into the VM.
 	targetDir string
 	read      map[string]hookScript
+	// node reports that the image built for the project has node.
+	node bool
 }
 
 type hookScript struct {
@@ -40,29 +46,47 @@ type hookScript struct {
 }
 
 func newHookScripts(hostHome, targetDir string) *hookScripts {
-	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}}
+	return &hookScripts{hostHome: hostHome, targetDir: targetDir, read: map[string]hookScript{}, node: false}
 }
 
-// check is the transfer.HookScripts of the host: why the script at path below
-// the hooks directory cannot go into the sandbox, or "".
-func (s *hookScripts) check(path string, direct bool) string {
-	script := s.load(path)
+// withNode returns the same scripts, judged for an image with or without node.
+func (s *hookScripts) withNode(present bool) *hookScripts {
+	judged := *s
+	judged.node = present
+	return &judged
+}
+
+// check is the transfer.HookScripts of the host: why call's script cannot go
+// into the sandbox, or "".
+func (s *hookScripts) check(call hookcheck.ScriptCall) string {
+	script := s.load(call.Path)
 	switch {
 	case script.problem != "":
 		return script.problem
-	case s.holdsOther(path, script.content):
+	case leaksSecret(call, script.content):
+		return "the script looks like it holds a secret"
+	case s.holdsOther(call.Path, script.content):
 		return "the managed config already holds a different script of that name"
-	case direct && !executableByShell(script.content):
-		return "the script is not a shell script the sandbox can execute"
+	case call.Direct && !executable(script.content, shebangs) && !executable(script.content, nodeShebangs):
+		return "the script has no shebang the sandbox can execute"
+	case !s.node && (call.Interpreter == hookcheck.Node || call.Direct && executable(script.content, nodeShebangs)):
+		return "needs node, which the sandbox image lacks"
 	}
 	return ""
 }
 
-// executableByShell reports whether content starts with the shebang of a shell
-// the sandbox has. Through env, no argument works.
-func executableByShell(content []byte) bool {
+func leaksSecret(call hookcheck.ScriptCall, content []byte) bool {
+	if call.Shell(content) {
+		return transfer.ScriptLeaksSecret(content)
+	}
+	return transfer.CodeLeaksSecret(content)
+}
+
+// executable reports whether content starts with one of the shebangs. Through
+// env, no argument works.
+func executable(content []byte, shebangs []string) bool {
 	firstLine, _, _ := strings.Cut(string(content), "\n")
-	return !bytes.ContainsRune(content, '\r') && slices.ContainsFunc(shellShebangs, func(shebang string) bool {
+	return !bytes.ContainsRune(content, '\r') && slices.ContainsFunc(shebangs, func(shebang string) bool {
 		return firstLine == shebang || !strings.Contains(shebang, "env") && strings.HasPrefix(firstLine, shebang+" ")
 	})
 }
@@ -122,8 +146,6 @@ func (s *hookScripts) readScript(path string) hookScript {
 		return refused("the script cannot be read, or it is too large")
 	case !utf8.Valid(content) || bytes.ContainsRune(content, 0):
 		return refused("the script is not a text file")
-	case transfer.ScriptLeaksSecret(content):
-		return refused("the script looks like it holds a secret")
 	}
 	return hookScript{content: content, problem: ""}
 }
