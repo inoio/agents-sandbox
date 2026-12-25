@@ -34,8 +34,9 @@ The trigger defaults hold whether or not you set any `notify:` key: `on-input`, 
 A done alert fires when its pending reasons are enabled. `on-done` gates the empty set (the session is fully at rest),
 and each reason toggle gates its own reason. Under the defaults a done that still has live work stays silent — only the
 genuinely-quiet done alerts. In `opencode2` it arrives as the session's later, real execution-succeeded event once the
-tree is quiet; in `claude-code` it arrives when claude stops again with nothing left running. The same applies to `grok-build` and `qwen-code`: while a
-background task runs, their done alerts stay silent unless you enable the matching toggle.
+tree is quiet; in `claude-code` it arrives when claude stops again with nothing left running. The same applies to `grok-build` while a subagent or
+background command runs, and to `qwen-code` while a subagent runs: their done alerts stay silent unless you enable the
+matching toggle.
 
 A subagent (child) session carries a `parentID`. `opencode2` tracks the whole session tree: a child never notifies for
 its own done or error, but its input request surfaces as the top-level session's input, since the tree is blocked on
