@@ -119,7 +119,9 @@ listed with the others and marked. If you choose one, the import then asks wheth
 project, so if you commit it, your team gets Node in the image too. The next build installs Node unless the image already has it; with `--no-rebuild` the
 hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported. The import
 does not edit a Dockerfile with a base of your own or a `USER` instruction, or when you run it from a subdirectory of
-the checkout. It then shows the lines for you to add and leaves those hooks out. To get them afterwards, add the lines,
+the checkout. It then shows the lines for you to add and leaves those hooks out, also when your Dockerfile already
+installs Node in a way the launcher does not recognize, such as through a script. To get them afterwards, add the lines
+(before a `USER` instruction, since they need root),
 delete the imported `settings.json` and the `hooks/` directory beside it, and run with `--setup` again. That directory
 holds the copied scripts; one that differs from your host's by then would keep its hook out.
 

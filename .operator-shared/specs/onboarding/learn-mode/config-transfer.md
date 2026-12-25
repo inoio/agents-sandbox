@@ -341,10 +341,12 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
   other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell or `python3` shebang. A script run by `node`, by name or shebang, is runnable only when the image has
+  has a shell, `python3` or `node` shebang. A script run by `node`, by name or shebang, is runnable only when the image has
   node: the final stage of the project Dockerfile visibly brings it (`image.ProvidesNode`, by text), or the user
   accepts the offer to add it (`SeedOptions.AddNode`). The text check sees `node` bases and `apt`/`apk` installs
-  only, and not a later removal; a miss only costs the offer, since the added line does nothing where node exists.
+  only, and not a later removal; a miss costs the offer, since the added line does nothing where node exists. Where no
+  offer can be made (`image.WithNode`), a miss leaves the node hooks out until the user adds the shown lines, deletes
+  the imported `settings.json` and `hooks/`, and seeds again with `--setup`.
   Such hooks are listed for selection and marked (`HookOffer.NeedsNode`); the offer follows the selection, only if a
   selected hook needs node and the import would then succeed, and names those hooks. Declining drops them and keeps the
   rest of the selection. Warnings shown before it describe the image without node.

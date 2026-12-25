@@ -771,9 +771,9 @@ func TestApproveWrittenFileKeepsTheOtherApprovedInputs(t *testing.T) {
 	require.Equal(t, kept[1].key(), inputs[1].key())
 }
 
-func TestApproveWrittenFileDropsInputsWhoseFilesAreGone(t *testing.T) {
+func TestApproveWrittenFileLeavesARemovalToBeApproved(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	dir := t.TempDir()
+	dir := resolvedPath(t.TempDir())
 	gone := filepath.Join(dir, "config.yaml")
 	require.NoError(t, RecordApproval("slug", Projection{Inputs: []Input{
 		{Path: gone, Kind: KindLauncherConfig, Entries: []string{"a: 1"}},
@@ -783,8 +783,12 @@ func TestApproveWrittenFileDropsInputsWhoseFilesAreGone(t *testing.T) {
 
 	require.NoError(t, ApproveWrittenFile("slug", path, []byte("FROM x\n")))
 
-	approval, found, err := LoadApproval("slug")
+	current, err := Compute(Sources{ProjectConfigDir: dir, CheckoutRoot: "", AgentConfigDirNames: nil})
 	require.NoError(t, err)
-	require.True(t, found)
-	require.Len(t, approval.Inputs, 1, "a removed file must not read as removed on the next run")
+	approval, _, err := LoadApproval("slug")
+	require.NoError(t, err)
+	changes := Evaluate(current, approval).Changes
+	require.Len(t, changes, 1)
+	require.Equal(t, KindLauncherConfig, changes[0].Kind)
+	require.Equal(t, StatusRemoved, changes[0].Status)
 }

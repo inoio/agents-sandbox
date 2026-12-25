@@ -93,7 +93,11 @@ func TestProvidesNodeSeesTheCommonWaysToBringNode(t *testing.T) {
 		base + "RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \\\n  apt-get install -y \\\n# js\n  nodejs\n",
 		base + "RUN <<EOF\napt-get update\napt-get install -y nodejs\nEOF\n",
 		base + "RUN apt-get install npm\nRUN true\nCOPY a b\n",
-		"FROM agents-sandbox/runner-base AS Tools\nRUN apt-get install -y nodejs\nFROM tools\nRUN true\n",
+		"FROM debian AS Tools\nRUN apt-get install -y nodejs\nFROM tools\nRUN true\n",
+		base + "RUN DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs\n",
+		base + "RUN --network=host sudo apt-get install -y nodejs\n",
+		base + "RUN set -e; if true; then apt-get install -y nodejs; fi\n",
+		base + "RUN <<EOF\n  apt-get install -y nodejs\nEOF\n",
 	} {
 		require.True(t, ProvidesNode([]byte(dockerfile)), dockerfile)
 	}
@@ -108,6 +112,10 @@ func TestProvidesNodeIgnoresWhatOnlyMentionsNode(t *testing.T) {
 		"FROM $BASE\n",
 		base + "RUN command -v npm || true\n",
 		base + "RUN echo 'apt-get install nodejs'\n",
+		base + "RUN echo apt-get install nodejs\n",
+		base + "RUN curl -fsSLO https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-x64.tar.xz\n",
+		base + "RUN tar -xf node-v24.0.0-linux-x64.tar.xz -C /tmp\n",
+		"FROM agents-sandbox/runner-base AS tools\nRUN apt-get install -y nodejs\nFROM tools\nRUN true\n",
 		base + "RUN apt-get purge -y nodejs npm\n",
 		base + "RUN apt-get install -y curl # not nodejs\n",
 		base + "RUN apt-get install -y curl && echo no nodejs here\n",

@@ -145,7 +145,8 @@ func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedRe
 	}
 	if err != nil {
 		ui.Warnf("first-run setup: could not add node to the project Dockerfile: %s\n"+
-			"The imported node hooks fail until you add:\n%s", termio.EscapeControl(err.Error()), image.NodeBlock)
+			"The imported hooks that need node do not work, and a PreToolUse check among them does not block, "+
+			"until you add these lines and rebuild:\n%s", termio.EscapeControl(err.Error()), image.NodeBlock)
 		return
 	}
 	ui.Infof("first-run setup: added node to %s", termio.EscapeControl(addition.paths.ProjectDockerfile()))

@@ -121,8 +121,8 @@ are.
   (`projecttrust.RefreshSecretFileInput`); a stale digest would gate the launcher's own change.
   A project file the user agreed the launcher writes whole or appends to (the Dockerfile of the hook import) is
   recorded after the write, as that file's input alone and only while it holds the written bytes
-  (`projecttrust.ApproveWrittenFile`, with `projectguard.Adopt` for the same process). Recorded inputs whose
-  files are gone are dropped with it. The guard root of a config dir that does not exist yet resolves through its
+  (`projecttrust.ApproveWrittenFile`, with `projectguard.Adopt` for the same process). Every other recorded
+  input stays, so a file that disappeared meanwhile is still reported as removed. The guard root of a config dir that does not exist yet resolves through its
   parent, so a dir created later on a linked checkout is still guarded.
 
 ## Non-interactive behavior

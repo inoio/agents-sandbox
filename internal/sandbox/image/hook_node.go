@@ -16,16 +16,19 @@ const NodeBlock = "# node for imported hooks (added by agents-sandbox)\n" +
 	"RUN command -v node >/dev/null || { apt-get update && " +
 	"apt-get install -y --no-install-recommends nodejs npm && rm -rf /var/lib/apt/lists/*; }\n"
 
-// nodeInstall matches a package install of node.
+// nodeInstall matches a package install of node, with the package manager in
+// command position: as an argument, as in `echo apt-get install`, it runs nothing.
 var nodeInstall = regexp.MustCompile(
-	`\b(?:apt|apt-get|apk)\s(?:[^;&|\n"'#]*\s)?(?:install|add)\s(?:[^;&|\n"'#]*\s)?(?:nodejs|npm)(?:[\s=;&|]|$)`)
+	`(?m)(?:^[ \t]*(?:(?i:run)\s+(?:--\S+\s+)*)?|[;&|({]|\b(?:then|do|else)\s)\s*(?:(?:\w+=\S*|sudo|env)\s+)*` +
+		`(?:apt|apt-get|apk)\s(?:[^;&|\n"'#]*\s)?(?:install|add)\s(?:[^;&|\n"'#]*\s)?(?:nodejs|npm)(?:[\s=;&|]|$)`)
 
 // ProvidesNode reports whether the final stage of the project Dockerfile, or a
-// stage it builds on, visibly brings node. It reads the text only and prefers to
+// stage whose content the runner keeps under it, visibly brings node. It reads the text only and prefers to
 // miss an install: that costs a needless question, while a wrong yes imports
 // hooks that fail.
 func ProvidesNode(dockerfile []byte) bool {
-	lines := dockerfileLines(dockerfile)
+	project := parseProjectDockerfile(dockerfile)
+	lines := project.lines
 	escape := escapeToken(lines)
 	stages := map[string]bool{}
 	stage, provided := "", false
@@ -35,7 +38,9 @@ func ProvidesNode(dockerfile []byte) bool {
 		case fromInstruction:
 			var base string
 			base, stage = parseFrom(strings.ToLower(line))
-			provided = stages[base] || isNodeImage(base)
+			// The runner puts the managed base in place of a managed final stage's
+			// FROM, so nothing an earlier stage installed arrives through it.
+			provided = isNodeImage(base) || !project.managed && stages[base]
 		case runInstruction:
 			provided = provided || nodeInstall.MatchString(runText(lines, start, escape))
 		}

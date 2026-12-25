@@ -100,7 +100,11 @@ func TestNodeAdditionRefusesADockerfileThatChangedSinceTheQuestion(t *testing.T)
 	if _, found, _ := projecttrust.LoadApproval("slug"); found {
 		t.Error("nothing may be approved")
 	}
-	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "could not add node") {
+	if warnings := strings.Join(
+		ui.WarnCalls,
+		"\n",
+	); !strings.Contains(warnings, "could not add node") ||
+		!strings.Contains(warnings, "a PreToolUse check among them does not block") {
 		t.Errorf("warnings = %q", warnings)
 	}
 }

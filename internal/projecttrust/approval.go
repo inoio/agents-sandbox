@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -305,8 +303,7 @@ func RefreshSecretFileInput(checkoutSlug, dir string) error {
 // ApproveWrittenFile records path, a file input of the project layer the user
 // agreed the launcher writes, with content as approved. It refuses when the
 // file no longer holds content. The other inputs stay as approved, so whatever
-// else changed still needs approval, except that inputs whose files are gone are
-// dropped: they would otherwise read as removed on the next run.
+// else changed or disappeared still needs approval.
 func ApproveWrittenFile(checkoutSlug, path string, content []byte) error {
 	// The projection records the absolute, resolved spelling.
 	absolute, err := filepath.Abs(path)
@@ -324,7 +321,7 @@ func ApproveWrittenFile(checkoutSlug, path string, content []byte) error {
 		previous, _ := approvedProjectLayer(txn.State(), checkoutSlug)
 		projection := fromApproval(previous)
 		projection.Inputs = append(slices.DeleteFunc(projection.Inputs, func(input Input) bool {
-			return fileIsGone(input.Path) || input.Kind == KindFile && sameSourcePath(input.Path, written.Path)
+			return input.Kind == KindFile && sameSourcePath(input.Path, written.Path)
 		}), written)
 		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
 		return txn.Commit()
@@ -333,11 +330,6 @@ func ApproveWrittenFile(checkoutSlug, path string, content []byte) error {
 		return fmt.Errorf("record the approval of %s: %w", path, err)
 	}
 	return nil
-}
-
-func fileIsGone(path string) bool {
-	_, err := os.Lstat(path)
-	return errors.Is(err, fs.ErrNotExist)
 }
 
 // refreshFileInput rewrites path's raw-content input, if any, to the file's
