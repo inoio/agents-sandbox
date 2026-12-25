@@ -384,6 +384,8 @@ func transferGrammarSeeds() [][]byte {
 		[]byte("a: !secret x\n"),
 		[]byte("a: 1\n---\nb: 2\n"),
 		[]byte("a = 1\n"),
+		[]byte("a = 1.0\nb = -0.0\n[[t]]\n\"\" = [{ c = [] }, 2]\n"),
+		[]byte("a = 2026-01-02\n"),
 		[]byte(""),
 		{0x00, 0xff, '{', '[', '"'},
 	}
@@ -411,7 +413,7 @@ func FuzzParseTransferNeverPanics(f *testing.F) {
 	})
 }
 
-// FuzzEncodeRoundTrips parses a valid JSON or YAML document, encodes it, and
+// FuzzEncodeRoundTrips parses a valid JSON, YAML, or TOML document, encodes it, and
 // requires the reparsed tree to be equal: kinds, scalars, member and element
 // order, ignoring offsets.
 func FuzzEncodeRoundTrips(f *testing.F) {
@@ -423,7 +425,9 @@ func FuzzEncodeRoundTrips(f *testing.F) {
 		if len(data) > 1<<20 {
 			t.Skip("keep a fuzz case bounded")
 		}
-		for _, format := range []configdecode.Format{configdecode.FormatJSON, configdecode.FormatYAML} {
+		for _, format := range []configdecode.Format{
+			configdecode.FormatJSON, configdecode.FormatYAML, configdecode.FormatTOML,
+		} {
 			document, err := configdecode.ParseTransfer(format, data, len(data))
 			if err != nil {
 				continue
@@ -452,20 +456,17 @@ func TestEncodeRoundTripsAnImplicitYAMLNull(t *testing.T) {
 	}
 }
 
-func TestEncodeRefusesATOMLDocument(t *testing.T) {
-	document := &configdecode.TransferDocument{
-		Format: configdecode.FormatTOML,
-		Root:   &configdecode.TransferValue{Kind: configdecode.TransferNull, Scalar: "null"},
-	}
-	_, err := configdecode.Encode(document)
-	requireTransferRefusal(t, err, configdecode.TransferUnsupportedFormat)
-}
-
 func TestEncodeRefusesAnUnknownKind(t *testing.T) {
-	for _, format := range []configdecode.Format{configdecode.FormatJSON, configdecode.FormatYAML} {
+	for _, format := range []configdecode.Format{
+		configdecode.FormatJSON, configdecode.FormatYAML, configdecode.FormatTOML,
+	} {
+		unknown := &configdecode.TransferValue{Kind: configdecode.TransferKind(99)}
 		document := &configdecode.TransferDocument{
 			Format: format,
-			Root:   &configdecode.TransferValue{Kind: configdecode.TransferKind(99)},
+			Root: &configdecode.TransferValue{
+				Kind:    configdecode.TransferObject,
+				Members: []configdecode.TransferMember{{Key: "a", Value: unknown}},
+			},
 		}
 		_, err := configdecode.Encode(document)
 		requireTransferRefusal(t, err, configdecode.TransferInvalidSyntax)

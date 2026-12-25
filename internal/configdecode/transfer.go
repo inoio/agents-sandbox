@@ -24,11 +24,12 @@ const (
 	TransferUnsupportedFormat TransferReason = "unsupported-format"
 )
 
-// TransferError carries a refusal's reason, the byte offset in the original
-// input, and the decoded path to the offending node. It never carries input
-// bytes or a scalar value, and Error renders only the reason and offset: a
-// caller that has a policy for the path renders it, redacting every segment the
-// policy does not name statically.
+// TransferError carries a refusal's reason, its offset (the byte offset in the
+// original input; for TOML, the node's position in the walk), and the decoded
+// path to the offending node. It never carries input bytes or a scalar value,
+// and Error renders only the reason and offset: a caller that has a policy for
+// the path renders it, redacting every segment the policy does not name
+// statically.
 type TransferError struct {
 	Reason TransferReason
 	Offset int
@@ -67,7 +68,9 @@ type TransferMember struct {
 // decoded string, or the canonical JSON text of a number, bool, or null. Tag is
 // a YAML scalar's tag, preserved so a number whose text looks like another form
 // (`0x1E`, `1e3`) keeps the tag that decides its decoded value; it is empty for
-// JSON and for containers.
+// JSON, TOML, and containers. Offset is a byte offset in the input, except for
+// TOML, where it is the node's position in the walk: it tells two nodes apart
+// and locates nothing.
 type TransferValue struct {
 	Kind     TransferKind
 	Scalar   string
@@ -77,8 +80,9 @@ type TransferValue struct {
 	Offset   int
 }
 
-// TransferDocument is a parsed transfer file. Its tree keeps member order, so
-// a policy can classify and replace a value at its exact location.
+// TransferDocument is a parsed transfer file. Its tree keeps member order
+// (sorted by key for TOML, whose tables have none), so a policy can classify and
+// replace a value at its exact location.
 type TransferDocument struct {
 	Format Format
 	Root   *TransferValue
@@ -98,11 +102,11 @@ const (
 
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
-// ParseTransfer parses data as a strict transfer document. The JSON family and
-// YAML are supported; TOML refuses with TransferUnsupportedFormat. The parse
-// enforces the caller's byte bound, MaxTransferDepth, and MaxTransferNodes, and
-// refuses duplicate member names, trailing data, a second YAML document,
-// JSON5-only syntax, and YAML anchors, aliases, custom tags, and non-string keys.
+// ParseTransfer parses data as a strict transfer document of the JSON family,
+// YAML, or TOML. The parse enforces the caller's byte bound, MaxTransferDepth,
+// and MaxTransferNodes, and refuses duplicate member names, trailing data, a
+// second YAML document, JSON5-only syntax, YAML anchors, aliases, custom tags,
+// and non-string keys, and TOML dates, times, inf, and nan.
 func ParseTransfer(format Format, data []byte, maxBytes int) (*TransferDocument, error) {
 	switch format {
 	case FormatJSON:
@@ -110,7 +114,7 @@ func ParseTransfer(format Format, data []byte, maxBytes int) (*TransferDocument,
 	case FormatYAML:
 		return parseTransferYAML(format, data, maxBytes)
 	case FormatTOML:
-		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
+		return parseTransferTOML(data, maxBytes)
 	default:
 		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
 	}
@@ -466,8 +470,9 @@ func appendPath(path []string, segment string) []string {
 }
 
 // Encode serializes document's tree without comments. Member and element order
-// survive, and the original bytes are never reused. A nil document or root
-// refuses, as does a format without an encoder.
+// survive (TOML writes a table's plain values before its sub-tables), and the
+// original bytes are never reused. A nil document or root refuses, as does a
+// format without an encoder or a tree its format cannot hold.
 func Encode(document *TransferDocument) ([]byte, error) {
 	if document == nil || document.Root == nil {
 		return nil, transferRefusal(TransferInvalidSyntax, 0, nil)
@@ -478,7 +483,7 @@ func Encode(document *TransferDocument) ([]byte, error) {
 	case FormatYAML:
 		return encodeTransferYAML(document.Root)
 	case FormatTOML:
-		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
+		return encodeTransferTOML(document.Root)
 	default:
 		return nil, transferRefusal(TransferUnsupportedFormat, 0, nil)
 	}
@@ -621,10 +626,16 @@ func transferYAMLNumberStyle(tag, scalar string) yaml.Style {
 // decimal or exponent form as a float. A parsed YAML scalar keeps its own tag,
 // so `0x1E` stays `!!int` and `!!float 1` stays `!!float` regardless of its text.
 func transferYAMLNumberTag(scalar string) string {
-	if strings.ContainsAny(scalar, ".eE") {
+	// gomutants:disable-next-line BRANCH_IF reason="the emitter writes the plain text under either tag, and it reads back as a float"
+	if isTransferFloatText(scalar) {
 		return yamlTagFloat
 	}
 	return yamlTagInt
+}
+
+// isTransferFloatText reports whether a number's canonical text is a float's.
+func isTransferFloatText(text string) bool {
+	return strings.ContainsAny(text, ".eE")
 }
 
 // transferDepthExceededAt returns the offset at which the bracket depth first

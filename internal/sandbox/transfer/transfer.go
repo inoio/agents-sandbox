@@ -421,8 +421,8 @@ func Transfer(req TransferRequest) TransferResult {
 	}
 	result.Credentials = credentials
 	result.References = walk.references
-	// Encode fails only for a nil or a TOML document, and the walk parsed this
-	// one as JSON or YAML.
+	// Encode fails only for a tree no parser produces, and the walk parsed this
+	// one.
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)

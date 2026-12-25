@@ -633,6 +633,10 @@ strict JSON (it refuses every commented `opencode.jsonc`) were rejected.
 and ignores a second document, so the walker refuses duplicate keys (compared on the decoded string), anchors and
 aliases, tags, and any document after the first. A mapping key must be a scalar resolving to `!!str`.
 
+**TOML:** `github.com/pelletier/go-toml/v2` decodes into a map, refusing duplicate keys in every spelling; the tree is
+built from the map with members sorted by key, since TOML tables carry no order. Dates, times, `inf`, and `nan` refuse.
+A node's offset is its position in the walk, not a byte offset: it keeps two refusals apart and locates nothing.
+
 **Maintenance** for a harness version bump or a catalogue refresh (`internal/modelsdev` holds only provider ids, model
 ids, families, and each provider's `api` host and `npm` value, with the fetch time and source digest; nothing fetches it
 at run time):

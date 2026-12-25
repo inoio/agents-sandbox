@@ -605,7 +605,7 @@ func TestEncodedConfigReportsAConfigItCannotEncode(t *testing.T) {
 
 	_, ok := encodedConfig(
 		facts,
-		&configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		&configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	)
 
 	require.False(t, ok)
@@ -1377,7 +1377,7 @@ func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) 
 	facts, ui := strictFacts(t, `{}`, `{}`)
 	//exhaustruct:ignore // only the effect is read
 	result := transfer.WriteBackResult{
-		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		Effect: &configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	}
 
 	require.Nil(t, facts.wholeEffectWrite(result, nil))
