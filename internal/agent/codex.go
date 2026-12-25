@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 )
 
@@ -133,4 +136,21 @@ func (codexProfile) ParseVersion(stdout string) (string, error) {
 // codex reads from CODEX_HOME.
 func (codexProfile) InstructionPaths() []string {
 	return []string{agentsRulesFileName, "AGENTS.override.md", skillsDirName}
+}
+
+// ReportingHooks is codex's system config with hooks for the end of a turn and
+// a request for input, which is an approval or a question. The hooks share the
+// launcher's config file, so a base image's hooks.json stays; hooks of the
+// system layer merge with the user's and run without codex's trust prompt.
+// codex has no hook event for a failed turn.
+func (codexProfile) ReportingHooks() HookFile {
+	// Marshalling maps of strings and ints cannot fail.
+	hooks, _ := toml.Marshal(map[string]any{hooksKey: map[string]any{
+		"Stop":              reportGroup(guest.EventDone, ""),
+		"PermissionRequest": reportGroup(guest.EventInput, ""),
+		// The question tool asks for no permission.
+		"PreToolUse": reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
+	}})
+	config := strings.Join(codexSystemConfigLines, "\n") + "\n\n" + string(hooks)
+	return HookFile{Path: codexSystemConfigPath, Content: []byte(config)}
 }

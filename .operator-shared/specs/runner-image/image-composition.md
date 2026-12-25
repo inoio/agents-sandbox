@@ -325,7 +325,9 @@ the helper's own minimal contract, not `df` output; the host parses it in `press
 paths or a bad flag prints `invalid request` and exits `2`.
 
 **Exit codes** are a stable contract shared by the helper and host wrapper; the helper's constants and
-`guest.ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` are pinned equal by a test.
+`guest.ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` are pinned equal by a test. The
+event names of `notify-hook` (`guest.EventDone`/`EventInput`/`EventError`) follow the same pattern: the helper mirrors
+the two it treats specially.
 
 | Code | Meaning |
 |---|---|

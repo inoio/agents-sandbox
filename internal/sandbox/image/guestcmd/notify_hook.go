@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// Events the helper treats specially, mirrored from the guest package, which
+// this standalone module cannot import.
+const (
+	eventDone  = "done"
+	eventInput = "input"
+)
+
 // hookInput is what of a hook's JSON input the report needs.
 type hookInput struct {
 	Event           string `json:"hook_event_name"`
@@ -30,13 +37,13 @@ func runNotifyHook(args []string, stdin io.Reader) int {
 	_ = json.NewDecoder(stdin).Decode(&input)
 	content := map[string]any{"event": args[0]}
 	switch args[0] {
-	case "input":
+	case eventInput:
 		// codex refuses a subagent's question tool, so no question appears. A
 		// subagent's permission request does ask the user.
 		if input.Event == "PreToolUse" && input.AgentID != "" {
 			return openExitOK
 		}
-	case "done":
+	case eventDone:
 		if isCodexMemoryDirectory(input.Cwd) {
 			return openExitOK
 		}

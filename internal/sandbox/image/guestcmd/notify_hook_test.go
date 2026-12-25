@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 func TestNotifyHookReportsTheEvent(t *testing.T) {
@@ -123,5 +125,14 @@ func TestNotifyHookReportsATurnOutsideTheMemoryDirectories(t *testing.T) {
 		if got := spooledRequests(t, spool); len(got) != 1 {
 			t.Errorf("cwd %q: requests %v", cwd, got)
 		}
+	}
+}
+
+func TestHookEventsMatchGuestContract(t *testing.T) {
+	if eventDone != guest.EventDone || eventInput != guest.EventInput {
+		t.Fatalf(
+			"helper events (%q, %q) do not match guest contract (%q, %q)",
+			eventDone, eventInput, guest.EventDone, guest.EventInput,
+		)
 	}
 }

@@ -2,11 +2,15 @@ package agent_test
 
 import (
 	"context"
+	"maps"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
@@ -144,5 +148,72 @@ func TestCodexAttachCommandPreservesShellSpecialPrompts(t *testing.T) {
 	want := "[Explain this project's tests][cost in $HOME; `id` && echo hi][]"
 	if string(output) != want {
 		t.Errorf("forwarded args = %s, want %s", output, want)
+	}
+}
+
+// codex reads its hooks from the system config the launcher writes, so the file
+// carries the launcher's defaults too. codex has no event for a failed turn, so
+// it reports done and input only.
+func TestCodexSystemConfigCarriesDefaultsAndHooks(t *testing.T) {
+	file := reportingHooks(t, "codex")
+	// The system layer's hooks are managed, so codex runs them without a trust
+	// prompt. It is one file, so a base image's hooks.json is left alone.
+	if file.Path != "/etc/codex/config.toml" {
+		t.Errorf("path = %q", file.Path)
+	}
+	var config struct {
+		CheckForUpdateOnStartup *bool  `toml:"check_for_update_on_startup"`
+		SandboxMode             string `toml:"sandbox_mode"`
+		Projects                map[string]struct {
+			TrustLevel string `toml:"trust_level"`
+		} `toml:"projects"`
+		Hooks map[string][]struct {
+			Matcher string `toml:"matcher"`
+			Hooks   []struct {
+				Type    string `toml:"type"`
+				Command string `toml:"command"`
+				Timeout int    `toml:"timeout"`
+			} `toml:"hooks"`
+		} `toml:"hooks"`
+	}
+	if err := toml.Unmarshal(file.Content, &config); err != nil {
+		t.Fatalf("not valid TOML: %v\n%s", err, file.Content)
+	}
+	if config.CheckForUpdateOnStartup == nil || *config.CheckForUpdateOnStartup {
+		t.Errorf("check_for_update_on_startup = %v, want false", config.CheckForUpdateOnStartup)
+	}
+	if config.SandboxMode != "danger-full-access" {
+		t.Errorf("sandbox_mode = %q, want danger-full-access", config.SandboxMode)
+	}
+	if got := config.Projects["/workspace"].TrustLevel; got != "trusted" {
+		t.Errorf(`projects."/workspace".trust_level = %q, want trusted`, got)
+	}
+	got := map[string]string{}
+	for event, groups := range config.Hooks {
+		for _, group := range groups {
+			handler := group.Hooks[0]
+			if handler.Timeout != 10 {
+				t.Errorf("%s: timeout = %d, want 10", event, handler.Timeout)
+			}
+			_, verb, _ := strings.Cut(handler.Command, " notify-hook ")
+			got[event+" "+group.Matcher] = handler.Type + " " + verb
+		}
+	}
+	questionMatcher := "^request_user_input(_async)?$"
+	want := map[string]string{
+		"Stop ":                         "command done",
+		"PermissionRequest ":            "command input",
+		"PreToolUse " + questionMatcher: "command input",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("hooks = %v, want %v", got, want)
+	}
+	question := regexp.MustCompile(questionMatcher)
+	for tool, matches := range map[string]bool{
+		"request_user_input": true, "request_user_input_async": true, "exec_command": false,
+	} {
+		if question.MatchString(tool) != matches {
+			t.Errorf("%s: matched = %v", tool, !matches)
+		}
 	}
 }

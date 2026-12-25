@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // mistralVibeName is the canonical registry name of Mistral's Vibe CLI. Its
@@ -56,6 +59,10 @@ const mistralVibeLockedConstraints = `mkdir -p "$vibe_dir/lock" && ` +
 	`curl -fsSL "$vibe_tag/uv.lock" -o "$vibe_dir/lock/uv.lock" && ` +
 	`(cd "$vibe_dir/lock" && ` + mistralVibeUVEnvironment + ` "$vibe_dir/uv" export --frozen --no-dev --no-emit-project ` +
 	`--no-hashes --quiet -o "$vibe_dir/constraints.txt")`
+
+// mistralVibeHooksPath is a drop-in of vibe's managed hooks, which run for
+// every session, trusted folder or not.
+const mistralVibeHooksPath = "/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml"
 
 type mistralVibeProfile struct{}
 
@@ -155,4 +162,25 @@ func (mistralVibeProfile) ParseVersion(stdout string) (string, error) {
 // the user instructions and the agent, prompt, and skill trees.
 func (mistralVibeProfile) InstructionPaths() []string {
 	return []string{agentsRulesFileName, agentsDirName, promptsDirName, skillsDirName}
+}
+
+// ReportingHooks reports the end of a turn, a failed turn, and a request for
+// input through vibe's notification hooks, matched by notification type.
+func (mistralVibeProfile) ReportingHooks() HookFile {
+	var content strings.Builder
+	for _, hook := range []struct{ event, match string }{
+		{guest.EventDone, "turn_completed"},
+		{guest.EventError, "turn_failed"},
+		{guest.EventInput, "re:approval_requested|question_asked"},
+	} {
+		fmt.Fprintf(
+			&content,
+			"[[hooks]]\nname = %q\ntype = \"notification\"\ncommand = %q\nmatch = %q\ntimeout = %d\n\n",
+			"agents-sandbox-"+hook.event,
+			reportCommand(hook.event),
+			hook.match,
+			hookTimeoutSeconds,
+		)
+	}
+	return HookFile{Path: mistralVibeHooksPath, Content: []byte(content.String())}
 }
