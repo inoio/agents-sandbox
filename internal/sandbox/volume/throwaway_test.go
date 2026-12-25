@@ -63,6 +63,67 @@ func TestRunShell(t *testing.T) {
 	}
 }
 
+func TestRunShellRunsAfterScriptAndReportsItsFailure(t *testing.T) {
+	const script = "tar -C /src -cf - . | tar -C /dst -xpf -"
+	t.Run("success", func(t *testing.T) {
+		log := &eventLog{}
+		afterRan := false
+		sandbox := &msbtest.MockSandbox{}
+		err := runShell(context.Background(), sandbox, &recordingSpinner{log: log}, shellStep{
+			execErrPrefix: "copy files",
+			failurePrefix: "copy failed",
+			script:        script,
+			after: func(context.Context) error {
+				afterRan = true
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.True(t, afterRan)
+		require.Equal(t, []string{"spinner stop"}, log.events)
+	})
+	t.Run("failure", func(t *testing.T) {
+		log := &eventLog{}
+		sandbox := &msbtest.MockSandbox{
+			ExecErr: nil,
+		}
+		sandbox.ExecOut = map[string]msb.ShellResult{}
+		afterErr := errors.New("chown failed")
+		err := runShell(context.Background(), sandbox, &recordingSpinner{log: log}, shellStep{
+			execErrPrefix: "copy files",
+			failurePrefix: "copy failed",
+			script:        script,
+			after: func(context.Context) error {
+				return afterErr
+			},
+		})
+		require.ErrorIs(t, err, afterErr)
+		require.EqualError(t, err, "copy failed: chown failed")
+		require.Equal(t, []string{"spinner error: copy failed: chown failed"}, log.events)
+	})
+	t.Run("script failure skips after", func(t *testing.T) {
+		log := &eventLog{}
+		afterRan := false
+		sandbox := &msbtest.MockSandbox{
+			ExecOut: map[string]msb.ShellResult{
+				"sh -c " + script: msbtest.NewTestResult(false, 1, "", "tar failed", nil),
+			},
+		}
+		err := runShell(context.Background(), sandbox, &recordingSpinner{log: log}, shellStep{
+			execErrPrefix: "copy files",
+			failurePrefix: "copy failed",
+			script:        script,
+			after: func(context.Context) error {
+				afterRan = true
+				return nil
+			},
+		})
+		require.Error(t, err)
+		require.False(t, afterRan)
+		require.Equal(t, []string{"spinner error: copy failed (exit 1): tar failed"}, log.events)
+	})
+}
+
 // TestTaskSandboxNameStaysWithinNameLimit pins the longest realistic task
 // sandbox name (a long folder, the hyphenated `claude-code` agent, and a
 // 19-digit nanos): it must fit the sandbox-name limit and round-trip to the same

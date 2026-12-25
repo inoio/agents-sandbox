@@ -13,6 +13,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -622,7 +623,7 @@ func (s *scriptedProbeSandbox) Exec(
 	args []string,
 	req msb.ExecRequest,
 ) (msb.ShellResult, error) {
-	if command == "sh" {
+	if command == "sh" || command == guest.HelperPath {
 		return s.MockSandbox.Exec(ctx, command, args, req)
 	}
 	if s.probeReq != nil {

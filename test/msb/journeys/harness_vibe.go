@@ -25,7 +25,19 @@ var vibeHarness = Harness{
 		},
 	},
 	Drive: Driving{
-		ResumeArgs: []string{continueFlag},
+		ResumeArgs:     []string{continueFlag},
+		AnimatedDialog: true,
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "ask_user_question", Arguments: mustJSON(map[string]any{
+				"questions": []map[string]any{{
+					"question": question,
+					"options": []map[string]any{
+						{"label": "Yes", "description": "go on"},
+						{"label": "No", "description": "stop"},
+					},
+				}},
+			})}
+		},
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write_file", Arguments: writeToolArguments("path", guestPath, content)}
 		},

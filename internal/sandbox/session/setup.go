@@ -93,6 +93,8 @@ func setupCommand(
 			return nil, false, err
 		}
 	}
+	// Stopped in reverse order: no link opens while the notifier drains.
+	setup.deferCleanup(startHostNotifier(ctx, ses, setup.Options.Notify, ui))
 	setup.deferCleanup(startHostOpener(ctx, ses, setup.Options.OpenLinks, ui))
 	return setup, false, nil
 }

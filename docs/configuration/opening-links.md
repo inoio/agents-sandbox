@@ -17,10 +17,12 @@ in your browser on your own computer. This is on by default and needs no setup.
 ## How it works
 
 The sandbox has no screen and no browser. Agents open links by running the `xdg-open` command, so the runner image
-replaces `xdg-open` (and the `x-www-browser` and `sensible-browser` names) with a small script, and sets the `BROWSER`
-environment variable to it. The script hands the link to agents-sandbox on your computer and waits up to eight seconds
-for an answer. agents-sandbox checks the link and opens it with your computer's default handler: `open` on macOS,
-`xdg-open` on Linux.
+links `xdg-open`, `x-www-browser`, and `sensible-browser` to its bundled `agents-sandbox-guest` helper, and sets the
+`BROWSER` environment variable to `xdg-open`. The helper hands the link to agents-sandbox on your computer and waits up
+to eight seconds for an answer. Opening links uses no shell or guest utilities, so it works on a custom base that has
+none of `mv`, `rm`, `od`, `tr`, `wc`, or `sleep`; the runner image links the shim names with the bundled guest helper,
+so it needs no `mkdir` or `ln` from the base either. agents-sandbox checks the link and opens it with your
+computer's default handler: `open` on macOS, `xdg-open` on Linux.
 
 The hand-over uses a folder in the sandbox's home volume, not the network, so it also works with
 `network.profile: none`. It works only while an agents-sandbox `run` or `shell` is attached to the sandbox. A link opened
@@ -60,7 +62,11 @@ on to the agent too.
 
 If that port is already in use on your computer, agents-sandbox can't listen on it and refuses the sign-in link. The
 agent then falls back to its other login options: Claude Code and pi ask you to paste a code or the final URL, and
-opencode2 offers a device-code login for some providers, and Codex offers a device-code login.
+opencode2 offers a device-code login for some providers, and Codex offers a device-code login. oh-my-pi's MCP
+sign-in uses port 3000 by default; if port 3000 is in use, set `oauth.callbackPort` on the server's entry in
+`~/.omp/agent/mcp.json` inside the sandbox, for example from an `agents-sandbox shell` session. oh-my-pi's `mcp.json`
+is not copied from the host; to supply it from the host instead, map it with a `home:` entry (see
+[Home provisioning & startup hooks]({% link configuration/home-provisioning.md %})).
 
 Sign-in pages that only show a code, such as device-code logins, open like any other link.
 

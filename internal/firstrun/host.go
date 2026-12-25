@@ -41,6 +41,10 @@ import (
 // (opencode's "**") is likewise narrowed to its dir's top level, where the
 // launcher's config and credential files live.
 //
+// codex's hooks.json counts too while the seed reviews hooks apart from the
+// config (transfer.SeparatesHooks). No provision rule names it: that would copy it
+// unreviewed elsewhere.
+//
 // The hash covers the home-relative path, not the absolute host path, so it is
 // stable across a moved home and is what a recorded decision compares against. A
 // walk error yields no files and an empty hash: a host config the probe cannot
@@ -82,6 +86,11 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 				data: content,
 			})
 		}
+	}
+	if content, ok := codexHooksFile(agentName, hostHome, strictTransfer); ok {
+		selected = append(selected, hostFile{
+			rel: codexHooksPath, path: filepath.Join(hostHome, codexHooksPath), data: content,
+		})
 	}
 	if len(selected) == 0 {
 		return nil, ""

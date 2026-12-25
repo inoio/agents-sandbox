@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -26,7 +29,7 @@ func newSpoolDirectory(t *testing.T) (string, string) {
 // the read goes through a seam.
 func TestSpoolEntriesReportsReadError(t *testing.T) {
 	homeVolume, _ := newSpoolDirectory(t)
-	spoolDirectory, err := openSpool(homeVolume)
+	spoolDirectory, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatalf("openSpool: %v", err)
 	}
@@ -55,7 +58,7 @@ func TestSpoolEntriesRejectsGuestFIFO(t *testing.T) {
 	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spoolDirectory, err := openSpool(homeVolume)
+	spoolDirectory, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatalf("openSpool: %v", err)
 	}
@@ -101,7 +104,7 @@ func readResponse(t *testing.T, spoolDirectory, identifier string) string {
 
 func pollOnce(t *testing.T, watcher *Watcher, homeVolume string) Report {
 	t.Helper()
-	spoolDirectory, err := openSpool(homeVolume)
+	spoolDirectory, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +220,7 @@ func TestWatcherServesConcurrentlyWithinBound(t *testing.T) {
 	for index := range maxRequestsInFlight + 3 {
 		writeRequest(t, spoolDirectory, "req"+string(rune('a'+index)), "https://example.com")
 	}
-	spool, err := openSpool(homeVolume)
+	spool, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +496,7 @@ func TestWatcherRefusesSymlinkedRequest(t *testing.T) {
 
 func TestWatcherSkipsRequestClaimedElsewhere(t *testing.T) {
 	homeVolume, spoolDirectory := newSpoolDirectory(t)
-	spool, err := openSpool(homeVolume)
+	spool, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +525,7 @@ func TestRespondLeavesNoTempFileWhenResponseCannotBePlaced(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(spoolDirectory, "blocked"+responseSuffix, "child"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	spool, err := openSpool(homeVolume)
+	spool, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +544,7 @@ func TestRespondToleratesReadOnlySpool(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 	homeVolume, spoolDirectory := newSpoolDirectory(t)
-	spool, err := openSpool(homeVolume)
+	spool, err := openSpool(homeVolume, SpoolRelativePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -784,5 +787,164 @@ func TestReserveOpenPrunesOpensExactlyAMinuteOld(t *testing.T) {
 	}
 	if !watcher.reserveOpen() {
 		t.Fatal("an open exactly a minute old must not count as recent")
+	}
+}
+
+// The notification sender does not wait, so a silent watcher only drops the
+// claim, whatever the handler said.
+func TestSilentWatcherServesItsOwnDirectoryWithoutAnswering(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"accepted.request", "refused.request"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mutex sync.Mutex
+	var handled []string
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		Handle: func(_ context.Context, target string) error {
+			mutex.Lock()
+			defer mutex.Unlock()
+			handled = append(handled, target)
+			if target == "refused.request" {
+				return errors.New("no")
+			}
+			return nil
+		},
+	}
+
+	if _, err := watcher.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 0 || len(handled) != 2 {
+		t.Errorf("left %v (%v), handled %v", entries, err, handled)
+	}
+}
+
+func TestSilentWatcherServesWhatArrivedJustBeforeTheEnd(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spool := func(name string) {
+		if err := os.WriteFile(filepath.Join(directory, name+".request"), []byte(name), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	spool("first")
+	handled := make(chan string, 2)
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		PollInterval:   time.Hour,
+		Handle: func(_ context.Context, target string) error {
+			handled <- target
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := watcher.Watch(ctx)
+		done <- err
+	}()
+	if got := <-handled; got != "first" {
+		t.Fatalf("handled %q", got)
+	}
+
+	spool("last")
+	cancel()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(handled) != 1 || <-handled != "last" {
+		t.Error("the request spooled just before the end was not served")
+	}
+}
+
+func TestSilentWatcherDrainsMoreThanFitInFlightAtTheEnd(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const pending = maxOpensPerMinute
+	for index := range pending {
+		name := filepath.Join(directory, strconv.Itoa(index)+".request")
+		if err := os.WriteFile(name, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var handled atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		Handle: func(context.Context, string) error {
+			handled.Add(1)
+			return nil
+		},
+	}
+
+	if _, err := watcher.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if handled.Load() != pending {
+		t.Errorf("handled %d of %d", handled.Load(), pending)
+	}
+}
+
+func TestIgnoredRequestsSpendNoBudget(t *testing.T) {
+	homeVolume := t.TempDir()
+	directory := filepath.Join(homeVolume, NotificationSpoolRelativePath)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for index := range maxOpensPerMinute + 1 {
+		name := filepath.Join(directory, strconv.Itoa(index)+".request")
+		if err := os.WriteFile(name, []byte("ignored"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Sorted after the ignored ones, so it is handled only if they spent nothing.
+	if err := os.WriteFile(filepath.Join(directory, "wanted.request"), []byte("wanted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var handled atomic.Int32
+	watcher := &Watcher{
+		HomeVolumePath: homeVolume,
+		Directory:      NotificationSpoolRelativePath,
+		Silent:         true,
+		Ignore:         func(target string) bool { return target == "ignored" },
+		Handle: func(context.Context, string) error {
+			handled.Add(1)
+			return nil
+		},
+	}
+
+	report, err := watcher.Watch(ctx)
+
+	left, readErr := os.ReadDir(directory)
+	if err != nil || readErr != nil || len(left) != 0 || handled.Load() != 1 || len(report.Refusals) != 0 {
+		t.Errorf("err %v %v, left %v, handled %d, refused %v", err, readErr, left, handled.Load(), report.Refusals)
 	}
 }

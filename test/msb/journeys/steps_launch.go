@@ -22,6 +22,25 @@ func StepOwnProject(label string) Step {
 	return stepOwnProject(label, false)
 }
 
+// StepOwnProjectForProviderConfig is StepOwnProject for a harness whose
+// journey writes its provider config into the home volume
+// (LearnFacts.ProviderConfigInVM), and does nothing for any other. A later
+// journey on the shared volume would otherwise inherit it: the launcher removes
+// only the keys it wrote itself, and codex refuses the provider that is left.
+func StepOwnProjectForProviderConfig(label string) Step {
+	return Step{
+		Name: "a harness that writes its provider config gets a project of its own (" + label + ")",
+		Run: func(c *Context) error {
+			learn, err := learnFacts(c)
+			// gomutants:disable-next-line EXPRESSION_REMOVE reason="without facts learn is the zero value, which takes this branch and returns err either way"
+			if err != nil || !learn.ProviderConfigInVM {
+				return err
+			}
+			return StepOwnProject(label).Run(c)
+		},
+	}
+}
+
 // StepOwnDockerProject moves the journey onto its own project and builds its
 // runner image with the in-VM Docker engine enabled.
 func StepOwnDockerProject(label string) Step {
@@ -36,7 +55,7 @@ func stepOwnProject(label string, docker bool) Step {
 	return Step{Name: name, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
 		tag, err := c.buildProjectImage(project, docker)
-		if docker && !c.RootReused && tag != "" {
+		if !c.RootReused && tag != "" {
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{tag}) })
 		}
 		if err != nil {
@@ -180,7 +199,11 @@ func stubSeeds(c *Context) driver.Seeds {
 		seeds = seeds.Merge(driver.Seeds{HomeManifest: c.Harness.Stub.HomeFiles(c.Stub.Addr())})
 	}
 	if c.OAuth != nil && c.Harness.MCP != nil && c.Harness.MCP.HomeFiles != nil {
-		seeds = seeds.Merge(driver.Seeds{HomeManifest: c.Harness.MCP.HomeFiles(stubMCPServerName, c.OAuth.MCPURL())})
+		seeds = seeds.Merge(
+			driver.Seeds{
+				HomeManifest: c.Harness.MCP.HomeFiles(stubMCPServerName, c.OAuth.MCPURL(), c.OAuthCallbackPort),
+			},
+		)
 	}
 	if ca := stubCA(c); ca != nil {
 		seeds = seeds.Merge(driver.Seeds{HomeManifest: map[string]string{stubCAHomePath: string(ca)}})

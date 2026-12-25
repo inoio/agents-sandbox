@@ -82,6 +82,15 @@ of every deprecation currently in force.
 Eligibility is a floor, not a promise; a removal only lands in a minor release,
 never a patch.
 
+### Compatibility mechanisms
+
+These are internal compatibility paths rather than user-facing forms, but they
+follow the same removal floor:
+
+| Deprecated mechanism | Replacement | Eligible removal |
+|---|---|---|
+| Pre-helper retained-image HTTP/SSE fallback (legacy `curl`) | a rebuilt runner image with the bundled `agents-sandbox-guest` helper and its `disk` verb | 0.10.0 |
+
 ## Enforcement
 
 - The `Deprecated` changelog entries and the register above are kept in sync in

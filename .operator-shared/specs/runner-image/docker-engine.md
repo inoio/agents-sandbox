@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the in-VM Docker engine and its bundled CLI plugins - the `# agents-sandbox:docker` and `# agents-sandbox:docker-compose` markers, docker and docker-compose enablement, precedence, implication and divergence diagnostics, the `docker` naming, the buildx and Compose tool stages and plugin-symlink adoption, image identity, fuse-overlayfs storage-driver selection with a vfs fallback, and rootless prerequisites - and for which launcher tools and runtime libraries a runner image''s final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`) plus the per-agent `ImageSpec.RunnerCommand` setup.'
-read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which launcher tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, `/bin/sh`, `sh`, `tar`, or a library.'
+description: 'Contract for the in-VM Docker engine and its bundled CLI plugins - the `# agents-sandbox:docker` and `# agents-sandbox:docker-compose` markers, docker and docker-compose enablement, precedence, implication and divergence diagnostics, the `docker` naming, the buildx and Compose tool stages and plugin-symlink adoption, image identity, fuse-overlayfs storage-driver selection with a vfs fallback, and rootless prerequisites - and for which launcher tools and runtime libraries a runner image''s final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`) plus the system files `hookBlock` copies.'
+read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which launcher tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`), or the system files `hookBlock` copies (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, `/bin/sh`, `sh`, `tar`, or a library.'
 ---
 
 # In-VM Docker engine
@@ -167,10 +167,9 @@ installed above the marker, and otherwise after the whole body. The install stag
 installed above the marker, or anywhere in the body when there is none.
 
 The docker marker's copy is not the only thing the final stage verifies, and these checks are deliberate about where
-they sit. After the agent tool-tree copy and the guest-helper copy come, in order, `ImageSpec.RunnerCommand`,
-`finalizationBlock` (image contract labels, `dev` as the runtime user, and `/home/dev/.local/bin` on `PATH`), the
-`ImageSpec.RuntimeLibs` check, and the launcher tools. The checks therefore run after finalization and resolve tools and
-libraries on the finalized `PATH`, while `RunnerCommand` runs before it. The runner copies only the agent's tool tree
+they sit. After the agent tool-tree copy and the guest-helper copy come, in order, the `COPY` of an `agent.HookReporter`'s reporting hooks (`hookBlock`), `finalizationBlock` (image contract labels, `dev`
+as the runtime user, and `/home/dev/.local/bin` on `PATH`), the `ImageSpec.RuntimeLibs` check, and the launcher tools. The checks therefore run after finalization and resolve tools and
+libraries on the finalized `PATH`. The runner copies only the agent's tool tree
 out of the agent stage, so every other thing the agent's runtime needs from the base is checked here, each failing the
 build by name:
 
@@ -187,8 +186,11 @@ scripts. The same stage also checks the `/bin/sh` path unconditionally, since la
 login-shell fallback, and shebang-less hooks rely on it; bash is not required. A base using Docker's default shell
 already needs `/bin/sh` earlier, because `devUserBlock` creates `dev` with a shell-form `RUN` before the user body, so
 the named check cannot be reached there unless the base sets another `SHELL`. The checks run for every agent, so a
-custom base missing `/bin/sh`, `sh`, or `tar` fails the image build instead of failing when the feature runs.
-The host opener's callback replay runs through the same bundled helper (#273).
+custom base missing `/bin/sh`, `sh`, or `tar` fails the image build instead of failing when the feature runs. The
+bundled guest helper handles the launcher's other filesystem setup (home modes and ownership, rootless-Docker
+directories and socket link, volume ownership, and the rendered Dockerfile's merge/adoption directories and links), so
+`chmod`, `chown`, `mkdir`, and `ln` are not custom-base requirements for those operations; `mkdir` is still needed for
+link opening and `msb-trust chrome`, and the host opener's callback replay also runs through the helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
 stage after the user body. They exist because the agent's runtime is installed in the agent stage on the tool base while
@@ -200,16 +202,14 @@ and then the standard sbin directories, so a base that narrows `PATH` to `/usr/b
 rather than reporting it missing — so a base that installs it in the body is accepted. It fails the build naming the
 library, so a custom base that runs `hermes` must provide it — the same custom-base contract as the node pin above.
 
-The agent's **runner-stage setup command** is declared per agent (`ImageSpec.RunnerCommand`) and rendered as a root `RUN`
-in the final stage after the agent tool-tree COPY, before the ENV/LABEL config block. It carries a setup step that must be
-part of the runner's lineage: the agent stage is not in the final image's `FROM` lineage and the runner copies only the
-tool tree out of it, so a file the install writes outside that tree is discarded. `grok-build` pins its auto-updater off
-in `/etc/grok/requirements.toml` this way — the highest-priority config layer, so no user or project setting re-enables
-it. `codex` bakes its launcher defaults (update check off, `danger-full-access`, `/workspace` trusted) into
-`/etc/codex/config.toml`, its **lowest** layer, so a snippet, the repository's `.codex/config.toml` (loaded because
-`/workspace` is trusted), or a forwarded `--sandbox` still overrides them; passing
-them as `-c` instead would force codex into embedded mode, and `managed_config.toml` would outrank `--sandbox`. An agent
-that needs none leaves it empty.
+The runner copies only the tool tree out of the agent stage, so a file the install writes elsewhere is discarded. A
+system file outside the tree comes from an `agent.HookReporter`, which returns it from `ReportingHooks()`, and `hookBlock`
+renders a `COPY` to its path (`specs/agents/notify.md`). `grok-build` turns its auto-updater off this way in
+`/etc/grok/requirements.toml`, its highest-priority config layer, so no user or project setting re-enables it. `codex` ships its launcher defaults (update check off,
+`danger-full-access`, `/workspace` trusted) this way, in the same `/etc/codex/config.toml` as its reporting hooks. That
+file is codex's **lowest** layer, so a snippet, the repository's `.codex/config.toml` (loaded because `/workspace` is
+trusted), or a forwarded `--sandbox` still overrides the defaults; passing them as `-c` instead would force codex into
+embedded mode, and `managed_config.toml` would outrank `--sandbox`.
 
 ## Naming: `docker`
 

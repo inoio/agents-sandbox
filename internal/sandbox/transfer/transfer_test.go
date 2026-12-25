@@ -208,7 +208,7 @@ func TestTransferRefusesAnUnsupportedFile(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonUnsupportedFile}, reasons(result.Refusals))
 }
 
-func TestTransferRefusesTOMLAsAnUnsupportedFormat(t *testing.T) {
+func TestTransferWalksATOMLDocumentThroughTheUserTier(t *testing.T) {
 	t.Parallel()
 
 	result := Transfer(TransferRequest{
@@ -216,7 +216,8 @@ func TestTransferRefusesTOMLAsAnUnsupportedFormat(t *testing.T) {
 		Direction: TransferSeed, UserPatterns: patterns(t, "theme"),
 	})
 
-	require.Equal(t, []TransferReason{ReasonUnsupportedFormat}, reasons(result.Refusals))
+	require.Empty(t, result.Refusals)
+	require.Equal(t, "theme = 'dark'\n", string(result.Content))
 }
 
 func TestTransferCollectsEveryRefusal(t *testing.T) {
@@ -395,7 +396,7 @@ func TestPolicyForReturnsOnlyAReviewedHarness(t *testing.T) {
 	policy, ok := PolicyFor("opencode2")
 	require.True(t, ok)
 	require.Equal(t, "opencode2", policy.Name())
-	for _, agentName := range []string{"opencode", "codex", ""} {
+	for _, agentName := range []string{"opencode", "pi", ""} {
 		_, ok := PolicyFor(agentName)
 		require.False(t, ok, agentName)
 	}
@@ -493,17 +494,6 @@ func TestTransferToAnyDecodesEachKind(t *testing.T) {
 	}, transferToAny(parsed.Root))
 	malformed := &configdecode.TransferValue{Kind: configdecode.TransferNumber, Scalar: "1x"}
 	require.Equal(t, "1x", transferToAny(malformed), "an unparsable number keeps its text")
-}
-
-func TestTransferRefusesAFormatTheParserDoesNotSupport(t *testing.T) {
-	t.Parallel()
-
-	result := Transfer(TransferRequest{
-		Path: ".config/other/config.toml", Content: []byte(`a = 1`), Policy: nil,
-		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
-	})
-
-	require.Equal(t, []TransferReason{ReasonUnsupportedFormat}, reasons(result.Refusals))
 }
 
 func TestTransferRefusesADocumentPastTheParseLimits(t *testing.T) {
@@ -614,15 +604,17 @@ type transferMatrixLineBreak struct {
 	// jsonValid reports whether the JSON family accepts the break as
 	// inter-token whitespace. NEL, LS, and PS are YAML breaks only.
 	jsonValid bool
+	// tomlValid reports whether TOML accepts the break.
+	tomlValid bool
 }
 
 var transferMatrixLineBreaks = []transferMatrixLineBreak{
-	{name: "lf", text: "\n", jsonValid: true},
-	{name: "cr", text: "\r", jsonValid: true},
-	{name: "crlf", text: "\r\n", jsonValid: true},
-	{name: "nel", text: "\u0085", jsonValid: false},
-	{name: "ls", text: "\u2028", jsonValid: false},
-	{name: "ps", text: "\u2029", jsonValid: false},
+	{name: "lf", text: "\n", jsonValid: true, tomlValid: true},
+	{name: "cr", text: "\r", jsonValid: true, tomlValid: false},
+	{name: "crlf", text: "\r\n", jsonValid: true, tomlValid: true},
+	{name: "nel", text: "\u0085", jsonValid: false, tomlValid: false},
+	{name: "ls", text: "\u2028", jsonValid: false, tomlValid: false},
+	{name: "ps", text: "\u2029", jsonValid: false, tomlValid: false},
 }
 
 // transferMatrixValueClass is one value shape. json/yaml/toml are its literal at a value
@@ -689,21 +681,20 @@ type transferMatrixKeyClass struct {
 	settingKey   string
 	envKey       string
 	flag         string
-	tomlKey      string
 }
 
 var transferMatrixKeyClasses = []transferMatrixKeyClass{
 	{
 		name: "secret-named", secretShaped: true,
-		settingKey: "apiKey", envKey: "OPENAI_API_KEY", flag: "--api-key", tomlKey: "api_key",
+		settingKey: "apiKey", envKey: "OPENAI_API_KEY", flag: "--api-key",
 	},
 	{
 		name: "count-named", settingKey: "maxSize", envKey: "MAX_SIZE",
-		flag: "--max-size", tomlKey: "max_size",
+		flag: "--max-size",
 	},
 	{
 		name: "non-secret", safeEnvName: true,
-		settingKey: "model", envKey: "SERVICE_URL", flag: "--model", tomlKey: "model",
+		settingKey: "model", envKey: "SERVICE_URL", flag: "--model",
 	},
 }
 
@@ -837,8 +828,7 @@ func transferMatrixContent(
 	return strings.Join(lines, "\n"), nil
 }
 
-// transferMatrixTOMLContent renders the same contexts in TOML syntax. The format refuses
-// before a walk, so the body only has to be recognizable TOML.
+// transferMatrixTOMLContent renders the same contexts in TOML syntax.
 func transferMatrixTOMLContent(
 	context transferMatrixContext,
 	keyClass transferMatrixKeyClass,
@@ -846,9 +836,9 @@ func transferMatrixTOMLContent(
 ) string {
 	switch context.name {
 	case "top-level-scalar":
-		return fmt.Sprintf("%s = %s\n", keyClass.tomlKey, value.toml)
+		return fmt.Sprintf("%s = %s\n", keyClass.settingKey, value.toml)
 	case "nested-table":
-		return fmt.Sprintf("[server]\n%s = %s\n", keyClass.tomlKey, value.toml)
+		return fmt.Sprintf("[server]\n%s = %s\n", keyClass.settingKey, value.toml)
 	case "env-table":
 		return fmt.Sprintf("[env]\n%s = %s\n", keyClass.envKey, value.toml)
 	case "name-value-pair":
@@ -868,8 +858,10 @@ func transferMatrixExpectedReason(
 	format transferMatrixFormat, lineBreak transferMatrixLineBreak, context transferMatrixContext,
 	keyClass transferMatrixKeyClass, value transferMatrixValueClass,
 ) TransferReason {
-	if format.name == "toml" {
-		return ReasonUnsupportedFormat
+	// TOML has no null, and go-toml rejects it and a foreign line break before
+	// the tree is built. A command string carries the value as text.
+	if format.name == "toml" && (!lineBreak.tomlValid || value.name == "null" && context.name != "command-string") {
+		return ReasonInvalidSyntax
 	}
 	if format.json && !lineBreak.jsonValid {
 		return ReasonInvalidSyntax
@@ -879,7 +871,7 @@ func transferMatrixExpectedReason(
 	if format.name == "jsonc" && lineBreak.name == "cr" {
 		return ReasonInvalidSyntax
 	}
-	// A native YAML timestamp is not representable in the strict transfer tree.
+	// A native YAML timestamp or TOML date is not representable in the strict transfer tree.
 	// A command string carries the value as text, so it does not apply there.
 	if !format.json && value.nativeTimestamp && context.name != "command-string" {
 		return ReasonAmbiguousDocument
@@ -1105,7 +1097,7 @@ func requireValueFree(t *testing.T, refusals []TransferRefusal, content string) 
 // × key class × value class × line break programmatically, asserts each cell's
 // documented fail-closed outcome, and checks a benign control through the same
 // format, context, and line break so an accepted cell is not an accident of the
-// harness. TOML cells are explicitly unsupported-format.
+// harness.
 func TestTransferMatrix(t *testing.T) {
 	cells := buildTransferMatrixCells(t)
 	require.Len(

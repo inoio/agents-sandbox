@@ -398,11 +398,10 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 	})
 }
 
-// dfFullTmp is the probe's df output with /tmp short of space.
-const dfFullTmp = "Filesystem 1024-blocks Used Available Capacity Mounted on\n" +
-	"overlay 4194304 1048576 3145728 25% /\n" +
-	"workspace_x 16777216 1048576 15728640 7% /workspace\n" +
-	"tmpfs 2097152 1996800 100352 96% /tmp\n"
+// diskProbeFullTmp is the probe's output with /tmp short of space.
+const diskProbeFullTmp = "4194304 1048576 3145728 /\n" +
+	"16777216 1048576 15728640 /workspace\n" +
+	"2097152 1996800 100352 /tmp\n"
 
 // diskProbeKey is the MockSandbox exec key of the disk probe.
 func diskProbeKey() string {
@@ -608,8 +607,12 @@ func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 			return defaultValue, nil
 		},
 	}
+	var execs []string
 	sb := &msbtest.MockSandbox{
-		ExecOut: map[string]msb.ShellResult{diskProbeKey(): msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)},
+		ExecCalls: &execs,
+		ExecOut: map[string]msb.ShellResult{
+			diskProbeKey(): msbtest.NewTestResult(true, 0, diskProbeFullTmp, "", nil),
+		},
 	}
 
 	offerDiskRaiseAfterAttach(context.Background(), k, sb, options.RunOptions{TmpSize: "2G", Memory: "4G"}, ui)
@@ -619,6 +622,9 @@ func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 	}
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q, want the next-run notice", ui.InfoCalls)
+	}
+	if !slices.Equal(execs, []string{diskProbeKey()}) {
+		t.Errorf("exec calls = %q, want only the guest helper probe %q", execs, diskProbeKey())
 	}
 }
 
@@ -641,6 +647,38 @@ func TestOfferDiskRaiseAfterAttachProbeFailureIsSilent(t *testing.T) {
 		func(message string) bool { return strings.Contains(message, "disk probe failed") },
 	) {
 		t.Errorf("verbose calls %q, want the probe failure", ui.VerboseCalls)
+	}
+}
+
+// TestOfferDiskRaiseAfterAttachNonzeroProbeExitIsTolerated pins that a helper
+// that exits nonzero offers nothing, logs only at verbose, and invokes no
+// legacy df fallback.
+func TestOfferDiskRaiseAfterAttachNonzeroProbeExitIsTolerated(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "diskprobeexit", Agent: "opencode2"}
+	seedSessionHomeState(t, k)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	var execs []string
+	sb := &msbtest.MockSandbox{
+		ExecCalls: &execs,
+		ExecOut: map[string]msb.ShellResult{
+			diskProbeKey(): msbtest.NewTestResult(false, 1, diskProbeFullTmp, "statfs /tmp: permission denied", nil),
+		},
+	}
+
+	offerDiskRaiseAfterAttach(context.Background(), k, sb, options.RunOptions{}, ui)
+
+	if len(ui.InfoCalls) != 0 || len(ui.WarnCalls) != 0 {
+		t.Errorf("info %q warn %q, want nothing on a failed probe", ui.InfoCalls, ui.WarnCalls)
+	}
+	if !slices.ContainsFunc(
+		ui.VerboseCalls,
+		func(message string) bool { return strings.Contains(message, "disk probe failed") },
+	) {
+		t.Errorf("verbose calls %q, want the probe failure", ui.VerboseCalls)
+	}
+	if !slices.Equal(execs, []string{diskProbeKey()}) {
+		t.Errorf("exec calls = %q, want only the guest helper probe %q", execs, diskProbeKey())
 	}
 }
 
@@ -688,7 +726,9 @@ func TestOfferDiskRaiseAfterAttachBoundsTheProbe(t *testing.T) {
 func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 	probe := func() *msbtest.MockSandbox {
 		return &msbtest.MockSandbox{
-			ExecOut: map[string]msb.ShellResult{diskProbeKey(): msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)},
+			ExecOut: map[string]msb.ShellResult{
+				diskProbeKey(): msbtest.NewTestResult(true, 0, diskProbeFullTmp, "", nil),
+			},
 		}
 	}
 	t.Run("answered hit", func(t *testing.T) {
@@ -767,10 +807,9 @@ func TestOfferDiskRaiseAfterAttachOffersARecordedHitInTheBand(t *testing.T) {
 	}
 	// /tmp free space is between its trip level (15 % of 2 GiB) and twice that:
 	// neither tripped nor recovered, so only the recorded marker can offer.
-	const dfBandTmp = "Filesystem 1024-blocks Used Available Capacity Mounted on\n" +
-		"overlay 4194304 1048576 3145728 25% /\n" +
-		"workspace_x 16777216 1048576 15728640 7% /workspace\n" +
-		"tmpfs 2097152 1697152 400000 81% /tmp\n"
+	const diskProbeBandTmp = "4194304 1048576 3145728 /\n" +
+		"16777216 1048576 15728640 /workspace\n" +
+		"2097152 1697152 400000 /tmp\n"
 	prompted := false
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
@@ -780,7 +819,7 @@ func TestOfferDiskRaiseAfterAttachOffersARecordedHitInTheBand(t *testing.T) {
 		},
 	}
 	sb := &msbtest.MockSandbox{
-		ExecOut: map[string]msb.ShellResult{diskProbeKey(): msbtest.NewTestResult(true, 0, dfBandTmp, "", nil)},
+		ExecOut: map[string]msb.ShellResult{diskProbeKey(): msbtest.NewTestResult(true, 0, diskProbeBandTmp, "", nil)},
 	}
 
 	offerDiskRaiseAfterAttach(context.Background(), k, sb, options.RunOptions{TmpSize: "2G", Memory: "4G"}, ui)

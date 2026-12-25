@@ -182,6 +182,8 @@ type failingStub struct {
 	failures *int
 }
 
+func (f failingStub) EndTurnFailures() { *f.failures-- }
+
 func (f failingStub) ScriptTurnFailure() { *f.failures++ }
 
 func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
@@ -190,6 +192,9 @@ func TestStepScriptTurnFailureArmsTheStub(t *testing.T) {
 	c.Stub = failingStub{failures: &failures}
 	if err := StepScriptTurnFailure().Run(c); err != nil || failures != 1 {
 		t.Errorf("StepScriptTurnFailure = %v, armed %d failures; want one", err, failures)
+	}
+	if err := StepEndTurnFailures().Run(c); err != nil || failures != 0 {
+		t.Errorf("StepEndTurnFailures = %v, %d failures left; want none", err, failures)
 	}
 	if err := StepScriptTurnFailure().Run(notifyContext(t)); err == nil {
 		t.Error("no stub on the context: got no error")
@@ -200,7 +205,7 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nsleep 0.2\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
-		"[ -z \"$answer\" ] || exit 93\n"
+		"[ -z \"$answer\" ] || exit 93\nIFS= read -r next\n[ \"$next\" = end ] || exit 94\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -211,8 +216,12 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
 		t.Fatal(err)
 	}
+	// A second Enter would reach the launcher ahead of this line.
+	if err := c.Session.Write([]byte("end\r")); err != nil {
+		t.Fatal(err)
+	}
 	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
-		t.Errorf("launcher exit = %d, %v; want the Enter to answer the question; output: %s",
+		t.Errorf("launcher exit = %d, %v; want one Enter to answer the question; output: %s",
 			code, err, c.Session.OutputTail())
 	}
 }
@@ -274,5 +283,117 @@ func TestStepAnswerQuestionFailsWithoutTheQuestion(t *testing.T) {
 	launchClient(c, []string{"shell"}, nil)
 	if err := stepAnswerQuestion("Journeys question?", 200*time.Millisecond).Run(c); err == nil {
 		t.Error("a question never shown: got no error")
+	}
+}
+
+func TestStepEndTurnFailuresNeedsTheStub(t *testing.T) {
+	if err := StepEndTurnFailures().Run(notifyContext(t)); err == nil {
+		t.Error("no stub on the context: got no error")
+	}
+}
+
+func TestStepAnswerQuestionFailsWhileTheDialogKeepsPainting(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
+		t.Error("a dialog that never settles: got no error")
+	}
+}
+
+func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nwhile :; do printf .; sleep 0.05; done &\n" +
+		"painter=$!\nIFS= read -r answer\nkill $painter\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnimatedDialog = true
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	started := time.Now()
+	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(started); waited < animatedDialogSettle {
+		t.Errorf("answered after %s, want the dialog to get %s to open", waited, animatedDialogSettle)
+	}
+	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; output: %s", code, err, c.Session.OutputTail())
+	}
+}
+
+func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nprintf 'Review answers\\n'\n" +
+		"IFS= read -r confirmation\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnswerReviewMarker = "Review answers"
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; want a second Enter; output: %s", code, err, c.Session.OutputTail())
+	}
+}
+
+func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nIFS= read -r confirmation\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnswerReviewMarker = "Review answers"
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
+		t.Error("a review screen never shown: got no error")
+	}
+}
+
+func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
+	call := claudeCodeHarness.Drive.QuestionCall("Proceed?")
+
+	if call.Name != "AskUserQuestion" || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
+		t.Errorf("call = %+v", call)
+	}
+}
+
+func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
+	for name, tool := range map[string]string{
+		codexAgentName:       "request_user_input",
+		grokAgentName:        "ask_user_question",
+		kimiAgentName:        "AskUserQuestion",
+		mistralVibeAgentName: "ask_user_question",
+		qwenAgentName:        "ask_user_question",
+	} {
+		call := Harnesses[name].Drive.QuestionCall("Proceed?")
+		if call.Name != tool || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
+			t.Errorf("%s: call = %+v", name, call)
+		}
 	}
 }

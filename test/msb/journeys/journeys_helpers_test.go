@@ -46,11 +46,15 @@ func (fakeStubProvider) ScriptToolCall(ToolCall) {}
 
 func (fakeStubProvider) ScriptTurnFailure() {}
 
+func (fakeStubProvider) EndTurnFailures() {}
+
 func (fakeStubProvider) Replies() []string { return nil }
 
 func (fakeStubProvider) Stop() {}
 
 func (fakeStubProvider) CAPEM() []byte { return nil }
+
+func (fakeStubProvider) SentToModel(string) bool { return false }
 
 // hostlessStub advertises an address that names no host.
 type hostlessStub struct{ fakeStubProvider }

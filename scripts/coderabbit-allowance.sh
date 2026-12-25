@@ -6,19 +6,20 @@
 # Usage:
 #   coderabbit-allowance.sh
 #
-# CodeRabbit allows one review per developer per hour in this repository, counted
-# from the request. The script reads this account's CodeRabbit triggers of the
-# last hour on any pull request - an `@coderabbitai review` or `full review`
-# comment outside code (fenced or indented blocks and inline spans, which
+# CodeRabbit allows two reviews per developer per hour in this repository,
+# counted from the request. The script reads this account's CodeRabbit triggers
+# of the last hour on any pull request - an `@coderabbitai review` or `full
+# review` comment outside code (fenced or indented blocks and inline spans, which
 # CodeRabbit ignores), or a `review-ready` label add - and prints one line:
 #
 #   coderabbit-allowance: free - request CodeRabbit
 #   coderabbit-allowance: spent until <UTC time> (<trigger url>) - request Greptile with @greptileai or run a delegated round
 #
-# It pages the repository's issue comments and issue events, newest first, until
-# a page reaches past the hour.
+# When both slots are spent, it names the trigger whose expiry frees the next
+# slot (the older of the two most recent). It pages the repository's issue
+# comments and issue events, newest first, until a page reaches past the hour.
 #
-# Exit status: 0 when the hour is free, 3 when it is spent, 1 when a read fails,
+# Exit status: 0 when a slot is free, 3 when both are spent, 1 when a read fails,
 # 2 on a usage error.
 
 set -euo pipefail
@@ -55,8 +56,9 @@ comments=$(read_recent "repos/{owner}/{repo}/issues/comments?sort=created&direct
   fail "cannot read the issue comments"
 events=$(read_recent "repos/{owner}/{repo}/issues/events") || fail "cannot read the issue events"
 
-# The latest trigger of the last hour as "<created epoch> <url>", or nothing.
-latest=$(printf '%s\n%s\n' "$comments" "$events" | jq -rs --arg login "$login" --argjson cutoff "$cutoff" '
+# The trigger whose expiry frees the next slot, as "<created epoch> <url>", or
+# nothing while fewer than two triggers stand in the last hour.
+blocking=$(printf '%s\n%s\n' "$comments" "$events" | jq -rs --arg login "$login" --argjson cutoff "$cutoff" '
   def outside_code:
     reduce (split("\n")[]) as $line ({fence: null, kept: []};
       .fence as $fence
@@ -78,14 +80,14 @@ latest=$(printf '%s\n%s\n' "$comments" "$events" | jq -rs --arg login "$login" -
       | {at: (.created_at | fromdate), url: .issue.html_url})
   ]
   | map(select(.at > $cutoff))
-  | max_by(.at)
-  | if . == null then empty else "\(.at) \(.url)" end
+  | sort_by(.at)
+  | if length < 2 then empty else .[-2] | "\(.at) \(.url)" end
 ') || fail "cannot parse the comments and events"
 
-if [[ -z $latest ]]; then
+if [[ -z $blocking ]]; then
   printf 'coderabbit-allowance: free - request CodeRabbit\n'
   exit 0
 fi
-until=$(jq -rn --argjson at "${latest%% *}" '$at + 3600 | todate')
-printf 'coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai or run a delegated round\n' "$until" "${latest#* }"
+until=$(jq -rn --argjson at "${blocking%% *}" '$at + 3600 | todate')
+printf 'coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai or run a delegated round\n' "$until" "${blocking#* }"
 exit 3

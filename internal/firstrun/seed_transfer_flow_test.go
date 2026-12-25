@@ -2046,10 +2046,22 @@ func claudeCodeStrictSeed(t *testing.T, settings string) (string, SeedResult, er
 
 func claudeCodeStrictSeedWith(t *testing.T, settings string, opts SeedOptions) (string, SeedResult, error) {
 	t.Helper()
+	return claudeCodeStrictSeedIn(t, settings, nil, opts)
+}
+
+// claudeCodeStrictSeedIn is claudeCodeStrictSeedWith on a host home that also
+// holds files.
+func claudeCodeStrictSeedIn(
+	t *testing.T, settings string, files map[string]string, opts SeedOptions,
+) (string, SeedResult, error) {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".claude/settings.json", settings)
+	for name, content := range files {
+		writeHostFile(t, hostHome, name, content)
+	}
 	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
 	require.NoError(t, err)
 	require.Len(t, facts.HostFiles, 1, "the strict transfer reviews settings.json")
@@ -2073,6 +2085,43 @@ func TestStrictSeedCarriesClaudeCodeSettingsAndScopesItsKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(secrets), "api.anthropic.com")
 	require.Contains(t, string(secrets), "x-api-key")
+}
+
+// A seeded key is stored for the header claude-code sends it in; the write-back
+// must accept that declaration, or learn mode could save nothing for the
+// repository.
+func TestSeededClaudeCodeCredentialPassesTheWriteBack(t *testing.T) {
+	const literal = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, envVar := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
+		t.Run(envVar, func(t *testing.T) {
+			slugDir, _, err := claudeCodeStrictSeed(t, `{"model":"sonnet","env":{"`+envVar+`":"`+literal+`"}}`)
+			require.NoError(t, err)
+			managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+			require.NoError(t, err)
+			policy, ok := transfer.WriteBackPolicyFor("claude-code")
+			require.True(t, ok)
+			installed, err := configdecode.ParseTransfer(configdecode.FormatJSON, managed, readback.MaxHashedBytes)
+			require.NoError(t, err)
+			baseline, err := transfer.FingerprintEffect(policy, installed)
+			require.NoError(t, err)
+			declared := envsecret.DeclaredForTransfer(configpaths.Get(), "widget-abc")
+			session := strings.Replace(string(managed), "sonnet", "opus", 1)
+
+			//exhaustruct:ignore // no user pattern holds or authorizes a path
+			result := transfer.WriteBack(transfer.WriteBackRequest{
+				Policy: policy, Baseline: baseline,
+				Files:           []transfer.UnitFile{{Path: ".claude/settings.json", Content: []byte(session)}},
+				DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+				LiteralPlaceholders: declared.LiteralPlaceholders,
+			})
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.References, 1)
+			require.True(t, result.References[0].BoundBy(
+				declared.Hosts, declared.HeaderBound, declared.LiteralPlaceholders), "the apply step's check")
+		})
+	}
 }
 
 func TestStrictSeedRefusesClaudeCodeSettingsThatRunCommands(t *testing.T) {
@@ -2106,4 +2155,88 @@ func TestStrictSeedKeepsRefusingAClaudeCodeCredentialHelperWhenOmissionIsDecline
 	require.Error(t, err)
 	require.Empty(t, result.OmittedEntries)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+}
+
+func TestStrictSeedLeavesOutClaudeCodeHooksAndImportsTheRest(t *testing.T) {
+	var offers []OmitOffer
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/bin/notify"}]}]}}`,
+		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, "hooks", strings.Join(offers[0].Entries[0].Location, "."))
+	require.Equal(t, [][]string{{"hooks"}}, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "notify")
+}
+
+func acceptEveryDeclaration(offer DeclareOffer) ([]string, bool) {
+	var patterns []string
+	for index := range offer.Paths {
+		if pattern, ok := offer.Pattern(index); ok {
+			patterns = append(patterns, pattern)
+		}
+	}
+	return patterns, true
+}
+
+func TestStrictSeedOffersToDeclareClaudeCodeHooksAfterTheOmissionIsDeclined(t *testing.T) {
+	declareOffers := 0
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[]}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return false },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, declareOffers)
+	require.Empty(t, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), `"hooks"`)
+}
+
+func TestStrictSeedMakesNoDeclareOfferForAnEntryTheUserLeftOut(t *testing.T) {
+	declareOffers := 0
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","statusLine":{"type":"command","command":"x"}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return true },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Zero(t, declareOffers)
+	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+}
+
+// The word in a permission rule is a path, not a reference to the setting.
+func TestStrictSeedLeavesOutASettingWhoseWordARuleHolds(t *testing.T) {
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"permissions":{"deny":["Edit(.claude/statusLine/**)"]},"statusLine":{"type":"command","command":"x"}}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { return true }})
+
+	require.NoError(t, err)
+	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+}
+
+func TestStrictSeedKeepsRefusingWhenARuleNamesALeftOutClaudeCodeServer(t *testing.T) {
+	offered := false
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { offered = true; return true }})
+
+	require.Error(t, err)
+	require.False(t, offered)
+	require.Empty(t, result.OmittedEntries)
 }

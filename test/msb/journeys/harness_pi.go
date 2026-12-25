@@ -90,8 +90,9 @@ func ohMyPiHarness() Harness {
 		StopKeys:       []byte{driver.CtrlC},
 	}
 	harness.MCP = &MCPFacts{
-		HomeFiles: func(name, url string) map[string]string {
-			return map[string]string{ohMyPiMCPConfigPath: piMCPConfig(name, url)}
+		PinsCallbackPort: true,
+		HomeFiles: func(name, url string, callbackPort int) map[string]string {
+			return map[string]string{ohMyPiMCPConfigPath: ohMyPiMCPConfig(name, url, callbackPort)}
 		},
 		LoginCommand: func(name string) string {
 			return "omp -p " + shellQuote("/mcp reauth "+name)
@@ -157,7 +158,7 @@ func piFamilyHarness(modelsPath string) Harness {
 		},
 		MCP: &MCPFacts{
 			TLS: true,
-			HomeFiles: func(name, url string) map[string]string {
+			HomeFiles: func(name, url string, _ int) map[string]string {
 				return map[string]string{piMCPConfigPath: piMCPConfig(name, url)}
 			},
 			LoginCommand: func(name string) string { return "pi mcp login " + shellQuote(name) },
@@ -178,6 +179,18 @@ func piMCPConfig(name, url string) string {
 		"mcpServers": map[string]any{
 			name: map[string]string{"type": "http", "url": url},
 		},
+	})
+}
+
+// ohMyPiMCPConfig declares the MCP server for oh-my-pi, pinning its per-server
+// OAuth callback listener to callbackPort when nonzero.
+func ohMyPiMCPConfig(name, url string, callbackPort int) string {
+	server := map[string]any{"type": "http", "url": url}
+	if callbackPort != 0 {
+		server["oauth"] = map[string]any{"callbackPort": callbackPort}
+	}
+	return mustJSON(map[string]any{
+		"mcpServers": map[string]any{name: server},
 	})
 }
 

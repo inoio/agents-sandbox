@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestPrReviewState drives scripts/pr-review-state.sh with a fake gh: every
@@ -28,6 +30,10 @@ func TestPrReviewState(t *testing.T) {
 		result := h.run("42")
 
 		assertStatus(t, result, 0)
+		snapshotPath := h.snapshotPath(result.Stdout)
+		if got := filepath.Dir(filepath.Dir(snapshotPath)); got != h.workDir {
+			t.Errorf("snapshot temp directory parent = %q, want %q under the test-owned TMPDIR", got, h.workDir)
+		}
 		snapshot := h.readSnapshot(result.Stdout)
 		if snapshot.Pulls[0].UnresolvedThreadCount != 40 {
 			t.Errorf("unresolved_thread_count = %d, want 40", snapshot.Pulls[0].UnresolvedThreadCount)
@@ -2034,9 +2040,7 @@ func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
 func (h *prReviewStateHarness) writeGate(script string) {
 	h.t.Helper()
 	path := filepath.Join(h.t.TempDir(), "pr-review-gate.sh")
-	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o755); err != nil {
-		h.t.Fatalf("write fake gate: %v", err)
-	}
+	testutil.WriteExecutable(h.t, path, []byte("#!/usr/bin/env bash\n"+script+"\n"))
 	h.gatePath = path
 }
 
@@ -2091,6 +2095,7 @@ func (h *prReviewStateHarness) env() map[string]string {
 		"PR_REVIEW_STATE_GATE":    h.gatePath,
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    searchPath,
+		"TMPDIR":                  h.workDir,
 	}
 }
 
@@ -2474,9 +2479,7 @@ func (h *prReviewStateHarness) breakAggregation() {
 		"  esac\n" +
 		"fi\n" +
 		"exec " + quotedJQ + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "jq"), []byte(wrapper), 0o755); err != nil {
-		h.t.Fatalf("write jq wrapper: %v", err)
-	}
+	testutil.WriteExecutable(h.t, filepath.Join(shimDir, "jq"), []byte(wrapper))
 	h.shimDir = shimDir
 }
 
@@ -2505,9 +2508,7 @@ func (h *prReviewStateHarness) refuseGNUSedAlternation() {
 		"  fi\n" +
 		"done\n" +
 		"exec " + shellQuote(realSed) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "sed"), []byte(script), 0o755); err != nil {
-		h.t.Fatalf("write sed wrapper: %v", err)
-	}
+	testutil.WriteExecutable(h.t, filepath.Join(shimDir, "sed"), []byte(script))
 	h.shimDir = shimDir
 }
 
@@ -2517,6 +2518,20 @@ func (h *prReviewStateHarness) dataFile(name string) string {
 
 // readSnapshot returns the snapshot path printed on stdout, parsed.
 func (h *prReviewStateHarness) readSnapshot(stdout string) prReviewStateSnapshot {
+	h.t.Helper()
+	path := h.snapshotPath(stdout)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		h.t.Fatalf("read snapshot %s: %v", path, err)
+	}
+	var snapshot prReviewStateSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		h.t.Fatalf("parse snapshot %s: %v\n%s", path, err, data)
+	}
+	return snapshot
+}
+
+func (h *prReviewStateHarness) snapshotPath(stdout string) string {
 	h.t.Helper()
 	path := ""
 	for line := range strings.SplitSeq(stdout, "\n") {
@@ -2528,15 +2543,7 @@ func (h *prReviewStateHarness) readSnapshot(stdout string) prReviewStateSnapshot
 	if path == "" {
 		h.t.Fatalf("stdout has no snapshot path:\n%s", stdout)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		h.t.Fatalf("read snapshot %s: %v", path, err)
-	}
-	var snapshot prReviewStateSnapshot
-	if err := json.Unmarshal(data, &snapshot); err != nil {
-		h.t.Fatalf("parse snapshot %s: %v\n%s", path, err, data)
-	}
-	return snapshot
+	return path
 }
 
 // prReviewStatePassingChecks returns a passing check set for the repo's gate

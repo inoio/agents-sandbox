@@ -21,6 +21,7 @@ type Resolved struct {
 	Attach           AttachRunner
 	EventStream      EventStreamProvider
 	Resume           SessionResumer
+	Hooks            HookReporter
 }
 
 // Resolve resolves the capabilities the run consumes from a once. A caller at
@@ -41,5 +42,6 @@ func Resolve(a Agent) Resolved {
 	r.Attach, _ = AsAttachRunner(a)
 	r.EventStream, _ = AsEventStreamProvider(a)
 	r.Resume, _ = AsSessionResumer(a)
+	r.Hooks, _ = AsHookReporter(a)
 	return r
 }

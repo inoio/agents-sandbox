@@ -142,17 +142,16 @@ func TestResourcePressureNonInteractiveDoesNotPrompt(t *testing.T) {
 }
 
 // diskPressureSandbox is a mock project VM whose attach ends cleanly and whose
-// in-guest df reports /tmp short of space.
+// guest-helper disk probe reports /tmp short of space.
 func diskPressureSandbox() *msbtest.MockSandbox {
 	command, args := pressure.DiskProbeCommand()
 	return &msbtest.MockSandbox{
 		AttachCode: 0,
 		ExecOut: map[string]sandboxmsb.ShellResult{
 			command + " " + strings.Join(args, " "): msbtest.NewTestResult(true, 0,
-				"Filesystem 1024-blocks Used Available Capacity Mounted on\n"+
-					"overlay 4194304 1048576 3145728 25% /\n"+
-					"workspace_x 16777216 1048576 15728640 7% /workspace\n"+
-					"tmpfs 2097152 1996800 100352 96% /tmp\n", "", nil),
+				"4194304 1048576 3145728 /\n"+
+					"16777216 1048576 15728640 /workspace\n"+
+					"2097152 1996800 100352 /tmp\n", "", nil),
 		},
 	}
 }

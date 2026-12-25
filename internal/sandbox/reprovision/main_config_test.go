@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -44,7 +45,7 @@ func provisionInto(t *testing.T, fs *msbtest.TestFS, cf *ConfigFiles) []string {
 }
 
 func TestProvisionKeepsTheAgentsOwnMainConfigWithoutSnippets(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
+	fs := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
 
 	provisionInto(t, fs, codexConfigFiles(""))
 
@@ -57,7 +58,7 @@ func TestProvisionKeepsTheAgentsOwnMainConfigWithoutSnippets(t *testing.T) {
 }
 
 func TestProvisionMergesASnippetChangeBesideTheAgentsSettings(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = \"gpt-5\"\n" + agentTrust),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
@@ -71,13 +72,13 @@ func TestProvisionMergesASnippetChangeBesideTheAgentsSettings(t *testing.T) {
 	if string(fs.Writes[codexBase]) != "model = \"gpt-5.5\"\n" {
 		t.Errorf("base = %q, want the launcher's new content", fs.Writes[codexBase])
 	}
-	if !slices.Contains(execCalls, "chmod 0600 "+codexBase) {
+	if !slices.Contains(execCalls, guest.HelperPath+" chmod 0600 "+codexBase) {
 		t.Errorf("exec calls = %v, want the base kept private", execCalls)
 	}
 }
 
 func TestProvisionLeavesTheMainConfigWhenTheSnippetsAreUnchanged(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = \"gpt-5\"\n" + agentTrust),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
@@ -90,7 +91,7 @@ func TestProvisionLeavesTheMainConfigWhenTheSnippetsAreUnchanged(t *testing.T) {
 }
 
 func TestProvisionDropsTheLauncherKeysOfRemovedSnippets(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = \"gpt-5\"\n" + agentTrust),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
@@ -107,7 +108,7 @@ func TestProvisionDropsTheLauncherKeysOfRemovedSnippets(t *testing.T) {
 }
 
 func TestProvisionReconcilesTheDropInCopyOfTheMainConfig(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
+	fs := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
 	cf := codexConfigFiles("")
 	cf.Provisioned = map[string][]byte{
 		codexMainConfig:              []byte("model = \"gpt-5\"\n"),
@@ -130,7 +131,7 @@ func TestProvisionReconcilesTheDropInCopyOfTheMainConfig(t *testing.T) {
 }
 
 func TestProvisionReplacesAMainConfigItCannotDecode(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte("model = [unterminated\n")})
+	fs := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte("model = [unterminated\n")})
 
 	provisionInto(t, fs, codexConfigFiles("model = \"gpt-5\"\n"))
 
@@ -142,7 +143,7 @@ func TestProvisionReplacesAMainConfigItCannotDecode(t *testing.T) {
 // TestProvisionLeavesAMainConfigItCannotRead: the agent's settings may be in a
 // file a transient read failure hides, so neither it nor its base is touched.
 func TestProvisionLeavesAMainConfigItCannotRead(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
+	fs := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
 	fs.ReadErr = errors.New("read boom")
 
 	provisionInto(t, fs, codexConfigFiles("model = \"gpt-5\"\n"))
@@ -157,7 +158,7 @@ func TestProvisionLeavesAMainConfigItCannotRead(t *testing.T) {
 }
 
 func TestProvisionLeavesAMainConfigWhoseExistenceCannotBeChecked(t *testing.T) {
-	fs := existsFailingFS{msbtest.NewTestFS(nil)}
+	fs := existsFailingFS{newProvisionTestFS(nil)}
 
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 	if err := Provision(context.Background(), sb, codexConfigFiles("model = \"gpt-5\"\n"), testLogger(t)); err != nil {
@@ -171,12 +172,15 @@ func TestProvisionLeavesAMainConfigWhoseExistenceCannotBeChecked(t *testing.T) {
 // existsFailingFS cannot tell whether a file exists.
 type existsFailingFS struct{ *msbtest.TestFS }
 
-func (existsFailingFS) Exists(context.Context, string) (bool, error) {
+func (f existsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
+	if path == guest.HelperPath {
+		return f.TestFS.Exists(ctx, path)
+	}
 	return false, errors.New("exists boom")
 }
 
 func TestProvisionRemovesAMainConfigLeftWithoutKeys(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = \"gpt-5\"\n"),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
@@ -191,7 +195,7 @@ func TestProvisionRemovesAMainConfigLeftWithoutKeys(t *testing.T) {
 // TestProvisionReportsAMainConfigItCannotRemove pins that a home still holding
 // the launcher's dropped keys is not reported provisioned.
 func TestProvisionReportsAMainConfigItCannotRemove(t *testing.T) {
-	fs := removeFailingFS{TestFS: msbtest.NewTestFS(map[string][]byte{
+	fs := removeFailingFS{TestFS: newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = \"gpt-5\"\n"),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	}), failPath: codexMainConfig}
@@ -220,7 +224,7 @@ func TestProvisionReportsABaseItCannotRemove(t *testing.T) {
 		"no base to remove":       {files: nil, wantErr: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fs := removeFailingFS{TestFS: msbtest.NewTestFS(tc.files), failPath: codexBase}
+			fs := removeFailingFS{TestFS: newProvisionTestFS(tc.files), failPath: codexBase}
 			sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
 			err := Provision(context.Background(), sb, codexConfigFiles(""), testLogger(t))
@@ -235,7 +239,7 @@ func TestProvisionReportsABaseItCannotRemove(t *testing.T) {
 func TestProvisionReportsABaseWriteFailure(t *testing.T) {
 	cf := codexConfigFiles("model = \"gpt-5\"\n")
 	sb := &msbtest.MockSandbox{
-		FSValue_:   pathFailingFS{TestFS: msbtest.NewTestFS(nil), failPath: codexBase},
+		FSValue_:   pathFailingFS{TestFS: newProvisionTestFS(nil), failPath: codexBase},
 		ShellCalls: &[]string{},
 	}
 
@@ -245,7 +249,7 @@ func TestProvisionReportsABaseWriteFailure(t *testing.T) {
 }
 
 func TestProvisionWrapsAMainConfigWriteFailure(t *testing.T) {
-	fs := msbtest.NewTestFS(nil)
+	fs := newProvisionTestFS(nil)
 	fs.WriteErr = errors.New("write boom")
 	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
 
@@ -324,7 +328,7 @@ func TestHostConfigStoreTellsAnUnreadableFileFromAMissingOne(t *testing.T) {
 }
 
 func TestProvisionWithoutLauncherContentLeavesAnUnreadableMainConfig(t *testing.T) {
-	fs := msbtest.NewTestFS(map[string][]byte{
+	fs := newProvisionTestFS(map[string][]byte{
 		codexMainConfig: []byte("model = [unterminated\n"),
 		codexBase:       []byte("model = \"gpt-5\"\n"),
 	})
@@ -337,16 +341,20 @@ func TestProvisionWithoutLauncherContentLeavesAnUnreadableMainConfig(t *testing.
 }
 
 func TestProvisionWritesNoModeForAMainConfigWithoutOne(t *testing.T) {
-	execCalls := provisionInto(t, msbtest.NewTestFS(nil), codexConfigFiles("model = \"gpt-5\"\n"))
+	execCalls := provisionInto(t, newProvisionTestFS(nil), codexConfigFiles("model = \"gpt-5\"\n"))
 
-	if slices.ContainsFunc(execCalls, func(call string) bool { return strings.HasSuffix(call, codexMainConfig) }) {
-		t.Errorf("exec calls = %v, want no chmod of the main config", execCalls)
+	if slices.ContainsFunc(execCalls, func(call string) bool {
+		chmodCall := strings.HasPrefix(call, "chmod ") ||
+			strings.HasPrefix(call, guest.HelperPath+" chmod ")
+		return chmodCall && strings.Contains(call, codexMainConfig)
+	}) {
+		t.Errorf("exec calls = %v, want no chmod of the main config through any route", execCalls)
 	}
 }
 
 func TestProvisionReportsABaseChmodFailure(t *testing.T) {
 	chmodErr := errors.New("chmod boom")
-	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecErr: chmodErr}
+	sb := &msbtest.MockSandbox{FSValue_: newProvisionTestFS(nil), ShellCalls: &[]string{}, ExecErr: chmodErr}
 
 	if err := Provision(
 		context.Background(),
@@ -640,15 +648,15 @@ func TestLauncherHomeFilesOmitAKeylessMainConfig(t *testing.T) {
 // baseline trusts: only a provisioning that wrote every file and reconciled
 // the main config reports the launcher's files as what the home holds.
 func TestProvisionReportsWhetherItProvisionedTheHome(t *testing.T) {
-	unreadable := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
+	unreadable := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
 	unreadable.ReadErr = errors.New("read boom")
-	failing := msbtest.NewTestFS(nil)
+	failing := newProvisionTestFS(nil)
 	failing.WriteErr = errors.New("write boom")
 	for name, tc := range map[string]struct {
 		fs   msb.SandboxFS
 		want bool
 	}{
-		"every file written":           {fs: msbtest.NewTestFS(nil), want: true},
+		"every file written":           {fs: newProvisionTestFS(nil), want: true},
 		"a main config it cannot read": {fs: unreadable, want: false},
 		"a failed write":               {fs: failing, want: false},
 	} {
@@ -675,10 +683,13 @@ func TestLauncherHomeFilesAreUnknownBeforeProvisioning(t *testing.T) {
 // files stay root-owned is not provisioned, though its config was reconciled.
 func TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver(t *testing.T) {
 	cf := codexConfigFiles("model = \"gpt-5\"\n")
-	sb := &msbtest.MockSandbox{
-		FSValue_:   msbtest.NewTestFS(nil),
-		ShellCalls: &[]string{},
-		ShellErr:   errors.New("chown boom"),
+	sb := &failingExecSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_:   newProvisionTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+			ShellCalls: &[]string{},
+		},
+		verb: "chown",
+		err:  errors.New("chown boom"),
 	}
 
 	err := Provision(context.Background(), sb, cf, testLogger(t))
@@ -703,7 +714,7 @@ func (unremovableFS) Exists(context.Context, string) (bool, error) {
 }
 
 func TestSandboxConfigStoreReportsARemovalItCannotConfirm(t *testing.T) {
-	store := &sandboxConfigStore{ctx: context.Background(), fs: unremovableFS{msbtest.NewTestFS(nil)}}
+	store := &sandboxConfigStore{ctx: context.Background(), fs: unremovableFS{newProvisionTestFS(nil)}}
 
 	err := store.remove(codexBase)
 

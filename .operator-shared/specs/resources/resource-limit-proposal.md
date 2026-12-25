@@ -145,7 +145,11 @@ applied quota instead: its free space is what is left of the quota. The probe ru
 timeout so a wedged guest cannot hang the end of a session. The marker writers are guarded under the state lock: recording keeps a
 hit another session stored first (answered or not), and clearing drops only the hit that recovered.
 `--serve-only` (no attach) is not covered.
-- **Signal: one in-guest `df -Pk / /workspace /tmp`** over `sb.Exec`, for all three limits.
+- **Signal: one in-guest helper call `agents-sandbox-guest disk / /workspace /tmp`** over `sb.Exec`,
+  for all three limits. The helper calls `syscall.Statfs` and prints one `size used available path`
+  line per mount in KiB; current images invoke only the helper, never guest `df`. A pre-helper
+  retained image has no `disk` verb, so its best-effort probe fails and disk offers stay off until
+  the image is rebuilt.
   Confirmed on a KVM host: it reports them immediately — `/` is the overlay at the root-disk size,
   `/workspace` is virtiofs whose size is the guest-write budget (existing host content counts as
   used, the quota comes on top), `/tmp` is the tmpfs — and keeps working with a mount at 100 %
@@ -311,8 +315,8 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
 ### 6. Limits covered
 
 - **Memory** — primary.
-- **Disk** — all three limits detected by the in-guest `df`; root applies **live grow**, quota/tmp
-  are a **recreate**.
+- **Disk** — all three limits detected by the in-guest helper `disk` verb; root applies **live grow**,
+  quota/tmp are a **recreate**.
 - **CPU** — no kill, only throttling and no `cpu.stat` exposure through `Metrics`
   (`CPUPercent` only). Not covered; a possible "sustained cap" advisory.
 
@@ -389,8 +393,8 @@ These are the author's calls, not user decisions; a builder may follow them as w
   reconfig decision) and the plan's resource limits that ensure-vm applies.
 - `resourceproposal`: the shared `DetectAndOfferMemoryRaise` and `DetectAndOfferDiskRaise` cores
   (classify, dedup against the marker, offer, persist) used by both paths, with one raise prompt.
-- `pressure`: the OOM and headroom classifiers; the `df` probe command, its parser and the disk
-  threshold.
+- `pressure`: the OOM and headroom classifiers; the helper `disk` probe command, its parser and the
+  disk threshold.
 - `vm`: the live root-disk grow in `buildModifyOptions`; `reconfig.rootDiskChange` recreates only
   for a decrease or an unrecorded disk.
 - `configpaths`/`viperconfig`: a "which file layer owns key K" helper; write the raise to the
@@ -409,6 +413,6 @@ These are the author's calls, not user decisions; a builder may follow them as w
   disk size set by its flag are exercised in the `cmd/agents-sandbox/cli_*_test.go` style with
   mocked seams.
 - Real VM (`msb` tag / KVM host): that an OOM writes a parseable kernel-log line; that
-  `Metrics` headroom reflects a near-limit guest; that the `df` probe reports all three disk limits
-  and a filled `/tmp` trips; that a live root-disk grow applies and persists; that the emitted
-  reset clears the actual harness residue.
+  `Metrics` headroom reflects a near-limit guest; that the helper `disk` probe reports all three
+  disk limits and a filled `/tmp` trips; that a live root-disk grow applies and persists; that the
+  emitted reset clears the actual harness residue.

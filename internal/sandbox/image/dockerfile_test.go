@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -604,24 +605,30 @@ func TestEmitProjectDockerfileDiagnostics(t *testing.T) {
 }
 
 // TestRenderDockerfileInstallsHostOpenerShim covers the final-stage wiring: the
-// shim lands in /usr/local/bin, which precedes /usr/bin on PATH so it shadows a
-// real xdg-open a custom base might ship, under every name agents call, and
-// BROWSER points at it so claude-code skips its headless no_display guard.
+// shim names are symlinks to the compiled guest helper in /usr/local/bin, which
+// precedes /usr/bin on PATH so it shadows a real xdg-open a custom base might
+// ship, and BROWSER points at xdg-open so claude-code skips its headless
+// no_display guard.
 func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
 	a, ok := agent.Lookup("opencode2")
 	if !ok {
 		t.Fatal("opencode2 agent not registered")
 	}
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
+	target := guest.HelperPath
 	for _, want := range []string{
-		"COPY " + hostOpenerShimAsset + " /usr/local/bin/xdg-open",
-		"RUN ln -sf xdg-open /usr/local/bin/x-www-browser",
-		"ln -sf xdg-open /usr/local/bin/sensible-browser",
+		"RUN " + guest.HelperPath + " ln " + target + " /usr/local/bin/xdg-open",
+		guest.HelperPath + " ln " + target + " /usr/local/bin/notify-send",
+		target + " ln " + target + " /usr/local/bin/x-www-browser",
+		target + " ln " + target + " /usr/local/bin/sensible-browser",
 		`ENV BROWSER="xdg-open"`,
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage lacks %q; got:\n%s", want, final)
 		}
+	}
+	if strings.Contains(final, "xdg-open.sh") {
+		t.Errorf("final stage still installs the removed shell shim; got:\n%s", final)
 	}
 }
 
@@ -650,6 +657,7 @@ func TestRenderDockerfileManagedComposition(t *testing.T) {
 		`ENV PATH="${PATH}:/opt/agents-sandbox/bin"`,
 		"groupadd -f -g \"$USER_GID\" dev",
 		"LABEL org.agents-sandbox.managed=true",
+		"LABEL " + guestHelperLabelKey + "=" + guestHelperLabelValue,
 		"WORKDIR /workspace",
 	} {
 		if !strings.Contains(s, want) {
@@ -841,7 +849,7 @@ func TestRenderDockerfileInstallsProfilePathScript(t *testing.T) {
 
 // TestRenderDockerfileIncludesGuestHelperStage pins that every agent's runner
 // image compiles the static guest helper in a cached tool stage and copies the
-// binary into the tool-owned bin tree.
+// binary under the root-owned helper directory.
 func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 	for _, name := range []string{"opencode2", "pi", "claude-code"} {
 		t.Run(name, func(t *testing.T) {
@@ -856,7 +864,7 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 				"COPY guestcmd /src/guestcmd",
 				"CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off",
 				`/usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .`,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest " + guest.HelperPath,
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Errorf("rendered Dockerfile missing %q; got:\n%s", want, rendered)
@@ -872,11 +880,58 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 			}
 			if final := finalStage(t, rendered); !strings.Contains(
 				final,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest "+guest.HelperPath,
 			) {
 				t.Errorf("runner stage does not copy the guest helper binary; got:\n%s", final)
 			}
 		})
+	}
+}
+
+// TestRenderDockerfileSecuresGuestHelperAncestors pins that the runner enforces
+// the helper's root-owned, dev-unwritable ancestor chain after the user body
+// and before any build step invokes the helper as root, while keeping it
+// traversable by dev.
+func TestRenderDockerfileSecuresGuestHelperAncestors(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	bodyLine := "RUN chmod 0777 /opt/agents-sandbox /opt/agents-sandbox/libexec"
+	project := []byte("FROM debian:trixie-slim\n" + bodyLine + "\n")
+	final := finalStage(t, mustRender(t, a, project, dockerOff))
+
+	directories := "/ /opt /opt/agents-sandbox /opt/agents-sandbox/libexec"
+	ancestorCheck := "RUN set -e; for d in " + directories + "; do"
+	bodyIndex := strings.Index(final, bodyLine)
+	copyIndex := strings.Index(
+		final,
+		"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest "+guest.HelperPath,
+	)
+	checkIndex := strings.Index(final, ancestorCheck)
+	adoptionIndex := strings.Index(final, guest.HelperPath+" mkdir /etc/agents-sandbox")
+	if bodyIndex < 0 || copyIndex < 0 || checkIndex < 0 || adoptionIndex < 0 {
+		t.Fatalf(
+			"final stage missing helper chain step (body=%d copy=%d check=%d adoption=%d); got:\n%s",
+			bodyIndex, copyIndex, checkIndex, adoptionIndex, final,
+		)
+	}
+	if bodyIndex > copyIndex || copyIndex > checkIndex || checkIndex > adoptionIndex {
+		t.Errorf(
+			"helper protection must run after the body and helper copy, before adoption; got:\n%s",
+			final,
+		)
+	}
+	for _, want := range []string{
+		`[ -d "$d" ] && [ ! -L "$d" ]`,
+		`guest helper ancestor $d must be a real directory`,
+		`[ -f ` + guest.HelperPath + ` ] && [ ! -L ` + guest.HelperPath + ` ]`,
+		`guest helper ` + guest.HelperPath + ` must be a regular file`,
+		guest.HelperPath + " chown 0:0 " + directories + " " + guest.HelperPath,
+		guest.HelperPath + " chmod go-w " + directories,
+		guest.HelperPath + " chmod a+x " + directories,
+		guest.HelperPath + " chmod 0755 " + guest.HelperPath,
+	} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final stage lacks %q; got:\n%s", want, final)
+		}
 	}
 }
 
@@ -1058,50 +1113,26 @@ func TestRenderDockerfileHasNoGuestToolRequirerBlock(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileQwenSystemSettingsSurviveTheToolTreeCopy guards that
-// qwen's update-disable reaches the shipped image: only the agent's tool tree
-// is copied into the runner, so the system settings file is written under it in
-// the agent stage, and the final stage points qwen at it with
-// QWEN_CODE_SYSTEM_SETTINGS_PATH. A write to the default /etc path would be in
-// a stage the runner does not include.
-func TestRenderDockerfileQwenSystemSettingsSurviveTheToolTreeCopy(t *testing.T) {
+// TestRenderDockerfilePointsQwenAtItsSystemSettings guards that qwen reads the
+// system settings file the launcher ships: it is copied after the tool tree that
+// holds its directory, and the final stage names it in
+// QWEN_CODE_SYSTEM_SETTINGS_PATH.
+func TestRenderDockerfilePointsQwenAtItsSystemSettings(t *testing.T) {
 	a, _ := agent.Lookup("qwen-code")
 	rendered := mustRender(t, a, nil, dockerOff)
 
-	agentStage := stageBlock(t, rendered, agentStageAlias)
-	if !strings.Contains(agentStage, "> /opt/agents-sandbox/qwen-code/system-settings.json") {
-		t.Errorf("the agent stage must write the system settings file under the tool tree; got:\n%s", agentStage)
-	}
+	const settings = "/opt/agents-sandbox/qwen-code/system-settings.json"
 	final := finalStage(t, rendered)
-	if !strings.Contains(
-		final,
-		"ENV QWEN_CODE_SYSTEM_SETTINGS_PATH=/opt/agents-sandbox/qwen-code/system-settings.json",
-	) {
+	treeCopy := strings.Index(final, "COPY --from="+agentStageAlias)
+	settingsCopy := strings.Index(final, "COPY hooks-qwen-code.json "+settings)
+	if treeCopy < 0 || settingsCopy < treeCopy {
+		t.Errorf("tool tree copied at %d, settings at %d, want the settings after the tree", treeCopy, settingsCopy)
+	}
+	if !strings.Contains(final, "ENV QWEN_CODE_SYSTEM_SETTINGS_PATH="+settings) {
 		t.Errorf("the final stage must point qwen at the system settings file; got:\n%s", final)
 	}
 	if strings.Contains(rendered, "/etc/qwen-code") {
 		t.Errorf("rendered Dockerfile must not name the default /etc/qwen-code path; got:\n%s", rendered)
-	}
-}
-
-// TestRenderDockerfileRunsAgentRunnerCommand guards that an agent whose install
-// must land a system config file outside its tool tree gets a command in the
-// final runner stage: the agent stage is not in the runner's lineage and only
-// its tool tree is copied, so a write there is discarded. grok-build pins its
-// auto-updater off in /etc/grok/requirements.toml.
-func TestRenderDockerfileRunsAgentRunnerCommand(t *testing.T) {
-	grok, _ := agent.Lookup("grok-build")
-	rendered := mustRender(t, grok, nil, dockerOff)
-	if agentStage := stageBlock(t, rendered, agentStageAlias); strings.Contains(agentStage, "requirements.toml") {
-		t.Errorf("the agent stage must not write the runner-stage requirements pin; got:\n%s", agentStage)
-	}
-	if want := "/etc/grok/requirements.toml"; !strings.Contains(finalStage(t, rendered), want) {
-		t.Errorf("the final stage must write %s; got:\n%s", want, rendered)
-	}
-
-	opencode, _ := agent.Lookup("opencode2")
-	if other := finalStage(t, mustRender(t, opencode, nil, dockerOff)); strings.Contains(other, "requirements.toml") {
-		t.Errorf("opencode declares no runner command, so no write is expected; got:\n%s", other)
 	}
 }
 
@@ -1192,6 +1223,18 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	}
 	if strings.Contains(final, "chown -R") {
 		t.Errorf("ownership must not be a separate chown layer; got:\n%s", final)
+	}
+	if strings.Contains(final, "/opt/agents-sandbox/bin/agents-sandbox-guest") {
+		t.Errorf("the dev-owned tool bin must not contain the root-run guest helper; got:\n%s", final)
+	}
+	helperCopy := "COPY --from=agents-sandbox-guest /out/agents-sandbox-guest " + guest.HelperPath
+	helperCopyIdx := strings.Index(final, helperCopy)
+	if helperCopyIdx < 0 {
+		t.Errorf("hermes runner stage must install the helper under the root-owned path; got:\n%s", final)
+	}
+	protectionIdx := strings.Index(final, "guest helper ancestor $d must be a real directory")
+	if protectionIdx < 0 || protectionIdx < helperCopyIdx {
+		t.Errorf("helper ancestor protection must run after the helper copy; got:\n%s", final)
 	}
 	devIdx := strings.LastIndex(final, "USER dev")
 	if devIdx < 0 || copyIdx > devIdx {
@@ -1736,6 +1779,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
 	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
 	for _, want := range []string{
+		"COPY --from=" + guestStageAlias + " /out/agents-sandbox-guest " + guest.HelperPath,
 		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
@@ -1746,8 +1790,8 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + ";",
 		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
 		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
-		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
-		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
+		guest.HelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		guest.HelperPath + " ln " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
 		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
@@ -1776,6 +1820,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		initialProbeIdx < 0 || linkIdx < 0 || postProbeIdx < 0 || adoptIdx < 0 {
 		t.Fatalf("final stage missing expected merge/probe/link/adopt markers; got:\n%s", final)
 	}
+	assertDockerMergeHelperProtection(t, final, initialProbeIdx)
 	if dockerCopy >= buildxCopy || buildxCopy >= composeCopy ||
 		composeCopy >= initialProbeIdx || initialProbeIdx >= linkIdx ||
 		linkIdx >= postProbeIdx || postProbeIdx >= adoptIdx {
@@ -1808,6 +1853,27 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	}
 }
 
+func assertDockerMergeHelperProtection(t *testing.T, final string, initialProbeIdx int) {
+	t.Helper()
+	helperCopyIdx := strings.Index(
+		final,
+		"COPY --from="+guestStageAlias+" /out/agents-sandbox-guest "+guest.HelperPath,
+	)
+	ancestorIdx := strings.Index(
+		final,
+		"RUN set -e; for d in / /opt /opt/agents-sandbox /opt/agents-sandbox/libexec; do",
+	)
+	if helperCopyIdx < 0 || ancestorIdx < 0 {
+		t.Fatalf("final stage missing helper copy or ancestor protection; got:\n%s", final)
+	}
+	if helperCopyIdx >= ancestorIdx || ancestorIdx >= initialProbeIdx {
+		t.Errorf("helper protection must precede the dev plugin probes; got:\n%s", final)
+	}
+	if strings.Contains(final, "/tmp/agents-sandbox-guest") {
+		t.Errorf("docker merge must run the protected helper path, not a /tmp copy; got:\n%s", final)
+	}
+}
+
 // TestRenderDockerfilePluginMergeBlockWithoutCompose pins that a Docker-only
 // image links buildx only and carries no Compose copy, probe, or symlink.
 func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
@@ -1817,7 +1883,7 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1",
 		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
-		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		guest.HelperPath + " ln " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final stage missing %q; got:\n%s", want, final)
@@ -1848,7 +1914,10 @@ func TestRenderDockerfilePluginLinkPreservesBaseTargets(t *testing.T) {
 		{"docker-compose", composeBinary, pluginProbeMarker("compose")},
 	} {
 		preserveIdx := strings.Index(final, "if [ -e "+plugin.marker+" ]; then")
-		linkIdx := strings.Index(final, "ln -s "+plugin.binary+" "+pluginDir+"/"+plugin.name+";")
+		linkIdx := strings.Index(
+			final,
+			guest.HelperPath+" ln "+plugin.binary+" "+pluginDir+"/"+plugin.name+";",
+		)
 		if preserveIdx < 0 || linkIdx < 0 {
 			t.Fatalf("final stage missing preserve/link step for %s; got:\n%s", plugin.name, final)
 		}
@@ -1901,7 +1970,7 @@ RUN set -e; \
       if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
         echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
       fi; \
-      ln -s %[4]s %[1]s/docker-buildx; \
+      %[6]s ln %[4]s %[1]s/docker-buildx; \
     fi; \
     if [ -e %[3]s ]; then \
       rm -f %[3]s; \
@@ -1909,7 +1978,7 @@ RUN set -e; \
       if [ -e %[1]s/docker-compose ] || [ -L %[1]s/docker-compose ]; then \
         echo "error: pre-existing docker compose plugin is not working: %[1]s/docker-compose" >&2; exit 1; \
       fi; \
-      ln -s %[5]s %[1]s/docker-compose; \
+      %[6]s ln %[5]s %[1]s/docker-compose; \
     fi
 USER dev
 RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
@@ -1918,7 +1987,7 @@ RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }; \
     docker compose version >/dev/null 2>&1 || \
       { echo "error: docker compose plugin is unavailable after linking %[1]s/docker-compose" >&2; exit 1; }
-`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary)
+`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary, guest.HelperPath)
 	if got := dockerPluginLinkBlock(true); got != wantCompose {
 		t.Errorf("dockerPluginLinkBlock(true) =\n%q\nwant:\n%q", got, wantCompose)
 	}
@@ -1937,14 +2006,14 @@ RUN set -e; \
       if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
         echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
       fi; \
-      ln -s %[3]s %[1]s/docker-buildx; \
+      %[4]s ln %[3]s %[1]s/docker-buildx; \
     fi
 USER dev
 RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
     export DOCKER_CONFIG="$config"; \
     docker buildx version >/dev/null 2>&1 || \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }
-`, pluginDir, buildxMarker, buildxBinary)
+`, pluginDir, buildxMarker, buildxBinary, guest.HelperPath)
 	if got := dockerPluginLinkBlock(false); got != wantDockerOnly {
 		t.Errorf("dockerPluginLinkBlock(false) =\n%q\nwant:\n%q", got, wantDockerOnly)
 	}

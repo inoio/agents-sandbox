@@ -114,6 +114,13 @@ var projectTrustPathsLock sync.Mutex
 // the suite root's isolated state dir, which is what IsolatedEnv points the
 // child's XDG_STATE_HOME at, so no host state is touched.
 func approveTestProject(root, projectDir string) error {
+	return approveProjectConfigUnder(root, projectDir)
+}
+
+// approveProjectConfigUnder records projectDir's config approval under
+// stateRoot's isolated launcher state, which is what a child started with
+// IsolatedEnv(root, stateRoot, ...) reads.
+func approveProjectConfigUnder(stateRoot, projectDir string) error {
 	identity, err := git.ResolveIdentity(projectDir)
 	if err != nil {
 		return fmt.Errorf("resolve test project identity: %w", err)
@@ -133,7 +140,7 @@ func approveTestProject(root, projectDir string) error {
 	configpaths.Get = func() configpaths.ConfigPaths {
 		return suiteProjectTrustPaths{
 			ConfigPaths: previous(),
-			stateDir:    filepath.Join(root, stateDirName, launcherStateDirName),
+			stateDir:    filepath.Join(stateRoot, stateDirName, launcherStateDirName),
 		}
 	}
 	defer func() { configpaths.Get = previous }()

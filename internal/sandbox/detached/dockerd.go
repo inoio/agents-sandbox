@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -39,18 +40,13 @@ const (
 	// links to the rootless socket so they need no configuration.
 	dockerdDefaultSocket = "/var/run/docker.sock"
 
-	// dockerdRootlessPrepareCmd sets up, as root, what the rootless engine
-	// cannot set up for itself: the dev-only runtime directory, the data root,
-	// and the default socket path linked to the rootless socket. It needs no
-	// device setup: the runtime's guest agent sets /dev/net/tun and /dev/fuse to
-	// 0666 on every boot, and opening either grants nothing without the
-	// capability in a user namespace dev owns.
-	dockerdRootlessPrepareCmd = "set -e; " +
-		"[ -c /dev/net/tun ] || { echo 'error: /dev/net/tun is missing; the rootless engine needs it for container networking' >&2; exit 1; }; " +
-		"mkdir -p " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
-		"chown " + guest.DefaultUser + ":" + guest.DefaultUser + " " + dockerdRuntimeDir + " " + dockerdDataRoot + "; " +
-		"chmod 0700 " + dockerdRuntimeDir + "; " +
-		"ln -sfn " + dockerdRuntimeDir + "/docker.sock " + dockerdDefaultSocket
+	// dockerdTunCheckCmd verifies the rootless engine's networking device before
+	// the helper prepares its directories and default socket. It needs no device
+	// setup: the runtime's guest agent sets /dev/net/tun and /dev/fuse to 0666
+	// on every boot, and opening either grants nothing without the capability in
+	// a user namespace dev owns.
+	dockerdTunCheckCmd = "[ -c /dev/net/tun ] || " +
+		"{ echo 'error: /dev/net/tun is missing; the rootless engine needs it for container networking' >&2; exit 1; }"
 
 	// dockerdDaemonConfigPath is the image's dockerd configuration file. The
 	// rootless engine would read ~/.config/docker/daemon.json instead, so the
@@ -340,12 +336,30 @@ func prepareRootlessDockerd(ctx context.Context, sb msb.Sandbox) error {
 			dockerdRootlessBinary,
 		)
 	}
-	out, err = sb.Shell(ctx, dockerdRootlessPrepareCmd, msb.ExecRequest{User: guest.RootUser})
+	out, err = sb.Shell(ctx, dockerdTunCheckCmd, msb.ExecRequest{User: guest.RootUser})
 	if err != nil {
 		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
 	}
 	if !out.Success() {
 		return fmt.Errorf("prepare the rootless Docker engine: %s", strings.TrimSpace(out.Stderr()+out.Stdout()))
+	}
+	if err := guesthelper.MkdirAll(ctx, sb, dockerdRuntimeDir, dockerdDataRoot); err != nil {
+		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
+	}
+	owner := guest.DefaultUser + ":" + guest.DefaultUser
+	if err := guesthelper.Chown(ctx, sb, owner, dockerdRuntimeDir, dockerdDataRoot); err != nil {
+		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
+	}
+	if err := guesthelper.Chmod(ctx, sb, 0o700, dockerdRuntimeDir); err != nil {
+		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
+	}
+	if err := guesthelper.SymlinkReplace(
+		ctx,
+		sb,
+		dockerdRuntimeDir+"/docker.sock",
+		dockerdDefaultSocket,
+	); err != nil {
+		return fmt.Errorf("prepare the rootless Docker engine: %w", err)
 	}
 	return nil
 }

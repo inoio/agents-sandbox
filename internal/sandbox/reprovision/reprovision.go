@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -21,10 +21,6 @@ import (
 // home hooks run as. Provisioned files are chowned to this user because the
 // microsandbox SDK's file writes create files owned by root.
 const defaultSandboxUser = "dev"
-
-// rootUser runs the chmod, chown, and rename commands that fix up the SDK's
-// root-owned writes.
-const rootUser = "root"
 
 // Provision reconciles the agent's main config with the launcher's content
 // (reconcileMainConfig), and writes each home file (but a keep-login target
@@ -51,6 +47,13 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 		}
 		cf.homeProvisioned = retErr == nil && reconciled
 	}()
+	// A pre-helper VM cannot apply modes or ownership, so stop before removing
+	// or writing files rather than leaving partially provisioned config behind.
+	if requiresProvisioningHelper(cf) {
+		if err := guesthelper.Require(ctx, sb); err != nil {
+			return err
+		}
+	}
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
@@ -81,10 +84,23 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	return err
 }
 
+// requiresProvisioningHelper reports whether cf has any home-provisioning work
+// that reaches the filesystem, so an empty provisioning pass never pays the
+// helper capability probe.
+func requiresProvisioningHelper(cf *ConfigFiles) bool {
+	return len(cf.Remove) > 0 ||
+		len(cf.Retired) > 0 ||
+		cf.MergedPath != "" ||
+		len(cf.HomeFiles) > 0 ||
+		len(cf.Provisioned) > 0 ||
+		len(cf.Mirror) > 0 ||
+		len(cf.StateDefaults) > 0
+}
+
 // writeFileGroup writes each file's data, creating parent directories and
 // applying any configured mode. It returns every created directory and written
 // file for the caller's final chown. Modes are applied together after the
-// writes, one chmod exec per distinct mode, so a group of files costs a few
+// writes, one helper exec per distinct mode, so a group of files costs a few
 // execs rather than one per file.
 func writeFileGroup(
 	ctx context.Context,
@@ -131,7 +147,7 @@ type fileMode struct {
 }
 
 // applyFileModes applies the permission bits after the SDK's root-owned writes.
-// One chmod exec carries every path that shares a mode, so the cost is a few
+// One helper call carries every path that shares a mode, so the cost is a few
 // exec round-trips per provisioning run rather than one per file.
 func applyFileModes(ctx context.Context, sb msb.SandboxExecutor, targets []fileMode) error {
 	pathsByMode := make(map[os.FileMode][]string, len(targets))
@@ -139,13 +155,8 @@ func applyFileModes(ctx context.Context, sb msb.SandboxExecutor, targets []fileM
 		pathsByMode[target.mode] = append(pathsByMode[target.mode], target.path)
 	}
 	for mode, paths := range pathsByMode {
-		args := append([]string{fmt.Sprintf("%04o", mode.Perm())}, paths...)
-		out, err := sb.Exec(ctx, "chmod", args, msb.ExecRequest{User: rootUser})
-		if err != nil {
+		if err := guesthelper.Chmod(ctx, sb, mode, paths...); err != nil {
 			return err
-		}
-		if !out.Success() {
-			return fmt.Errorf("%s", strings.TrimSpace(out.Stderr()))
 		}
 	}
 	return nil
@@ -155,19 +166,7 @@ func applyFileModes(ctx context.Context, sb msb.SandboxExecutor, targets []fileM
 // The mode and path are separate exec arguments so a host filename cannot alter
 // the command being run in the VM.
 func chmodFile(ctx context.Context, sb msb.SandboxExecutor, path string, mode os.FileMode) error {
-	out, err := sb.Exec(
-		ctx,
-		"chmod",
-		[]string{fmt.Sprintf("%04o", mode.Perm()), path},
-		msb.ExecRequest{User: rootUser},
-	)
-	if err != nil {
-		return err
-	}
-	if !out.Success() {
-		return fmt.Errorf("%s", strings.TrimSpace(out.Stderr()))
-	}
-	return nil
+	return guesthelper.Chmod(ctx, sb, mode, path)
 }
 
 // removeStalePaths deletes the marked stale paths so a previous provisioning
@@ -185,8 +184,8 @@ func removeStalePaths(ctx context.Context, fs msb.SandboxFS, remove []string, ui
 	}
 }
 
-// chownPaths runs a single chown -R over the given paths so all provisioned
-// files and created directories are owned by the runtime user.
+// chownPaths runs a single recursive helper chown over the given paths so all
+// provisioned files and created directories are owned by the runtime user.
 func chownPaths(ctx context.Context, sb msb.SandboxExecutor, paths []string) error {
 	// Deduplicate: mkdirAllFS may create the same ancestor for several writes.
 	unique := make([]string, 0, len(paths))
@@ -198,11 +197,9 @@ func chownPaths(ctx context.Context, sb msb.SandboxExecutor, paths []string) err
 			last = p
 		}
 	}
-	cmd := "chown -R " + defaultSandboxUser + ":" + defaultSandboxUser + " " + strings.Join(unique, " ")
-	if out, err := sb.Shell(ctx, cmd, msb.ExecRequest{User: rootUser}); err != nil {
+	owner := defaultSandboxUser + ":" + defaultSandboxUser
+	if err := guesthelper.ChownRecursive(ctx, sb, owner, unique...); err != nil {
 		return fmt.Errorf("chown provisioned files: %w", err)
-	} else if !out.Success() {
-		return fmt.Errorf("chown provisioned files: %s", strings.TrimSpace(out.Stderr()))
 	}
 	return nil
 }

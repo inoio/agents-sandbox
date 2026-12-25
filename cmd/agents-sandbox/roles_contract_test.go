@@ -136,7 +136,9 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error)](
 		firstRunMenu,
 	)
-	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string) firstrun.SeedOptions](seedOptions)
+	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string, *nodeAddition) firstrun.SeedOptions](
+		seedOptions,
+	)
 	assertAssignable[func(termio.Confirmer, firstrun.DeclareOffer) ([]string, bool)](declareUnreviewedPaths)
 	assertAssignable[func(loggerPrompterUI, *options.RunOptions, options.Mode) learn.SetupReservation](
 		offerFirstRunMenu,
@@ -151,7 +153,7 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 		loggerPrompterUI, *options.RunOptions, state.Key, string, bool,
 	) (learn.SetupReservation, error)](runSetupMenu)
 	assertAssignable[func(
-		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, bool,
+		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, options.RunOptions,
 	)](seedSetupFromHost)
 	assertAssignable[func(*cobra.Command, interactiveUI, string) error](validateExplicitSetup)
 	assertAssignable[func(

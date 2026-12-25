@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -295,6 +296,38 @@ func RefreshSecretFileInput(checkoutSlug, dir string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("refresh the approval of %s: %w", path, err)
+	}
+	return nil
+}
+
+// ApproveWrittenFile records path, a file input of the project layer the user
+// agreed the launcher writes, with content as approved. It refuses when the
+// file no longer holds content. The other inputs stay as approved, so whatever
+// else changed or disappeared still needs approval.
+func ApproveWrittenFile(checkoutSlug, path string, content []byte) error {
+	// The projection records the absolute, resolved spelling.
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", path, err)
+	}
+	written, err := readFileInput(resolvedPath(absolute))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if written.Digest != "sha256:"+projectguard.ApprovalOf(content).Digest {
+		return fmt.Errorf("approve %s: %w", path, errChangedWhileReading)
+	}
+	_, err = state.WithRootState(true, func(txn *state.RootTxn) error {
+		previous, _ := approvedProjectLayer(txn.State(), checkoutSlug)
+		projection := fromApproval(previous)
+		projection.Inputs = append(slices.DeleteFunc(projection.Inputs, func(input Input) bool {
+			return input.Kind == KindFile && sameSourcePath(input.Path, written.Path)
+		}), written)
+		approveProjectLayer(txn.State(), checkoutSlug, toApproval(projection))
+		return txn.Commit()
+	})
+	if err != nil {
+		return fmt.Errorf("record the approval of %s: %w", path, err)
 	}
 	return nil
 }

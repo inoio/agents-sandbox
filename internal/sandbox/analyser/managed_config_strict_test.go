@@ -285,6 +285,20 @@ func TestStrictWriteBackNeedsNoSecretForAnUnchangedLiteral(t *testing.T) {
 	require.Empty(t, ui.WarnCalls)
 }
 
+// The seed refuses a literal key for an endpoint on another port, but one the
+// user keeps in the managed config must not block saving an unrelated change.
+func TestStrictWriteBackSavesAChangeBesideALiteralKeyForAnotherPort(t *testing.T) {
+	const provider = `"provider":{"p":{"options":{"baseURL":"https://llm.example.com:8443/v1",` +
+		`"apiKey":"sk-literal-abc123def456"}}}`
+	facts, ui := strictFacts(t, `{`+provider+`}`, `{`+provider+`,"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{`+provider+`}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{`+provider+`,"compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
 // TestStrictWriteBackWritesTheWholeEffectWithoutASnippet pins the drop-in
 // case: the launcher provisioned the host's own file, which the written
 // snippet replaces on the next run, so it carries every checked setting.
@@ -591,7 +605,7 @@ func TestEncodedConfigReportsAConfigItCannotEncode(t *testing.T) {
 
 	_, ok := encodedConfig(
 		facts,
-		&configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		&configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	)
 
 	require.False(t, ok)
@@ -1363,7 +1377,7 @@ func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) 
 	facts, ui := strictFacts(t, `{}`, `{}`)
 	//exhaustruct:ignore // only the effect is read
 	result := transfer.WriteBackResult{
-		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		Effect: &configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	}
 
 	require.Nil(t, facts.wholeEffectWrite(result, nil))
@@ -1543,4 +1557,107 @@ func TestStrictWriteBackReportsAConfigThatBreaksWhileDroppingTheIntegration(t *t
 
 	require.ErrorContains(t, err, "read the managed agent config")
 	require.Empty(t, findings)
+}
+
+const claudeSettingsRel = ".claude/settings.json"
+
+// claudeStrictFacts builds the facts of a claude-code session whose home holds
+// candidate as settings.json, started from baseline.
+func claudeStrictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, *termiotest.Mock) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	writeManagedConfig(t, home, claudeSettingsRel, candidate)
+	policy, ok := transfer.WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(baseline), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
+	require.NoError(t, err)
+	ui := &termiotest.Mock{}
+	return ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "claude-code",
+		ReadBack: changedConfigBack(claudeSettingsRel), Logger: ui, StrictTransfer: true, Baseline: fingerprint,
+	}, ui
+}
+
+func claudeManagedContent(t *testing.T, findings []Finding) string {
+	t.Helper()
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, "settings.json", managed.Name)
+	return string(managed.Content)
+}
+
+func TestStrictWriteBackCarriesAClaudeCodeSettingChange(t *testing.T) {
+	facts, ui := claudeStrictFacts(t, `{"model":"sonnet","theme":"dark"}`, `{"model":"opus","theme":"dark"}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(
+		t,
+		`{"model":"opus","theme":"dark"}`,
+		claudeManagedContent(t, findings),
+		"no snippet: the whole effect",
+	)
+	require.False(t, findings[0].AlwaysAsk)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackPatchesAClaudeCodeSettingIntoTheSnippet(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"model":"sonnet","permissions":{"allow":["Bash(ls)"]}}`,
+		`{"model":"opus","permissions":{"allow":["Bash(ls)","Edit(src/**)"]}}`)
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: facts.Paths.UserSlugConfigDir(strictSlug)}
+	dir := scope.AgentConfigDir("claude")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0o600))
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"theme":"dark","model":"opus","permissions":{"allow":["Bash(ls)","Edit(src/**)"]}}`,
+		claudeManagedContent(t, findings))
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary, "the permission rule Edit(src/**)")
+	require.NotContains(t, findings[0].Evidence.Summary, "Bash(ls)")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackNamesTheClaudeCodePermissionsASessionWidened(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"permissions":{"allow":["Bash(ls)"],"defaultMode":"default"}}`,
+		`{"permissions":{"allow":["Bash(ls)","Bash(curl:*)"],"defaultMode":"acceptEdits"}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"permissions":{"allow":["Bash(ls)","Bash(curl:*)"],"defaultMode":"acceptEdits"}}`,
+		claudeManagedContent(t, findings))
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary,
+		"the permission rule Bash(curl:*) (the agent may use it without asking)")
+	require.Contains(t, findings[0].Evidence.Summary,
+		"the default permission mode acceptEdits (the agent edits files without asking)")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackRefusesAClaudeCodeSessionThatDroppedARestriction(t *testing.T) {
+	facts, ui := claudeStrictFacts(
+		t,
+		`{"permissions":{"deny":["Read(.env)"]}}`,
+		`{"model":"opus","permissions":{"deny":[]}}`,
+	)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "(at `permissions.deny`)")
+}
+
+func TestHeuristicWriteBackNeverCopiesClaudeCodeSettings(t *testing.T) {
+	facts, ui := claudeStrictFacts(t, `{}`, `{"model":"opus","env":{"X_TOKEN":"abcdefghijklmnopqrstuvwxyz0123"}}`)
+	facts.StrictTransfer = false
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Empty(t, ui.WarnCalls, "the file is not a candidate, so there is nothing to report")
 }

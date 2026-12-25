@@ -138,6 +138,40 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 	)
 }
 
+// TestFirstRunMenuWarnsOfASeededSecretWhileInterceptionIsOff pins that a seed
+// that stored a secret says the agent will not start with it outside learn mode
+// when interception is off, and says nothing when it is not or no secret was
+// stored.
+func TestFirstRunMenuWarnsOfASeededSecretWhileInterceptionIsOff(t *testing.T) {
+	const withSecret = "model:\n  provider: moonshot\n  api_key: sk-inline\n  base_url: https://api.custom.example/v1\n"
+	const withoutSecret = "model:\n  provider: moonshot\n"
+	for name, test := range map[string]struct {
+		config string
+		mode   network.InterceptMode
+		warns  bool
+	}{
+		"secret and off":  {withSecret, network.InterceptOff, true},
+		"secret and auto": {withSecret, network.InterceptAuto, false},
+		"no secret":       {withoutSecret, network.InterceptOff, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			writeFirstRunHostConfig(t, "hermes", "config.yaml", test.config)
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return "learn-from-host", nil
+			}
+			opts := &options.RunOptions{LearnModeEnabled: true, Network: network.Policy{InterceptTLS: test.mode}}
+
+			require.NoError(t, chooseFirstRunMenu(t, ui, opts, "hermes"))
+
+			require.Equal(t, test.warns, containsSubstring(ui.WarnCalls,
+				"first-run setup: TLS interception is off for hermes in this checkout"), "warnings = %v", ui.WarnCalls)
+			require.False(t, containsSubstring(ui.WarnCalls, "sk-inline"), "warnings = %v", ui.WarnCalls)
+		})
+	}
+}
+
 // TestFirstRunMenuLogsCopiedInstructionFiles pins that an instruction-only seed
 // (a claude-code host with a CLAUDE.md and a skill) says how many instruction
 // files it copied and where, though it migrates no secret.
@@ -158,6 +192,27 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
 	require.Contains(t, ui.InfoCalls, "first-run setup: copied 2 instruction file(s) into "+managedDir)
 	require.False(t, containsSubstring(ui.InfoCalls, "secret"), "info messages = %v, want no secret note", ui.InfoCalls)
+}
+
+// TestFirstRunMenuNamesCopiedFilesWithUnreviewedFrontmatter pins that the seed
+// report names each such file and its keys, never a value, with the file name
+// escaped for the terminal.
+func TestFirstRunMenuNamesCopiedFilesWithUnreviewedFrontmatter(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writeFirstRunHostConfig(t, "claude/agents", "de\x1bploy.md",
+		"---\nhooks: {}\npermissionMode: bypassPermissions\n---\n")
+
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "learn-from-host", nil
+	}
+
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "claude-code")
+
+	require.NoError(t, err)
+	require.Contains(t, ui.InfoCalls, "first-run setup: agents/de\\x1bploy.md declares hooks, permissionMode in its "+
+		"frontmatter; it was copied unchanged and not reviewed")
+	require.False(t, containsSubstring(ui.InfoCalls, "bypassPermissions"), "info messages = %v", ui.InfoCalls)
 }
 
 // TestFirstRunMenuDoesNotRecordWhenNotOffered pins that a menu the user was not
@@ -247,7 +302,7 @@ func TestSeedOptionsWarnsByTheMalformedKey(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(paths.UserConfigDir(), "config.yaml"), []byte(content), 0o600))
 		ui := &termiotest.Mock{}
 
-		seedOptions(ui, paths, "widget-abc", "opencode2")
+		seedOptions(ui, paths, "widget-abc", "opencode2", newNodeAddition(configpaths.Get()))
 
 		require.Equal(t, []string{want}, ui.WarnCalls, content)
 	}
@@ -259,7 +314,7 @@ func TestSeedOptionsSaysWhyTheSeedWaits(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 
-	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2").OnLockWait()
+	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2", newNodeAddition(configpaths.Get())).OnLockWait()
 
 	require.Equal(t, []string{secretbinding.LockWaitNotice("widget-abc")}, ui.InfoCalls)
 }

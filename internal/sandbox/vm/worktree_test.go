@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -147,17 +148,18 @@ func TestWorktreeDetachedNoteEmptyForBranchReporter(t *testing.T) {
 // server-suffixed one and hide a daemon route or field rename.
 func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 	cause := errors.New("step failed")
-	ok := func(stdout string) msb.ShellResult { return msbtest.NewTestResult(true, 0, stdout, "", nil) }
+	ok := func(stdout string) msb.ShellResult { return guesthelpertest.IncludedResponse(http.StatusOK, stdout) }
 	cases := []struct {
-		name     string
-		agent    *recordingWorktreeAgent
-		base     string
-		outputs  map[string]msb.ShellResult
-		failing  string // the step whose helper Exec fails with cause
-		baseErr  error
-		wantErr  error
-		wantText []string
-		wantNot  []string // steps that must not run
+		name       string
+		agent      *recordingWorktreeAgent
+		base       string
+		outputs    map[string]msb.ShellResult
+		failing    string // the step whose helper Exec fails with cause
+		baseErr    error
+		wantErr    error
+		wantText   []string
+		wantNoText string
+		wantNot    []string // steps that must not run
 	}{
 		{
 			name:     "resolve exec failure",
@@ -189,15 +191,12 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			wantNot:  []string{"create"},
 		},
 		{
-			name: "list exits non-zero",
+			name: "list rejected",
 			outputs: map[string]msb.ShellResult{
-				"list": msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+				"list": guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
 			},
-			wantErr: guesthelper.ErrHTTPStatus,
-			wantText: []string{
-				`list worktrees for "feat-x" failed: guest helper rejected HTTP status (exit code 5): HTTP status 503`,
-			},
-			wantNot: []string{"create"},
+			wantText: []string{`list worktrees for "feat-x" failed: HTTP 503: loading`},
+			wantNot:  []string{"create"},
 		},
 		{
 			name:     "unparsable list",
@@ -225,8 +224,47 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			wantErr: guesthelper.ErrTimeout,
 			wantText: []string{
 				`create worktree "feat-x" failed: guest helper timed out (exit code 4): deadline exceeded`,
-				"may still have created it",
+				"(the daemon may still have created it)",
 			},
+		},
+		{
+			name: "create loses the connection",
+			outputs: map[string]msb.ShellResult{
+				"create": msbtest.NewTestResult(false, guest.ExitFailure, "", "request failed", nil),
+			},
+			wantErr: guesthelper.ErrFailed,
+			wantText: []string{
+				`create worktree "feat-x" failed: guest helper failed (exit code 1): request failed (the daemon may still have created it)`,
+			},
+		},
+		{
+			name: "create answered unreadably",
+			outputs: map[string]msb.ShellResult{
+				"create": rawResponse("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}"),
+			},
+			wantErr: errUnreadableResponse,
+			wantText: []string{
+				`create worktree "feat-x" failed: unreadable HTTP response from the daemon (the daemon may still have created it)`,
+			},
+		},
+		{
+			name: "create rejected",
+			outputs: map[string]msb.ShellResult{
+				"create": guesthelpertest.IncludedResponse(
+					http.StatusBadRequest, `{"message":"fatal: invalid reference: HEAD"}`,
+				),
+			},
+			wantText:   []string{`create worktree "feat-x" failed: HTTP 400: fatal: invalid reference: HEAD`},
+			wantNoText: "may still have created it",
+		},
+		{
+			name: "create fails in the helper",
+			outputs: map[string]msb.ShellResult{
+				"create": msbtest.NewTestResult(false, guest.ExitConnect, "", "refused", nil),
+			},
+			wantErr:    guesthelper.ErrConnect,
+			wantText:   []string{`create worktree "feat-x" failed: guest helper connect failed`},
+			wantNoText: "may still have created it",
 		},
 		{
 			name:     "unparsable create response",
@@ -286,6 +324,9 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 					t.Errorf("error = %v, want it to contain %q", err, want)
 				}
 			}
+			if tc.wantNoText != "" && strings.Contains(err.Error(), tc.wantNoText) {
+				t.Errorf("error = %v, want it without %q", err, tc.wantNoText)
+			}
 			for _, step := range tc.wantNot {
 				if key := guesthelpertest.ExecKey(recordingRequestFor(step)); slices.Contains(*calls, key) {
 					t.Errorf("ran %q after the failing step; calls: %v", step, *calls)
@@ -295,7 +336,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 	}
 }
 
-func TestIsHelperFailureDistinguishesHelperExitFromExecFailure(t *testing.T) {
+func TestIsRequestFailureDistinguishesARequestThatRanFromExecFailure(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -305,13 +346,13 @@ func TestIsHelperFailureDistinguishesHelperExitFromExecFailure(t *testing.T) {
 		{name: "helper failed", err: guesthelper.ErrFailed, want: true},
 		{name: "wrapped helper failed", err: fmt.Errorf("wrapped: %w", guesthelper.ErrFailed), want: true},
 		{name: "helper connect", err: guesthelper.ErrConnect, want: true},
-		{name: "helper http status", err: guesthelper.ErrHTTPStatus, want: true},
+		{name: "daemon rejection", err: fmt.Errorf("wrapped: %w", daemonRejectionError{status: 400}), want: true},
 		{name: "helper timeout", err: guesthelper.ErrTimeout, want: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isHelperFailure(tc.err); got != tc.want {
-				t.Errorf("isHelperFailure(%v) = %v, want %v", tc.err, got, tc.want)
+			if got := isRequestFailure(tc.err); got != tc.want {
+				t.Errorf("isRequestFailure(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}
@@ -321,10 +362,11 @@ func TestResolveTargetResolvesThenPassesProjectToProvider(t *testing.T) {
 	ui := &termiotest.Mock{}
 	a := &recordingWorktreeAgent{}
 	sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-		guesthelpertest.ExecKey(recordingResolveRequest): msbtest.NewTestResult(true, 0, `{}`, "", nil),
-		guesthelpertest.ExecKey(recordingListRequest):    msbtest.NewTestResult(true, 0, `[]`, "", nil),
-		guesthelpertest.ExecKey(recordingCreateRequest): msbtest.NewTestResult(
-			true, 0, `{"directory":"/workspace/wt/feat-x"}`, "", nil,
+		guesthelpertest.ExecKey(recordingResolveRequest): guesthelpertest.IncludedResponse(http.StatusOK, `{}`),
+		guesthelpertest.ExecKey(recordingListRequest):    guesthelpertest.IncludedResponse(http.StatusOK, `[]`),
+		guesthelpertest.ExecKey(recordingCreateRequest): guesthelpertest.IncludedResponse(
+			http.StatusOK,
+			`{"directory":"/workspace/wt/feat-x"}`,
 		),
 	}}
 	dir, err := ResolveTarget(
@@ -406,8 +448,10 @@ func TestResolveTargetReusesExistingWorktree(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
-				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`, "", nil),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`,
+			),
 		},
 		ExecCalls: &[]string{},
 	}
@@ -438,8 +482,10 @@ func TestResolveTargetReuseWarnsIgnoredBase(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
-				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/foo"}]`, "", nil),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/foo"}]`,
+			),
 		},
 		ExecCalls: &[]string{},
 	}
@@ -489,8 +535,10 @@ func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
-				`[{"directory":"`+existing+`"}]`, "", nil),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[{"directory":"`+existing+`"}]`,
+			),
 		},
 		ExecCalls: &[]string{},
 	}
@@ -531,19 +579,13 @@ func TestResolveTargetCreatesWithoutBase(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
-				"",
-				nil,
 			),
 		},
 		ExecCalls: &[]string{},
@@ -581,20 +623,11 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 	sb := &execRequestRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			createKey: msbtest.NewTestResult(
-				true,
-				0,
-				`{"directory":"/workspace/worktrees/feat-x"}`,
-				"",
-				nil,
-			),
+			createKey: guesthelpertest.IncludedResponse(http.StatusOK, `{"directory":"/workspace/worktrees/feat-x"}`),
 		},
 	}}
 	dir, err := ResolveTarget(
@@ -635,20 +668,11 @@ func TestResolveTargetCreateFailsOnUnresolvableBase(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			createKey: msbtest.NewTestResult(
-				true,
-				0,
-				`{"directory":"/workspace/worktrees/feat-x"}`,
-				"",
-				nil,
-			),
+			createKey: guesthelpertest.IncludedResponse(http.StatusOK, `{"directory":"/workspace/worktrees/feat-x"}`),
 		},
 		ExecCalls: &[]string{},
 	}
@@ -677,19 +701,13 @@ func TestResolveTargetCreateReportsWorktree(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
-				"",
-				nil,
 			),
 		},
 	}
@@ -719,8 +737,10 @@ func TestResolveTargetReuseReportsWorktree(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
-				`[{"directory":"`+dir+`"}]`, "", nil),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[{"directory":"`+dir+`"}]`,
+			),
 		},
 	}
 	if _, err := ResolveTarget(
@@ -747,21 +767,17 @@ func TestResolveTargetOpencode2ReportsDetachedHead(t *testing.T) {
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
-				true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(
-				true,
-				0,
-				`[]`,
-				"",
-				nil,
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`{"project":{"id":"abc","canonical":"/repo"}}`,
 			),
-			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, project)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[]`,
+			),
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, project)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`{"directory":"/home/dev/.local/share/opencode/worktree/abc/feat-x"}`,
-				"",
-				nil,
 			),
 		},
 	}
@@ -792,10 +808,14 @@ func TestResolveTargetOpencode2ReuseDoesNotClaimDetachedHead(t *testing.T) {
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
-				true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(true, 0,
-				`[{"directory":"`+dir+`"}]`, "", nil),
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`{"project":{"id":"abc","canonical":"/repo"}}`,
+			),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
+				`[{"directory":"`+dir+`"}]`,
+			),
 		},
 		ExecCalls: &[]string{},
 	}
@@ -841,14 +861,11 @@ func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			create: msbtest.NewTestResult(true, 0, `{"directory":"/workspace/worktrees/feat-x"}`, "", nil),
+			create: guesthelpertest.IncludedResponse(http.StatusOK, `{"directory":"/workspace/worktrees/feat-x"}`),
 		}}
 		if _, err := ResolveTarget(
 			context.Background(),
@@ -880,12 +897,9 @@ func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[{"directory":"`+existing+`"}]`,
-				"",
-				nil,
 			),
 		}}
 		if _, err := ResolveTarget(
@@ -915,19 +929,13 @@ func TestResolveTargetWarnsOnRenamedWorktree(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
 			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`[]`,
-				"",
-				nil,
 			),
-			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
-				true,
-				0,
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): guesthelpertest.IncludedResponse(
+				http.StatusOK,
 				`{"directory":"/workspace/worktrees/feat-x-2"}`,
-				"",
-				nil,
 			),
 		},
 	}
@@ -963,7 +971,7 @@ var testWorktreeProject = agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 const testWorktreeResolvePayload = `{"project":{"id":"abc","canonical":"/repo"}}`
 
 func worktreeResolveResult() msb.ShellResult {
-	return msbtest.NewTestResult(true, 0, testWorktreeResolvePayload, "", nil)
+	return guesthelpertest.IncludedResponse(http.StatusOK, testWorktreeResolvePayload)
 }
 
 // mustWorktreeProvider returns the opencode profile's WorktreeProvider so tests
@@ -1063,8 +1071,8 @@ func setResolveDeadline(t *testing.T, deadline time.Duration) {
 func TestResolveWorktreeProjectRetriesATransientDaemonAnswer(t *testing.T) {
 	noResolveRetryDelay(t)
 	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
-		msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
-		msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+		guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
+		guesthelpertest.IncludedResponse(http.StatusOK, `{"project":{"id":"abc","canonical":"/repo"}}`),
 	}}
 
 	project, err := resolveWorktreeProject(
@@ -1089,9 +1097,8 @@ func TestResolveWorktreeProjectStopsAtTheDeadline(t *testing.T) {
 	original := worktreeResolveRetryDelay
 	worktreeResolveRetryDelay = time.Hour
 	t.Cleanup(func() { worktreeResolveRetryDelay = original })
-	const unavailable = "HTTP status 503"
 	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
-		msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", unavailable, nil),
+		guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
 	}}
 
 	_, err := resolveWorktreeProject(
@@ -1129,7 +1136,7 @@ func TestResolveWorktreeProjectDeadline(t *testing.T) {
 func TestResolveCancellationError(t *testing.T) {
 	const target = mounts.WorkspaceMountPath
 	daemonFailure := errors.New(
-		`resolve project for "/workspace" failed: guest helper rejected HTTP status (exit code 5): HTTP status 503`,
+		`resolve project for "/workspace" failed: HTTP 503: loading`,
 	)
 	cases := []struct {
 		name    string
@@ -1144,7 +1151,7 @@ func TestResolveCancellationError(t *testing.T) {
 			name:    "a retry was under way",
 			lastErr: daemonFailure,
 			want: []string{
-				"failed: guest helper rejected HTTP status (exit code 5): HTTP status 503",
+				"failed: HTTP 503: loading",
 				"context deadline exceeded",
 			},
 		},
@@ -1204,7 +1211,7 @@ func TestResolveWorktreeProjectCancelsAHungAttempt(t *testing.T) {
 		MockSandbox: &msbtest.MockSandbox{
 			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
 		},
-		first: msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+		first: guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
 	}
 
 	done := make(chan error, 1)
@@ -1239,8 +1246,8 @@ func TestResolveWorktreeProjectWaitsBetweenAttempts(t *testing.T) {
 	worktreeResolveRetryDelay = 10 * time.Millisecond
 	t.Cleanup(func() { worktreeResolveRetryDelay = original })
 	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
-		msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
-		msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+		guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
+		guesthelpertest.IncludedResponse(http.StatusOK, `{"project":{"id":"abc","canonical":"/repo"}}`),
 	}}
 
 	start := time.Now()
@@ -1260,8 +1267,7 @@ func TestResolveWorktreeProjectWaitsBetweenAttempts(t *testing.T) {
 }
 
 // TestResolveWorktreeProjectRetriesEveryTransientHelperError pins that each
-// typed helper failure for "not ready yet" is retried: connect (exit 3), HTTP
-// status rejection (exit 5, which is what the daemon's 503 becomes), and
+// typed helper failure for "not ready yet" is retried: connect (exit 3) and
 // timeout (exit 4).
 func TestResolveWorktreeProjectRetriesEveryTransientHelperError(t *testing.T) {
 	noResolveRetryDelay(t)
@@ -1270,13 +1276,12 @@ func TestResolveWorktreeProjectRetriesEveryTransientHelperError(t *testing.T) {
 		code int
 	}{
 		{name: "connect", code: guest.ExitConnect},
-		{name: "http status", code: guest.ExitHTTPStatus},
 		{name: "timeout", code: guest.ExitTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sb := &sequencedResolveSandbox{results: []msb.ShellResult{
 				msbtest.NewTestResult(false, tc.code, "", "daemon not ready", nil),
-				msbtest.NewTestResult(true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
+				guesthelpertest.IncludedResponse(http.StatusOK, `{"project":{"id":"abc","canonical":"/repo"}}`),
 			}}
 
 			project, err := resolveWorktreeProject(
@@ -1292,6 +1297,23 @@ func TestResolveWorktreeProjectRetriesEveryTransientHelperError(t *testing.T) {
 				t.Errorf("helper calls = %d, want 2 (one transient failure, one success)", sb.calls)
 			}
 		})
+	}
+}
+
+// TestAttemptWorktreeProjectResolveKeepsTheRejectionReason pins that a rejection
+// is transient and carries the daemon's own message.
+func TestAttemptWorktreeProjectResolveKeepsTheRejectionReason(t *testing.T) {
+	provider := opencode2Provider(t)
+	sb := &sequencedResolveSandbox{results: []msb.ShellResult{
+		guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
+	}}
+	_, err := attemptWorktreeProjectResolve(context.Background(), sb, provider,
+		provider.WorktreeResolveRequest(mounts.WorkspaceMountPath), mounts.WorkspaceMountPath)
+	if _, transient := errors.AsType[transientResolveError](err); !transient {
+		t.Errorf("error = %v, want it transient", err)
+	}
+	if want := `resolve project for "/workspace" failed: HTTP 503: loading`; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }
 
@@ -1313,13 +1335,6 @@ func TestAttemptWorktreeProjectResolveClassifiesHelperErrors(t *testing.T) {
 			exitCode:      guest.ExitConnect,
 			stderr:        "connection refused",
 			wantSentinel:  guesthelper.ErrConnect,
-			wantTransient: true,
-		},
-		{
-			name:          "http status",
-			exitCode:      guest.ExitHTTPStatus,
-			stderr:        "HTTP status 503",
-			wantSentinel:  guesthelper.ErrHTTPStatus,
 			wantTransient: true,
 		},
 		{
@@ -1409,7 +1424,7 @@ func TestResolveWorktreeProjectReportsCancellationWhileWaiting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sb := &cancelOnResolveSandbox{
-		result: msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+		result: guesthelpertest.IncludedResponse(http.StatusServiceUnavailable, `{"message":"loading"}`),
 		cancel: cancel,
 	}
 

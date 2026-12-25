@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -34,6 +35,11 @@ const (
 	keyAnthropicBaseURL     = "ANTHROPIC_BASE_URL"
 	keyAnthropicCustomHeads = "ANTHROPIC_CUSTOM_HEADERS"
 	keyDefaultMode          = "defaultMode"
+	claudePermissionAllow   = "allow"
+	claudePermissionAsk     = "ask"
+	claudePermissionDeny    = "deny"
+	claudeDefaultMode       = "default"
+	claudeStrictDefaultMode = "plan"
 	maxPermissionRuneCount  = 200
 	maxClaudeCleanupDays    = 3650
 	claudeAPIKeyHeader      = "x-api-key"
@@ -41,25 +47,20 @@ const (
 )
 
 var (
-	claudeModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
 	// claudeSecretRun is an assignment followed by a long token, which a
 	// permission rule has no reason to carry.
-	// claudeEndpointHost is a plain lowercase DNS name with at least two labels
-	// and a top label that starts with a letter, so a bare label and an address
-	// never match.
-	claudeEndpointHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
-	claudeSecretRun    = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
-	// claudeOpaqueModel is a model name that is one long hex or base64 run
-	// rather than a model id (ids carry hyphens or dots).
-	claudeOpaqueModel = regexp.MustCompile(`^[A-Za-z0-9+/]{32,}$`)
-	claudeThemeName   = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
+	claudeSecretRun = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
+	claudeThemeName = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
 	// claudeDefaultModes are the permission modes a seed may carry:
 	// bypassPermissions is left to the user tier.
 	claudeDefaultModes = []string{"default", "acceptEdits", "plan"}
-	claudePermissions  = []string{"allow", "ask", "deny"}
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
 	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+	// claudeUnreviewedTopLevel are the top-level entries that run commands or
+	// start servers; the user tier may authorize them, and the seed may leave them out.
+	claudeUnreviewedTopLevel = []string{"hooks", "statusLine"}
+	claudeMCPServers         = "mcpServers"
 )
 
 // claudeCodeConfigUnit is the profile's statement of the file claude-code
@@ -89,18 +90,30 @@ func (claudeCodePolicy) UnitMember(filePath string) bool {
 // SpellingPairs is empty: settings.json has no second spelling of a setting.
 func (claudeCodePolicy) SpellingPairs() [][2]string { return nil }
 
-// Compare is none: the policy has no write-back.
-func (claudeCodePolicy) Compare([]string) CompareMode { return CompareNone }
+// Compare is the row's comparison of keyPath.
+func (claudeCodePolicy) Compare(keyPath []string) CompareMode {
+	return claudeCodeTable.compareMode(keyPath)
+}
+
+// Consent is the consent a write-back addition at keyPath needs.
+func (claudeCodePolicy) Consent(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	return claudeCodeTable.consentFor(claudeCodeTable.receiver, keyPath, node, ctx)
+}
+
+// UnitFiles lists the files claude-code reads: settings.json.
+func (claudeCodePolicy) UnitFiles() []string { return claudeCodeConfigUnit().HomePaths() }
+
+// ManagedFile is the file the launcher merges its config into.
+func (claudeCodePolicy) ManagedFile() string { return claudeCodeConfigUnit().ManagedPath() }
+
+// ProviderEntry is nil: claude-code has no provider entries.
+func (claudeCodePolicy) ProviderEntry(string) []string { return nil }
 
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
-	last := len(keyPath) - 1
-	for _, candidate := range claudeCodeRows {
-		if len(candidate.path) > last && candidate.spells(keyPath) {
-			return true
-		}
-	}
-	return false
+	return claudeCodeTable.staticSegment(keyPath)
 }
 
 func (p claudeCodePolicy) DecidesContainer(
@@ -112,15 +125,7 @@ func (p claudeCodePolicy) DecidesContainer(
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	for _, candidate := range claudeCodeRows {
-		if candidate.matches(keyPath) {
-			if candidate.decide == nil {
-				return unreviewed()
-			}
-			return candidate.decide(rowReceiver(), keyPath, node, ctx)
-		}
-	}
-	return unreviewed()
+	return claudeCodeTable.decide(keyPath, node, ctx)
 }
 
 // claudeCodeRows is the reviewed claude-code policy: plain settings, the
@@ -128,23 +133,55 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
-	row(valueRow(claudeModelDecision), named("model")),
-	row(valueRow(claudeThemeDecision), named("theme")),
+	row(valueRow(modelNameDecision), named("model")),
+	row(matchingRow(claudeThemeName), named("theme")),
 	row(boolRow, named("includeCoAuthoredBy", "verbose")),
 	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")),
 
 	row(objectRow, named("permissions")),
-	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)),
-	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissions...)),
+	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).
+		comparing(CompareHeld).consenting(claudeDefaultModeConsent),
+	// A rule the session adds to allow widens what the agent may do without
+	// asking, so it needs consent; a rule added to ask or deny only narrows it,
+	// and the baseline's rules there must stay.
+	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissionAllow)).
+		comparing(CompareElements).consenting(claudeAllowRuleConsent),
+	rowAndBelow(
+		pathRow(claudePermissionRuleDecision),
+		named("permissions"),
+		named(claudePermissionAsk, claudePermissionDeny),
+	).
+		comparing(CompareAppend),
 
 	row(valueRow(claudeEnvTableDecision), named(keyEnv)),
-	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)),
-	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)),
-	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)),
+	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).comparingExactly(),
+	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).comparingExactly(),
+	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).comparingExactly(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
-	rowAndBelow(nil, named("hooks", "statusLine", "mcpServers")),
+	rowAndBelow(nil, named(slices.Concat(claudeUnreviewedTopLevel, []string{claudeMCPServers})...)),
+}
+
+// claudeAllowRuleConsent is the consent a rule added to the allow list needs.
+func claudeAllowRuleConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferString {
+		return Consent{}, false
+	}
+	return Consent{Kind: ConsentPermission, Provider: "", Host: "", EnvVar: "", Integration: node.Scalar}, true
+}
+
+// claudeDefaultModeConsent is the consent any default mode that asks less than
+// plan needs.
+func claudeDefaultModeConsent(
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
+) (Consent, bool) {
+	if node.Kind != configdecode.TransferString || node.Scalar == claudeStrictDefaultMode {
+		return Consent{}, false
+	}
+	return Consent{Kind: ConsentPermissionMode, Provider: "", Host: "", EnvVar: "", Integration: node.Scalar}, true
 }
 
 // claudeEnvTableDecision admits the env table as a container whose entries the
@@ -157,25 +194,22 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
 }
 
-func claudeModelDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeModelName.MatchString(node.Scalar) &&
-		!claudeOpaqueModel.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
-func claudeThemeDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeThemeName.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
 // claudePermissionRuleDecision admits the rule lists and their printable rule
 // strings; a rule's content is shape-checked like any value.
-func claudePermissionRuleDecision(_ []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+func claudePermissionRuleDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	// A rule list is a flat array of strings: a string or a nested array in its
+	// place is no rule list claude-code reads, and the write-back could not
+	// name what it grants.
+	list := lookupMember(ctx.Document, keyPath...)
+	if list == nil || list.Kind != configdecode.TransferArray {
+		return refuse(ReasonValueOutsideDomain)
+	}
 	if node.Kind == configdecode.TransferArray {
+		if node != list || slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+			return element.Kind != configdecode.TransferString
+		}) {
+			return refuse(ReasonValueOutsideDomain)
+		}
 		return allow()
 	}
 	if node.Kind != configdecode.TransferString || utf8.RuneCountInString(node.Scalar) > maxPermissionRuneCount ||
@@ -203,7 +237,7 @@ func claudeBaseURLDecision(node *configdecode.TransferValue) Decision {
 // address would never authenticate.
 func claudeEndpointHostOf(node *configdecode.TransferValue) (string, bool) {
 	endpoint, err := url.Parse(node.Scalar)
-	if err != nil || !claudeEndpointHost.MatchString(endpoint.Hostname()) {
+	if err != nil || !plainDNSName.MatchString(endpoint.Hostname()) {
 		return "", false
 	}
 	// A non-string node has no scalar and parses to no host. Rebuilding the URL
@@ -226,8 +260,9 @@ func claudeAuthTokenDecision(_ []string, node *configdecode.TransferValue, ctx *
 
 // claudeCredentialDecision turns the literal credential of an env-table entry
 // into a secret scoped to Anthropic's API host and the one header claude-code
-// sends it in. claude-code has no reference form, so a value that holds one is
-// refused as unauthorized.
+// sends it in. claude-code has no reference form, so a host file that holds one
+// is refused as unauthorized; the write-back accepts the placeholder the seed
+// wrote for the entry's own declared secret.
 func claudeCredentialDecision(
 	node *configdecode.TransferValue, ctx *PolicyContext, envVar, header string,
 ) Decision {
@@ -239,8 +274,7 @@ func claudeCredentialDecision(
 	case node.Scalar == "":
 		return allow()
 	case holdsReference(node.Scalar):
-		// gomutants:disable-next-line RETURN_ZERO reason="the shape rules refuse a value holding a reference with the same reason"
-		return refuse(ReasonUnauthorizedReference)
+		return claudePlaceholderDecision(node, ctx, envVar, header)
 	}
 	host, ok := claudeKeyHost(ctx.Document)
 	if !ok {
@@ -250,6 +284,28 @@ func claudeCredentialDecision(
 		Provider: claudeCodeProvider, EnvVar: envVar, Hosts: []string{host}, Host: host,
 		Prefix: "", HeaderField: header,
 	}}
+}
+
+// claudePlaceholderDecision authorizes the `${NAME}` placeholder of the entry's
+// own declared secret in a write-back, when the declaration covers the host and
+// the header the key is sent to; any other reference is unauthorized.
+func claudePlaceholderDecision(
+	node *configdecode.TransferValue, ctx *PolicyContext, envVar, header string,
+) Decision {
+	// A value that is no authorizable reference yields no name, which no entry owns.
+	form, name, _ := authorizableReference(node.Scalar)
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, header)
+	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
+		!declared || !ctx.LiteralPlaceholders[name] {
+		return refuse(ReasonUnauthorizedReference)
+	}
+	host, ok := claudeKeyHost(ctx.Document)
+	if !ok {
+		return refuse(ReasonCredentialUnclassified)
+	}
+	return declaredReference(ctx, CredentialBinding{
+		Provider: claudeCodeProvider, EnvVar: name, Hosts: nil, Host: host, Prefix: "", HeaderField: header, Form: form,
+	})
 }
 
 // claudeKeyHost is the host a key of the document is scoped to: its base URL's,
@@ -263,15 +319,20 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 	return claudeEndpointHostOf(baseURL)
 }
 
-// OmittableEntries names the entries the policy refuses outright, which the
-// seed may leave out so the rest of the file imports: the credential helpers
-// and the custom auth headers. The reviewed rows never admit them, so no
-// declaration could.
+// OmittableEntries names the entries a seed may leave out so the rest of the
+// file imports: the ones the policy refuses outright (credential helpers, custom
+// auth headers) and the ones it leaves to the user tier (hooks, the status
+// line, each MCP server).
 func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
 	var entries [][]string
-	for _, name := range claudeOmittableTopLevel {
+	for _, name := range slices.Concat(claudeOmittableTopLevel, claudeUnreviewedTopLevel) {
 		if lookupMember(document, name) != nil {
 			entries = append(entries, []string{name})
+		}
+	}
+	if servers := lookupMember(document, claudeMCPServers); servers != nil {
+		for _, server := range servers.Members {
+			entries = appendEntry(entries, server, claudeMCPServers)
 		}
 	}
 	if lookupMember(document, keyEnv, keyAnthropicCustomHeads) != nil {
@@ -280,10 +341,6 @@ func (claudeCodePolicy) OmittableEntries(document *configdecode.TransferDocument
 	return entries
 }
 
-// rowReceiver is the policy value a row decision is called with: the rows the
-// claude-code policy shares with opencode2 decide from the value or the path and
-// never read it.
-func rowReceiver() opencode2Policy {
-	// gomutants:disable-next-line RETURN_ZERO reason="the literal is the zero opencode2Policy"
-	return opencode2Policy{catalogue: nil, providers: nil}
-}
+// claudeCodeTable is the claude-code rows; they read nothing from the opencode2
+// policy value a decision is called with.
+var claudeCodeTable = rowTable{rows: claudeCodeRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}

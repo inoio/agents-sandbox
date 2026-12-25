@@ -35,12 +35,16 @@ func newCurlLessWorktreeJourney() Journey {
 
 // curlLessNotifyJourney reruns the notify flow on the curl-less custom base:
 // opencode2's notification stream and session seed run through the guest
-// helper, so no in-VM curl is needed.
+// helper, so no in-VM curl is needed. mistral-vibe is left out: it exits on a
+// base without CA certificates.
 var curlLessNotifyJourney = newCurlLessNotifyJourney()
 
 func newCurlLessNotifyJourney() Journey {
 	journey := notifyJourney
 	journey.Name = curlLessNotifyJourneyName
+	journey.Harnesses = slices.DeleteFunc(slices.Clone(notifyJourney.Harnesses), func(name string) bool {
+		return name == mistralVibeAgentName
+	})
 	journey.ProjectDockerfile = driver.CurlLessProjectDockerfile
 	journey.Steps = slices.Clone(notifyJourney.Steps)
 	journey.Steps[0] = Given(StepSelectOwnProject("curl-less-notify"))

@@ -46,6 +46,10 @@ const (
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
 	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
+	// ReasonCredentialEndpointPort marks a credential for an https endpoint on
+	// a port the runtime substitutes no secret on.
+	//nolint:gosec // G101: a reason code, not a credential
+	ReasonCredentialEndpointPort TransferReason = "credential-endpoint-port"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialConflict    TransferReason = "credential-conflict"
 	ReasonDependencyMissing     TransferReason = "dependency-missing"
@@ -80,8 +84,9 @@ type Decision struct {
 	// decision binds, and the secret a refusal for a missing declaration
 	// lacks; nil otherwise.
 	Binding *CredentialBinding
-	// ChildrenDecided marks a container whose every child a row decides, so
-	// the shape rules for the container as a whole do not apply.
+	// ChildrenDecided marks a container whose every child a row decides, or a
+	// leaf whose domain holds no credential, so the shape rules, which go by the
+	// key's wording, do not apply to it.
 	//exhaustruct:optional
 	ChildrenDecided bool
 }
@@ -102,6 +107,13 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// RenamedTo, when set, is the member that names EnvVar in place of the
+	// literal credential, for a harness that expands no placeholder.
+	//exhaustruct:optional
+	RenamedTo string
+	// Form is the spelling of a reference.
+	//exhaustruct:optional
+	Form ReferenceForm
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -132,6 +144,14 @@ const (
 	CompareExact
 	// CompareOrderedGroup requires the ordered group to equal the baseline's.
 	CompareOrderedGroup
+	// CompareAppend lets a list of values gain elements and refuses the loss
+	// of any element the baseline holds.
+	CompareAppend
+	// CompareHeld lets the value change and refuses its removal.
+	CompareHeld
+	// CompareElements lets a list of values gain or lose elements; the
+	// baseline records them so an addition is told from an unchanged element.
+	CompareElements
 )
 
 // ConsentKind is what a write-back addition needs individual consent for.
@@ -142,6 +162,10 @@ const (
 	ConsentAPIKey
 	ConsentMCP
 	ConsentPlugin
+	// ConsentPermission is a rule the agent may use without asking.
+	ConsentPermission
+	// ConsentPermissionMode is a default permission mode that asks less.
+	ConsentPermissionMode
 )
 
 // Consent is one individual consent a write-back addition needs.
@@ -210,6 +234,7 @@ func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
 var transferPolicies = map[string]func() TransferPolicy{
 	"opencode2":   opencode2TransferPolicy,
 	"claude-code": claudeCodeTransferPolicy,
+	"codex":       codexTransferPolicy,
 }
 
 // PolicyFor returns the reviewed transfer policy for a harness.
@@ -249,10 +274,26 @@ type TransferRequest struct {
 	// setting that refers to one refuses the file.
 	//exhaustruct:optional
 	Omit []OmitEntry
-	// OmitNames are the names of every entry the seed leaves out of the whole
+	// OmitPaths are the paths of every entry the seed leaves out of the whole
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
-	OmitNames []string
+	OmitPaths [][]string
+	// PruneHooks, when set, is the fingerprint of the hooks table the user
+	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
+	// the walk. A table that changed since, or a kept handler that can no longer
+	// run, refuses the file.
+	//exhaustruct:optional
+	PruneHooks string
+	// KeptHooks are the positions (Hook.Position) of the handlers the user
+	// selected.
+	//exhaustruct:optional
+	KeptHooks []int
+	// PrunePlugins, when its Fingerprint is set, removes the plugin entries the
+	// user left out after ReviewPlugins.
+	//exhaustruct:optional
+	PrunePlugins PluginSelection
+	// HookScripts decides the scripts the pruned hooks may call, as the review did.
+	HookScripts HookScripts
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -270,6 +311,10 @@ type TransferRefusal struct {
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
+	// Lacks is the secret a bare variable name refers to and nothing declares,
+	// when the name can be shown.
+	//exhaustruct:optional
+	Lacks *CredentialBinding
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -324,6 +369,9 @@ type TransferResult struct {
 	Approved [][]string
 	// Omitted holds the decoded path of each entry the walk left out.
 	Omitted [][]string
+	// DroppedState holds the path of each piece of the harness's own state the
+	// walk removed.
+	DroppedState [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -367,6 +415,13 @@ type transferWalk struct {
 	declarable   []DeclarablePath
 	missing      []MissingSecret
 	omitted      [][]string
+	droppedState [][]string
+}
+
+// stateDropper is the optional policy role that removes what a harness keeps in
+// its config beside the user's settings. It returns the paths to report.
+type stateDropper interface {
+	DropState(document *configdecode.TransferDocument) [][]string
 }
 
 // Transfer walks one file through its harness's policy and the user path tier
@@ -386,6 +441,8 @@ func Transfer(req TransferRequest) TransferResult {
 		Missing:    walk.missing,
 		Automatic:  walk.automatic,
 		Omitted:    walk.omitted,
+
+		DroppedState: walk.droppedState,
 	}
 	if len(walk.refusals) > 0 {
 		return result
@@ -398,11 +455,19 @@ func Transfer(req TransferRequest) TransferResult {
 	}
 	result.Credentials = credentials
 	result.References = walk.references
-	// Encode fails only for a nil or a TOML document, and the walk parsed this
-	// one as JSON or YAML.
+	// Encode fails only for a tree no parser produces, and the walk parsed this
+	// one.
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)
+	for _, reference := range walk.references {
+		// ReferenceNames does not know a bare variable name as a reference.
+		if reference.Form == ReferenceVariable {
+			result.Dependencies = append(result.Dependencies, reference.EnvVar)
+		}
+	}
+	slices.Sort(result.Dependencies)
+	result.Dependencies = slices.Compact(result.Dependencies)
 	return result
 }
 
@@ -422,19 +487,32 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
+	if dropper, ok := policy.(stateDropper); ok {
+		walk.droppedState = dropper.DropState(document)
+	}
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
+	// A table left out as a whole needs no pruning.
+	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
+		return slices.Equal(path, []string{keyHooks})
+	}) {
+		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
+			!pruneHooks(document, req.HookScripts, req.KeptHooks)
+	}
+	if selection := req.PrunePlugins; selection.Fingerprint != "" {
+		if pluginFingerprint(document) == selection.Fingerprint {
+			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
+		}
+	}
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
 		}
 		return walk
 	}
-	names := slices.Clone(req.OmitNames)
-	for _, path := range removed {
-		names = append(names, path[len(path)-1])
-	}
-	if referencesAny(document.Root, names) {
+	if ReferencesOmittedEntry(policy, document, slices.Concat(req.OmitPaths, removed)) {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}
@@ -627,14 +705,10 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
-		// Only a missing declaration refuses with a binding: the secret that would satisfy it.
-		if decision.Binding != nil {
-			v.walk.missing = append(v.walk.missing, MissingSecret{
-				EnvVar: decision.Binding.EnvVar, Host: decision.Binding.Host,
-				HeaderField: decision.Binding.HeaderField, Path: slices.Clone(decoded),
-			})
-		}
 		v.refuse(decision.Reason, rendered, node.Offset)
+		if decision.Binding != nil {
+			v.recordMissing(*decision.Binding, decoded)
+		}
 		return
 	}
 	// A key that refuses on its own wording is never offered as declarable.
@@ -670,10 +744,9 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
-		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
+			Host: binding.Host, Form: binding.Form, HeaderField: binding.HeaderField,
 		})
 		return
 	case Refuse, Allow, Unreviewed:
@@ -685,6 +758,19 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	if container {
 		v.visitContainer(decoded, rendered, node, name)
 	}
+}
+
+// recordMissing records the secret that would satisfy the refusal just made: a
+// bare variable name only names it there, any other reference lets the seed offer
+// to create it.
+func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []string) {
+	if binding.Form == ReferenceVariable {
+		v.walk.refusals[len(v.walk.refusals)-1].Lacks = &binding
+		return
+	}
+	v.walk.missing = append(v.walk.missing, MissingSecret{
+		EnvVar: binding.EnvVar, Host: binding.Host, HeaderField: binding.HeaderField, Path: slices.Clone(decoded),
+	})
 }
 
 // descendantsRefuse walks an offered container's members as if its offer were

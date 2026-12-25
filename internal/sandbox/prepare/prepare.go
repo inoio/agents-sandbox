@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hostenv"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -585,6 +586,9 @@ func planImageStage(
 	if err != nil {
 		return fail(err)
 	}
+	if err := rejectGuestHelperlessNoRebuild(plan, opts); err != nil {
+		return fail(err)
+	}
 	decision := imageDecision{
 		Plan:           plan,
 		RunInfo:        plan.Current,
@@ -1068,8 +1072,8 @@ func assessReconfig(
 	// before any prompt or VM read: the runtime re-enables interception to
 	// substitute secret placeholders, so a recreate cannot honour `off`, and the
 	// user must not be prompted for one that will fail.
-	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
-		return reconfigAssessment{}, fmt.Errorf("network config: %w", err)
+	if err := validateNetworkWithSecrets(paths, opts, home.env.Secrets); err != nil {
+		return reconfigAssessment{}, err
 	}
 	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
 	if err != nil {
@@ -1109,6 +1113,20 @@ func assessReconfig(
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}
 	return reconfigAssessment{configFiles: configFiles, live: live, opts: opts}, nil
+}
+
+// validateNetworkWithSecrets refuses a network policy the run cannot apply
+// beside its secrets.
+func validateNetworkWithSecrets(
+	paths configpaths.ConfigPaths, opts options.RunOptions, secrets []msb.SecretEntry,
+) error {
+	launch := interceptconflict.Launch{
+		Paths: paths, Slug: opts.ConfigSlug, Agent: opts.Agent, Policy: opts.Network,
+	}
+	if err := launch.Validate(secrets); err != nil {
+		return fmt.Errorf("network config: %w", err)
+	}
+	return nil
 }
 
 // resolveImageDispositionStage assesses the reconfiguration facts once and
@@ -1162,6 +1180,7 @@ func resolveImageDispositionStage(
 			session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
 		)
 	}
+	reportGuestHelperRebuild(decision.Plan, ui)
 	outcome, err := resolveImageDisposition(imageDispositionRequest{
 		Plan:      decision.Plan,
 		Upgrade:   upgrade,
@@ -1207,6 +1226,14 @@ func resolveImageDispositionStage(
 	}
 	decision.Disposition = disposition
 	return assessment, releaseJob, nil
+}
+
+// reportGuestHelperRebuild explains the forced synchronous disposition for a
+// stale current image that predates the guest helper.
+func reportGuestHelperRebuild(plan image.ImagePlan, ui termio.Logger) {
+	if requiresGuestHelperRebuild(plan) {
+		ui.Verbosef("current runner image lacks the guest helper; rebuilding now before setup")
+	}
 }
 
 // planUpgradeTarget plans the upgrade target version without a network lookup.
@@ -1310,7 +1337,8 @@ func backgroundRebuildSupported(
 ) bool {
 	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
 		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
-		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
+		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) ||
+		requiresGuestHelperRebuild(decision.Plan) {
 		return false
 	}
 	return true

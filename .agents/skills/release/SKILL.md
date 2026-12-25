@@ -29,8 +29,8 @@ tag (7), and set the notes (8) only after the maintainer approves, and only for 
 chose. On abort, stop.
 
 Step 0 is the one exception, and it is not part of the release's artifacts. Its audit
-(`scripts/backport-audit.sh`) and `git cherry` checks are local and read-only, but the port it may call
-for (`scripts/open-backport-pr.sh <n>`) pushes a branch and opens a PR — an ordinary fix PR against the
+(`./scripts/devtool.sh backport-audit`) and `git cherry` checks are local and read-only, but the port it may call
+for (`./scripts/devtool.sh open-backport-pr <n>`) pushes a branch and opens a PR — an ordinary fix PR against the
 release branch, subject to review and merge like any other, not a release artifact. Opening it does not
 push a tag, land the changelog, or otherwise publish the release, so it needs no step-5 approval.
 
@@ -48,14 +48,18 @@ Run `git fetch origin main 'refs/heads/release/*:refs/remotes/origin/release/*'`
 resolves a merged PR through its merge commit and the release branch's patch-ids from the local
 clone, so a clone whose refs are stale fails the run (exit 2) instead of answering it.
 
-Run `scripts/backport-audit.sh`. It exits non-zero when a merged `needs-backport` PR on `main` has a
+Run `./scripts/devtool.sh backport-audit`. It exits non-zero when a merged `needs-backport` PR on `main` has a
 commit missing from the latest `release/<major>.<minor>` line, and reports each fix together with its
 open backport PR, if any. Present the outstanding backports — the in-flight PRs and the unported
 fixes — and ask whether to include them. A fix may ship while other ports are pending: never hold up a
 release, in particular an urgent security fix, for unrelated backports. For an unported PR,
-`scripts/open-backport-pr.sh <n>` performs the port (cherry-pick down, open the PR against the
-branch); let it merge, then rerun the audit. Outstanding debt is mirrored in the pinned
-`[Tracker] Missing backports` issue.
+`./scripts/devtool.sh open-backport-pr <n>` performs the port (cherry-pick down, open the PR against the
+branch); let it merge, then rerun the audit. A successful port leaves the worktree on a release-based
+branch that may predate the migrated `devtool` commands, so build an executable from the
+command-enabled checkout outside the worktree before the first port, then invoke that binary directly
+(or set `DEVTOOL` to its path for `./scripts/devtool.sh`) for any subsequent port and the audit rerun;
+alternatively rerun verification from a separate updated checkout. Fetch the required refs before
+rerunning the audit. Outstanding debt is mirrored in the pinned `[Tracker] Missing backports` issue.
 
 A porter run that hits a real conflict aborts (`exit 1`, "Port it by hand and rerun") and does not
 resume, so finish that port by hand:

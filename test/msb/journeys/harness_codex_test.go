@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // codex writes through exec_command with a shell command line; the line must
@@ -49,6 +51,23 @@ func TestCodexStubConfigSelectsAResponsesProviderAtTheStub(t *testing.T) {
 	for _, want := range []string{`model = "stub"`, `model_provider = "stub"`, `base_url = "http://stub.test:1234/v1"`, `wire_api = "responses"`} {
 		if !strings.Contains(content, want) {
 			t.Errorf("snippet = %q, want %s", content, want)
+		}
+	}
+}
+
+// The learn journeys' config names the provider codex reads back: a literal
+// bearer token at the stub, under the provider id the env-var name derives from.
+func TestCodexLearnConfigHoldsTheStubProviderWithItsKey(t *testing.T) {
+	const addr = "http://stub.test:1234"
+	content := codexHarness.Learn.HostConfig(addr)[codexConfigPath]
+	got := readback.InlineCredentialsIn(codexConfigPath, []byte(content))
+	if len(got) != 1 || got[0].Provider != stubProviderID || got[0].EnvVar != stubCredentialEnvVar ||
+		!slices.Equal(got[0].Hosts, []string{"stub.test"}) || got[0].Value != stubProviderAPIKey {
+		t.Errorf("credentials in %q = %+v, want the stub provider's key for its host", content, got)
+	}
+	for _, key := range codexHarness.Learn.ManagedConfigKeys {
+		if !strings.Contains(content, key) {
+			t.Errorf("config = %q, want the key %q the scope assertion expects", content, key)
 		}
 	}
 }

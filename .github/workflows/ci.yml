@@ -182,7 +182,7 @@ jobs:
       # Every action, GitHub-owned included, is pinned to a commit SHA
       # (Dependabot maintains the SHA beside its `# vN` comment), so a moved tag
       # cannot change what the release build runs.
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false' }}
         # Keep in sync with the Makefile's GOFLAGS_TRIMPATH: the lint step must
         # use the same cache variant as `make compile-all` and the test jobs.
@@ -200,19 +200,35 @@ jobs:
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
       # The release job is the only other place the darwin target is linked, and
       # it runs only on a tag; build it here so a darwin-only compile or link
-      # break fails the pull request. Keep the zig pin, the stubs, and the
-      # cache-variant tags in sync with the `release` job's steps.
-      - name: Install zig for the darwin cross-build
+      # break fails the pull request. Keep the zig pin, the stubs, the cache
+      # key, and the cache-variant tags in sync with the `release` job's steps.
+      - name: Restore the zig toolchain
+        id: zig-cache
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/zig-x86_64-linux-0.17.1
+          key: zig-x86_64-linux-0.17.1-3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      - name: Install zig for the darwin cross-build
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') && steps.zig-cache.outputs.cache-hit != 'true' }}
         run: |
           ZIG_VERSION=0.17.1
           ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           TARBALL=zig-x86_64-linux-${ZIG_VERSION}.tar.xz
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"
+          # ziglang.org is throttled to ~90 KB/s from GitHub runners, which
+          # exceeds this job's timeout. Try a ziglang.org community mirror
+          # first; the pinned SHA-256 verifies either source before extraction.
+          for base in https://zig.squirl.dev https://ziglang.org; do
+            if curl -fsSL --connect-timeout 15 --max-time 300 "${base}/download/${ZIG_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"; then
+              break
+            fi
+          done
           echo "${ZIG_SHA256}  /tmp/${TARBALL}" | sha256sum -c -
           tar -xf "/tmp/${TARBALL}" -C /opt
           rm "/tmp/${TARBALL}"
-          echo "/opt/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+      - name: Put zig on PATH
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
+        run: echo "/opt/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
       - name: Bake macOS linker stubs into zig libc
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || needs.changes.outputs.exec != 'false') }}
         run: |
@@ -675,7 +691,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Restore the zig toolchain
+        id: zig-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /opt/zig-x86_64-linux-0.17.1
+          key: zig-x86_64-linux-0.17.1-3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
       - name: Install zig
+        if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           ZIG_VERSION=0.17.1
           # The published SHA-256 for zig-x86_64-linux-0.17.1.tar.xz (from
@@ -684,11 +707,18 @@ jobs:
           # the release instead of building the published binaries.
           ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           TARBALL=zig-x86_64-linux-${ZIG_VERSION}.tar.xz
-          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"
+          # Try a ziglang.org community mirror first; the pinned SHA-256
+          # verifies either source before extraction.
+          for base in https://zig.squirl.dev https://ziglang.org; do
+            if curl -fsSL --connect-timeout 15 --max-time 300 "${base}/download/${ZIG_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"; then
+              break
+            fi
+          done
           echo "${ZIG_SHA256}  /tmp/${TARBALL}" | sha256sum -c -
           tar -xf "/tmp/${TARBALL}" -C /opt
           rm "/tmp/${TARBALL}"
-          echo "/opt/zig-x86_64-linux-${ZIG_VERSION}" >> "$GITHUB_PATH"
+      - name: Put zig on PATH
+        run: echo "/opt/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
 
       - name: Bake macOS linker stubs into zig libc
         if: matrix.goos == 'darwin'

@@ -1119,7 +1119,7 @@ func TestRunLearnRaiseOffersKeepTheDefaultInterrupt(t *testing.T) {
 	sb.AttachCode = -1
 	sb.LogsResult = []msb.LogEntry{sessionOOMLogLine(time.Now())}
 	sb.MetricsResult = &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20}
-	sb.ExecOut[diskProbeKey()] = msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)
+	sb.ExecOut[diskProbeKey()] = msbtest.NewTestResult(true, 0, diskProbeFullTmp, "", nil)
 
 	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui)
 

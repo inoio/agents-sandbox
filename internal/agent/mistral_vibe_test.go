@@ -2,12 +2,15 @@ package agent_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
@@ -81,8 +84,8 @@ func TestMistralVibeImageSpec(t *testing.T) {
 	if spec.RequiresNode || spec.OwnsToolTree {
 		t.Errorf("RequiresNode = %v, OwnsToolTree = %v, want both false", spec.RequiresNode, spec.OwnsToolTree)
 	}
-	if len(spec.RuntimeLibs) != 0 || spec.RunnerCommand != "" {
-		t.Errorf("RuntimeLibs = %v, RunnerCommand = %q, want none", spec.RuntimeLibs, spec.RunnerCommand)
+	if len(spec.RuntimeLibs) != 0 {
+		t.Errorf("RuntimeLibs = %v, want none", spec.RuntimeLibs)
 	}
 }
 
@@ -291,5 +294,43 @@ func TestMistralVibeHasNoDaemonOrWorktree(t *testing.T) {
 	}
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("mistral-vibe must not implement EventStreamProvider")
+	}
+}
+
+func TestMistralVibeHooksReportEachEvent(t *testing.T) {
+	file := reportingHooks(t, "mistral-vibe")
+	var settings struct {
+		Hooks []struct {
+			Name    string `toml:"name"`
+			Type    string `toml:"type"`
+			Command string `toml:"command"`
+			Match   string `toml:"match"`
+			Timeout int    `toml:"timeout"`
+		} `toml:"hooks"`
+	}
+	if err := toml.Unmarshal(file.Content, &settings); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	names := map[string]bool{}
+	for _, hook := range settings.Hooks {
+		_, verb, _ := strings.Cut(hook.Command, " notify-hook ")
+		got[hook.Match] = hook.Type + " " + verb
+		// vibe skips a hook whose name another one already has.
+		names[hook.Name] = true
+		if hook.Timeout != 10 {
+			t.Errorf("%s: timeout = %d, want 10", hook.Name, hook.Timeout)
+		}
+	}
+	want := map[string]string{
+		"turn_completed":                       "notification done",
+		"turn_failed":                          "notification error",
+		"re:approval_requested|question_asked": "notification input",
+	}
+	if !maps.Equal(got, want) || len(names) != len(want) {
+		t.Errorf("hooks = %v, names %v, want %v", got, names, want)
+	}
+	if file.Path != "/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml" {
+		t.Errorf("path = %q", file.Path)
 	}
 }

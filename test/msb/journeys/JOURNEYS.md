@@ -5,20 +5,21 @@ Run `go test -tags microsandbox_ffi_path ./test/msb/journeys/ -run TestJourneyCa
 
 ## uc1-learn-by-using
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2, oh-my-pi, codex
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
-- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
 
 ```gherkin
 Scenario: uc1-learn-by-using
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (uc1)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the provider is configured inside the VM
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-by-using
   When the user chooses learn-by-using in the first-run menu
@@ -37,18 +38,18 @@ Scenario: uc1-learn-by-using
 
 ## uc4-learn-from-host
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2, oh-my-pi, codex
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
-- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
 
 ```gherkin
 Scenario: uc4-learn-from-host
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (uc4)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
   And the host holds the harness's own config
@@ -68,20 +69,21 @@ Scenario: uc4-learn-from-host
 
 ## config-learn-replay
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2, oh-my-pi, codex
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
-- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
 
 ```gherkin
 Scenario: config-learn-replay
-  Given a fresh isolated home
+  Given a harness that writes its provider config gets a project of its own (replay)
+  And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the provider is configured inside the VM
   And the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   And the harness TUI comes up
@@ -100,14 +102,13 @@ Scenario: config-learn-replay
 
 ## attribution-observed-pair
 
-Runs on: opencode2, oh-my-pi
+Runs on: opencode2, oh-my-pi, codex
 
 Network profile: `host`
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
-- codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
+- claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
 
@@ -171,7 +172,8 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)
+- codex: strict-codex-seed drives codex's seed
 
 ```gherkin
 Scenario: strict-config-seed
@@ -188,6 +190,12 @@ Scenario: strict-config-seed
   # check
   Then the seed offers the secret by variable, host and header, never by value
   When the user lets the seed create the secret
+  # check
+  Then the seed asks about the plugin and says what leaving it out loses
+  When the user leaves the plugin out
+  # check
+  Then the seed offers to leave out the formatter table ("Your formatters do not run in the sandbox")
+  When the user imports the rest without the formatter table
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   # check
@@ -196,6 +204,202 @@ Scenario: strict-config-seed
   And the VM's variable holds a value other than the token
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
+```
+
+## strict-claude-seed
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own (strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)
+
+```gherkin
+Scenario: strict-claude-seed
+  Given the project holds no Dockerfile left by a previous run
+  And the journey runs on a project of its own (strictclaudeseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the seed offers only the hook that can run in the sandbox
+  When the user imports all hooks but one, asked one by one
+  # check
+  Then the seed offers to add node to the image
+  When the user adds node to the image
+  And the user leaves the harness's own setup, if it shows one
+  # check
+  Then claude-code asks whether to use the seeded key
+  When the user lets claude-code use the key
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the model, the key's placeholder and the scoped secret
+  # check
+  And the VM's key variable is the placeholder, not the key
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  And the user stops the project VM
+  And the launcher is configured with the harness's stub settings
+  And the project holds no journeys-hook.txt left by a previous run
+  And the project holds no journeys-declined.txt left by a previous run
+  And the project holds no journeys-allowed.txt left by a previous run
+  And the project holds no journeys-forbidden.txt left by a previous run
+  And the project's own settings check commands with a program the sandbox lacks
+  And the project holds no journeys-node.txt left by a previous run
+  And the project's image is built with the added node
+  And the stub answers the next turn by writing "journeys-hook-turn.txt"
+  And the host's desktop notifier is a recorder (hook)
+  When the user runs `agents-sandbox run --notify desktop`
+  # check
+  Then claude-code asks whether to use the seeded key
+  When the user lets claude-code use the key
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys strict seed turn"
+  Then the stub provider served the turn
+  # check
+  And the model receives the session-start hook's context
+  # check
+  And "journeys-hook-turn.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-hook.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-node.txt" is in the project on the host, owned by the host user
+  # check
+  And the project holds no "journeys-declined.txt"
+  # check
+  And the hook notifier shows "agents-sandbox: journeys-hook"
+  # check
+  And the harness shows the stub's reply
+  When the stub answers the next turn by running "touch journeys-forbidden.txt"
+  And the user sends the prompt "journeys forbidden command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the model receives the guard's refusal
+  # check
+  And the project holds no "journeys-forbidden.txt"
+  When the stub answers the next turn by running "touch journeys-allowed.txt"
+  And the user sends the prompt "journeys allowed command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-allowed.txt" is in the project on the host, owned by the host user
+  # check
+  And the missing program is reported
+  When the user quits the harness and the launcher exits 0
+```
+
+## strict-claude-subscription-seed
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own (strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)
+
+```gherkin
+Scenario: strict-claude-subscription-seed
+  Given the journey runs on a project of its own (strictclaudesub)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the model, no key and no login store
+  # check
+  And the VM holds no copy of the host's login
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+```
+
+## strict-codex-seed
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey drives the import of codex's hooks and config; claude-code's travel in its settings (strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)
+
+```gherkin
+Scenario: strict-codex-seed
+  Given the journey runs on a project of its own (strictcodexseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  And the project holds no journeys-codex-hook.txt left by a previous run
+  And the project holds no journeys-codex-declined.txt left by a previous run
+  And the project holds no journeys-codex-allowed.txt left by a previous run
+  And the project holds no journeys-codex-forbidden.txt left by a previous run
+  And the project holds no journeys-codex-restarted.txt left by a previous run
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the seed offers the hooks of both codex files
+  When the user imports all hooks but one, asked one by one
+  # check
+  Then the seed offers to leave out the MCP server ("mcp_servers.journeys-docs")
+  When the user imports the rest without the MCP server
+  And codex asks to review the hooks, and the user trusts them
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
+  When the stub answers the next turn by running "touch journeys-codex-allowed.txt"
+  And the user sends the prompt "journeys codex allowed command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-codex-allowed.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-codex-hook.txt" is in the project on the host, owned by the host user
+  When the stub answers the next turn by running "touch journeys-codex-forbidden.txt"
+  And the user sends the prompt "journeys codex forbidden command turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the model receives the guard's refusal
+  # check
+  And the project holds no "journeys-codex-forbidden.txt"
+  # check
+  And the project holds no "journeys-codex-declined.txt"
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
+  When the user stops the project VM
+  And the project holds no journeys-codex-hook.txt left by a previous run
+  And the stub answers the next turn by running "touch journeys-codex-restarted.txt"
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys codex turn after the restart"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-codex-restarted.txt" is in the project on the host, owned by the host user
+  # check
+  And "journeys-codex-hook.txt" is in the project on the host, owned by the host user
+  # check
+  And codex does not ask to review the hooks again
+  And the user quits the harness and the launcher exits 0
 ```
 
 ## core-session
@@ -605,13 +809,14 @@ Scenario: docker-in-sandbox
 
 ## notify
 
-Runs on: opencode2
+Runs on: opencode2, claude-code, grok-build, kimi-code, mistral-vibe, qwen-code
 
 Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)
+- codex: codex has no signal for a failed turn; notify-without-error covers it
+- goose, hermes, oh-my-pi, pi: the agent has no session alerts yet (#1401)
 
 ```gherkin
 Scenario: notify
@@ -636,10 +841,59 @@ Scenario: notify
   Then the harness shows the stub's reply
   # check
   And the notifying client notifier shows "agents-sandbox: agent done"
-  When the stub fails the next turn
+  When the stub fails the turns
   And the user sends the prompt "journeys notify error turn"
   # check
   Then the notifying client notifier shows "agents-sandbox: session error"
+  And the stub answers turns again
+  Given the host's desktop notifier is a recorder (quiet client)
+  When another client runs `agents-sandbox run` on the same project
+  Then the harness TUI comes up
+  When the user switches to client 1
+  And the user quits the harness and the launcher exits 0
+  And the user switches to client 2
+  And the user sends the prompt "journeys notify quiet client turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the quiet client notifier shows nothing
+  When the user quits the harness and the launcher exits 0
+```
+
+## notify-without-error
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, grok-build, kimi-code, mistral-vibe, opencode2, qwen-code: it reports failed turns, which notify covers
+- goose, hermes, oh-my-pi, pi: the agent has no session alerts yet (#1401)
+
+```gherkin
+Scenario: notify-without-error
+  Given the journey runs on a project of its own (notify-without-error)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the host's desktop notifier is a recorder (notifying client)
+  When the user runs `agents-sandbox run --notify desktop`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys notify done turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub answers the next turn by asking "Journeys notify question?"
+  And the user sends the prompt "journeys notify input turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: input requested"
+  When the user answers "Journeys notify question?"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
   Given the host's desktop notifier is a recorder (quiet client)
   When another client runs `agents-sandbox run` on the same project
   Then the harness TUI comes up
@@ -716,13 +970,14 @@ Scenario: curl-less-worktree-session
 
 ## curl-less-notify
 
-Runs on: opencode2
+Runs on: opencode2, claude-code, grok-build, kimi-code, qwen-code
 
 Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- codex, goose, hermes, oh-my-pi, pi: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+- mistral-vibe: it exits on a base without CA certificates, which the fixture lacks
 
 ```gherkin
 Scenario: curl-less-notify
@@ -748,10 +1003,11 @@ Scenario: curl-less-notify
   Then the harness shows the stub's reply
   # check
   And the notifying client notifier shows "agents-sandbox: agent done"
-  When the stub fails the next turn
+  When the stub fails the turns
   And the user sends the prompt "journeys notify error turn"
   # check
   Then the notifying client notifier shows "agents-sandbox: session error"
+  And the stub answers turns again
   Given the host's desktop notifier is a recorder (quiet client)
   When another client runs `agents-sandbox run` on the same project
   Then the harness TUI comes up
@@ -766,4 +1022,27 @@ Scenario: curl-less-notify
   When the user quits the harness and the launcher exits 0
   # check
   Then the launcher output never reports a missing curl command
+```
+
+## no-coreutils-custom-base
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the no-coreutils custom-base acceptance journey drives opencode2's guest helper paths (#263)
+
+```gherkin
+Scenario: no-coreutils-custom-base
+  Given the journey runs on a Docker-enabled project of its own (no-coreutils)
+  And a fresh isolated home
+  And the launcher provisions home files and a startup hook
+  And the launcher is configured
+  When the user runs `agents-sandbox shell --docker`
+  Then the no-coreutils base has helper-prepared home and Docker state
+  When the user stops the project VM
+  And the no-coreutils project Dockerfile is present for the volume command
+  When the user migrates the home volume
+  # check
+  Then the migrated home volume keeps the marker on the no-coreutils base
 ```

@@ -49,10 +49,53 @@ var entryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 // ReasonMeaning is the one-line meaning of a refusal reason.
 func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason] }
 
-// ReferencesOmittedEntry reports whether a key or string value of document holds
-// the name of an entry the seed leaves out as a whole word.
-func ReferencesOmittedEntry(document *configdecode.TransferDocument, names []string) bool {
-	return document != nil && referencesAny(document.Root, names)
+// referenceScoper is the optional policy role that narrows where an omitted
+// entry's name can be a reference: the settings the policy does not review.
+type referenceScoper interface {
+	referringSettings(document *configdecode.TransferDocument) *configdecode.TransferValue
+}
+
+// RemoveUntransferred removes from document what a seed of a policy that drops
+// state leaves out of the copy: that state, and the top-level entries the user
+// may leave out. Another policy's document is unchanged.
+func RemoveUntransferred(policy TransferPolicy, document *configdecode.TransferDocument) {
+	dropper, ok := policy.(stateDropper)
+	if !ok {
+		return
+	}
+	dropper.DropState(document)
+	for _, path := range OmittableEntries(policy, document) {
+		if len(path) == 1 {
+			// Without a fingerprint nothing counts as changed.
+			omitEntries(document, []OmitEntry{{Path: path, Fingerprint: ""}})
+		}
+	}
+}
+
+// ReferencesOmittedEntry reports whether document refers to one of the entries
+// at the omitted paths, which the seed leaves out: a key or string value holds
+// the entry's name as a whole word, in a setting policy does not review itself
+// where it says which those are. A top-level setting has no name to refer to,
+// so only the same setting in document counts for it.
+func ReferencesOmittedEntry(
+	policy TransferPolicy, document *configdecode.TransferDocument, omitted [][]string,
+) bool {
+	if document == nil {
+		return false
+	}
+	var names []string
+	for _, path := range omitted {
+		if len(path) > 1 {
+			names = append(names, path[len(path)-1])
+		} else if lookupMember(document, path...) != nil {
+			return true
+		}
+	}
+	referring := document.Root
+	if scoper, ok := policy.(referenceScoper); ok {
+		referring = scoper.referringSettings(document)
+	}
+	return referencesAny(referring, names)
 }
 
 // OmitEntry names a whole entry to leave out and the fingerprint its value had

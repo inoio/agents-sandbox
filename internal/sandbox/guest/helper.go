@@ -7,7 +7,7 @@ import (
 
 // HelperPath is the absolute guest path of the static agents-sandbox guest
 // helper binary installed by the runner image.
-const HelperPath = "/opt/agents-sandbox/bin/agents-sandbox-guest"
+const HelperPath = "/opt/agents-sandbox/libexec/agents-sandbox-guest"
 
 // Exit codes reported by the guest helper.
 const (
@@ -17,6 +17,14 @@ const (
 	ExitConnect    = 3
 	ExitTimeout    = 4
 	ExitHTTPStatus = 5
+)
+
+// Agent events a hook reports through the guest helper's notify-hook verb, the
+// "event" value of the notification it spools.
+const (
+	EventDone  = "done"
+	EventInput = "input"
+	EventError = "error"
 )
 
 // HTTPRequest describes a typed HTTP request for the guest helper to execute

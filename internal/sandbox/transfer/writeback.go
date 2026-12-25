@@ -113,7 +113,7 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 		if configuredPluginList(document, addition.path[0]) {
 			return addition.path[0]
 		}
-	case ConsentProvider, ConsentAPIKey:
+	case ConsentProvider, ConsentAPIKey, ConsentPermission, ConsentPermissionMode:
 	}
 	return ""
 }
@@ -213,7 +213,8 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		Shared: TransferRequest{
 			Path: "", Content: nil, Policy: nil, Direction: TransferWriteBack, UserPatterns: req.UserPatterns,
 			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
-			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitNames: nil,
+			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitPaths: nil,
+			PruneHooks: "", KeptHooks: nil, HookScripts: nil,
 		},
 	})
 	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil}
@@ -294,11 +295,38 @@ func (c *writeBackComparison) collectConsents(
 		if member.Value.Kind == configdecode.TransferObject {
 			c.collectConsents(memberPath, member.Value, installed)
 		}
+		// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL reason="a list the policy does not compare by element holds no element a consent row names: opencode2's plugin row answers only for the whole list"
+		if comparesElements(c.policy.Compare(memberPath)) {
+			c.collectElementConsents(memberPath, member.Value, context)
+		}
+	}
+}
+
+// collectElementConsents records the consent each element the baseline lacks
+// needs, at the path of the list that holds it.
+func (c *writeBackComparison) collectElementConsents(
+	listPath []string, list *configdecode.TransferValue, context *PolicyContext,
+) {
+	held := c.baseline[pathDigest(listPath)].Elements
+	for _, element := range list.Elements {
+		// An element was encoded with its list, so it encodes alone.
+		value, _ := valueDigest(element)
+		if slices.Contains(held, value) {
+			continue
+		}
+		if consent, ok := c.policy.Consent(listPath, element, context); ok {
+			c.addConsent(listPath, consent)
+		}
 	}
 }
 
 // needsConsent distinguishes the first integration, a new key, and a new
 // provider or target that changed to a provider outside the baseline.
+//
+// A ConsentPermission is a list element: collectElementConsents asks for it, so
+// no member reaches here with one.
+//
+//nolint:exhaustive // see above
 func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, node *configdecode.TransferValue) bool {
 	switch consent.Kind {
 	case ConsentMCP, ConsentPlugin:
@@ -314,6 +342,10 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 			comparison, _ = c.baseline.Compare(keyPath, emptyNativeMCP)
 			return comparison == NodeEqual
 		}
+	case ConsentPermissionMode:
+		// A mode the baseline lacked is the agent's default, which asks first.
+		comparison, _ := c.baseline.Compare(keyPath, node)
+		return comparison == NodeChanged || comparison == NodeAbsent && node.Scalar != claudeDefaultMode
 	case ConsentAPIKey:
 		return !c.baseline.Holds(keyPath)
 	case ConsentProvider:
@@ -410,11 +442,18 @@ func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode
 	var refusals []UnitRefusal
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
-		if c.policy.Compare(memberPath) == CompareNone {
+		switch mode := c.policy.Compare(memberPath); mode {
+		case CompareNone, CompareElements, CompareHeld:
 			if member.Value.Kind == configdecode.TransferObject {
 				refusals = append(refusals, c.comparedPaths(memberPath, member.Value)...)
 			}
 			continue
+		case CompareAppend:
+			if c.dropsElement(memberPath, member.Value) {
+				refusals = append(refusals, c.refusal(memberPath))
+			}
+			continue
+		case CompareExact, CompareOrderedGroup:
 		}
 		comparison, _ := c.baseline.Compare(memberPath, member.Value)
 		if comparison == NodeChanged && !c.consentedIntegration(memberPath) ||
@@ -423,6 +462,14 @@ func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode
 		}
 	}
 	return refusals
+}
+
+// dropsElement reports whether the candidate list lacks an element the baseline
+// holds; the walk admits only a list at a path compared by append.
+func (c *writeBackComparison) dropsElement(keyPath []string, node *configdecode.TransferValue) bool {
+	held := c.baseline[pathDigest(keyPath)].Elements
+	kept := elementDigests(node)
+	return slices.ContainsFunc(held, func(value string) bool { return !slices.Contains(kept, value) })
 }
 
 // consented reports whether a consent admits an addition at keyPath.

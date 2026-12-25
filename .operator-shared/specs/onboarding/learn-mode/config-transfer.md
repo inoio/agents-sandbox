@@ -22,9 +22,10 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
 gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2, claude-code) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included. The heuristic retires,
+seed and the after-run write-back, `config learn` included; codex has no strict write-back, so its write-back stays
+the heuristic one ([codex `config.toml`](#codex-configtoml)). The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -110,7 +111,7 @@ structural and secrecy checks.
   path refuses. Members must not overlap — one value set in two members, one ordered group split across them, or
   the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
   files is not a reviewed fact. The merged members are the candidate effect.
-- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`) whose value the session
+- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`; declared on the policy's row beside its authorization and consent, so the three cannot drift) whose value the session
   added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for the explicitly
    consented additions below; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
@@ -215,7 +216,9 @@ when it is `Authorization` or `X-API-Key`, or `secretshape.NamesAStoredSecret` a
 `X-Auth-Token`, `X-Goog-Api-Key`). `Cookie`, `Set-Cookie`, `Proxy-Authorization`, and `Host` are never copied. Any other
 header is an ordinary setting: it stays an unevaluated path the user tier authorizes, and the shape rules judge its value.
 The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
-gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
+gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine. On an explicit port
+other than 443 the seed refuses a literal or an undeclared reference as `credential-endpoint-port`
+(see [Credential transformation and identity](#credential-transformation-and-identity)).
 
 | Header value | Host seed | Write-back |
 | --- | --- | --- |
@@ -298,11 +301,11 @@ cannot be distinguished from a credential by intent. This is a bounded supported
 prevention of arbitrary covert encoding by a malicious writer. That limitation does not authorize
 unrestricted identifiers, prompts, commands, permission resources, package selectors, or endpoint paths.
 
-### claude-code `settings.json` (seed only)
+### claude-code `settings.json`
 
 `claudeCodePolicy` (`claude_policy.go`) decides the host seed of `~/.claude/settings.json`, the unit `agent.ConfigUnit`
-names for claude-code; it has no write-back, so `WriteBackPolicyFor("claude-code")` is false and a session's changes are
-not carried. Its rows were taken from claude-code's documented settings, not checked against a release
+names for claude-code. It also implements `WriteBackPolicy` (below), so a session's changes are compared with the
+baseline and carried. Its rows were taken from claude-code's documented settings, not checked against a release
 (`HarnessVersion` is `unverified`).
 
 - **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
@@ -311,7 +314,7 @@ not carried. Its rows were taken from claude-code's documented settings, not che
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
-  guest variable's value; this was not run against claude-code (journey #1369). The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
+  guest variable's value; the `strict-claude-seed` journey runs this seed in a real VM and checks the scope and that the VM holds only the placeholder, but not that the upstream accepts the substituted key. claude-code asks "Do you want to use this API key?" on its first start after the seed, defaulting to No. The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
   (and the key scoped to its host) only as an `https` URL with a lowercase DNS name of at least two labels and a letter-led
   top label, no port, userinfo, query, fragment or path beyond `/`. Any other base URL (http, local name, address)
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
@@ -319,12 +322,158 @@ not carried. Its rows were taken from claude-code's documented settings, not che
 - **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
   unit (`excluded-path`); the policy lists them as omittable entries, so an interactive seed may offer to leave them
   out and import the rest. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
-  included, are unreviewed: refused unless the user declares them, and the unit installs whole or not at all, so one
-  such path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
+  included, are unreviewed: refused unless the user declares them. `hooks`, `statusLine` and each `mcpServers` entry are
+  also omittable, offered before the declare offer, so the user chooses between leaving the entry out and authorizing
+  it (`specs/onboarding/learn-mode/entry-omission.md`). The unit installs whole or not at all, so any other unreviewed
+  path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
+- **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
+  `ReviewHooks`): one question naming every handler and asking for all, none (the default), or hook by hook. The
+  selection is by the handler's position in the table (`Hook.Position`), so equal-looking handlers stay apart; choosing
+  none of a runnable set is declining. Consent covers what was shown and selected: a handler
+  may add `timeout`, `statusMessage` (a spinner label, not shown), `if`, and, on a command, `async`; the question shows
+  the last two, since they change when or whether the handler can block. One with `if` on an event claude-code never
+  evaluates it on is left out, since it never runs. A handler or
+  matcher group with any other key or another type of those, or a text that cannot be shown whole (too long, control characters, secret or
+  webhook shaped), or that the walk would refuse on its own (`importRefusal`), never runs, a reason never repeats a hidden text, and a saved `hooks` pattern is ignored by every seed. The pattern is still saved, since
+  the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
+  not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.
+  `prompt` and `agent` handlers run.
+  A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
+  the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too;
+  a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
+  other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
+  other content, and, if executed itself,
+  has a shell, `python3` or `node` shebang. A script holding the value of a credential the unit's settings classified is
+  refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses
+  the unit. The default image has no node, so hooks that run a script by `node` (name or
+  shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
+  selected ones. The launcher creates the project Dockerfile (`image.NodeDockerfile`) only where none exists, and asks
+  first, naming the hooks; declining drops them and keeps the rest of the selection. It never edits an existing one and
+  does not read it for node. There, and where it cannot create one (no project config at the checkout root, since one
+  approval covers one dir, or a linked config dir), the hooks are imported without a question and the user is told the
+  lines to add (`image.NodeBlock`) to its final stage, before a non-root `USER`, or, where neither this run's
+  Dockerfile nor the checkout root's exists, the whole file (`image.NodeDockerfile`). The file is written only after the seed admitted the hooks,
+  created exclusively (and removed again if it cannot be written), so one that appeared meanwhile stays, and exactly those bytes are approved. The consent covers command and file, not content. Each script is read once, so the installed bytes
+  are those of the offer. It lands in the managed scope's `hooks/` (0755), never over a different file, before the unit: if one cannot be
+  written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
+  (`TransferRequest.PruneHooks` and `KeptHooks`, refused as `omitted-entry-changed` when the table changed since the
+  offer or a selected handler can no longer run). Write-back and later runs read only the managed copy, so a partial selection is held like any pruned table.
+  Declining or a table of an unknown shape leaves the
+  entry offers below; after a declined selection no declare offer may authorize `hooks`. The offer is made only when the install would then succeed, by the same dry run as the
+  secret offer (`dryRunInstall`, `installPreconditionsHold`). `strict-claude-seed` imports the
+  runnable hooks and shows in a later session that claude-code runs them without asking: a formatter on `PostToolUse`,
+  a command guard on `PreToolUse` that blocks, a context hook on `SessionStart` and `notify-send` on `Stop`. A
+  `PreToolUse` hook whose program is missing (exit 127) does not block; claude-code only reports it,
+  unless the hook sets `onFailure: "block"`, which the review does not admit. The journey also
+  asserts the warnings on an offered hook, chooses hook by hook, and declines one, which is neither imported nor run.
+  Only node is offered for the image: with `python3` it was the most used interpreter in a survey of 451 public
+  `settings.json` files. Offering another program would need the check to read the image that will be built, not the
+  default base.
+- **Missing-needs warnings.** The hook offer names, per runnable hook, host variables and programs the sandbox will not
+  have (`HookOffer.Needs`, `hookcheck.CommandNeeds`/`ScriptNeeds`). They are advisory, never exclude a hook, and carry
+  names only. They prefer silence to a false alarm: programs come from a list of tools known to be absent from the
+  managed base and are read from shell scripts only, and a shell script that sources a file or
+  calls `eval` reports nothing. `python3` and `node` scripts are not read. The prompt never presents a hook without a warning as checked.
+- **Shared with codex.** `transfer/hooks.go` holds the review and pruning for both agents; a `hookDialect`
+  (`claude_hooks.go`, `codex_hooks.go`) says which handler keys, events and types the agent runs, and `hookcheck.Agent`
+  its scripts directory and variables. See [codex hooks](#codex-hooks).
+- **Write-back.** The unit and the managed file are `settings.json`. The rows carry the comparison:
+  `permissions.allow` compares by element (`CompareElements`): the baseline records its elements' digests so an added rule
+  is named, and a dropped rule only tightens; `ask` and `deny` compare by append (`CompareAppend`): an added rule is free
+  and a dropped one, or a dropped list, refuses (`writeback-changed`); `env.ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and
+  `ANTHROPIC_BASE_URL` compare exactly, so a redirected endpoint or a typed key never carries; `permissions.defaultMode`
+  may change but not disappear (`CompareHeld`). A rule list is a flat array of strings, in the seed and the write-back
+  alike. Every other reviewed setting is free. Consent is individual: each rule added to `allow` (`ConsentPermission`)
+  and a `defaultMode` other than `plan` that differs from the baseline (`ConsentPermissionMode`; an absent baseline
+  mode counts as `default`); the finding names them and asks
+  as a whole, defaulting to Skip. An `env` credential that holds the entry's own `${NAME}` placeholder, declared as a
+  literal-placeholder secret whose scope covers the key's host and, when it is limited to header fields, the header
+  claude-code sends the key in, is an authorized reference on write-back (the seed wrote it); any other reference
+  refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
+  refuses the unit, like the seed.
+- `agent.ReadBackPaths` declares `.claude/settings.json` so the strict write-back sees the session change it; the
+  read-back never classifies it (`readback.SkipsInlineCredentials`) and the heuristic write-back skips it.
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
 - The strict seed reaches `settings.json` through the unit even though the heuristic seed and the read-back withhold it
   (`readback.unclassifiedConfigFiles`); the withholding stands for every other path.
+
+### codex `config.toml`
+
+`transfer/codex_policy.go` decides the host seed of `~/.codex/config.toml`; its rows were read from codex's source at
+rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
+
+- **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
+  `sandbox_mode`, and `approval_policy` with `on-request` or `untrusted`. `never`, `granular` and every path without a
+  row are left to the user tier. The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
+- **Features.** A feature is admitted by name (`codexFeatures`) only when it was reviewed to neither reduce an approval
+  prompt nor load remote code, whichever way it is set. Switches such as `write_stdin_approval`, `guardian_approval`,
+  `hooks`, `plugins`, `apps` and `memories` (its consolidation agent runs without approvals), and every unlisted name,
+  are the user tier's, so a feature codex adds later is never copied unasked.
+- **Providers.** `model_provider` is a built-in id or one this file declares. A declared id is a plain name and no
+  built-in id, which codex refuses to redefine. A `name` that selects a login of codex's own (`OpenAI`,
+  `Amazon Bedrock`, `Amazon Bedrock Runtime`, `Google Cloud Vertex AI`) is unreviewed. `base_url` is `https` with a
+  plain DNS name, or `http`/`https` to a loopback host or the host gateway, without userinfo, query or fragment; a path
+  other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. Header tables,
+  `query_params`, `auth`, `aws`, `gateway_oauth`, `credential_file`, `requires_openai_auth = true`,
+  `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url` and `profiles.<name>.chatgpt_base_url` refuse.
+- **Key.** codex expands no placeholder in its config. It reads the variable `env_key` names and sends the value as a
+  bearer token. A literal `experimental_bearer_token` therefore becomes a secret for the `base_url` host and the
+  `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
+  refuses beside an `env_key`, without an accepted `base_url`, for a local host, for a port other than 443, when empty,
+  and for a provider id whose derived name starts with a digit.
+- **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a declared
+  secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
+  `credential-conflict`. An undeclared name is `dependency-missing`; the refusal names variable, host and
+  `env.secret.yaml` when the name is upper-case words joined by `_`, and no secret is offered. A value that is no
+  variable name or looks like a key is refused unshown. For a local host every `env_key` refuses like a literal token,
+  declared or not: no secret is substituted there.
+- **Dropped without a question.** `[projects]`, `[notice]` and `[tui.model_availability_nux]` are codex's records of its
+  own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
+  nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).
+  A file with nothing left installs and refuses nothing.
+- **Left out on request.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`
+  ([entry omission](entry-omission.md)).
+- **Write-back.** The policy is no `WriteBackPolicy`, so a session's changes take the heuristic write-back as without the
+  switch, except for hooks and their trust. It can save what the seed left out, such as `[projects]` or an MCP server.
+
+### codex hooks
+
+Facts about codex below were read in its source at rust-v0.180.0; the parts marked VM are asserted by `strict-codex-seed`.
+
+- **Scope.** Under the strict switch the hooks are reviewed apart from the config (`transfer.SeparatesHooks`,
+  `firstrun/codex_hooks.go`). `codexHooks` (`transfer/codex_hooks.go`) is the `hookDialect`.
+- **Sources.** `~/.codex/hooks.json`, strict JSON as codex reads it, then `[hooks]` of `config.toml` without `state`,
+  merged per event in codex's own order. A source of an unknown shape is reported and does not stop the other.
+  `hooks.json` counts as host setup (`HostFiles`), so a host with nothing else gets the menu. A hook the host turned off
+  (`enabled = false` in `state`) is offered and installed as active; the question says so.
+- **Target.** One file, the per-slug `codex/hooks.json`, written after the scripts. Hooks never travel in the
+  `config.toml` copy, and either import succeeds when the other refuses: a secret in a hook command does not refuse the
+  config. An existing `hooks.json` in any config scope is kept and nothing is imported. The question is
+  asked before the seed's lock; under it the hosts' files and scripts are read again and must match the review
+  (`HookReview.Fingerprint`).
+- **Differences in the review.** `prompt` and `agent` never run in codex and an unknown event is ignored, so both are left
+  out. `onFailure` is admitted and shown when it blocks; codex drops such a handler with `async` or on `SessionEnd`,
+  `PreModelRequest` and `PostModelRequest`, so the review does too. A timeout that is not a whole number would fail codex's
+  whole file. `${NAME}` in a command is the shell's: no placeholder resolution applies to `hooks.json`. An expansion with an operand
+  (`${NAME:-text}`) is left out, since it can carry a literal secret. A script named by its
+  absolute host path is called from `$HOME` in the copy (`hookcheck.Agent.FromHome`), and the offer shows that form.
+- **Credentials.** A handler whose command, matcher, status message, or script holds a value of `transfer.CodexCredentials` is
+  left out unshown: the classified credentials of `config.toml`, and the literal values of at least eight characters that
+  `secretshape.SearchedValues` finds in the rest of it (secret-named keys and lists, env and header tables, the values of
+  secret-named flags and headers in argument lists, URL passwords, secret query values and the user name of a web URL without a password; a header value
+  also without its scheme word). A flag's value or an assignment that is a bare upper-case word names a variable and is
+  not searched. The config is read again under the lock, where every decoded string and key of the new `hooks.json` and
+  the chosen scripts are judged. Matching is literal, so another encoding of a value passes. `auth.json` is not read; only
+  the shape rules cover its tokens.
+- **Trust.** codex runs a hook only once the user trusts its definition, and keeps that in `[hooks.state]` of the VM's
+  `config.toml`, keyed by the file, event and position. The import neither copies nor writes it: codex's review is the second
+  consent, given where the hook runs. It survives a restart with the home volume (VM). The hash codex trusts covers the
+  definition, not a called script's content.
+- **Write-back.** The candidate loses its `hooks`, and takes those of the managed `config.toml`, which the write replaces
+  (`transfer.WithHooksOf`). A session that changed nothing else than the managed file gets no finding. Settings another scope supplies are not
+  in that file, so with such settings trusting a hook still proposes writing them per slug.
+  Changes to `hooks.json` or a script inside the VM are overwritten on the next run.
 
 ## User-authorized paths
 
@@ -407,7 +556,8 @@ secret-scanning grammar may override parser interpretation. Unsupported syntax o
 The supported syntax set is documented and tested rather than presented as all JSON5/YAML/TOML by default.
 
 Output is serialized from the authorized structure, not copied from the original text. Non-semantic
-comments are omitted. No semantic setting is dropped to make a candidate pass. Decoding the serialized
+comments are omitted. No semantic setting is dropped to make a candidate pass; the one exception is the fixed list of
+[codex's own state](#codex-configtoml). Decoding the serialized
 output preserves the supported structure, scalar semantics, and ordered permission rules, except at
 explicitly authorized credential locations. Serialization failure refuses the candidate.
 Order preservation includes object/mapping members wherever a harness uses their order, not only arrays.
@@ -420,6 +570,13 @@ A credential is never sent to a plaintext `http://` endpoint. The exception is a
 sandbox's host gateway, for a local model server. A literal key for an `https` endpoint on the host gateway
 is not migrated: the recorded spike shows that route delivers the placeholder unsubstituted, so the key
 could never authenticate there. A user-declared reference stays the user's choice.
+
+The runtime intercepts only port 443, so it substitutes no secret for an `https` endpoint on another port. In the
+opencode2 policy the seed refuses a provider key or MCP credential header whose `baseURL` or `url` names such a port as
+`credential-endpoint-port`: a literal is not stored, and an undeclared reference gets no secret offer. A declared
+reference stays the user's choice here too, and an MCP server can still be left out as a whole. `:443` and no port are
+the same endpoint. A local host is exempt, since port 443 would not help there. The write-back has no port rule: a
+literal the user keeps in the managed config must not block saving an unrelated change.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a
@@ -589,6 +746,10 @@ strict JSON (it refuses every commented `opencode.jsonc`) were rejected.
 **YAML:** `go.yaml.in/yaml/v4`'s `Node` API keeps order, positions, anchors, and aliases but reports no duplicate keys
 and ignores a second document, so the walker refuses duplicate keys (compared on the decoded string), anchors and
 aliases, tags, and any document after the first. A mapping key must be a scalar resolving to `!!str`.
+
+**TOML:** `github.com/pelletier/go-toml/v2` decodes into a map, refusing duplicate keys in every spelling; the tree is
+built from the map with members sorted by key, since TOML tables carry no order. Dates, times, `inf`, and `nan` refuse.
+A node's offset is its position in the walk, not a byte offset: it keeps two refusals apart and locates nothing.
 
 **Maintenance** for a harness version bump or a catalogue refresh (`internal/modelsdev` holds only provider ids, model
 ids, families, and each provider's `api` host and `npm` value, with the fetch time and source digest; nothing fetches it

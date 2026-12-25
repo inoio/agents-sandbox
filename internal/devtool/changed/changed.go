@@ -276,9 +276,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/fetch_base_test.go":                {"fetch-base-test"},
 	"scripts/brain-check.sh":                         {"brain-check", "brain-check-test"},
 	"test/scripts/brain_check_test.go":               {"brain-check", "brain-check-test"},
-	"scripts/backport-audit.sh":                      {"backport-audit-test"},
 	"test/scripts/backport_audit_test.go":            {"backport-audit-test"},
-	"scripts/open-backport-pr.sh":                    {"open-backport-pr-test"},
 	"test/scripts/open_backport_pr_test.go":          {"open-backport-pr-test"},
 	"scripts/new-changelog-fragment.sh":              {"new-changelog-fragment-test"},
 	"test/scripts/new_changelog_fragment_test.go":    {"new-changelog-fragment-test"},
@@ -291,7 +289,13 @@ func addNamedTargets(path string, add func(...string)) bool {
 	}
 	switch {
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
-		add("changed-files-test", "changed-packages-test", "changed-targets-test")
+		add(
+			"backport-audit-test",
+			"changed-files-test",
+			"changed-packages-test",
+			"changed-targets-test",
+			"open-backport-pr-test",
+		)
 		return true
 	case shellMatch(".github/workflows/*", path):
 		add("actionlint", ciGuardsCheck)

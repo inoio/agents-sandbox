@@ -220,3 +220,60 @@ func TestLacksHeldNamesAMissingDigest(t *testing.T) {
 	require.False(t, lacksHeld([]string{"a"}, map[string]bool{"a": true, "b": true}))
 	require.False(t, lacksHeld(nil, nil))
 }
+
+func TestFingerprintRecordsTheElementsOfAListThePolicyComparesByElement(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	document := parsedEffect(t,
+		`{"model":"opus","permissions":{"allow":["b","a","b"],"ask":[],"deny":["x"],"additionalDirectories":["/y"]}}`)
+
+	fingerprint, err := FingerprintEffect(policy, document)
+	require.NoError(t, err)
+
+	allow := fingerprint[pathDigest([]string{"permissions", "allow"})]
+	require.Len(t, allow.Elements, 2, "distinct elements, sorted")
+	require.True(t, slices.IsSorted(allow.Elements))
+	require.False(t, allow.Fixed, "an allow list may lose rules")
+	deny := fingerprint[pathDigest([]string{"permissions", "deny"})]
+	require.Len(t, deny.Elements, 1)
+	require.True(t, deny.Fixed, "a deny list may not lose rules")
+	require.Empty(t, fingerprint[pathDigest([]string{"permissions", "ask"})].Elements)
+	require.True(t, fingerprint.Holds([]string{"permissions", "ask"}))
+	require.Empty(t, fingerprint[pathDigest([]string{"permissions", "additionalDirectories"})].Elements)
+	require.Empty(t, fingerprint[pathDigest([]string{"model"})].Elements)
+	require.Empty(t, fingerprint[pathDigest(nil)].Elements)
+}
+
+func TestFingerprintsAreEqualOnlyWhenTheyRecordTheSameNodes(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	claudeFingerprint := func(content string) EffectFingerprint {
+		fingerprint, err := FingerprintEffect(policy, parsedEffect(t, content))
+		require.NoError(t, err)
+		return fingerprint
+	}
+	base := claudeFingerprint(`{"permissions":{"allow":["a"]}}`)
+
+	require.True(t, base.Equal(claudeFingerprint(`{"permissions":{"allow":["a"]}}`)))
+	require.False(t, base.Equal(claudeFingerprint(`{"permissions":{"allow":["b"]}}`)))
+	require.False(
+		t,
+		claudeFingerprint(`{"model":"a"}`).Equal(claudeFingerprint(`{"model":"b"}`)),
+		"a value alone differs",
+	)
+	require.False(t, base.Equal(claudeFingerprint(`{"permissions":{"allow":["a"]},"model":"x"}`)))
+
+	tampered := claudeFingerprint(`{"permissions":{"allow":["a"]}}`)
+	key := pathDigest([]string{"permissions", "allow"})
+	entry := tampered[key]
+	entry.Elements = nil
+	tampered[key] = entry
+	require.False(t, base.Equal(tampered), "the recorded elements count")
+	entry = base[key]
+	entry.Fixed = true
+	tampered = claudeFingerprint(`{"permissions":{"allow":["a"]}}`)
+	tampered[key] = entry
+	require.False(t, base.Equal(tampered), "the fixed mark counts")
+}

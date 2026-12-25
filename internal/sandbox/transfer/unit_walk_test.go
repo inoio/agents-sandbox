@@ -81,20 +81,20 @@ func TestWalkUnitChecksAnUncopiedMember(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		content string
-		omitted []string
+		omitted [][]string
 		reason  TransferReason
 	}{
 		"a path the write-back compares": {content: `{"permission":{"bash":"allow"}}`, reason: ReasonUnsupportedFile},
 		"a document that does not parse": {content: `{`, reason: ReasonInvalidSyntax},
 		"a root that is not an object":   {content: `[]`, reason: ReasonValueOutsideDomain},
 		"a reference to an omitted entry": {
-			content: `{"model":"ghost/x"}`, omitted: []string{"ghost"}, reason: ReasonOmittedEntryReferenced,
+			content: `{"model":"ghost/x"}`, omitted: [][]string{{"mcp", "ghost"}}, reason: ReasonOmittedEntryReferenced,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			shared := seedShared()
-			shared.OmitNames = test.omitted
+			shared.OmitPaths = test.omitted
 
 			walk := walkOf(t, TransferSeed, []UnitFile{{Path: unitConfig, Content: []byte(test.content)}}, shared)
 

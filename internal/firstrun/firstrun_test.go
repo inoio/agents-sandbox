@@ -345,7 +345,7 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvSecretFile()), "OPENAI_API_KEY=sk-user@api.openai.com\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}

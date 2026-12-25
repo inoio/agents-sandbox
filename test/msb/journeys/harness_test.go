@@ -62,7 +62,7 @@ func TestMCPAdaptersDeclareTheServerTheHarnessesWay(t *testing.T) {
 			}
 		}
 		if mcp.HomeFiles != nil {
-			for _, content := range mcp.HomeFiles(stubMCPServerName, url) {
+			for _, content := range mcp.HomeFiles(stubMCPServerName, url, 0) {
 				declared = declared || strings.Contains(content, url)
 			}
 		}

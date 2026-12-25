@@ -459,3 +459,49 @@ func TestWriteProjectFixtureWrapsAnUnremovablePreviousEntry(t *testing.T) {
 		t.Errorf("a non-empty directory in the way: error = %v, want the wrapped removal failure", err)
 	}
 }
+
+// sentStub is a stub whose turns held exactly the text it names.
+type sentStub struct {
+	fakeStubProvider
+
+	sent string
+}
+
+func (s sentStub) SentToModel(text string) bool { return text == s.sent }
+
+func TestStepScriptShellCommandArmsTheHarnesssShellCall(t *testing.T) {
+	for agentName, want := range map[string]ToolCall{
+		claudeCodeAgentName: {Name: "Bash", Arguments: `{"command":"touch x"}`},
+		codexAgentName:      {Name: "exec_command", Arguments: `{"cmd":"touch x"}`},
+	} {
+		stub := &armingStub{}
+		c := &Context{TB: t, Stub: stub, Harness: Harnesses[agentName]}
+		if err := StepScriptShellCommand("touch x").Run(c); err != nil {
+			t.Fatal(err)
+		}
+		if stub.call != want {
+			t.Errorf("%s: call = %+v, want %+v", agentName, stub.call, want)
+		}
+	}
+	for name, c := range map[string]*Context{
+		"no stub":       {TB: t, Harness: claudeCodeHarness},
+		"no shell call": {TB: t, Stub: &armingStub{}},
+	} {
+		if err := StepScriptShellCommand("touch x").Run(c); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestStepAssertSentToModel(t *testing.T) {
+	c := &Context{TB: t, Stub: sentStub{sent: "seen"}}
+	if err := stepAssertSentToModel("it", "seen", time.Millisecond).Run(c); err != nil {
+		t.Errorf("sent text: %v", err)
+	}
+	if err := stepAssertSentToModel("it", "unseen", time.Millisecond).Run(c); err == nil {
+		t.Error("unsent text: want an error")
+	}
+	if err := stepAssertSentToModel("it", "seen", time.Millisecond).Run(&Context{TB: t}); err == nil {
+		t.Error("without a stub: want an error")
+	}
+}

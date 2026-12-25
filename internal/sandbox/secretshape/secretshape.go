@@ -65,6 +65,12 @@ var digitTokenPatterns = []*regexp.Regexp{
 // of the shapes, so it needs no separate test (and a bare upper-case token such
 // as an AWS key id would otherwise pass as an env-var reference).
 func LooksLikeSecretValue(value string) bool {
+	// Every credential shape needs a separator/punctuation byte or a digit or
+	// an upper-case letter; lower-case prose with none of them cannot match.
+	// gomutants:disable-next-line BRANCH_IF reason="only skips work the shape regexes would do for nothing"
+	if !mightHoldSecretShape(value) {
+		return false
+	}
 	for _, pattern := range secretValuePatterns {
 		if pattern.MatchString(value) {
 			return true
@@ -81,6 +87,22 @@ func LooksLikeSecretValue(value string) bool {
 			if strings.ContainsAny(match[1], "0123456789=") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// mightHoldSecretShape reports whether value contains a byte any credential
+// shape requires: one of ':', '=', '@', '-', '_', a digit, or an upper-case
+// letter (vendor prefixes, base64/JWT prefixes and AWS key ids need the case).
+func mightHoldSecretShape(value string) bool {
+	if strings.ContainsAny(value, ":@=-_") {
+		return true
+	}
+	for index := range len(value) {
+		character := value[index]
+		if character >= '0' && character <= '9' || character >= 'A' && character <= 'Z' {
+			return true
 		}
 	}
 	return false

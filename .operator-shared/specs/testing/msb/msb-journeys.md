@@ -201,7 +201,7 @@ by `driver.IsolatedEnv`). The shared VM also carries state between journeys: a l
 earlier one started, with that run's network policy and any agent session still running in it. A journey that
 needs its own VM starts with `StepOwnProject(<label>)`, which builds the agent's runner image in
 `<agent>-<label>` and points the journey's project there; the teardown sweep covers it, since it removes every sandbox
-in the suite's isolated home. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
+in the suite's isolated home, and on a fresh root the cell's cleanup removes the project's runner-image tag. The shared test-root contract in [`harness-smoke-tests.md`](harness-smoke-tests.md) keeps
 these child project directories' identities distinct and rejects symlinks that could redirect them outside the suite.
 
 A journey cell's `t.TempDir()` HOME is also its state: the launcher records the cell's home volume there, and the
@@ -282,14 +282,13 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   agent explicitly with `--agent` rather than relying on that discovery; it also sets `AGENTS_SANDBOX_AGENT` for the
   launcher-config fallback. The adapter grows a field only when a journey needs it.
 
-The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
+The learn-mode journeys cover **opencode2, oh-my-pi, and codex** (the exposed-login-key journeys cover codex and
 claude-code); core-session covers opencode2, claude-code, codex,
 pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
 provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
-read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
-codex key-path policy for the strict config transfer, and need codex `Learn` facts for its `env_key`
-rewrite (the exemption reasons in `table.go` name each blocker: #821, #873, #1356). The rollout harnesses are #794.
+read-back finds no host-scoped credential to learn (the exemption reasons in `table.go` name each blocker:
+#821, #1356). The rollout harnesses are #794.
 
 - **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
   cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether

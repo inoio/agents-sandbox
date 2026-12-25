@@ -55,6 +55,10 @@ type Context struct {
 	// OAuth is set by StepStartStubOAuthServer: the authorization server and
 	// MCP server the journey's harness signs in to.
 	OAuth *StubOAuthServer
+	// OAuthCallbackPort is the free host loopback port StepStartStubOAuthServer
+	// pinned the harness's OAuth callback to when its MCP facts declare
+	// PinsCallbackPort; zero when the harness uses its own default.
+	OAuthCallbackPort int
 	// SignInTokens are the access tokens the stub issued by the time the MCP
 	// sign-in completed (StepAssertMCPLoginCompleted).
 	SignInTokens []string

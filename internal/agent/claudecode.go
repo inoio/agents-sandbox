@@ -5,11 +5,16 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 )
 
 // claudeCodeName is the canonical registry name of the claude-code agent.
 const claudeCodeName = "claude-code"
+
+// claudeCodeHooksPath is a drop-in of claude-code's managed settings: its hooks
+// merge with the user's and the project's, and neither can turn them off.
+const claudeCodeHooksPath = "/etc/claude-code/managed-settings.d/50-agents-sandbox.json"
 
 type claudeCodeProfile struct{}
 
@@ -28,7 +33,6 @@ func (claudeCodeProfile) ImageSpec() ImageSpec {
 		RequiresNode:   false,
 		OwnsToolTree:   false,
 		RuntimeLibs:    nil,
-		RunnerCommand:  "",
 	}
 }
 
@@ -76,11 +80,14 @@ func (claudeCodeProfile) ProvisionRules() []ProvisionRule {
 // ~/.config/anthropic/credentials, one per profile, where its Console /login
 // keeps its tokens; a guest that sets ANTHROPIC_CONFIG_DIR or
 // XDG_CONFIG_HOME moves that store elsewhere. The profile store's configs
-// and active_config hold no secret. settings.json is withheld: it can hold
-// credentials in shapes the read-back does not classify, so it is neither
-// read back nor copied into managed config.
+// and active_config hold no secret. settings.json is declared so the strict
+// write-back sees that a session changed it; the read-back never classifies
+// it and the heuristic write-back never copies it, because it can hold
+// credentials in shapes the read-back does not classify.
 func (claudeCodeProfile) ReadBackPaths() []string {
-	return []string{".claude/.credentials.json", ".config/anthropic/credentials/*.json"}
+	return []string{
+		".claude/.credentials.json", ".config/anthropic/credentials/*.json", ".claude/" + settingsFileName,
+	}
 }
 
 func (claudeCodeProfile) CredentialProbes() []string { return nil }
@@ -121,4 +128,17 @@ func (claudeCodeProfile) ParseVersion(stdout string) (string, error) {
 // the global CLAUDE.md and the command, subagent, and skill trees.
 func (claudeCodeProfile) InstructionPaths() []string {
 	return []string{claudeRulesFileName, commandsDirName, agentsDirName, skillsDirName}
+}
+
+// ReportingHooks reports the end of a turn, a failed turn, and a request for
+// input. The idle notification is left out: it repeats a finished turn.
+func (claudeCodeProfile) ReportingHooks() HookFile {
+	return jsonHookFile(claudeCodeHooksPath, map[string]any{hooksKey: map[string]any{
+		hookStop:        reportGroup(guest.EventDone, ""),
+		hookStopFailure: reportGroup(guest.EventError, ""),
+		// The permission notification waits seconds, this event does not. It
+		// covers the question tool too, also without permission prompts.
+		hookPermissionRequest: reportGroup(guest.EventInput, ""),
+		"Notification":        reportGroup(guest.EventInput, "elicitation_dialog"),
+	}})
 }

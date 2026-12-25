@@ -29,12 +29,14 @@ var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: true, Header
 // StepSeedLearnSession to copy.
 var configLearnJourney = Journey{
 	Name:      "config-learn-replay",
-	Harnesses: []string{opencode2AgentName, ohMyPiAgentName},
+	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
-		Given(StepFreshHome()),
+		Given(StepOwnProjectForProviderConfig("replay")),
+		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
+		And(StepSeedProviderInVM()),
 		And(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),
 		And(StepWaitReady()),

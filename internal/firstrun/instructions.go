@@ -1,10 +1,15 @@
 package firstrun
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -22,6 +27,51 @@ const (
 // instructionFileExtension is the only file type the seed copies from an
 // instruction tree: free text the secret scan can judge, never a script.
 const instructionFileExtension = ".md"
+
+// unreviewedFrontmatterKeys are the YAML frontmatter keys with which a skill,
+// subagent, or command widens what claude-code may do.
+var unreviewedFrontmatterKeys = []string{"hooks", "mcpServers", "permissionMode", "allowed-tools"}
+
+var (
+	frontmatterBlock = regexp.MustCompile(`(?s)\A\x{FEFF}?---[ \t]*\r?\n(.*?\n)---[ \t]*\r?(\n|\z)`)
+	// topLevelKey reads the lines of a frontmatter that is no strict YAML, as
+	// claude-code's often is not (an unquoted colon in a description).
+	topLevelKey = regexp.MustCompile(`(?m)^["']?([A-Za-z-]+)["']?[ \t]*:`)
+)
+
+// UnreviewedInstruction is a copied instruction file, by its path below the
+// managed config dir, and the frontmatter keys it declares that nothing
+// reviewed. It holds no value of the file.
+type UnreviewedInstruction struct {
+	Path string
+	Keys []string
+}
+
+// unreviewedKeys returns which of unreviewedFrontmatterKeys content declares.
+func unreviewedKeys(content []byte) []string {
+	block := frontmatterBlock.FindSubmatch(content)
+	if block == nil {
+		return nil
+	}
+	var declared []string
+	var root map[string]any
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="the delimiter lines only mark the YAML document"
+	if yaml.Unmarshal(block[1], &root) == nil {
+		declared = slices.Collect(maps.Keys(root))
+	} else {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the delimiter lines hold no key, and any negative limit means all matches"
+		for _, match := range topLevelKey.FindAllSubmatch(block[1], -1) {
+			declared = append(declared, string(match[1]))
+		}
+	}
+	var keys []string
+	for _, key := range unreviewedFrontmatterKeys {
+		if slices.Contains(declared, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // prunedInstructionDirs are directories never descended into inside an
 // instruction tree: a checkout's history and installed dependencies.
@@ -85,6 +135,7 @@ type instructionSeedOutcome struct {
 	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
 	overCap        int      // files of the units past the seed's file-count or byte cap
 	admitted       []string // host paths of the files that were copied
+	unreviewed     []UnreviewedInstruction
 }
 
 // seedInstructions copies a's planned instruction units (planInstructions) to
@@ -106,6 +157,7 @@ func seedInstructions(
 		escapingLinks:  plan.escapingLinks,
 		overCap:        0,
 		admitted:       nil,
+		unreviewed:     nil,
 	}
 	copiedBytes := 0
 	for _, unit := range plan.units {
@@ -133,6 +185,9 @@ func seedInstructions(
 			outcome.copied++
 			outcome.admitted = append(outcome.admitted, source.hostPath)
 			copiedBytes += len(contents[index])
+			if keys := unreviewedKeys(contents[index]); len(keys) > 0 {
+				outcome.unreviewed = append(outcome.unreviewed, UnreviewedInstruction{Path: source.rel, Keys: keys})
+			}
 		}
 	}
 	return outcome

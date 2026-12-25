@@ -2,8 +2,10 @@ package agent_test
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -149,5 +151,21 @@ func TestOnlyAgentsWithStateDefaultsImplementStateDefaulter(t *testing.T) {
 	codex, _ := agent.Lookup("codex")
 	if _, ok := agent.AsStateDefaulter(codex); ok {
 		t.Error("codex declares no state defaults")
+	}
+}
+
+func TestClaudeCodeHooksReportEachEvent(t *testing.T) {
+	file := reportingHooks(t, "claude-code")
+	want := map[string]string{
+		"Stop ":                           "command done",
+		"StopFailure ":                    "command error",
+		"PermissionRequest ":              "command input",
+		"Notification elicitation_dialog": "command input",
+	}
+	if got := jsonHooks(t, file.Content); !maps.Equal(got, want) {
+		t.Errorf("hooks = %v, want %v", got, want)
+	}
+	if !strings.HasPrefix(file.Path, "/etc/claude-code/managed-settings.d/") {
+		t.Errorf("path = %q", file.Path)
 	}
 }

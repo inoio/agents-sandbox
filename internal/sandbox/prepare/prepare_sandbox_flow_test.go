@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,6 +150,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -157,7 +159,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 
 	slug := git.MustCheckoutSlug()
 	key := state.Key{Slug: slug, Agent: "opencode2"}
-	vmFS := msbtest.NewTestFS(nil)
+	vmFS := newPrepareTestFS(nil)
 	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
@@ -359,6 +361,7 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -1122,7 +1125,7 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 		Name_:     vm.ProjectVMName(k),
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil), ShellOut: shellOut},
 		Mounts: map[string]msb.MountConfig{
 			mounts.TmpMountPath: msb.Mount.Tmpfs(msb.TmpfsOptions{SizeMiB: 1024}),
 			mounts.WorkspaceMountPath: msb.Mount.Bind(
@@ -1200,7 +1203,7 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	existing.Mounts = map[string]msb.MountConfig{
 		mounts.VMHomeDir: msb.Mount.Named("old-live-home", msb.MountOptions{}),
 	}
-	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
+	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil), ShellOut: shellOut}
 	mock := newCreatedProjectVMMock(k)
 	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 		if existing.DidDestroy() {
@@ -1847,7 +1850,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				mock.SetGotSandbox(&msbtest.MockSandboxHandle{
 					Name_:     vm.ProjectVMName(k),
 					Status_:   msb.SandboxStatusRunning,
-					ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellErr: cause},
+					ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil), ShellErr: cause},
 				})
 				msbtest.WithMsbMock(t, mock)
 				seedReusableHome(t, k, "sha256:abc123")
@@ -1910,8 +1913,11 @@ func newOriginClone(t *testing.T) string {
 // opencode2 agent label and optional environment entries.
 func opencodeImageConfig(env ...string) *dockerspec.DockerOCIImageConfig {
 	return &dockerspec.DockerOCIImageConfig{
-		Env:    env,
-		Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+		Env: env,
+		Labels: map[string]string{
+			"org.agents-sandbox.agent": "opencode2",
+			guestHelperLabel:           guestHelperFilesystem,
+		},
 	}
 }
 
@@ -1965,6 +1971,7 @@ func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVer
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -2008,7 +2015,7 @@ func newExistingProjectVMMock(
 	t.Helper()
 	connectSb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -2031,7 +2038,7 @@ func newExistingProjectVMMock(
 func newCreatedProjectVMMock(key state.Key) *msbtest.MockMsbClient {
 	createdSb := &msbtest.MockSandbox{
 		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -2048,7 +2055,7 @@ func installPrepareSandboxMSBMock(t *testing.T) *msbtest.MockMsbClient {
 	t.Helper()
 	createdSb := &msbtest.MockSandbox{
 		Name_:    "created-vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -2137,7 +2144,7 @@ func existingProjectVMHandle(k state.Key) *msbtest.MockSandboxHandle {
 		Name_:     vm.ProjectVMName(k),
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 }
 
@@ -2299,7 +2306,7 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{})
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil)},
+		CreatedSandbox: &msbtest.MockSandbox{FSValue_: newPrepareTestFS(nil)},
 		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 	msbtest.WithMsbMock(t, mock)
@@ -2466,7 +2473,7 @@ func installRunningProjectVM(t *testing.T, key state.Key, imageRef string) runni
 		Name_:     vm.ProjectVMName(key),
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{Image: imageRef},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil), ShellOut: shellOut},
 	}
 	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
 		connectCalls++
@@ -2474,7 +2481,7 @@ func installRunningProjectVM(t *testing.T, key state.Key, imageRef string) runni
 	}
 	created := &msbtest.MockSandbox{
 		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: shellOut,
 	}
 	return runningProjectVMFixture{
@@ -2510,6 +2517,17 @@ func seedRunnerImageHomeState(
 	}
 }
 
+// newPrepareTestFS builds a sandbox filesystem with the guest helper installed,
+// so prepare tests exercise the post-preflight path.
+func newPrepareTestFS(files map[string][]byte) *msbtest.TestFS {
+	contents := make(map[string][]byte, len(files)+1)
+	maps.Copy(contents, files)
+	if _, ok := contents[guest.HelperPath]; !ok {
+		contents[guest.HelperPath] = []byte("helper")
+	}
+	return msbtest.NewTestFS(contents)
+}
+
 func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *backgroundImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
@@ -2532,10 +2550,12 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	newLabels := map[string]string{
 		dockerfileIDLabel: desiredID,
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	built := false
 	buildCalls := 0
@@ -2625,7 +2645,7 @@ type freshHomeStaleImageFixture struct {
 	builtVersion  *string
 }
 
-func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeStaleImageFixture {
+func installFreshHomeStaleImageFixture(t *testing.T, latest string, preHelper ...bool) *freshHomeStaleImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(newOriginClone(t))
@@ -2652,14 +2672,20 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeSt
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
+	if len(preHelper) > 0 && preHelper[0] {
+		delete(oldLabels, guestHelperLabel)
 	}
 	currentLabels := map[string]string{
 		dockerfileIDLabel: desiredCurrentID,
 		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	upgradeLabels := map[string]string{
 		dockerfileIDLabel: desiredUpgradeID,
 		agentVersionLabel: "2.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
 	}
 	buildCalls := 0
 	builtVersion := ""
@@ -3613,6 +3639,7 @@ func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -3927,6 +3954,7 @@ func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          dockerfileID,
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
+						guestHelperLabel:                            guestHelperFilesystem,
 					},
 				},
 			}, nil
@@ -3935,7 +3963,7 @@ func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 
 	created := &msbtest.MockSandbox{
 		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -4090,6 +4118,73 @@ func TestPrepareSandboxFreshHomeHonorsBackgroundDisposition(t *testing.T) {
 	}
 }
 
+func TestPrepareSandboxFreshHomePreHelperImageRebuildsInsteadOfDeferring(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0", true)
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("image.rebuild=background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 || *fixture.builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one synchronous 1.0.0 build",
+			*fixture.buildCalls, *fixture.builtVersion)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %+v, want no deferred rebuild for a pre-helper image", *tasks)
+	}
+	if got := fixture.prefillImages(); !slices.Equal(got, []string{fixture.currentRef}) {
+		t.Errorf("home prefill images = %v, want rebuilt target %q", got, fixture.currentRef)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.currentDigest {
+		t.Errorf("HomeState ImageDigest = %q, want rebuilt %q", hs.ImageDigest, fixture.currentDigest)
+	}
+	if got := sess.ImageDigest; got != fixture.currentDigest {
+		t.Errorf("session ImageDigest = %q, want rebuilt %q", got, fixture.currentDigest)
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "lacks the guest helper") {
+		t.Errorf("VerboseCalls = %v, want the pre-helper rebuild reason", ui.VerboseCalls)
+	}
+}
+
+func TestPrepareSandboxNoRebuildRejectsPreHelperImageBeforePrefill(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0", true)
+	opts := options.RunOptions{Agent: "opencode2", NoRebuild: true}
+	ui := termiotest.NewTestMock(t)
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err == nil {
+		if sess != nil {
+			sess.Cleanup()
+		}
+		t.Fatal("PrepareSandbox succeeded on a pre-helper image with --no-rebuild")
+	}
+	if !strings.Contains(err.Error(), "--no-rebuild") || !strings.Contains(err.Error(), "guest helper") {
+		t.Errorf("PrepareSandbox error = %v, want --no-rebuild and guest-helper guidance", err)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want none under --no-rebuild", *fixture.buildCalls)
+	}
+	if got := fixture.prefillImages(); len(got) != 0 {
+		t.Errorf("home prefill images = %v, want none before the image is usable", got)
+	}
+}
+
 func TestPrepareSandboxFreshHomeAskNowBuildsBeforePrefill(t *testing.T) {
 	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
 	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
@@ -4222,8 +4317,16 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 
 	const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
 	const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
-	oldLabels := map[string]string{dockerfileIDLabel: desiredCurrentID, agentVersionLabel: "1.0.0"}
-	newLabels := map[string]string{dockerfileIDLabel: desiredUpgradeID, agentVersionLabel: "2.0.0"}
+	oldLabels := map[string]string{
+		dockerfileIDLabel: desiredCurrentID,
+		agentVersionLabel: "1.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
+	newLabels := map[string]string{
+		dockerfileIDLabel: desiredUpgradeID,
+		agentVersionLabel: "2.0.0",
+		guestHelperLabel:  guestHelperFilesystem,
+	}
 	var built atomic.Bool
 	buildCalls := 0
 	dockerMock := &dockertest.MockDockerClient{
@@ -4892,6 +4995,9 @@ func TestPrepareSandboxAssessmentFailureBeforeUpgradeDecisionWritesNoOfferedMark
 	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
 		t.Fatalf("PrepareSandbox error = %v, want ErrInterceptOffWithSecrets", err)
 	}
+	if want := "TOKEN from " + configpaths.Get().ProjectConfigDir(); !strings.Contains(err.Error(), want) {
+		t.Errorf("PrepareSandbox error = %q, want it to contain %q", err, want)
+	}
 	if len(*tasks) != 0 {
 		t.Errorf("registered tasks = %d, want none before disposition", len(*tasks))
 	}
@@ -5221,7 +5327,7 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 		ID_:       "vm-live-env",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre := &msbtest.MockSandboxHandle{
 		Name_:   name,
@@ -5234,7 +5340,7 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -5326,7 +5432,7 @@ func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
 		ID_:       "vm-live-mount",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre := &msbtest.MockSandboxHandle{
 		Name_:   name,
@@ -5336,7 +5442,7 @@ func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
 	}
 	wantSB := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -5425,11 +5531,11 @@ func TestPrepareSandboxMixedEnvAndMountChangesRecreateVM(t *testing.T) {
 		ID_:       "vm-mixed",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	createdSb := &msbtest.MockSandbox{
 		Name_:    name,
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -5499,7 +5605,7 @@ func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
 		ID_:       "vm-env-fallback",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre := &msbtest.MockSandboxHandle{
 		Name_:     name,
@@ -5510,7 +5616,7 @@ func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
 	}
 	createdSb := &msbtest.MockSandbox{
 		Name_:    name,
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -5582,7 +5688,7 @@ func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *
 		ID_:       "vm-fingerprint-fallback",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre := &msbtest.MockSandboxHandle{
 		Name_:     name,
@@ -5593,7 +5699,7 @@ func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *
 	}
 	createdSb := &msbtest.MockSandbox{
 		Name_:    name,
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -5680,7 +5786,7 @@ func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) 
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -5781,7 +5887,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			ID_:       "vm-stale-env",
 			Status_:   msb.SandboxStatusRunning,
 			Cfg:       &msb.SandboxConfig{},
-			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 		}
 		pre := &msbtest.MockSandboxHandle{
 			Name_:   name,
@@ -5791,7 +5897,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		}
 		wantSB := &msbtest.MockSandbox{
 			Name_:    "vm",
-			FSValue_: msbtest.NewTestFS(nil),
+			FSValue_: newPrepareTestFS(nil),
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 			},
@@ -5848,12 +5954,12 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			ID_:       "vm-stale-mount",
 			Status_:   msb.SandboxStatusRunning,
 			Cfg:       &msb.SandboxConfig{},
-			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 		}
 		daemonCalls := &[]msbtest.MockDetachedCall{}
 		wantSB := &msbtest.MockSandbox{
 			Name_:             "vm",
-			FSValue_:          msbtest.NewTestFS(nil),
+			FSValue_:          newPrepareTestFS(nil),
 			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -5906,7 +6012,7 @@ func prepareVMForKeepAlive(t *testing.T, shellErr error) *msbtest.MockSandbox {
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	connectSb := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -6526,7 +6632,7 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 	testutil.WritePath(t, snippet, `{"model":"new"}`)
 
 	name := vm.ProjectVMName(f.key)
-	oldFS := msbtest.NewTestFS(map[string][]byte{
+	oldFS := newPrepareTestFS(map[string][]byte{
 		"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"model":"old"}`),
 	})
 	existing := &msbtest.MockSandboxHandle{
@@ -6539,7 +6645,7 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -6597,7 +6703,7 @@ func TestPrepareSandboxPendingEnvRecordResumesLiveRestart(t *testing.T) {
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -6669,7 +6775,7 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 		ID_:       "vm-mount-reconnect",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre := &msbtest.MockSandboxHandle{
 		Name_:   name,
@@ -6714,7 +6820,7 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -6782,7 +6888,7 @@ func TestPrepareSandboxConnectedLaunchHonorsPendingMountRecord(t *testing.T) {
 	name := vm.ProjectVMName(f.key)
 	wantSB := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -6864,7 +6970,7 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 	})
 	wantSB1 := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -6874,7 +6980,7 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 		ID_:       "vm-mount-revert",
 		Status_:   msb.SandboxStatusRunning,
 		Cfg:       &msb.SandboxConfig{},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: newPrepareTestFS(nil)},
 	}
 	pre1 := &msbtest.MockSandboxHandle{
 		Name_:   name,
@@ -6924,7 +7030,7 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB2 := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -7008,7 +7114,7 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 	daemonCalls1 := &[]msbtest.MockDetachedCall{}
 	wantSB1 := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls1,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -7068,7 +7174,7 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 	daemonCalls2 := &[]msbtest.MockDetachedCall{}
 	wantSB2 := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls2,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -7138,7 +7244,7 @@ func TestPrepareSandboxFailedProvisioningLeavesPendingRecordAndOldFingerprint(t 
 
 	name := vm.ProjectVMName(f.key)
 	daemonCalls := &[]msbtest.MockDetachedCall{}
-	fs := msbtest.NewTestFS(nil)
+	fs := newPrepareTestFS(nil)
 	fs.WriteErr = errors.New("write denied")
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
@@ -7208,7 +7314,7 @@ func TestPrepareSandboxFailedDaemonRestartLeavesPendingRecordAndOldFingerprint(t
 	daemonErr := errors.New("daemon launch failed")
 	wantSB := &msbtest.MockSandbox{
 		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
+		FSValue_: newPrepareTestFS(nil),
 		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
 			return nil, daemonErr
 		},
@@ -7290,7 +7396,7 @@ func TestPrepareSandboxPendingRecordWriteFailureDefersWithoutMutation(t *testing
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	wantSB := &msbtest.MockSandbox{
 		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
+		FSValue_:          newPrepareTestFS(nil),
 		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),

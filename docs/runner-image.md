@@ -89,7 +89,7 @@ reference, silently migrating the project.
 
 The Docker build is skipped when the baked `org.agents-sandbox.dockerfile-id` label matches the current content. This
 label is a hash of the rendered Dockerfile, the build-context files it installs (the `/etc/profile.d` `PATH` merge
-script, the CA-trust helper and its license, the `xdg-open` shim, and the embedded `guestcmd` guest helper sources), and
+script, the CA-trust helper and its license, and the embedded `guestcmd` guest helper sources), and
 the agent version, so an image already built from the exact same inputs is reused instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
@@ -125,7 +125,8 @@ Use `--no-rebuild` on `run` or `shell` when a rebuild would be slow or you are o
 enough. The launcher then uses the project's existing runner image even when an input changed, and prints the changes it
 skipped — for example `reusing runner image … despite changes (--no-rebuild): project Dockerfile changed`. It also skips
 the agent upgrade check, because accepting an upgrade would rebuild the image. A project without a runner image still
-gets one built. `--no-rebuild` can't be combined with `--rebuild` or `--agent-version`, since both only take effect
+gets one built. A pre-helper image is not reused: `--no-rebuild` rejects it with rebuild guidance before setup starts.
+`--no-rebuild` can't be combined with `--rebuild` or `--agent-version`, since both only take effect
 through a rebuild. The next run without the flag rebuilds as usual.
 
 ### Deferring a rebuild
@@ -142,6 +143,11 @@ no VM starts or is recreated on the current image with this run's desired config
 or disk raise, config, or mount change), and the rebuilt image is adopted when a later start recreates the VM (another
 attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
 the background choice is omitted so you are never promised a second build.
+
+A current image that predates the guest helper's filesystem verbs cannot be kept: fresh-home prefill or rootless Docker
+setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
+reuse with rebuild guidance); background is ineligible and skip is not offered, including in the upgrade dialog. A
+retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance.
 
 The `image.rebuild` setting controls stale-image causes:
 
@@ -297,9 +303,19 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
-  absolute path, so a custom base needs no `curl` for those features. A VM retained from a pre-helper image (including
-  under `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
+  replay), the post-session disk probe (`disk`, using `statfs`), the in-VM link opener (`open`), and its direct-argv
+  filesystem operations (mode and ownership changes, directory creation, and symlink replacement for home provisioning,
+  rootless Docker preparation, and home-volume copies). The runner copies the binary to
+  `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links `/usr/local/bin/xdg-open`, `x-www-browser`, and
+  `sensible-browser` to it, and enforces a root-owned, dev-unwritable, dev-traversable ancestor chain after your
+  Dockerfile body runs. The launcher invokes the binary by absolute path, and the shim names dispatch to the `open`
+  verb without a shell or guest coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`,
+  `mv`, `rm`, `od`, `tr`, `wc`, or `sleep` for these features. A VM retained from a released pre-helper image falls
+  back to its legacy `curl` path for HTTP and SSE calls; its filesystem setup requires a rebuilt image, and its disk
+  probe is absent, so disk-pressure detection degrades until the image is rebuilt. Only released images are supported
+  as retained images: an image built from an unreleased snapshot that carried the helper at the old
+  `/opt/agents-sandbox/bin/agents-sandbox-guest` path is not supported and must be rebuilt; `--no-rebuild` rejects
+  reusing a pre-helper image. The retained-image curl fallback is deprecated and eligible for removal in 0.10.0.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -326,10 +342,32 @@ installed at `/usr/share/licenses/msb-trust/LICENSE`. See
 [Secrets]({% link configuration/secrets.md %}#trusting-the-ca-in-applications) for which applications already work, and
 the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 
-The runner installs an `xdg-open` replacement at `/usr/local/bin/xdg-open`, links `x-www-browser` and
-`sensible-browser` to it, and sets `BROWSER=xdg-open`. It hands links to agents-sandbox on the host instead of opening
-them in the sandbox. `/usr/local/bin` comes before `/usr/bin` on `PATH`, so it also replaces an `xdg-open` your base
-image installs. See [Opening links]({% link configuration/opening-links.md %}).
+Some images also carry hooks that report the events behind
+[session alerts]({% link configuration/notifications.md %}):
+
+| Agent | File |
+|---|---|
+| `claude-code` | `/etc/claude-code/managed-settings.d/50-agents-sandbox.json` |
+| `codex` | `/etc/codex/config.toml` |
+| `grok-build` | `/etc/grok/requirements.toml` |
+| `kimi-code` | `/etc/kimi/code/config.d/50-agents-sandbox.toml` |
+| `mistral-vibe` | `/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml` |
+| `qwen-code` | `/opt/agents-sandbox/qwen-code/system-settings.json` |
+
+`/etc/codex/config.toml` also holds the launcher's codex defaults and replaces a file of that name from a custom base
+or your Dockerfile. A `/etc/codex/hooks.json` of yours stays and runs too; `codex` then warns that it loads hooks from
+both files. `/etc/grok/requirements.toml` replaces a file of that name too; it also turns grok's auto-updater off.
+
+The runner links `/usr/local/bin/notify-send` to the compiled guest helper too, which forwards a
+[notification]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) to the host.
+
+The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to the compiled guest helper at
+`/opt/agents-sandbox/libexec/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
+runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no
+shell or guest coreutils. On standard bases `/usr/local/bin` precedes `/usr/bin` on `PATH`, so it also replaces an
+`xdg-open` the base image installs. A base or project `ENV PATH` that lists another directory with an `xdg-open` first
+keeps that opener for non-login commands; in a login shell the reset-`PATH` merge restores reachability, not position
+(see [ENV configuration](#env-configuration)). See [Opening links]({% link configuration/opening-links.md %}).
 
 ## The base image contract
 
@@ -380,6 +418,11 @@ base stage. The custom base must meet these requirements:
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
   build naming the tool.
+- **No `chmod`, `chown`, `mkdir`, or `ln` requirement, except `mkdir` for Chrome NSS initialization**: the runner and
+  the launcher use the bundled `agents-sandbox-guest` helper for file modes, ownership, directory creation, and symlink
+  replacement in home provisioning, rootless Docker preparation, home-volume copies, runner-image setup, and link
+  opening. `msb-trust chrome` runs `mkdir -p` when it creates a Chrome NSS store, so install `mkdir` if you use that
+  CA-trust command.
 - **For `hermes`**: the shared library `libatomic.so.1`. Hermes's provisioned Node.js links it on glibc, and the agent
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
@@ -395,6 +438,10 @@ base stage. The custom base must meet these requirements:
 - A base that already provides docker, node, or the agent is left alone (idempotency). A pre-created `dev` user is
   tolerated, and the `dev` group is guaranteed: the runner creates it when the base or a pre-created `dev` user lacks it,
   so the tool trees can always be handed to `dev` at copy time.
+
+The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
+(`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
+base needs no shell or guest coreutils for `xdg-open` at runtime either.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**
@@ -569,7 +616,9 @@ FROM ubuntu:24.04
 # A base using Docker's default shell must already provide /bin/sh before this
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
-# base, and the bundled guest helper replaces any in-VM curl use.
+# base. Home provisioning, rootless Docker preparation, volume copies, and
+# runner-image setup use the bundled guest helper; the host-opener shim and
+# msb-trust chrome still need mkdir (see the custom-base requirements above).
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 
@@ -620,13 +669,14 @@ discarded (about 585 MB in all); uv trusts the build's system CA store, so a bui
 works; their images contain no
 tool-installed node/npm. The `qwen-code`
 image also bakes a system settings file (under `/opt/agents-sandbox/qwen-code`, pointed at by
-`QWEN_CODE_SYSTEM_SETTINGS_PATH`) to turn off Qwen's update check. `hermes` is the one whose installer needs more than a
+`QWEN_CODE_SYSTEM_SETTINGS_PATH`) to turn off Qwen's update check and report session alerts. `hermes` is the one whose installer needs more than a
 binary copy: it clones the pinned release tag into `/opt/agents-sandbox/hermes` and provisions its own Python (and
 Node, for the TUI/web product build) into `/opt/agents-sandbox/hermes-home`, so the tool stage needs no node of its
 own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree outside `/home/dev` — which the sandbox
 home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnsToolTree`:
 a `COPY --chown=dev:dev` emitted for agents that write into their own installation), because Hermes keeps its
-dependency ledger and bytecode markers there. The launcher the stage publishes is therefore a small shim: it keeps user state in
+dependency ledger and bytecode markers there; the helper-ancestor hardening later keeps `/opt/agents-sandbox` and
+`/opt/agents-sandbox/libexec` root-owned while the copied agent subtrees stay `dev`-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
 reinstalling its dependencies. All of them resolve their latest version for an unpinned build — codex, hermes,

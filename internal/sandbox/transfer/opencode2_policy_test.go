@@ -646,7 +646,8 @@ func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
 	start := time.Now()
 	result := opencode2Seed(t, document)
 	require.Empty(t, result.Refusals)
-	require.Less(t, time.Since(start), 5*time.Second)
+	// About 2s under the race detector, minutes if a lookup rescans the ids.
+	require.Less(t, time.Since(start), 30*time.Second)
 }
 
 func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
@@ -959,6 +960,26 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 		"theme.p.options.apiKey":         CompareNone,
 		"provider.p.models.apiKey":       CompareNone,
 		"provider.p.options.apiKey.x":    CompareNone,
+		"agent.build.permission.bash":    CompareOrderedGroup,
+		"agent.build.permissions":        CompareOrderedGroup,
+		"permission":                     CompareOrderedGroup,
+		"permission.bash.x":              CompareOrderedGroup,
+		"permissions.0.action":           CompareOrderedGroup,
+		"plugin":                         CompareExact,
+		"plugins.x":                      CompareExact,
+		"shell":                          CompareExact,
+		"share.x":                        CompareExact,
+		"default_agent":                  CompareExact,
+		"formatter.x":                    CompareExact,
+		"lsp.x.y":                        CompareExact,
+		"snapshot":                       CompareNone,
+		"mcp":                            CompareExact,
+		"mcp.s.headers.Authorization":    CompareExact,
+		"enabled_providers":              CompareExact,
+		"disabled_providers.0":           CompareExact,
+		"model":                          CompareNone,
+		"agent.x.model":                  CompareNone,
+		"provider.x.npm":                 CompareExact,
 	} {
 		require.Equal(t, want, policy.Compare(strings.Split(path, ".")), path)
 	}
@@ -982,6 +1003,9 @@ func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
 	require.False(t, consent(`{"model":{"x":"p/m"}}`, "model.x"))
 	require.False(t, consent(`{"share":"p/m"}`, "share"))
 	require.False(t, consent(`{"model":5}`, "model"))
+	require.False(t, consent(`{"plugin":{"x":["@fro.bot/opencode-plugin@0.1.0"]}}`, "plugin.x"))
+	require.True(t, consent(`{"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`, "plugin"))
+	require.False(t, consent(`{"mcp":{"x":{"type":"remote"}}}`, "mcp.x"))
 }
 
 func TestOpencode2DocumentLookups(t *testing.T) {
@@ -1079,14 +1103,6 @@ func TestOpencode2EndpointHostFallsBackPastAnUnusableBaseURL(t *testing.T) {
 
 	require.Equal(t, "api.openai.com", host(`1`), "a non-string baseURL names no host")
 	require.Empty(t, host(`"http://[::1"`), "an unparsable baseURL names no host")
-}
-
-func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
-	t.Parallel()
-
-	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
-	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
-	require.False(t, hostScopeCovers("*.example.com", "example.com"))
 }
 
 func TestOpencode2PluginListIsLeftToTheUserTierAsAWhole(t *testing.T) {
@@ -1768,12 +1784,82 @@ func TestOpencode2AHeaderThatIsNoCredentialIsLeftToTheUserTier(t *testing.T) {
 
 func TestOpencode2ProviderKeyKeepsAPlainEndpointHost(t *testing.T) {
 	t.Parallel()
-	for _, baseURL := range []string{"https://api.example.com/v1", "https://api.example.com:8443/v1", "https://[2001:db8::1]/v1"} {
+	for _, baseURL := range []string{"https://api.example.com/v1", "https://api.example.com:443/v1", "https://[2001:db8::1]/v1"} {
 		document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"sk-literal-key"}}}}`
 
 		decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
 
 		require.Equal(t, StaticCredential, decision.Disposition, baseURL)
+	}
+}
+
+// The runtime substitutes a secret only on port 443, so a credential for an https
+// endpoint on another port is neither stored nor offered; a declared reference
+// stays the user's choice.
+func TestOpencode2RefusesACredentialForAnEndpointOnAnotherPort(t *testing.T) {
+	t.Parallel()
+	declared := map[string][]string{"K": {"h.example.com"}}
+	provider := func(direction Direction, address, credential string, declared map[string][]string) Decision {
+		return opencode2DecideIn(t, direction,
+			`{"provider":{"p":{"options":{"baseURL":"`+address+`","apiKey":"`+credential+`"}}}}`, declared,
+			"provider", "p", "options", "apiKey")
+	}
+	header := func(direction Direction, address, credential string, declared map[string][]string) Decision {
+		return opencode2DecideIn(t, direction,
+			`{"mcp":{"servers":{"jira":{"type":"remote","url":"`+address+`",`+
+				`"headers":{"Authorization":"Bearer `+credential+`"}}}}}`, declared,
+			"mcp", "servers", "jira", "headers", "Authorization")
+	}
+	for name, decide := range map[string]func(Direction, string, string, map[string][]string) Decision{
+		"provider": provider, "mcp": header,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, address := range []string{"https://h.example.com:8443/v1", "https://h.example.com:80/v1"} {
+				for _, credential := range []string{"tok-AAAAAAAAAAAA", "{env:K}", "${K}"} {
+					decision := decide(TransferSeed, address, credential, nil)
+					requireRefused(t, ReasonCredentialEndpointPort, decision, "%s for %s", credential, address)
+					require.Nil(t, decision.Binding, "nothing is offered for %s", credential)
+				}
+				for _, direction := range []Direction{TransferSeed, TransferWriteBack} {
+					for _, reference := range []string{"{env:K}", "${K}"} {
+						require.Equal(
+							t,
+							AuthorizedReference,
+							decide(
+								direction,
+								address,
+								reference,
+								declared,
+							).Disposition,
+							"%s for %s",
+							reference,
+							address,
+						)
+					}
+				}
+			}
+			for _, address := range []string{
+				"https://h.example.com/v1", "https://h.example.com:/v1", "https://h.example.com:443/v1",
+				"https://h.example.com:0443/v1",
+			} {
+				require.Equal(t, StaticCredential,
+					decide(TransferSeed, address, "tok-AAAAAAAAAAAA", nil).Disposition, address)
+				undeclared := decide(TransferSeed, address, "{env:K}", nil)
+				requireRefused(t, ReasonDependencyMissing, undeclared, address)
+				require.NotNil(t, undeclared.Binding, "the secret is offered for %s", address)
+			}
+		})
+	}
+	const otherPort = "https://h.example.com:8443/v1"
+	require.Equal(t, StaticCredential, provider(TransferWriteBack, otherPort, "tok-AAAAAAAAAAAA", nil).Disposition,
+		"a literal the managed config already holds must not block the write-back")
+	requireRefused(t, ReasonDependencyMissing, provider(TransferWriteBack, otherPort, "{env:K}", nil))
+	requireRefused(t, ReasonDependencyMissing, header(TransferWriteBack, otherPort, "{env:K}", nil))
+	for _, local := range []string{"https://localhost:8443/v1", "https://127.0.0.1:8443/v1"} {
+		require.Equal(t, StaticCredential, provider(TransferSeed, local, "tok-AAAAAAAAAAAA", nil).Disposition,
+			"port 443 would not help on %s either", local)
+		requireRefused(t, ReasonDependencyMissing, provider(TransferSeed, local, "{env:K}", nil), local)
 	}
 }
 
@@ -1796,7 +1882,7 @@ func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
 	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
 	require.Equal(t, &CredentialBinding{
 		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"},
-		Host: "api.example.com",
+		Host: "api.example.com", Form: ReferenceEnv,
 	}, envProvider.Binding)
 	envHeader := header("Bearer {env:K}")
 	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)

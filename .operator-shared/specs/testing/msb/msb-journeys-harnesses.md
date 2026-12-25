@@ -39,7 +39,10 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   in `models.yml`, which the read-back reads but neither seed nor write-back copies
   (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
-  Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
+  Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`. Its MCP
+  sign-in callback defaults to host port 3000, so `MCP.PinsCallbackPort` makes the journey choose a free host loopback
+  port and `MCP.HomeFiles` pins that port's `oauth.callbackPort` on the server's `mcp.json` entry;
+  `StepAssertLoginLinkOpened` requires the opened link to name that port.
 - **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
   the startup smoke's goose snippet selects a local Ollama provider, so a provider of the journey's own in a snippet
   would lose `GOOSE_PROVIDER` to it. `GOOSE_MODE: auto` approves the `write` tool (path/content), session naming is
@@ -322,7 +325,7 @@ with a 1 MiB bound; the Docker result uses its narrower limit.
 
 ## Notifications (#791)
 
-`notify` (opencode2) drives `run --notify desktop` and asserts what the launcher asks the host to show. A
+`notify` drives `run --notify desktop` and asserts what the launcher asks the host to show. A
 fake desktop notifier, named like the launcher's command (`notify-send`, `osascript` on macOS), is first on
 each launcher's `PATH` and records title and body instead of showing them; each client gets its own, so a
 check reads one client's notifications. A check matches the title from `specs/agents/notify.md` alone: the
@@ -343,11 +346,11 @@ that. The journey runs with no `notify.*` key configured, so `--notify` alone mu
 
 The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
 call without asking, so a permission prompt would need a config change, while the `question` tool needs
-none. The other profiles have no event stream.
+none. The other harnesses report through hooks (`specs/agents/notify.md`); which journey each runs in is in `table.go`.
 
 ## Curl-less custom base (#263)
 
-Two opencode2 journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
+Two journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
 fixture (`curl-less-worktree-session`, `curl-less-notify`). The fixture (`driver.CurlLessProjectDockerfile`)
 builds `FROM debian:trixie-slim` with git from `trixie-backports` (for relative worktrees) and the test
 label, installing no `curl`; the steps select their own projects and prebuild those images through
@@ -356,6 +359,15 @@ label, installing no `curl`; the steps select their own projects and prebuild th
 a missing-curl shell diagnostic (`curl: command not found` or `curl: not found`): the guest helper's HTTP and SSE paths
 must work without a base `curl`. The
 owned contract is `specs/runner-image/image-composition.md`'s guest-helper section.
+
+The `no-coreutils-custom-base` journey builds a Docker-enabled fixture
+(`driver.NoCoreutilsProjectDockerfile`) from `debian:trixie-slim` with the Docker prerequisites and `git`, leaves
+`/opt/agents-sandbox` and `/opt/agents-sandbox/libexec` writable by `dev`, removes `chmod`, `chown`, `mkdir`, and `ln`, and
+runs a shell in its VM.
+It asserts the helper, its ancestor, and the tool root are root-owned `0755`, the helper provisioned a home file with its mode/owner and
+prepared the rootless-Docker runtime directories, mode, owners, and default socket link, then stops the VM, restores the
+project Dockerfile, runs `volume migrate --rm`, and checks a shell in the replacement volume keeps the copied marker on
+the same coreutils-less base.
 
 ## Production-closure gate
 

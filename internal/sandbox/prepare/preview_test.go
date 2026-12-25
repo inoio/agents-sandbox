@@ -24,6 +24,7 @@ import (
 	sandboximage "github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -80,6 +81,41 @@ func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
 	}
 }
 
+// TestPreviewSandboxRefusesInterceptionOffWithSecrets pins that the preview
+// reports the refusal a real run ends in, and that a learning run, which turns
+// interception on for its session, and `off` without a secret are not refused.
+func TestPreviewSandboxRefusesInterceptionOffWithSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+	ui := termiotest.NewTestMock(t)
+	opts := resolvedRunOptions(t, options.RunOptions{
+		Agent: "opencode2", ConfigSlug: "widget-abc", Network: network.Policy{InterceptTLS: network.InterceptOff},
+	})
+
+	if _, err := PreviewSandbox(context.Background(), opts, &ui); err != nil {
+		t.Fatalf("PreviewSandbox without a secret = %v, want nil", err)
+	}
+
+	secretDir := configpaths.Get().UserSlugConfigDir("widget-abc")
+	testutil.WriteFile(t, secretDir, "env.secret.yaml", "API_KEY: {value: sk-never-shown, host: api.example.com}\n")
+	_, err := PreviewSandbox(context.Background(), opts, &ui)
+	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
+		t.Fatalf("PreviewSandbox error = %v, want ErrInterceptOffWithSecrets", err)
+	}
+	if want := "API_KEY from " + secretDir; !strings.Contains(err.Error(), want) {
+		t.Errorf("PreviewSandbox error = %q, want it to contain %q", err, want)
+	}
+	if strings.Contains(err.Error(), "sk-never-shown") {
+		t.Errorf("PreviewSandbox error = %q, want no secret value", err)
+	}
+
+	opts.Learn = true
+	if _, err = PreviewSandbox(context.Background(), opts, &ui); err != nil {
+		t.Errorf("PreviewSandbox of a learning run = %v, want nil", err)
+	}
+}
+
 func TestPreviewSandboxReportsReuse(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	a := opencodeAgent(t)
@@ -130,6 +166,107 @@ func TestPreviewSandboxReportsReuse(t *testing.T) {
 	if !p.UpgradeCheckSkipped {
 		t.Error("UpgradeCheckSkipped = false, want true for a known recorded version")
 	}
+}
+
+// TestPreviewSandboxNoRebuildRejectsPreHelperImage pins that the preview
+// applies the same compatibility rejection as the real plan-image stage: an
+// existing pre-helper image cannot be reused under --no-rebuild.
+func TestPreviewSandboxNoRebuildRejectsPreHelperImage(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := opencodeAgent(t)
+	id, err := sandboximage.RunnerDockerfileID(configpaths.Get(), a, "1.0.0", options.DockerSetting{})
+	if err != nil {
+		t.Fatalf("RunnerDockerfileID: %v", err)
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			context.Context, string, ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: map[string]string{dockerfileIDLabel: id},
+				},
+			}, nil
+		},
+	})
+	noVolumeCreateMock(t)
+
+	ui := termiotest.NewTestMock(t)
+	_, err = PreviewSandbox(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", NoRebuild: true}),
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "--no-rebuild") ||
+		!strings.Contains(err.Error(), "guest helper") {
+		t.Fatalf("PreviewSandbox error = %v, want --no-rebuild guest-helper rejection", err)
+	}
+}
+
+// TestPreviewSandboxNoRebuildAllowsSupportedOrAbsentImage pins the other side
+// of the preview parity rule: a supported image is reused and a missing image
+// would be built, both without rejection.
+func TestPreviewSandboxNoRebuildAllowsSupportedOrAbsentImage(t *testing.T) {
+	t.Run("supported image reuses", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		a := opencodeAgent(t)
+		id, err := sandboximage.RunnerDockerfileID(configpaths.Get(), a, "1.0.0", options.DockerSetting{})
+		if err != nil {
+			t.Fatalf("RunnerDockerfileID: %v", err)
+		}
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(
+				context.Context, string, ...client.ImageInspectOption,
+			) (client.ImageInspectResult, error) {
+				return client.ImageInspectResult{
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: map[string]string{
+							dockerfileIDLabel: id,
+							guestHelperLabel:  guestHelperFilesystem,
+						},
+					},
+				}, nil
+			},
+		})
+		k := previewKey()
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "vol-1"}},
+		})
+		if err := seedHomeState(k, state.HomeState{HomeVolume: "vol-1", AgentVersion: "1.0.0"}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+
+		ui := termiotest.NewTestMock(t)
+		p, err := PreviewSandbox(
+			context.Background(),
+			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", NoRebuild: true}),
+			&ui,
+		)
+		if err != nil {
+			t.Fatalf("PreviewSandbox() error = %v", err)
+		}
+		if p.BuildImage {
+			t.Errorf("BuildImage = true, want false (reasons %v)", p.BuildReasons)
+		}
+	})
+
+	t.Run("absent image would build", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		absentImageDockerMock(t)
+		noVolumeCreateMock(t)
+		ui := termiotest.NewTestMock(t)
+		p, err := PreviewSandbox(
+			context.Background(),
+			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", NoRebuild: true}),
+			&ui,
+		)
+		if err != nil {
+			t.Fatalf("PreviewSandbox() error = %v", err)
+		}
+		if !p.BuildImage {
+			t.Errorf("BuildImage = false, want true (reasons %v)", p.BuildReasons)
+		}
+	})
 }
 
 // TestPreviewSandboxReconcilesStaleRecordedVersionWithImageLabel pins that the
@@ -524,6 +661,14 @@ const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
 // agentVersionLabel is the image label carrying the baked agent release
 // (image.agentVersionLabelKey, which is unexported).
 const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
+
+// guestHelperLabel is the image label marking a runner image that carries the
+// protected guest helper with the filesystem verbs (image.guestHelperLabelKey,
+// which is unexported).
+const (
+	guestHelperLabel      = "org.agents-sandbox.guest-helper"
+	guestHelperFilesystem = "filesystem"
+)
 
 // absentImageDockerMock makes the local image inspect report a missing image, so
 // the preview reports "would build" for the "not present locally" reason.

@@ -1,12 +1,16 @@
 package agent_test
 
 import (
+	"bytes"
 	"context"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
@@ -240,5 +244,42 @@ func TestKimiCodeHasNoDaemonOrWorktree(t *testing.T) {
 	}
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("kimi-code must not implement EventStreamProvider")
+	}
+}
+
+// kimi refuses to start on a managed hook with a key it does not know, so the
+// test decodes strictly.
+func TestKimiCodeHooksReportEachEvent(t *testing.T) {
+	file := reportingHooks(t, "kimi-code")
+	if file.Path != "/etc/kimi/code/config.d/50-agents-sandbox.toml" {
+		t.Errorf("path = %q", file.Path)
+	}
+	var settings struct {
+		Hooks []struct {
+			Event   string `toml:"event"`
+			Matcher string `toml:"matcher"`
+			Command string `toml:"command"`
+			Timeout int    `toml:"timeout"`
+		} `toml:"hooks"`
+	}
+	if err := toml.NewDecoder(bytes.NewReader(file.Content)).DisallowUnknownFields().Decode(&settings); err != nil {
+		t.Fatalf("%v\n%s", err, file.Content)
+	}
+	got := map[string]string{}
+	for _, hook := range settings.Hooks {
+		_, verb, _ := strings.Cut(hook.Command, " notify-hook ")
+		got[hook.Event+" "+hook.Matcher] = verb
+		if hook.Timeout != 10 {
+			t.Errorf("%s: timeout = %d, want 10", hook.Event, hook.Timeout)
+		}
+	}
+	want := map[string]string{
+		"Stop ":                        "done",
+		"StopFailure ":                 "error",
+		"PermissionRequest ":           "input",
+		"PreToolUse ^AskUserQuestion$": "input",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("hooks = %v, want %v", got, want)
 	}
 }

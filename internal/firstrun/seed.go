@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -69,6 +70,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		Dir:  scopeDir,
 	}.AgentConfigDir(dirNames[0])
 	candidates, unmergeable := seedCandidates(f, hostHome)
+	scopes := configpaths.ConfigScopes(paths, f.Slug)
 	run := seedRun{
 		agentName: f.Agent,
 		profile:   profile,
@@ -81,11 +83,23 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		reopenSetup:   f.reopenSetup,
 		setupSnippets: nil,
 		omit:          nil,
+		hooks:         nil,
+		plugins:       nil,
+		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
 		lookupEnv:     opts.LookupEnv,
+	}
+	var codexHooks codexHookChoice
+	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
+		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir, scopes)
+		codexHooks = run.chooseCodexHooks(hostHome, opts)
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
 	if strict {
+		// The saved pattern only lets the write-back hold what was imported.
+		opts.Patterns = slices.DeleteFunc(slices.Clone(opts.Patterns), func(pattern keypattern.Pattern) bool {
+			return transfer.ConsentedPerImport(pattern.Path())
+		})
 		// The offers prompt, so they run before the lock; the seed revalidates
 		// what they accepted under it.
 		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
@@ -97,18 +111,40 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	defer release()
 	if f.reopenSetup {
-		run.setupSnippets, err = setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
+		run.setupSnippets, err = setupSeedSnippets(profile, scopes, policy)
 		if err != nil {
 			return SeedResult{}, err
 		}
 	}
+	var result SeedResult
+	var skips seedSkips
 	if strict {
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
 		f.HostFiles = refreshUnitMembers(f.HostFiles, profile, hostHome)
 		candidates, unmergeable = seedCandidates(f, hostHome)
-		return run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
+		result, skips, err = run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
+		if err != nil {
+			return SeedResult{}, err
+		}
+	} else {
+		result, skips = run.seedHeuristic(hostHome, candidates, unmergeable)
 	}
+	// The strict seed removes a new agent directory it leaves empty, so the
+	// hooks are written after it.
+	codexHooks = run.installCodexHooks(hostHome, codexHooks)
+	result.CodexHooks = codexHooks.outcome
+	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
+	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
+	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
+	return result, skips.err()
+}
+
+// seedHeuristic seeds an agent without a reviewed transfer policy: each config
+// file on its own.
+func (run seedRun) seedHeuristic(
+	hostHome string, candidates []seedCandidate, unmergeable []string,
+) (SeedResult, seedSkips) {
 	var unseedable []string
 	var prepared []preparedFile
 	for _, candidate := range candidates {
@@ -127,15 +163,27 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	admitted, unbound := run.admit(prepared)
 	migrated, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
-	instructions := run.seedInstructions(profile, hostHome)
+	instructions := run.seedInstructions(run.profile, hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
-	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
+	skips := seedSkips{
+		unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing,
+	}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil, CreatedSecrets: nil,
-		InstructionFiles: instructions.copied, InstructionDir: targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          nil,
+		OmittedEntries:         nil,
+		DroppedState:           nil,
+		LeftOutHooks:           nil,
+		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
+		LeftOutPlugins:         nil,
+		NodeHooks:              nil,
+		CreatedSecrets:         nil,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
-	return result, skips.err()
+	return result, skips
 }
 
 // seedStrict seeds a harness with a reviewed transfer policy: its transfer
@@ -145,19 +193,23 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 func (run seedRun) seedStrict(
 	policy transfer.TransferPolicy, profile agent.Agent, hostHome string,
 	candidates []seedCandidate, unmergeable []string, loaded []keypattern.Pattern, decl declarations,
-) (SeedResult, error) {
+) (SeedResult, seedSkips, error) {
 	var skips seedSkips
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
 	if err := setupSnippetConflict(policy, run.setupSnippets, installedDocuments(unit.installs)); err != nil {
-		return SeedResult{}, err
+		//exhaustruct:ignore // an aborted seed reports only its error
+		return SeedResult{}, seedSkips{}, err
 	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var omittedEntries [][]string
+	var droppedState []string
+	var leftOutHooks, nodeHooks []transfer.Hook
+	var leftOutPlugins []string
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -166,13 +218,13 @@ func (run seedRun) seedStrict(
 	_, statErr := os.Lstat(run.targetDir)
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
-	createdNames, createdRefusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
+	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
-	case createdRefusal != "":
-		skips.refused = append(skips.refused, createdRefusal)
+	case secretRefusal != "":
+		skips.refused = append(skips.refused, secretRefusal)
 	case invalidSecretFile != nil:
 		// A session refuses to start on it, and which declaration wins is
 		// unknown until it is fixed.
@@ -187,19 +239,29 @@ func (run seedRun) seedStrict(
 				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
 				"declare the secrets yourself.", run.secretFile()))
 	default:
-		outcome, err := run.installTransferred(admitted, &unit)
+		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
 		skips.partial = outcome.leftoverCopies
 		skips.preservedCopies = outcome.preservedCopies
 		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
 		skips.unconfirmedWrites = outcome.unconfirmed
 		if err != nil {
 			installFailed = true
+			if errors.Is(err, errHookScript) {
+				skips.refused = append(skips.refused, fmt.Sprintf("Did not copy the transfer unit: %v.", err))
+			}
 			for _, file := range admitted {
 				skips.unseedable = append(skips.unseedable, file.hostPath)
 			}
 		} else {
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
+			droppedState = unit.droppedState
+			leftOutHooks = decl.leftOutHooks
+			leftOutPlugins = decl.leftOutPlugins
+			// A refused member leaves nothing admitted, so no hook was imported.
+			if len(admitted) > 0 {
+				nodeHooks = decl.nodeHooks
+			}
 			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
@@ -208,10 +270,20 @@ func (run seedRun) seedStrict(
 	skips.unconfirmedPatterns = unit.unconfirmed
 	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries, CreatedSecrets: created,
-		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          headerSecrets,
+		OmittedEntries:         omittedEntries,
+		DroppedState:           droppedState,
+		CreatedSecrets:         created,
+		LeftOutHooks:           leftOutHooks,
+		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
+		LeftOutPlugins:         leftOutPlugins,
+		NodeHooks:              nodeHooks,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
-	return result, skips.err()
+	return result, skips, nil
 }
 
 // seedStrictInstructions copies the instruction files after the unit's install,
@@ -335,6 +407,10 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 			// copied, so their raw values cannot reach the managed scope.
 			continue
 		}
+		if path == codexHooksPath {
+			// The hooks are reviewed apart from the config.
+			continue
+		}
 		if _, known := configdecode.FormatFor(path); !known {
 			// Not a config format: an expected skip, not a failure.
 			continue
@@ -381,8 +457,14 @@ type seedRun struct {
 	reopenSetup   bool
 	setupSnippets []string
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
-	omit      map[string][]transfer.OmitEntry
-	lookupEnv func(name string) (string, bool)
+	omit map[string][]transfer.OmitEntry
+	// hooks are the selections from the hooks tables this walk prunes, per host file.
+	hooks map[string]hookSelection
+	// plugins are the plugin entries this walk leaves out, per host file.
+	plugins map[string]transfer.PluginSelection
+	// hookScripts reads the scripts the pruned hooks call.
+	hookScripts *hookScripts
+	lookupEnv   func(name string) (string, bool)
 }
 
 // hostVariable reads a host environment variable through the seam, else the
@@ -403,9 +485,21 @@ func (run seedRun) hostVariable(name string) string {
 // into InstructionDir, the per-slug managed agent config dir. HeaderSecrets are
 // the config header tokens among the secrets.
 type SeedResult struct {
+	// NodeHooks are the imported hooks that need node.
+	NodeHooks []transfer.Hook
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string
+	// DroppedState names the settings the import left out because the agent
+	// records its own use in them.
+	DroppedState []string
+	// LeftOutHooks are the hooks the import left out because they cannot run in
+	// the sandbox, as the user accepted.
+	LeftOutHooks []transfer.Hook
+	// CodexHooks is the import of codex's hooks beside its config.
+	CodexHooks HookImport
+	// LeftOutPlugins are the plugins the user left out of the import.
+	LeftOutPlugins []string
 	// CreatedSecrets names the secrets the seed created from host environment
 	// variables the user accepted.
 	CreatedSecrets   []string
@@ -413,6 +507,9 @@ type SeedResult struct {
 	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int
 	InstructionDir   string
+	// UnreviewedInstructions are the copied instruction files whose frontmatter
+	// declares what no one reviewed.
+	UnreviewedInstructions []UnreviewedInstruction
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.

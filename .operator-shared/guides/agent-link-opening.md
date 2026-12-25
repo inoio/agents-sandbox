@@ -1,6 +1,6 @@
 ---
 description: 'How the coding agents open links (what each shells out to on Linux, claude-code''s own scheme allowlist and headless guard, the OSC 8 wrinkle, codex), the OAuth return-leg problem per agent, plus the network-free VM→host transport constraint for any host-side opener.'
-read_if: 'Working on opening links/URLs on the host from inside the VM (issue #273), an in-VM `xdg-open` shim, or any VM→host action channel.'
+read_if: 'Working on opening links/URLs on the host from inside the VM (issue #273), the in-VM `xdg-open` shim / guest helper `open` verb, or any VM→host action channel.'
 ---
 
 # Agent link opening and the VM→host opener channel
@@ -52,7 +52,10 @@ being a local microsandbox volume, exposes its host-side path to the launcher vi
 request into a spool directory under `$HOME`, and a launcher-owned watcher reads it directly
 from the volume's host path. No guest egress, no listening socket, no new mount; a launcher
 bind-mounted spool dir is the fallback if the volume path is not directly readable (one extra
-mount, a one-time VM recreate).
+mount, a one-time VM recreate). The shim is the compiled stdlib-only guest helper's `open` verb
+(`agents-sandbox-guest open`, dispatched when invoked as `xdg-open`, `x-www-browser`, or
+`sensible-browser`), reached through `/usr/local/bin` symlinks to the helper; it needs no shell or
+guest coreutils, and the spool protocol stays unchanged for retained images and launchers.
 
 The spool path is guest-writable, so every host-side access is hardened against what the guest can
 plant there: the directory is opened with `O_DIRECTORY|O_NONBLOCK` (a FIFO would otherwise block the
@@ -126,7 +129,7 @@ earlier callback still being answered in the guest does not close the listener w
 it cannot cut off the browser callback the new login is still waiting for.
 
 The replay runs through the static `agents-sandbox-guest` helper (`http --include`) every current
-runner image ships at `/opt/agents-sandbox/bin/agents-sandbox-guest`; the helper uses `net/http`
+runner image ships at `/opt/agents-sandbox/libexec/agents-sandbox-guest`; the helper uses `net/http`
 directly, so a custom base needs no `curl` and a connect failure retries the callback on `::1`. It
 is invoked by absolute path through `guesthelper.Do`, never through a shell, and its error text
 never includes the callback URL. A retained pre-upgrade image without the helper falls back to its

@@ -38,6 +38,28 @@ func acceptOmissions(offers *[]OmitOffer) func(OmitOffer) bool {
 	}
 }
 
+func TestSeedOffersToLeaveOutAServerWhoseTokenIsForAnotherPort(t *testing.T) {
+	for _, credential := range []string{"tok-AAAAAAAAAAAA", "{env:JIRA_TOKEN}"} {
+		var offers []OmitOffer
+
+		slugDir, result, err := opencode2Seed(t, map[string]string{
+			"opencode.jsonc": `{"share":"manual","mcp":{"servers":{"jira":{"type":"remote",` +
+				`"url":"https://jira.example.com:8443/m","headers":{"Authorization":"Bearer ` + credential + `"}}}}}`,
+		}, SeedOptions{Patterns: omitTestPatterns(t, userAuthorizedMCP), OmitEntries: acceptOmissions(&offers)})
+
+		require.NoError(t, err)
+		require.Len(t, offers, 1)
+		require.Len(t, offers[0].Entries, 1)
+		require.Contains(t, offers[0].Entries[0].Reason, "a port other than 443")
+		require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
+		managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+		require.True(t, ok)
+		require.Contains(t, managed, `"share": "manual"`)
+		require.NotContains(t, managed, "jira")
+		require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+	}
+}
+
 func TestSeedOffersToLeaveOutAnUnsupportedServerAndImportsTheRest(t *testing.T) {
 	var offers []OmitOffer
 
@@ -172,7 +194,7 @@ func TestSeedNeverDropsASameNamedServerOfAnotherMember(t *testing.T) {
 // The omission runs before the declare offer, which then sees the reduced file.
 func TestSeedAcceptsTheOmissionAndTheDeclareOfferTogether(t *testing.T) {
 	var declared []string
-	document := `{"plugin":["a"],"mcp":{"servers":{"jira":{"type":"remote",` +
+	document := `{"command":{"run":{"template":"ask"}},"mcp":{"servers":{"jira":{"type":"remote",` +
 		`"url":"https://jira.example.com/m","headers":{"Cookie":"x"}}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -189,7 +211,7 @@ func TestSeedAcceptsTheOmissionAndTheDeclareOfferTogether(t *testing.T) {
 	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
-	require.Contains(t, managed, `"plugin"`)
+	require.Contains(t, managed, `"command"`)
 	require.NotContains(t, managed, "jira")
 }
 
@@ -397,8 +419,9 @@ func TestSeedShowsEachEntryItsOwnReason(t *testing.T) {
 	}, offers[0].Entries)
 }
 
-// A server that only needs declaring is the declare offer's, not an omission.
-func TestSeedOffersNoOmissionForAServerThatOnlyNeedsDeclaring(t *testing.T) {
+// A server that only needs declaring is offered for omission too: the user may
+// leave it out instead of authorizing it.
+func TestSeedOffersToLeaveOutAServerThatOnlyNeedsDeclaring(t *testing.T) {
 	var offers []OmitOffer
 	document := `{"mcp":{"servers":{` +
 		`"jira":{"type":"remote","url":"https://jira.example.com/m","headers":{"Cookie":"x"}},` +
@@ -409,8 +432,16 @@ func TestSeedOffersNoOmissionForAServerThatOnlyNeedsDeclaring(t *testing.T) {
 	})
 
 	require.Len(t, offers, 1)
-	require.Len(t, offers[0].Entries, 1)
-	require.Equal(t, []string{"mcp", "servers", "jira"}, offers[0].Entries[0].Location)
+	require.Equal(t, []OmittedEntry{
+		{
+			Location: []string{"mcp", "servers", "jira"},
+			Reason:   transfer.ReasonMeaning(transfer.ReasonMCPHeaderUnsupported),
+		},
+		{
+			Location: []string{"mcp", "servers", "other"},
+			Reason:   transfer.ReasonMeaning(transfer.ReasonUnsupportedPath),
+		},
+	}, offers[0].Entries)
 }
 
 // A setting in a member the transfer never copies still keeps the import refused.
@@ -532,4 +563,51 @@ func TestSeedReportsOnlyTheAcceptedEntryThatIsStillThere(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, [][]string{{"mcp", "servers", "wiki"}}, result.OmittedEntries)
+}
+
+func TestSeedOffersToLeaveOutACustomFormatterAndImportsTheRest(t *testing.T) {
+	var offers []OmitOffer
+	document := `{"share":"manual","formatter":{"mine":{"command":["./fmt.sh","$FILE"],"extensions":[".go"]}}}`
+
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document},
+		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, []string{"formatter"}, offers[0].Entries[0].Location)
+	require.Equal(t, [][]string{{"formatter"}}, result.OmittedEntries)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"share": "manual"`)
+	require.NotContains(t, managed, "formatter")
+	require.NotContains(t, managed, "fmt.sh")
+}
+
+// Another file of the unit that switches formatters on would run the built-ins
+// in place of the dropped table.
+func TestSeedOffersNoFormatterOmissionWhenAnotherFileSetsFormatter(t *testing.T) {
+	offered := false
+
+	_, _, err := opencode2Seed(t, map[string]string{
+		"opencode.json":  `{"formatter":true}`,
+		"opencode.jsonc": `{"formatter":{"mine":{"command":["x"]}}}`,
+	}, SeedOptions{OmitEntries: func(OmitOffer) bool { offered = true; return true }})
+
+	require.Error(t, err)
+	require.False(t, offered)
+}
+
+// Text that holds the word "formatter" does not refer to the table.
+func TestSeedOffersTheFormatterOmissionBesideTextMentioningAFormatter(t *testing.T) {
+	var offers []OmitOffer
+	document := `{"command":{"tidy":{"template":"run the formatter"}},"formatter":{"mine":{"command":["x"]}}}`
+
+	_, result, err := opencode2Seed(t, map[string]string{
+		"opencode.json":  `{"command":{"other":{"template":"no formatter here"}}}`,
+		"opencode.jsonc": document,
+	}, SeedOptions{Patterns: omitTestPatterns(t, "command.**"), OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, [][]string{{"formatter"}}, result.OmittedEntries)
 }

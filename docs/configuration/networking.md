@@ -175,7 +175,8 @@ allowed hosts so it can replace the placeholder. The launcher exposes that behav
 - `on`: interception is requested regardless of secrets.
 - `off`: interception is requested off. Setting `off` while any secret is configured is **rejected** with an error naming
   the limitation: the runtime re-enables its own interception to substitute secret placeholders, so interception cannot
-  actually be turned off. Remove the secret, or use `auto`/`on`.
+  actually be turned off. Use `auto`, or remove the secret; the error names the setting and the secret files (see
+  [Troubleshooting]({% link troubleshooting.md %}#intercept-tls-off-cannot-be-combined-with-secrets)).
 
 `tls-bypass` lists hosts whose traffic is not intercepted: an exact host such as `registry.example.com`, or a
 `*.suffix` covering its subdomains. The usual reason is a client that does not trust the interception CA, such as an

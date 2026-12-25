@@ -522,10 +522,9 @@ func resolveAgentAndValidate(
 	return resolved, nil
 }
 
-// resolveNotify resolves the effective notify config (flag > env > config),
-// then validates agent support, warning or failing for agents without a daemon.
-// It reads the run's already-resolved capabilities instead of re-looking-up the
-// agent.
+// resolveNotify resolves the effective notify config (flag > env > config). An
+// agent without a daemon reports no session events, so its channels only carry
+// what notify-send in the sandbox sends, and the user is told so.
 func resolveNotify(
 	cfg *viperconfig.Config,
 	cmd *cobra.Command,
@@ -538,17 +537,11 @@ func resolveNotify(
 		return err
 	}
 	opts.Notify = nc
-	if nc.Active() {
-		if a.Daemon == nil {
-			if override, _ := notifyEnvOverride(); cmd.Flags().Changed(FlagNotify) || override != "" {
-				return fmt.Errorf(
-					"--notify is not supported by agent %q (no daemon/event stream)",
-					a.Profile.Name(),
-				)
-			}
-			ui.Warnf("notifications not supported by agent %q (no daemon/event stream); ignoring", a.Profile.Name())
-			opts.Notify = notify.DefaultConfig()
-		}
+	if nc.Active() && a.Daemon == nil && a.Hooks == nil {
+		ui.Infof(
+			"agent %q reports no session events: only notify-send in the sandbox, for example from a hook, notifies you",
+			a.Profile.Name(),
+		)
 	}
 	return nil
 }

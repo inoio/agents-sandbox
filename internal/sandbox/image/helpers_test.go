@@ -80,6 +80,7 @@ func seededRunnerLabels(t *testing.T, baseLabel string) map[string]string {
 	identity.BaseImage = baseLabel
 	labels := identityLabels(identity)
 	labels[dockerfileIDLabelKey] = plan.dockerfileID
+	labels[guestHelperLabelKey] = guestHelperLabelValue
 	return labels
 }
 
@@ -187,8 +188,6 @@ func renderBytesVersion(
 	}
 	return out
 }
-
-const hostOpenerShimPath = "data/xdg-open.sh"
 
 // identityLabels is the label map an image built from id carries. Production
 // writes those labels through the identity build args and the Dockerfile's LABEL

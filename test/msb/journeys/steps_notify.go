@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // The launcher's notification title per trigger (specs/agents/notify.md). A
@@ -32,6 +34,12 @@ const notificationTimeout = 60 * time.Second
 //
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM watcher, not a contract; unit tests pass their own"
 const noNotificationSettle = 5 * time.Second
+
+// animatedDialogSettle is how long a dialog that keeps repainting gets to
+// finish opening.
+//
+// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a settle against a VM dialog, not a contract"
+const animatedDialogSettle = 2 * time.Second
 
 // StepFakeDesktopNotifier makes the host's desktop notifier a recorder for the
 // journey's next launches, under label, so a check can read the notifications
@@ -139,9 +147,20 @@ func StepScriptQuestion(question string) Step {
 	}
 }
 
-// StepScriptTurnFailure makes the stub fail the next turn with a client error.
+// StepEndTurnFailures lets the stub answer turns again.
+func StepEndTurnFailures() Step {
+	return Step{Name: "the stub answers turns again", Run: func(c *Context) error {
+		if c.Stub == nil {
+			return errors.New("no stub provider on the context; seed it first")
+		}
+		c.Stub.EndTurnFailures()
+		return nil
+	}}
+}
+
+// StepScriptTurnFailure makes the stub fail turns with a client error.
 func StepScriptTurnFailure() Step {
-	return Step{Name: "the stub fails the next turn", Run: func(c *Context) error {
+	return Step{Name: "the stub fails the turns", Run: func(c *Context) error {
 		if c.Stub == nil {
 			return errors.New("no stub provider on the context; seed it first")
 		}
@@ -151,7 +170,8 @@ func StepScriptTurnFailure() Step {
 }
 
 // StepAnswerQuestion waits until the harness shows question and answers it
-// with its first option, by pressing Enter.
+// with its first option, by pressing Enter. A harness with a review screen
+// takes a second one.
 func StepAnswerQuestion(question string) Step {
 	return stepAnswerQuestion(question, scaled(stubTurnTimeout))
 }
@@ -165,6 +185,27 @@ func stepAnswerQuestion(question string, budget time.Duration) Step {
 		if err := ses.WaitForMarker(question, budget); err != nil {
 			return err
 		}
-		return ses.Write([]byte("\r"))
+		if err := pressEnterOnDialog(c, ses, budget); err != nil {
+			return err
+		}
+		review := c.Harness.Drive.AnswerReviewMarker
+		if review == "" {
+			return nil
+		}
+		if err := ses.WaitForMarker(review, budget); err != nil {
+			return err
+		}
+		return pressEnterOnDialog(c, ses, budget)
 	}}
+}
+
+// pressEnterOnDialog presses Enter once the dialog takes keys.
+func pressEnterOnDialog(c *Context, ses *driver.Session, budget time.Duration) error {
+	// A dialog that is still painting can drop the key.
+	if c.Harness.Drive.AnimatedDialog {
+		time.Sleep(animatedDialogSettle) //testenv:allow an animating dialog never goes quiet
+	} else if err := waitOutputQuiet(ses, scaled(dialogSettle), budget); err != nil {
+		return err
+	}
+	return ses.Write([]byte("\r"))
 }

@@ -133,7 +133,7 @@ func checkUncopiedMember(req UnitWalkRequest, file UnitFile) (*configdecode.Tran
 	if HoldsComparedPath(req.Policy, document.Root, nil) {
 		return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
 	}
-	if ReferencesOmittedEntry(document, req.Shared.OmitNames) {
+	if ReferencesOmittedEntry(req.Policy, document, req.Shared.OmitPaths) {
 		return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonOmittedEntryReferenced)}
 	}
 	return document, nil

@@ -16,6 +16,8 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // fakeGhHandler serves the `gh` a script under test calls, the way the bash
@@ -392,9 +394,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 		t.Fatalf("create scripts dir: %v", err)
 	}
 	stub := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> \"$MAKE_ARGS_RECORD\"\n"
-	if err := os.WriteFile(scriptPath, []byte(stub), 0o755); err != nil {
-		t.Fatalf("write script stub: %v", err)
-	}
+	testutil.WriteExecutable(t, scriptPath, []byte(stub))
 	binDir := t.TempDir()
 	fakeGo := "#!/usr/bin/env bash\n" +
 		"set -euo pipefail\n" +
@@ -404,9 +404,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 		"  printf 'total: (statements) 100.0%%\\n'\n" +
 		"fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte(fakeGo), 0o755); err != nil {
-		t.Fatalf("write fake go: %v", err)
-	}
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(fakeGo))
 	if err := os.WriteFile(filepath.Join(dir, ".go-version"), []byte("1.27\n"), 0o600); err != nil {
 		t.Fatalf("write .go-version: %v", err)
 	}
@@ -444,7 +442,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	}
 }
 
-// openHarness drives a script with a fake gh on PATH and a per-case argv log.
+// openHarness drives devtool open-backport-pr with a fake gh on PATH and a per-case argv log.
 type openHarness struct {
 	t        *testing.T
 	binDir   string
@@ -476,7 +474,7 @@ func (h *openHarness) run(dir, mergeOID string, extra map[string]string, args ..
 		"PATH":          h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, extra)
-	return RunScript(h.t, dir, env, repositoryScript(h.t, "open-backport-pr.sh"), args...)
+	return RunDevtool(h.t, dir, env, append([]string{"open-backport-pr"}, args...)...)
 }
 
 // argv returns the recorded gh argv log.
@@ -618,7 +616,7 @@ func assertNotContains(t *testing.T, label, haystack, needle string) {
 	}
 }
 
-// auditHarness drives backport-audit.sh with a fake gh and the canned gh
+// auditHarness drives devtool backport-audit with a fake gh and the canned gh
 // documents the audit reads.
 type auditHarness struct {
 	t                   *testing.T
@@ -667,7 +665,7 @@ func (h *auditHarness) run(repoDir string, extra map[string]string, args ...stri
 		"PATH":                     h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, extra)
-	return RunScript(h.t, repoDir, env, repositoryScript(h.t, "backport-audit.sh"), args...)
+	return RunDevtool(h.t, repoDir, env, append([]string{"backport-audit"}, args...)...)
 }
 
 func (h *auditHarness) argv() string {

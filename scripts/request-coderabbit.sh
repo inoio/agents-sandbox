@@ -6,17 +6,17 @@
 # Usage:
 #   request-coderabbit.sh <PR_NUMBER> [--comment]
 #
-# CodeRabbit limits a review to 100 changed files and this account to one review
-# per hour. Before posting anything the script reads the pull request's
+# CodeRabbit limits a review to 100 changed files and this account to two
+# reviews per hour. Before posting anything the script reads the pull request's
 # changed-file count and refuses a pull request over the file limit, then runs
-# `coderabbit-allowance.sh` and refuses while the hourly allowance is spent.
+# `coderabbit-allowance.sh` and refuses while both hourly slots are spent.
 # Only when both pass does it request the review: the `review-ready` label by
 # default, a `@coderabbitai review` comment when the label is already present
 # (adding it again would not trigger another round) or when `--comment` asks for
 # an explicit re-request (for example a release backport the label ignores).
 #
 # Exit status: 0 requested, 1 when a read or post fails or the allowance check
-# cannot read, 2 on a usage error, 3 when the hourly allowance is spent, 4 when
+# cannot read, 2 on a usage error, 3 when both hourly slots are spent, 4 when
 # the pull request has more than 100 changed files.
 
 set -euo pipefail

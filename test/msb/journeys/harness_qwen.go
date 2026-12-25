@@ -31,6 +31,9 @@ var qwenHarness = Harness{
 		ResumeArgs:       []string{continueFlag},
 		Diagnostics:      qwenDiagnostics,
 		ReplyDiagnostics: qwenDiagnostics,
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "ask_user_question", Arguments: questionToolArguments(question)}
+		},
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write_file", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},

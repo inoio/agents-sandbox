@@ -18,6 +18,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -128,6 +130,109 @@ func TestLeaveOutEntriesNamesEachEntryItsReasonAndTheKeptConfig(t *testing.T) {
 		"opencode2 cannot import", "  mcp.servers.jira (header cannot be copied)\n",
 		"  mcp.servers.<key 1> (other)\n", "Import the rest without them? They stay in your host config and are not copied.",
 	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+}
+
+func TestLeaveOutEntriesSaysWhatALeftOutFormatterTableLoses(t *testing.T) {
+	const lost = "Your formatters do not run in the sandbox"
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	for _, location := range [][]string{{"mcp", "servers", "formatter"}, {"formatter"}} {
+		leaveOutEntries(ui, firstrun.OmitOffer{
+			Agent: "opencode2", HostPath: "x",
+			Entries: []firstrun.OmittedEntry{{Location: location, Reason: "other"}},
+		})
+	}
+
+	if strings.Contains(ui.ConfirmCalls[0], lost) || !strings.Contains(ui.ConfirmCalls[1], lost) {
+		t.Errorf("prompts = %q, want only the formatter table to say %q", ui.ConfirmCalls, lost)
+	}
+}
+
+func TestChoosePluginAsksToImportOrLeaveOutNamingTheLostCheck(t *testing.T) {
+	offer := firstrun.PluginOffer{
+		Agent: "opencode2", HostPath: "/h/opencode.jsonc", ScopeDir: "/s/opencode2",
+		Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "a@1.0.0", Kind: transfer.PluginImportable},
+	}
+	for answer, want := range map[bool]firstrun.PluginDecision{true: firstrun.PluginImport, false: firstrun.PluginLeaveOut} {
+		ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: answer}
+
+		if got := choosePlugin(ui, offer); got != want {
+			t.Errorf("answer %v decided %v, want %v", answer, got, want)
+		}
+		requireInPrompt(t, ui.ConfirmCalls[0],
+			"import the plugin `a@1.0.0`?", "has not reviewed it", "No leaves it out",
+			"a check it performs, such as before a tool call, is then missing there")
+		if strings.Contains(ui.ConfirmCalls[0], "notification") {
+			t.Errorf("prompt = %q, want no notification hint", ui.ConfirmCalls[0])
+		}
+	}
+}
+
+func TestChoosePluginSaysWhyAPluginCannotBeImported(t *testing.T) {
+	const learnRefuses = "learn mode then refuses to save changes to that file"
+	for _, refused := range []struct {
+		kind  transfer.PluginKind
+		wants []string
+	}{
+		{transfer.PluginLocalPath, []string{"it is a local path", "copy the plugin file or directory into `/s/opencode2/plugins/`"}},
+		{transfer.PluginWithOptions, []string{"it carries options", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses}},
+		{transfer.PluginOtherSource, []string{
+			"an exact version", "add it to `/s/opencode2/opencode.json` yourself after the import", learnRefuses,
+			"a plain package name needs `plugins.**` in `learn.safe-key-patterns`",
+		}},
+	} {
+		offer := firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "/h/opencode.json", ScopeDir: "/s/opencode2",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: refused.kind},
+		}
+		for answer, want := range map[bool]firstrun.PluginDecision{true: firstrun.PluginLeaveOut, false: firstrun.PluginStop} {
+			ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: answer}
+
+			if got := choosePlugin(ui, offer); got != want {
+				t.Errorf("kind %v answer %v decided %v, want %v", refused.kind, answer, got, want)
+			}
+			requireInPrompt(t, ui.ConfirmCalls[0], append(refused.wants,
+				"the plugin `p` cannot be imported", "Import the rest without it?",
+				"such as before a tool call, is then missing")...)
+		}
+	}
+}
+
+func TestChoosePluginSuggestsTheLauncherAlertsForANotificationPlugin(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+
+	choosePlugin(ui, firstrun.PluginOffer{
+		Agent: "opencode2", HostPath: "x", ScopeDir: "/s",
+		Plugin: transfer.Plugin{
+			List: "plugins", Index: 0, Shown: "n", Kind: transfer.PluginImportable, Notifier: true,
+		},
+	})
+
+	requireInPrompt(t, ui.ConfirmCalls[0], "a desktop notification plugin", "agents-sandbox can alert you itself",
+		"`--notify desktop`", "the `notify` setting")
+}
+
+func TestChoosePluginStopsWhenThePromptFails(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
+
+	for _, kind := range []transfer.PluginKind{transfer.PluginImportable, transfer.PluginLocalPath} {
+		offer := firstrun.PluginOffer{
+			Agent: "opencode2", HostPath: "x", ScopeDir: "/s",
+			Plugin: transfer.Plugin{List: "plugins", Index: 0, Shown: "p", Kind: kind},
+		}
+		if got := choosePlugin(ui, offer); got != firstrun.PluginStop {
+			t.Errorf("a failed prompt decided %v, want stop", got)
+		}
+	}
+}
+
+func requireInPrompt(t *testing.T, prompt string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
 		}
@@ -350,6 +455,30 @@ func TestBuildInvalidNotifyFlag(t *testing.T) {
 	_, err := runoptions.Build(r.Config(), cmd, ui)
 	if err == nil || !strings.Contains(err.Error(), `invalid --notify value "loud" (want on, off, desktop, or audio)`) {
 		t.Fatalf("error = %v, want the invalid --notify value rejected", err)
+	}
+}
+
+// --notify is accepted for an agent that reports no session events: its
+// channels carry what notify-send in the sandbox sends.
+func TestBuildNotifyFlagForAgentWithoutDaemon(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
+	ui := &termiotest.Mock{}
+	cmd := buildRunCmd(ui)
+	if err := cmd.Flags().Set(flagAgent, "pi"); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if err := cmd.Flags().Set(flagNotify, "desktop"); err != nil {
+		t.Fatalf("set notify: %v", err)
+	}
+	var r *launcherconfig.Resolver
+
+	opts, err := runoptions.Build(r.Config(), cmd, ui)
+
+	if err != nil || !opts.Notify.Desktop {
+		t.Fatalf("notify = %+v, %v; want the desktop channel on", opts.Notify, err)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+		t.Errorf("info calls = %v, want the limit explained", ui.InfoCalls)
 	}
 }
 
@@ -1041,6 +1170,22 @@ func assertSetupOwnerAvailable(t *testing.T, key state.Key) {
 	release()
 }
 
+// declineLeavingOut answers the omission prompt no and every other confirmation
+// with answer, so a test of the declare offer is not swallowed by the omission
+// offer that comes first.
+func declineLeavingOut(answer bool) func(string) bool {
+	return func(prompt string) bool {
+		return answer && !strings.Contains(prompt, "cannot import:")
+	}
+}
+
+// declareOfferCalls returns the confirmation prompts that are not the omission offer.
+func declareOfferCalls(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(prompt string) bool {
+		return strings.Contains(prompt, "cannot import:")
+	})
+}
+
 // TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
 // seed for opencode2 with a host config holding a local MCP server, an
 // unreviewed path: the interactive run offers it once, and accepting writes the
@@ -1071,7 +1216,7 @@ func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
 			ui.IsInteractiveResult = true
-			ui.ConfirmResult = accept
+			ui.ConfirmFn = declineLeavingOut(accept)
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 				return string(firstrun.ChoiceLearnFromHost), nil
 			}
@@ -1079,8 +1224,11 @@ func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 
-			if len(ui.ConfirmCalls) != 1 {
-				t.Errorf("Confirm calls = %d, want the declare offer asked once", len(ui.ConfirmCalls))
+			if len(declareOfferCalls(ui.ConfirmCalls)) != 1 {
+				t.Errorf(
+					"Confirm calls = %d, want the declare offer asked once",
+					len(declareOfferCalls(ui.ConfirmCalls)),
+				)
 			}
 			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
 			_, statErr := os.Stat(managed)
@@ -1222,7 +1370,7 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
 			ui.IsInteractiveResult = true
-			ui.ConfirmResult = true
+			ui.ConfirmFn = declineLeavingOut(true)
 			ui.ConfirmErr = tc.confirmErr
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
 				return string(firstrun.ChoiceLearnFromHost), nil
@@ -1231,14 +1379,14 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 				t.Fatalf("run: %v", err)
 			}
 
-			if asked := len(ui.ConfirmCalls) == 1; asked != tc.wantAsked {
+			if asked := len(declareOfferCalls(ui.ConfirmCalls)) == 1; asked != tc.wantAsked {
 				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
 			}
 			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
 			if saved := strings.Contains(string(config), "safe-key-patterns"); saved != tc.wantSaved {
 				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
 			}
-			prompt := strings.Join(ui.ConfirmCalls, "\n")
+			prompt := strings.Join(declareOfferCalls(ui.ConfirmCalls), "\n")
 			if tc.wantAbsent != "" && strings.Contains(prompt, tc.wantAbsent) {
 				t.Errorf("confirmation prompt = %q, want no %q", prompt, tc.wantAbsent)
 			}
@@ -1512,6 +1660,7 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			enableLearnMode(t)
 			enableStrictConfigTransfer(t)
 			t.Setenv("P_API_KEY", value)
+			t.Setenv("AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS", "off")
 
 			captureSessionRun(t)
 			root, ui := setupRunMocks(
@@ -1550,6 +1699,9 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			}
 			if strings.Contains(prompt, value) {
 				t.Errorf("prompt = %q, want no secret value", prompt)
+			}
+			if warned := containsSubstring(ui.WarnCalls, "TLS interception is off for opencode2"); warned != accept {
+				t.Errorf("warnings = %q, want the interception warning only for a created secret", ui.WarnCalls)
 			}
 			secrets, readErr := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "env.secret.yaml"))
 			if accept != (readErr == nil && strings.Contains(string(secrets), "P_API_KEY")) {
@@ -1613,5 +1765,699 @@ func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
 		}
+	}
+}
+
+func TestSelectRunnableHooksNamesEveryHookAndWarnsOfALostCheck(t *testing.T) {
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, SelectFn: answerHooks(&prompts, "a")}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Agent: "claude-code", HostPath: "settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""}},
+		Blocked: []transfer.Hook{
+			{Event: "PreToolUse", Matcher: "Bash", Shown: "~/bin/guard", Reason: "runs a file"},
+		},
+	})
+
+	if !accepted || len(chosen) != 1 || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %d, want one accepted prompt", accepted, chosen, len(prompts))
+	}
+	for _, want := range []string{
+		"PreToolUse [Bash]: ~/bin/guard (runs a file)", "Stop: echo done", "not active in the sandbox",
+	} {
+		if !strings.Contains(prompts[0], want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompts[0], want)
+		}
+	}
+}
+
+// answerHooks answers the hook question with key and keeps what it showed.
+func answerHooks(prompts *[]string, key string) func(string, []termio.Choice, string) (string, error) {
+	return func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		*prompts = append(*prompts, prompt)
+		return key, nil
+	}
+}
+
+// hookOfferPrompt is the question selectRunnableHooks asks for offer, answered
+// with a yes, or with all where hooks can run.
+func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
+	t.Helper()
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, SelectFn: answerHooks(&prompts, "a")}
+	chosen, accepted := selectRunnableHooks(ui, offer)
+	prompts = append(prompts, ui.ConfirmCalls...)
+	if !accepted || len(chosen) != len(offer.Runnable) || len(prompts) != 1 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %v, want one accepted prompt", accepted, chosen, prompts)
+	}
+	return prompts[0]
+}
+
+func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
+	const (
+		leftOut  = "These cannot run in the sandbox and are left out:"
+		runnable = "These can run there:"
+		guard    = "not active in the sandbox"
+		importQ  = "Import these hooks? The agent runs them in the sandbox without asking."
+		restQ    = "Import the rest of the file without them?"
+	)
+	run := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo done", Reason: ""}
+	blocked := func(event string) transfer.Hook {
+		return transfer.Hook{Event: event, Matcher: "", Shown: "say x", Reason: "drives the host desktop"}
+	}
+	for name, test := range map[string]struct {
+		offer       firstrun.HookOffer
+		want, avoid []string
+	}{
+		"only runnable": {
+			offer: firstrun.HookOffer{Runnable: []transfer.Hook{run}},
+			want:  []string{runnable, importQ}, avoid: []string{leftOut, guard, restQ},
+		},
+		"only left out": {
+			offer: firstrun.HookOffer{Blocked: []transfer.Hook{blocked("Stop")}},
+			want:  []string{leftOut, restQ}, avoid: []string{runnable, guard, importQ},
+		},
+		"a lost permission check": {
+			offer: firstrun.HookOffer{Blocked: []transfer.Hook{blocked("PermissionRequest"), blocked("Stop")}},
+			want:  []string{guard},
+		},
+	} {
+		prompt := hookOfferPrompt(t, test.offer)
+		for _, want := range test.want {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s: prompt = %q, want %q", name, prompt, want)
+			}
+		}
+		for _, avoid := range test.avoid {
+			if strings.Contains(prompt, avoid) {
+				t.Errorf("%s: prompt = %q, must not hold %q", name, prompt, avoid)
+			}
+		}
+	}
+}
+
+func TestSelectRunnableHooksImportsOnlyWhatIsAccepted(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Shown: "echo done"}
+	offer := firstrun.HookOffer{Runnable: []transfer.Hook{hook}}
+	answer := func(key string, err error) func(string, []termio.Choice, string) (string, error) {
+		return func(string, []termio.Choice, string) (string, error) { return key, err }
+	}
+	for name, test := range map[string]struct {
+		ui    *termiotest.Mock
+		offer firstrun.HookOffer
+	}{
+		"none":           {ui: &termiotest.Mock{SelectFn: answer("n", nil)}, offer: offer},
+		"default":        {ui: &termiotest.Mock{}, offer: offer},
+		"question fails": {ui: &termiotest.Mock{SelectFn: answer("a", errors.New("closed"))}, offer: offer},
+		"none chosen":    {ui: &termiotest.Mock{SelectFn: answer("c", nil)}, offer: offer},
+		"rest declined":  {ui: &termiotest.Mock{IsInteractiveResult: true}, offer: firstrun.HookOffer{}},
+		"rest question fails": {
+			ui: &termiotest.Mock{
+				IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed"),
+			},
+			offer: firstrun.HookOffer{},
+		},
+		"one hook's question fails": {
+			ui: &termiotest.Mock{
+				IsInteractiveResult: true, SelectFn: answer("c", nil),
+				ConfirmResult: true, ConfirmErr: errors.New("closed"),
+			},
+			offer: offer,
+		},
+	} {
+		if chosen, accepted := selectRunnableHooks(test.ui, test.offer); accepted || len(chosen) != 0 {
+			t.Errorf("%s: chosen = %v, accepted = %v, want nothing", name, chosen, accepted)
+		}
+	}
+}
+
+func TestSelectRunnableHooksOffersAllSomeOrNone(t *testing.T) {
+	var keys []string
+	var defaultKey string
+	ui := &termiotest.Mock{SelectFn: func(_ string, choices []termio.Choice, fallback string) (string, error) {
+		for _, choice := range choices {
+			keys = append(keys, choice.Key)
+		}
+		defaultKey = fallback
+		return fallback, nil
+	}}
+
+	selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}}})
+
+	if !slices.Equal(keys, []string{"a", "c", "n"}) || defaultKey != "n" {
+		t.Errorf("keys = %q, default = %q", keys, defaultKey)
+	}
+}
+
+func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
+	first := transfer.Hook{Event: "PreToolUse", Matcher: "Bash", Shown: "first", Position: 0}
+	second := transfer.Hook{Event: "Stop", Shown: "second", Position: 1}
+	third := transfer.Hook{Event: "Stop", Shown: "third", Position: 2}
+	var prompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(&prompts, "c"),
+		ConfirmFn:           func(prompt string) bool { return !strings.Contains(prompt, "second") },
+	}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{
+		Runnable:  []transfer.Hook{first, second, third},
+		Needs:     map[transfer.Hook]hookcheck.Needs{first: {Programs: []string{"go"}}},
+		NeedsNode: []transfer.Hook{third},
+	})
+
+	if !accepted || !slices.Equal(chosen, []transfer.Hook{first, third}) {
+		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	}
+	want := []string{
+		"Import this hook?\n  PreToolUse [Bash]: first\n    calls go, which the default sandbox image lacks\n" +
+			"    If the check fails for lack of it, the tool call still runs, " +
+			"unless the hook itself then exits with code 2 or denies the call.",
+		"Import this hook?\n  Stop: second",
+		"Import this hook?\n  Stop: third\n" +
+			"    needs node, which the default sandbox image lacks",
+	}
+	if !slices.Equal(ui.ConfirmCalls, want) {
+		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
+	}
+	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
+		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
+	}
+}
+
+func TestSeedOptionsOffersHooksOnlyInteractively(t *testing.T) {
+	initTestProjectDir(t)
+	_, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", newNodeAddition(configpaths.Get()))
+	if options.SelectHooks == nil {
+		t.Fatal("want the interactive seed to ask about hooks")
+	}
+	if _, accepted := options.SelectHooks(firstrun.HookOffer{}); !accepted || len(ui.ConfirmCalls) != 1 {
+		t.Errorf("confirm calls = %d, want the interactive seed to ask about hooks", len(ui.ConfirmCalls))
+	}
+	if seedOptions(
+		&termiotest.Mock{},
+		configpaths.Get(),
+		"slug",
+		"claude-code",
+		newNodeAddition(configpaths.Get()),
+	).SelectHooks != nil {
+		t.Error("a non-interactive seed must not offer hooks")
+	}
+}
+
+func TestRunFirstRunSeedReportsEveryHookItLeftOut(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "claude-code",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".claude")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "settings.json", `{"hooks":{`+
+		`"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],`+
+		`"Notification":[{"hooks":[{"type":"command","command":"osascript -e 1"}]}]}}`)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	infos := strings.Join(ui.InfoCalls, "\n")
+	for _, want := range []string{
+		"left out the Stop hook `say done`: say drives the host desktop",
+		"left out the Notification hook `osascript -e 1`: osascript drives the host desktop",
+	} {
+		if !strings.Contains(infos, want) {
+			t.Errorf("info lines = %q, want %q", infos, want)
+		}
+	}
+}
+
+func TestRunFirstRunSeedAsksPerPluginAndReportsTheOnesLeftOut(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled","plugins":["a"]}`)
+	ui.IsInteractiveResult = true
+	ui.ConfirmFn = func(prompt string) bool { return !strings.Contains(prompt, "import the plugin") }
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	const want = "first-run setup: left out the plugin `a`"
+	if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, want) {
+		t.Errorf("info lines = %q, want %q", infos, want)
+	}
+}
+
+func TestRunFirstRunSeedAddsNodeForAnImportedNodeHook(t *testing.T) {
+	for name, test := range map[string]struct{ existing, want, said string }{
+		"no Dockerfile": {existing: "", want: image.NodeDockerfile, said: "added node to "},
+		"a Dockerfile of the project": {
+			existing: "FROM alpine\n", want: "FROM alpine\n", said: "these imported hooks need node",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runFirstRunSeedWithNodeHook(t, test.existing, test.want, test.said)
+		})
+	}
+}
+
+func runFirstRunSeedWithNodeHook(t *testing.T, existing, want, said string) {
+	t.Helper()
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "claude-code",
+	)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".claude")
+	if err := os.MkdirAll(filepath.Join(hostConfigDir, "hooks"), 0o755); err != nil {
+		t.Fatalf("create host hook dir: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Join(hostConfigDir, "hooks"), "done.js", "process.exit(0)\n")
+	testutil.WriteFile(t, hostConfigDir, "settings.json", `{"hooks":{`+
+		`"Stop":[{"hooks":[{"type":"command","command":"node ~/.claude/hooks/done.js"}]}]}}`)
+	chdirToConfigRoot(t)
+	if existing != "" {
+		path := configpaths.Get().ProjectDockerfile()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Dir(path), filepath.Base(path), existing)
+		approveProjectConfig(t)
+	}
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Import these hooks?") {
+			return importAllHooks, nil
+		}
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	content, err := os.ReadFile(configpaths.Get().ProjectDockerfile())
+	if err != nil || string(content) != want {
+		t.Errorf("Dockerfile = %q, %v, want %q", content, err, want)
+	}
+	if output := strings.Join(slices.Concat(ui.InfoCalls, ui.WarnCalls), "\n"); !strings.Contains(output, said) {
+		t.Errorf("output = %q, want %q", output, said)
+	}
+	seeded, _ := filepath.Glob(filepath.Join(configpaths.Get().UserSlugConfigDir("*"), "claude", "settings.json"))
+	if len(seeded) != 1 {
+		t.Fatalf("managed settings = %v", seeded)
+	}
+	if settings, err := os.ReadFile(seeded[0]); err != nil || !strings.Contains(string(settings), "done.js") {
+		t.Errorf("managed settings = %q, %v; want the node hook imported", settings, err)
+	}
+}
+
+// claude-code reports its events through hooks, so --notify needs no caveat.
+func TestBuildNotifyFlagForAgentReportingThroughHooks(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_NOTIFY", "")
+	ui := &termiotest.Mock{}
+	cmd := buildRunCmd(ui)
+	if err := cmd.Flags().Set(flagAgent, "claude-code"); err != nil {
+		t.Fatalf("set agent: %v", err)
+	}
+	if err := cmd.Flags().Set(flagNotify, "on"); err != nil {
+		t.Fatalf("set notify: %v", err)
+	}
+	var r *launcherconfig.Resolver
+
+	opts, err := runoptions.Build(r.Config(), cmd, ui)
+
+	if err != nil || !opts.Notify.Desktop || strings.Contains(strings.Join(ui.InfoCalls, "\n"), "only notify-send") {
+		t.Fatalf("notify = %+v, %v, info %v", opts.Notify, err, ui.InfoCalls)
+	}
+}
+
+func TestHookPromptSaysThatScriptsAreCopiedUnseen(t *testing.T) {
+	const note = "The scripts they call are copied from ~/.claude/hooks/."
+	hook := transfer.Hook{Event: "Stop", Matcher: "", Shown: "~/.claude/hooks/done.sh", Reason: "", Script: ""}
+
+	without := hookOfferPrompt(
+		t,
+		firstrun.HookOffer{Agent: "", HostPath: "", Runnable: []transfer.Hook{hook}, Blocked: nil},
+	)
+	hook.Script = "done.sh"
+	plain := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo", Reason: "", Script: ""}
+	with := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "", HostPath: "", Runnable: []transfer.Hook{hook, plain}, Blocked: nil,
+	})
+
+	if strings.Contains(without, note) || !strings.Contains(with, note) {
+		t.Errorf("without = %q, with = %q", without, with)
+	}
+}
+
+func TestSelectRunnableHooksWarnsOfWhatTheSandboxLacks(t *testing.T) {
+	guard := transfer.Hook{Event: "PreToolUse", Matcher: "Bash", Shown: "~/.claude/hooks/check.sh", Script: "check.sh"}
+	notify := transfer.Hook{Event: "Stop", Shown: "curl $URL"}
+	lint := transfer.Hook{Event: "PostToolUse", Shown: "~/.claude/hooks/lint.sh", Script: "lint.sh"}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Runnable: []transfer.Hook{guard, notify, lint},
+		Needs: map[transfer.Hook]hookcheck.Needs{
+			guard:  {Variables: []string{"A", "B"}, Programs: []string{"terraform"}},
+			notify: {Variables: []string{"URL"}},
+			lint:   {Programs: []string{"prettier", "ruff"}},
+		},
+	})
+
+	const blocks = "    If the check fails for lack of it, the tool call still runs, " +
+		"unless the hook itself then exits with code 2 or denies the call.\n"
+	for _, want := range []string{
+		"  PreToolUse [Bash]: ~/.claude/hooks/check.sh\n    reads A, B, which the sandbox will not have\n" +
+			"    calls terraform, which the default sandbox image lacks\n" + blocks,
+		"  Stop: curl $URL\n    reads URL, which the sandbox will not have\n  PostToolUse",
+		"    calls prettier, ruff, which the default sandbox image lacks\n" +
+			"Set a variable in your project's .agents-sandbox/env, a secret in .agents-sandbox/env.secret.yaml.\n" +
+			"Install a program in your project's .agents-sandbox/Dockerfile.\n",
+		"no warning does not mean a script works there",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+	if strings.Count(prompt, "exits with code 2") != 1 {
+		t.Errorf("prompt = %q, want the blocking note under the PreToolUse hook only", prompt)
+	}
+}
+
+func TestSelectRunnableHooksSaysNothingOfBlockingForABackgroundCheck(t *testing.T) {
+	hook := transfer.Hook{
+		Event: "PreToolUse", Shown: "x (in the background, cannot block)", Background: true,
+	}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Runnable: []transfer.Hook{hook},
+		Needs:    map[transfer.Hook]hookcheck.Needs{hook: {Programs: []string{"go"}}},
+	})
+
+	if !strings.Contains(prompt, "calls go") || strings.Contains(prompt, "exits with code 2") {
+		t.Errorf("prompt = %q, want the warning without the blocking note", prompt)
+	}
+}
+
+func TestSelectRunnableHooksHintsOnlyAtWhatIsMissing(t *testing.T) {
+	const variables, programs = "Set a variable in", "Install a program in"
+	hook := transfer.Hook{Event: "PreToolUse", Shown: "x"}
+	for name, test := range map[string]struct {
+		needs       map[transfer.Hook]hookcheck.Needs
+		want, avoid []string
+	}{
+		"nothing": {needs: nil, avoid: []string{variables, programs, "exits with code 2"}},
+		"variables": {
+			needs: map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"A"}}},
+			want:  []string{variables}, avoid: []string{programs, "calls "},
+		},
+		"programs": {
+			needs: map[transfer.Hook]hookcheck.Needs{hook: {Programs: []string{"go"}}},
+			want:  []string{programs}, avoid: []string{variables, "reads "},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prompt := hookOfferPrompt(t, firstrun.HookOffer{Runnable: []transfer.Hook{hook}, Needs: test.needs})
+			for _, want := range test.want {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+				}
+			}
+			for _, avoid := range test.avoid {
+				if strings.Contains(prompt, avoid) {
+					t.Errorf("prompt = %q, want it without %q", prompt, avoid)
+				}
+			}
+		})
+	}
+}
+
+func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Shown: "echo"}
+	var prompts []string
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, SelectFn: answerHooks(&prompts, "c")}
+
+	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{hook}})
+
+	if !accepted || !slices.Equal(chosen, []transfer.Hook{hook}) {
+		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	}
+}
+
+func TestSelectRunnableHooksSaysWhenCodexRunsTheHooks(t *testing.T) {
+	guard := transfer.Hook{Event: "PreToolUse", Shown: "~/.codex/hooks/check.sh", Script: "check.sh"}
+	blocking := transfer.Hook{Event: "PreToolUse", Shown: "go (blocks when it fails)", BlocksOnFailure: true}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "codex", HostPath: "/h/.codex/hooks.json", MoreHostPaths: []string{"/h/.codex/config.toml"},
+		Runnable: []transfer.Hook{guard, blocking},
+		Needs: map[transfer.Hook]hookcheck.Needs{
+			guard: {Variables: []string{"A"}}, blocking: {Programs: []string{"go"}},
+		},
+	})
+
+	for _, want := range []string{
+		"`/h/.codex/hooks.json` and `/h/.codex/config.toml` define hooks for codex.\n",
+		"The scripts they call are copied from ~/.codex/hooks/. ",
+		"    reads A, which the sandbox will not have\n" +
+			"    If the check fails for lack of it, the tool call still runs, unless the hook itself then denies the call " +
+			"or exits with code 2 and a message on stderr.\n",
+		"    calls go, which the default sandbox image lacks\n" +
+			"    If the check fails for lack of it, codex blocks the tool call.\n",
+		"Import these hooks? codex asks you to review them when it first starts in the sandbox. " +
+			"They do not run until you trust them there.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+	if strings.Contains(prompt, "without asking") {
+		t.Errorf("prompt = %q, want nothing of claude-code's behaviour", prompt)
+	}
+}
+
+func TestSelectRunnableHooksSaysThatTurnedOffHooksAreImportedAsActive(t *testing.T) {
+	const note = "Some hooks are turned off on your host; the import does not keep that.\n"
+	for turnedOff := range map[bool]struct{}{true: {}, false: {}} {
+		prompt := hookOfferPrompt(t, firstrun.HookOffer{
+			Agent: "codex", Runnable: []transfer.Hook{{Event: "Stop", Shown: "true"}}, TurnedOffOnHost: turnedOff,
+		})
+
+		if strings.Contains(prompt, note) != turnedOff {
+			t.Errorf("prompt = %q, turned off = %v", prompt, turnedOff)
+		}
+	}
+}
+
+func TestRunFirstRunSeedReportsTheCodexHooks(t *testing.T) {
+	const imported = "first-run setup: imported 1 codex hook(s). When codex shows \"Hooks need review\", choose " +
+		"\"Trust all and continue\", or review them with /hooks. Until then they do not run."
+	const declined = "first-run setup: no codex hooks were imported; they stay in your host config. " +
+		"Hooks of an earlier import still run in the sandbox: delete ~/.codex/hooks.json there or reset the " +
+		"home volume."
+	for answer, want := range map[string]string{importAllHooks: imported, importNoHooks: declined} {
+		t.Run(answer, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+			hostHome, err := configpaths.Get().UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".codex")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "hooks.json",
+				`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`)
+			testutil.WriteFile(t, hostConfigDir, "config.toml", "hooks = 1\nmodel = \"gpt-5\"\n")
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = true
+			ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+				if strings.Contains(prompt, "Import these hooks?") {
+					return answer, nil
+				}
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if !slices.Contains(ui.InfoCalls, want) {
+				t.Errorf("info lines = %q, want %q", ui.InfoCalls, want)
+			}
+			if slices.Contains(ui.InfoCalls, imported) == slices.Contains(ui.InfoCalls, declined) {
+				t.Errorf("info lines = %q, want one outcome", ui.InfoCalls)
+			}
+			warning := "first-run setup: left out the hooks in " + filepath.Join(hostConfigDir, "config.toml") +
+				": it has a form the import does not know"
+			if !slices.Contains(ui.WarnCalls, warning) {
+				t.Errorf("warnings = %q, want %q", ui.WarnCalls, warning)
+			}
+		})
+	}
+}
+
+func TestRunFirstRunSeedReportsTheStateItLeavesOut(t *testing.T) {
+	const report = "first-run setup: left out what codex recorded about its own use on your host: "
+	for state, want := range map[string]string{
+		"": "",
+		"[projects.\"/w\"]\ntrust_level = \"trusted\"\n":                     report + "projects",
+		"[projects.\"/w\"]\ntrust_level = \"trusted\"\n[notice]\nx = true\n": report + "projects, notice",
+	} {
+		t.Run(want, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+			hostHome, err := configpaths.Get().UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".codex")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "config.toml",
+				"model = \"gpt-5\"\n"+state)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			var got string
+			for _, line := range ui.InfoCalls {
+				if strings.HasPrefix(line, report) {
+					got = line
+				}
+			}
+			if got != want {
+				t.Errorf("state line = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestReportCodexHooksEscapesPaths(t *testing.T) {
+	ui := &termiotest.Mock{}
+
+	reportCodexHooks(ui, firstrun.HookImport{Problems: []string{"kept /a\x1b[31mb"}})
+
+	if len(ui.WarnCalls) != 1 || strings.Contains(ui.WarnCalls[0], "\x1b") || len(ui.InfoCalls) != 0 {
+		t.Errorf("warnings = %q, infos = %q", ui.WarnCalls, ui.InfoCalls)
+	}
+}
+
+func TestSelectRunnableHooksNamesASingleSource(t *testing.T) {
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent: "claude-code", HostPath: "/h/.claude/settings.json",
+		Runnable: []transfer.Hook{{Event: "Stop", Shown: "true"}},
+	})
+
+	if want := "`/h/.claude/settings.json` defines hooks for claude-code."; !strings.Contains(prompt, want) {
+		t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+	}
+}
+
+func TestRunFirstRunSeedLeavesTheDockerfileToTheUserForCodexNodeHooks(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "codex")
+	hostHome, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".codex")
+	if err := os.MkdirAll(filepath.Join(hostConfigDir, "hooks"), 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "hooks.json",
+		`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"node ~/.codex/hooks/done.js"}]}]}}`)
+	testutil.WriteFile(t, filepath.Join(hostConfigDir, "hooks"), "done.js", "process.exit(0)\n")
+	chdirToConfigRoot(t)
+	dockerfile := configpaths.Get().ProjectDockerfile()
+	if err := os.MkdirAll(filepath.Dir(dockerfile), 0o700); err != nil {
+		t.Fatalf("create project config dir: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Dir(dockerfile), filepath.Base(dockerfile), "FROM alpine\n")
+	approveProjectConfig(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Import these hooks?") {
+			return importAllHooks, nil
+		}
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if content, err := os.ReadFile(dockerfile); err != nil || string(content) != "FROM alpine\n" {
+		t.Errorf("Dockerfile = %q, %v, want it unchanged", content, err)
+	}
+	if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, "these imported hooks need node") {
+		t.Errorf("warnings = %q, want the node advice", warnings)
+	}
+	script := filepath.Join(configpaths.Get().UserSlugConfigDir(effectiveConfigSlugForTest(t, mustIdentity(t, "."))),
+		"codex", "hooks", "done.js")
+	if _, err := os.Stat(script); err != nil {
+		t.Errorf("the hook must be imported with its script: %v", err)
 	}
 }

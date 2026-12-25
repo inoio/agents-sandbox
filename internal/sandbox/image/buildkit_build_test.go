@@ -453,6 +453,122 @@ func TestBuildImageBuildKitReportsSolveFailure(t *testing.T) {
 	}
 }
 
+// lazyCacheBlobError is what a solve reports when a blob of the imported
+// registry cache cannot be fetched after the build session's credentials
+// lapsed.
+const lazyCacheBlobError = "failed to solve: DeadlineExceeded: failed to compute cache key: failed to copy: " +
+	"httpReadSeeker: failed open: failed to authorize: no active session for abc: context deadline exceeded"
+
+// buildWithCacheFrom runs buildImageBuildKit with an imported cache entry and
+// returns the lines it streamed and the build error.
+func buildWithCacheFrom(t *testing.T, cacheFrom []string) ([]string, error) {
+	t.Helper()
+	request := testBuildRequest([]byte("FROM scratch\n"), "", "", "", imageIdentity{})
+	request.cacheFrom = cacheFrom
+	request.cacheTo = []string{"type=registry,ref=ghcr.io/o/r:cache,mode=max"}
+	var lines []string
+	err := buildImageBuildKit(
+		context.Background(), &dockertest.MockDockerClient{}, agentOpencode(t), request, "tag", false,
+		func(line string) { lines = append(lines, line) },
+	)
+	return lines, err
+}
+
+// TestBuildImageBuildKitRetriesWithoutTheImportedCacheWhenItsBlobCannotBeFetched pins
+// that a cache is an optimization: a solve that fails reading the imported
+// cache runs once more without the import, keeping the export, and succeeds.
+func TestBuildImageBuildKitRetriesWithoutTheImportedCacheWhenItsBlobCannotBeFetched(t *testing.T) {
+	solver := &fakeBuildKitSolver{failWith: func(opt buildkitclient.SolveOpt) error {
+		if len(opt.CacheImports) > 0 {
+			return errors.New(lazyCacheBlobError)
+		}
+		return nil
+	}}
+	stubBuildKitClient(t, solver)
+
+	lines, err := buildWithCacheFrom(t, []string{"type=registry,ref=ghcr.io/o/r:cache"})
+	if err != nil {
+		t.Fatalf("buildImageBuildKit error = %v, want the uncached retry to succeed", err)
+	}
+	if len(solver.solves) != 2 {
+		t.Fatalf("solves = %d, want 2 (cached, then uncached)", len(solver.solves))
+	}
+	if len(solver.solves[0].CacheImports) != 1 || len(solver.solves[1].CacheImports) != 0 {
+		t.Errorf("cache imports = %d then %d, want 1 then 0",
+			len(solver.solves[0].CacheImports), len(solver.solves[1].CacheImports))
+	}
+	if !slices.Contains(lines, "building again without the imported cache after: "+lazyCacheBlobError) {
+		t.Errorf("lines = %q, want the retry announced with the first error", lines)
+	}
+	if len(solver.solves[0].CacheExports) != 1 || len(solver.solves[1].CacheExports) != 1 {
+		t.Errorf("cache exports = %d then %d, want the export kept",
+			len(solver.solves[0].CacheExports), len(solver.solves[1].CacheExports))
+	}
+}
+
+func TestBuildImageBuildKitReportsTheRetryFailureWhenTheUncachedBuildFailsToo(t *testing.T) {
+	calls := 0
+	stubBuildKitClient(t, &fakeBuildKitSolver{failWith: func(buildkitclient.SolveOpt) error {
+		calls++
+		if calls == 1 {
+			return errors.New(lazyCacheBlobError)
+		}
+		return errors.New("step failed")
+	}})
+
+	_, err := buildWithCacheFrom(t, []string{"type=registry,ref=ghcr.io/o/r:cache"})
+
+	if err == nil || !strings.Contains(err.Error(), "step failed") || strings.Contains(err.Error(), "httpReadSeeker") {
+		t.Fatalf("error = %v, want the uncached build's failure", err)
+	}
+	if calls != 2 {
+		t.Errorf("solves = %d, want exactly one retry", calls)
+	}
+}
+
+func TestBuildImageBuildKitDoesNotRetryAfterTheContextEnded(t *testing.T) {
+	solver := &fakeBuildKitSolver{solveErr: errors.New(lazyCacheBlobError)}
+	stubBuildKitClient(t, solver)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := testBuildRequest([]byte("FROM scratch\n"), "", "", "", imageIdentity{})
+	request.cacheFrom = []string{"type=registry,ref=ghcr.io/o/r:cache"}
+
+	err := buildImageBuildKit(
+		ctx,
+		&dockertest.MockDockerClient{},
+		agentOpencode(t),
+		request,
+		"tag",
+		false,
+		func(string) {},
+	)
+
+	if err == nil || len(solver.solves) != 1 {
+		t.Errorf("error = %v after %d solves, want the failure after one", err, len(solver.solves))
+	}
+}
+
+func TestBuildImageBuildKitDoesNotRetryWithoutAnImportedCacheOrForAnotherFailure(t *testing.T) {
+	for name, test := range map[string]struct {
+		cacheFrom []string
+		failure   string
+	}{
+		"no imported cache":    {nil, lazyCacheBlobError},
+		"another failure":      {[]string{"type=registry,ref=ghcr.io/o/r:cache"}, "RUN exited with 1"},
+		"a refused credential": {[]string{"type=registry,ref=ghcr.io/o/r:cache"}, "failed to authorize: 401"},
+	} {
+		solver := &fakeBuildKitSolver{solveErr: errors.New(test.failure)}
+		stubBuildKitClient(t, solver)
+
+		_, err := buildWithCacheFrom(t, test.cacheFrom)
+
+		if err == nil || len(solver.solves) != 1 {
+			t.Errorf("%s: error = %v after %d solves, want the failure after one", name, err, len(solver.solves))
+		}
+	}
+}
+
 // TestBuildImageBuildKitStreamsStatus pins that each SolveStatus the client
 // emits reaches the line callback, so a BuildKit build reports its progress the
 // way the classic build does.
@@ -610,7 +726,11 @@ func stubBuildKitClient(t *testing.T, solver buildKitSolver) {
 type fakeBuildKitSolver struct {
 	solve    func(context.Context, *llb.Definition, buildkitclient.SolveOpt, chan *buildkitclient.SolveStatus)
 	solveErr error
+	// failWith, when set, decides each solve's error from its options and
+	// takes precedence over solveErr.
+	failWith func(buildkitclient.SolveOpt) error
 	closed   bool
+	solves   []buildkitclient.SolveOpt
 }
 
 func (f *fakeBuildKitSolver) Solve(
@@ -620,8 +740,15 @@ func (f *fakeBuildKitSolver) Solve(
 	statusChan chan *buildkitclient.SolveStatus,
 ) (*buildkitclient.SolveResponse, error) {
 	defer close(statusChan)
+	f.solves = append(f.solves, opt)
 	if f.solve != nil {
 		f.solve(ctx, def, opt, statusChan)
+	}
+	if f.failWith != nil {
+		if err := f.failWith(opt); err != nil {
+			return nil, err
+		}
+		return &buildkitclient.SolveResponse{}, nil
 	}
 	if f.solveErr != nil {
 		return nil, f.solveErr

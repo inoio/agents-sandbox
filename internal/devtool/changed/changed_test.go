@@ -340,7 +340,7 @@ func TestMapTargets(t *testing.T) {
 		},
 		{
 			name:  "image data shell script selects the full check set",
-			files: []string{"internal/sandbox/image/data/xdg-open.sh"},
+			files: []string{"internal/sandbox/image/data/agents-sandbox-path.sh"},
 			want:  fullImageTargets,
 		},
 		{
@@ -357,12 +357,14 @@ func TestMapTargets(t *testing.T) {
 			name:  "devtool CLI selects changed harness tests",
 			files: []string{"cmd/devtool/main.go"},
 			want: []string{
+				"backport-audit-test",
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
 				"compile-all",
 				"docs-linkcheck",
 				"lint-changed",
+				"open-backport-pr-test",
 				"test",
 				"validate-fmt",
 			},
@@ -371,12 +373,14 @@ func TestMapTargets(t *testing.T) {
 			name:  "devtool changed package selects changed harness tests",
 			files: []string{"internal/devtool/changed/changed.go"},
 			want: []string{
+				"backport-audit-test",
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
 				"compile-all",
 				"docs-linkcheck",
 				"lint-changed",
+				"open-backport-pr-test",
 				"test",
 				"validate-fmt",
 			},
@@ -489,7 +493,7 @@ func TestAddScriptTargets(t *testing.T) {
 		path string
 		want bool
 	}{
-		{path: "internal/sandbox/image/data/xdg-open.sh", want: true},
+		{path: "internal/sandbox/image/data/agents-sandbox-path.sh", want: true},
 		{path: "scripts/foo.sh", want: true},
 		{path: "scripts/foo.jq", want: false},
 	}

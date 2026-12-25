@@ -255,10 +255,21 @@ reclaim sandboxes by hand, see [Sandboxes]({% link sandboxes.md %}) for the `lis
 
 ## Worktree session issues
 
-### "failed to create worktree"
+### "create worktree ... failed"
 
-If the managed worktree creation fails, retry the command. If the problem persists, check for uncommitted changes or
-locked worktrees:
+The error ends with the reason the agent's daemon gave, usually git's own message. Common causes:
+
+- **"... it is not a checkout of this project that supports worktrees, such as a git repository"**: the directory is not
+  in a git repository. Launch from your checkout, or run `git init` and create a first commit.
+- **"fatal: invalid reference: HEAD"**: the repository has no commit to start the worktree from. Create one, for example
+  with `git commit --allow-empty -m "Initial commit"`.
+- **The message names a hook or a missing command**: git runs the repository's `post-checkout` hook inside the sandbox,
+  and the hook failed, for example because it calls a tool the [runner image]({% link runner-image.md %}) does not have.
+  Install the tool in the image or make the hook tolerate its absence. Git keeps the worktree it created before the hook
+  failed, so the next `--worktree` with that name can get a numbered directory such as `<name>-2`; remove the leftover
+  like a stale guest worktree.
+- **Anything else**: list the worktrees from a [`shell`]({% link commands.md %}#shell) session and look for a stale or
+  locked entry:
 
 ```console
 git worktree list
@@ -313,6 +324,24 @@ the VM. The error gives the kind of failure and, where the parser knows it, the 
 that may be a secret.
 `a character YAML does not allow` usually means a terminal escape sequence reached a value when the key was pasted.
 Remove it, or write the file again, for example with an editor.
+
+### "intercept-tls: off cannot be combined with secrets"
+
+microsandbox replaces a secret's placeholder inside the TLS connection, so an agent with a secret cannot run with
+`network.intercept-tls: off`, and the run stops before it starts the VM. `--dry-run` reports the same error. This can
+happen without a config change of yours in this checkout: `~/.config/agents-sandbox/<repo-slug>/env.secret.yaml` is shared
+by every clone and agent of the repository, so a secret that learn mode saved in one clone also reaches the others.
+
+The error lists each secret with the files that declare it, and the setting or environment variable that turns
+interception off. Do one of these:
+
+- Set the named setting to `auto`. This is the default, and it intercepts only when a secret or `network.tls-bypass` is
+  configured. Deleting the setting instead can let an `off` in a lower-precedence file take effect.
+- Remove every listed secret from its files. The other clones and agents that share a file lose the secret too.
+- For one run, set `AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS=auto` in the environment.
+
+Learn mode turns interception on for its own session, so such a session works while the next ordinary run is refused.
+The learn review and the first-run import warn about this when they save a secret.
 
 ## Forbidden: Request blocked by network policy
 
