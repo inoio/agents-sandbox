@@ -77,13 +77,7 @@ func (s *worktreeCreateHelperSandbox) Exec(
 	if s.ExecCalls != nil {
 		*s.ExecCalls = append(*s.ExecCalls, command+" "+strings.Join(args, " "))
 	}
-	return msbtest.NewTestResult(
-		true,
-		0,
-		`{"directory":"/workspace/worktrees/`+name+`"}`,
-		"",
-		nil,
-	), nil
+	return guesthelpertest.IncludedResponse(http.StatusOK, `{"directory":"/workspace/worktrees/`+name+`"}`), nil
 }
 
 func worktreeCreateName(body []byte) (string, bool) {
@@ -130,15 +124,13 @@ func setupShellRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToRetu
 		a, _ := agent.Lookup("opencode2")
 		provider, _ := agent.AsWorktreeProvider(a)
 		project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
-		sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = msbtest.NewTestResult(
-			true,
-			0,
+		sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = guesthelpertest.IncludedResponse(
+			http.StatusOK,
 			`{"project":{"id":"abc","canonical":"/repo"}}`,
-			"",
-			nil,
 		)
-		sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeListRequest(project))] = msbtest.NewTestResult(
-			true, 0, `[]`, "", nil,
+		sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeListRequest(project))] = guesthelpertest.IncludedResponse(
+			http.StatusOK,
+			`[]`,
 		)
 		sandboxToReturn = &worktreeCreateHelperSandbox{MockSandbox: sb}
 	}
@@ -410,19 +402,13 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 		ExecCalls: &[]string{},
 	}
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
-	sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = msbtest.NewTestResult(
-		true,
-		0,
+	sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = guesthelpertest.IncludedResponse(
+		http.StatusOK,
 		`{"project":{"id":"abc","canonical":"/repo"}}`,
-		"",
-		nil,
 	)
-	sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeListRequest(project))] = msbtest.NewTestResult(
-		true,
-		0,
+	sb.ExecOut[guesthelpertest.ExecKey(provider.WorktreeListRequest(project))] = guesthelpertest.IncludedResponse(
+		http.StatusOK,
 		`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`,
-		"",
-		nil,
 	)
 	root, ui := setupRunMocks(t, mock, sb, "run", "--agent", "opencode2", "--worktree", "bugfix-exit-zero")
 	_ = root.Execute()
@@ -441,6 +427,37 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 		if strings.Contains(call, "--method POST") {
 			t.Errorf("expected reuse without create, but created a new worktree: %q", call)
 		}
+	}
+}
+
+// TestRunShellWorktreeReportsWhyTheCreateFailed pins that the user sees the
+// daemon's own reason when it refuses to create the worktree.
+func TestRunShellWorktreeReportsWhyTheCreateFailed(t *testing.T) {
+	initTestProjectDir(t)
+	a, _ := agent.Lookup("opencode2")
+	provider, _ := agent.AsWorktreeProvider(a)
+	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
+	createRequest := provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "x"}, project)
+	sb := &msbtest.MockSandbox{ExecOut: map[string]sandboxmsb.ShellResult{
+		guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): guesthelpertest.IncludedResponse(
+			http.StatusOK,
+			`{"project":{"id":"abc","canonical":"/repo"}}`,
+		),
+		guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): guesthelpertest.IncludedResponse(
+			http.StatusOK, `[]`,
+		),
+		guesthelpertest.ExecKey(createRequest): guesthelpertest.IncludedResponse(
+			http.StatusBadRequest,
+			`{"data":{"message":"Preparing worktree\npost-checkout: git-lfs: not found"}}`,
+		),
+	}}
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, sb, "run", "--agent", "opencode2", "--worktree", "x")
+
+	err := root.Execute()
+
+	want := `create worktree "x" failed: HTTP 400: Preparing worktree; post-checkout: git-lfs: not found`
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "may still have created") {
+		t.Errorf("error = %v, want it to contain %q and no note that the worktree may exist", err, want)
 	}
 }
 
