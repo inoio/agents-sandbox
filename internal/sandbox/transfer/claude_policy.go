@@ -317,7 +317,7 @@ func claudePlaceholderDecision(
 ) Decision {
 	// A value that is no authorizable reference yields no name, which no entry owns.
 	form, name, _ := authorizableReference(node.Scalar)
-	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, header)
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, header)
 	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
 		!declared || !ctx.LiteralPlaceholders[name] {
 		return refuse(ReasonUnauthorizedReference)
@@ -326,13 +326,9 @@ func claudePlaceholderDecision(
 	if !ok {
 		return refuse(ReasonCredentialUnclassified)
 	}
-	covering := coveringScopes(scopes, host)
-	if len(covering) == 0 {
-		return refuse(ReasonWriteBackChanged)
-	}
-	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: claudeCodeProvider, EnvVar: name, Hosts: covering, Host: host, Prefix: "", HeaderField: header,
-	}}
+	return declaredReference(ctx, CredentialBinding{
+		Provider: claudeCodeProvider, EnvVar: name, Hosts: nil, Host: host, Prefix: "", HeaderField: header, Form: form,
+	})
 }
 
 // claudeKeyHost is the host a key of the document is scoped to: its base URL's,

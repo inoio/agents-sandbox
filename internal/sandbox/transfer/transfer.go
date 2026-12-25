@@ -106,6 +106,9 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// Form is the spelling of a reference.
+	//exhaustruct:optional
+	Form ReferenceForm
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -712,10 +715,9 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
-		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
+			Host: binding.Host, Form: binding.Form, HeaderField: binding.HeaderField,
 		})
 		return
 	case Refuse, Allow, Unreviewed:

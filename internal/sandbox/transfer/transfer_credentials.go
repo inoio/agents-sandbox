@@ -178,6 +178,26 @@ func scopesFor(
 	return bound.Hosts, true
 }
 
+// declaredReference decides a reference to the secret binding.EnvVar: it is
+// authorized when a declaration reaches binding.HeaderField, has the placeholder
+// a ${NAME} reference needs, and covers binding.Host.
+func declaredReference(ctx *PolicyContext, binding CredentialBinding) Decision {
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, binding.EnvVar, binding.HeaderField)
+	covering := coveringScopes(scopes, binding.Host)
+	switch {
+	case !declared:
+		return missingSecret(ctx, binding)
+	case binding.Form == ReferenceDollar && !ctx.LiteralPlaceholders[binding.EnvVar]:
+		return refuse(ReasonUnauthorizedReference)
+	case len(covering) == 0 && ctx.Direction == TransferWriteBack:
+		return refuse(ReasonWriteBackChanged)
+	case len(covering) == 0:
+		return refuse(ReasonCredentialConflict)
+	}
+	binding.Hosts = covering
+	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding}
+}
+
 // authorizableReference returns the form and name of a whole-value ${NAME}
 // or {env:NAME} reference.
 func authorizableReference(value string) (ReferenceForm, string, bool) {

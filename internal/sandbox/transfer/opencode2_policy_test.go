@@ -1882,7 +1882,7 @@ func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
 	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
 	require.Equal(t, &CredentialBinding{
 		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"},
-		Host: "api.example.com",
+		Host: "api.example.com", Form: ReferenceEnv,
 	}, envProvider.Binding)
 	envHeader := header("Bearer {env:K}")
 	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)
