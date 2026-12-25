@@ -580,3 +580,45 @@ func TestLockWaitNoticeNamesTheSlugConfig(t *testing.T) {
 		t.Errorf("LockWaitNotice = %q, want %q", got, want)
 	}
 }
+
+// TestDecideStopsAtTheFirstReference pins that a reference refuses with its own
+// reason, whatever a later part of the scope would fail on.
+func TestDecideStopsAtTheFirstReference(t *testing.T) {
+	brokenManifest := "home: ["
+	for name, arrange := range map[string]func(t *testing.T, paths configpaths.ConfigPaths) string{
+		"a later file in the directory": func(t *testing.T, paths configpaths.ConfigPaths) string {
+			found := filepath.Join(paths.UserConfigDir(), "opencode", "a.json")
+			writeFile(t, found, "$KEY")
+			later := filepath.Join(paths.UserConfigDir(), "opencode", "b.json")
+			require.NoError(t, os.Symlink(later, later))
+			return found
+		},
+		"the manifest after an agent config": func(t *testing.T, paths configpaths.ConfigPaths) string {
+			found := filepath.Join(paths.UserConfigDir(), "opencode", "a.json")
+			writeFile(t, found, "$KEY")
+			writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"), brokenManifest)
+			return found
+		},
+		"a later scope after a home source": func(t *testing.T, paths configpaths.ConfigPaths) string {
+			writeFile(t, filepath.Join(paths.UserConfigDir(), "config.yaml"), "home:\n  .tool.env: tool.env\n")
+			found := filepath.Join(paths.UserConfigDir(), "tool.env")
+			writeFile(t, found, "$KEY")
+			writeFile(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"), brokenManifest)
+			return found
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			found := arrange(t, paths)
+
+			decision, err := Decide(Request{
+				Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(), MovedHomeTargets: nil,
+			})
+
+			require.NoError(t, err)
+			require.Equal(t, Conflict, decision.Outcome)
+			require.Contains(t, decision.Reason, found)
+		})
+	}
+}

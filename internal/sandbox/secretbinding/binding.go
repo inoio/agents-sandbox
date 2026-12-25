@@ -134,7 +134,7 @@ func userScopes(paths configpaths.ConfigPaths, slug string) []configpaths.Config
 func referencingConfig(scopes []configpaths.ConfigScope, envVar string, movedTargets []string) (string, error) {
 	scan := newReferenceScan(envVar, movedTargets, false)
 	found, err := scan.scopes(scopes)
-	if err != nil || len(found) == 0 {
+	if len(found) == 0 {
 		return "", err
 	}
 	return found[0], nil
@@ -275,10 +275,10 @@ func (scan referenceScan) under(path string) ([]string, error) {
 		return nil, nil
 	}
 	file, err := scan.matchFile(path, scan.reference)
-	if file == "" {
+	if err != nil || file == "" {
 		return nil, err
 	}
-	return []string{file}, err
+	return []string{file}, nil
 }
 
 // homeReference returns source's path when it references the variable.
