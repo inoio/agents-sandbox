@@ -151,9 +151,9 @@ this policy and needs its own fix (#1423) before #1227.
 
 `pi` is next, in its own issue (`settings.json` holds no provider key; `models.json` stays with #1356). `opencode` (v1)
 shares its file with opencode2, but that policy was reviewed for v2 only. `hermes` and `oh-my-pi` wait until someone
-asks. The seed copies no main config for `kimi-code`, `qwen-code`, `goose`, `grok-build` and `mistral-vibe`. The
-strict default (#1227) flips after codex and pi; unsupported harnesses then lose the automatic copy, as a documented
-release decision with a per-run message.
+asks. The seed copies no main config for `kimi-code`, `qwen-code`, `goose`, `grok-build` and `mistral-vibe`.
+Harnesses without a policy keep the heuristic transfer when the strict path becomes the default
+([readiness plan](2026-12-25-strict-default-readiness.md)).
 
 ## Risks
 
