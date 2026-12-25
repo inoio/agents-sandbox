@@ -66,18 +66,28 @@ var worktreeResolveDeadline = 15 * time.Second
 // test seam, so a test does not spend its budget sleeping.
 var worktreeResolveRetryDelay = 200 * time.Millisecond
 
-// isTransientResolveExitCode reports whether an exit code means "the daemon is
-// not ready yet" rather than "the request is wrong": curl's 7 (cannot connect),
-// 22 (an HTTP error, which is what the daemon's 503 becomes), and 28 (the
-// request timed out). A 4xx also lands in 22, so it spends the whole deadline
-// before the deadline cause is appended to the daemon's message.
-func isTransientResolveExitCode(code int) bool {
-	switch code {
-	case 7, 22, 28:
+// isTransientResolveError reports whether a request error means "the daemon is
+// not ready yet" rather than "the request is wrong": a connect failure, a
+// rejection (such as the daemon's 503), or a request timeout. A 4xx is a
+// rejection too, so it spends the whole deadline before the deadline cause is
+// appended to the daemon's message.
+func isTransientResolveError(err error) bool {
+	_, rejected := errors.AsType[daemonRejectionError](err)
+	if rejected {
 		return true
-	default:
-		return false
 	}
+	commandErr, ok := errors.AsType[worktreeCommandError](err)
+	return ok && (commandErr.exitCode == curlExitCannotConnect ||
+		commandErr.exitCode == curlExitHTTPError ||
+		commandErr.exitCode == curlExitTimeout)
+}
+
+// isRequestFailure reports whether err came from a request that ran, a command
+// exit status or the daemon's rejection, rather than from an exec failure that
+// kept the command from running.
+func isRequestFailure(err error) bool {
+	_, isCommandError := errors.AsType[worktreeCommandError](err)
+	return isCommandError || isTransientResolveError(err)
 }
 
 // transientResolveError marks a resolve failure another attempt can recover
@@ -142,20 +152,18 @@ func resolveCancellationError(target string, lastErr, cause error) error {
 func attemptWorktreeProjectResolve(
 	ctx context.Context, sb msb.Sandbox, provider agent.WorktreeProvider, command, target string,
 ) (agent.WorktreeProject, error) {
-	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
+	out, err := requestWorktreeDaemon(ctx, sb, provider, command)
 	if err != nil {
-		return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q: %w", target, err)
-	}
-	if !out.Success() {
-		failure := fmt.Errorf(
-			"resolve project for %q failed (exit %d): %s", target, out.ExitCode(), out.Stderr(),
-		)
-		if isTransientResolveExitCode(out.ExitCode()) {
+		failure := fmt.Errorf("resolve project for %q: %w", target, err)
+		if isRequestFailure(err) {
+			failure = fmt.Errorf("resolve project for %q failed: %w", target, err)
+		}
+		if isTransientResolveError(err) {
 			return agent.WorktreeProject{}, transientResolveError{err: failure}
 		}
 		return agent.WorktreeProject{}, failure
 	}
-	project, ok := provider.WorktreeParseProject(out.Stdout())
+	project, ok := provider.WorktreeParseProject(string(out))
 	if !ok {
 		return agent.WorktreeProject{}, fmt.Errorf("resolve project for %q returned an unexpected payload", target)
 	}
@@ -172,6 +180,31 @@ func worktreeDetachedNote(a agent.Resolved) string {
 		return ""
 	}
 	return " (detached HEAD; run `git switch -c <branch>` to keep your commits)"
+}
+
+// mayHaveSucceeded reports whether the daemon may have carried out a request
+// that failed for the launcher: it timed out, its connection was lost after
+// connecting, or its response was unreadable.
+func mayHaveSucceeded(err error) bool {
+	if errors.Is(err, errUnreadableResponse) {
+		return true
+	}
+	commandErr, ok := errors.AsType[worktreeCommandError](err)
+	return ok && commandErr.exitCode != curlExitCannotConnect && commandErr.exitCode != curlExitHTTPError
+}
+
+// createWorktreeError describes a failed create and says when it leaves open
+// whether the daemon created the worktree.
+func createWorktreeError(name string, err error) error {
+	if mayHaveSucceeded(err) {
+		return fmt.Errorf(
+			"create worktree %q failed: %w (the daemon may still have created it)", name, err,
+		)
+	}
+	if isRequestFailure(err) {
+		return fmt.Errorf("create worktree %q failed: %w", name, err)
+	}
+	return fmt.Errorf("create worktree %q: %w", name, err)
 }
 
 // ResolveTarget returns the --dir target for attach. An empty spec → defaultDir.
@@ -207,22 +240,18 @@ func ResolveTarget(
 	}
 
 	ui.Verbosef("checking for an existing worktree %q", spec.Name)
-	listOut, err := sb.Shell(ctx, provider.WorktreeListCmd(project), msb.ExecRequest{})
+	listOut, err := requestWorktreeDaemon(ctx, sb, provider, provider.WorktreeListCmd(project))
 	if err != nil {
-		return "", fmt.Errorf("list worktrees for %q: %w", spec.Name, err)
+		// A failed list must abort rather than fall through to create: silently
+		// treating it as "no worktrees" would abandon an existing worktree for a new
+		// server-suffixed one and hide a daemon route or field rename.
+		failure := fmt.Errorf("list worktrees for %q: %w", spec.Name, err)
+		if isRequestFailure(err) {
+			failure = fmt.Errorf("list worktrees for %q failed: %w", spec.Name, err)
+		}
+		return "", failure
 	}
-	// A failed list must abort rather than fall through to create: silently
-	// treating it as "no worktrees" would abandon an existing worktree for a new
-	// server-suffixed one and hide a daemon route or field rename.
-	if !listOut.Success() {
-		return "", fmt.Errorf(
-			"list worktrees for %q failed (exit %d): %s",
-			spec.Name,
-			listOut.ExitCode(),
-			listOut.Stderr(),
-		)
-	}
-	dirs, listOK := provider.WorktreeParseList(listOut.Stdout(), project)
+	dirs, listOK := provider.WorktreeParseList(string(listOut), project)
 	if !listOK {
 		return "", fmt.Errorf("list worktrees for %q returned an unexpected payload", spec.Name)
 	}
@@ -242,20 +271,12 @@ func ResolveTarget(
 
 	ui.Verbosef("creating worktree %q", spec.Name)
 	createSpec := agent.WorktreeSpec{Name: spec.Name, Base: spec.Base}
-	out, err := sb.Shell(ctx, provider.WorktreeCreateCmd(createSpec, project), msb.ExecRequest{})
+	out, err := requestWorktreeDaemon(ctx, sb, provider, provider.WorktreeCreateCmd(createSpec, project))
 	if err != nil {
-		return "", fmt.Errorf("create worktree %q: %w", spec.Name, err)
-	}
-	if !out.Success() {
-		return "", fmt.Errorf(
-			"create worktree %q failed (exit %d): %s (a timed-out request may still have created it)",
-			spec.Name,
-			out.ExitCode(),
-			out.Stderr(),
-		)
+		return "", createWorktreeError(spec.Name, err)
 	}
 
-	dir, ok := provider.WorktreeParseDir(out.Stdout())
+	dir, ok := provider.WorktreeParseDir(string(out))
 	if !ok {
 		return "", fmt.Errorf("parse worktree response for %q", spec.Name)
 	}

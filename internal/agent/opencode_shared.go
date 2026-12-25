@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -88,6 +89,25 @@ func parseDaemonHealth(stdout string) (bool, error) {
 		return false, fmt.Errorf("parse health response: %w", err)
 	}
 	return resp.Healthy, nil
+}
+
+// worktreeStatusWriteOut makes curl append the HTTP status code after the
+// response body. Worktree calls drop curl's -f so a rejected request keeps its
+// body, and the status line lets the launcher tell a rejection from a success.
+const worktreeStatusWriteOut = "-w '\\n%{http_code}'"
+
+// parseWorktreeErrorMessage decodes the message of a rejected worktree request:
+// Effect's error envelope nests it under data, other errors carry it at the
+// top. A body that does not decode leaves the message empty.
+func parseWorktreeErrorMessage(body string) string {
+	var rejection struct {
+		Message string `json:"message"`
+		Data    struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(body), &rejection)
+	return cmp.Or(rejection.Data.Message, rejection.Message)
 }
 
 // parseWorktreeDirectory decodes the shared {"directory": string} worktree

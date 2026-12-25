@@ -188,7 +188,7 @@ func TestOpencode2WorktreeResolveCmd(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
 	got := worktree.WorktreeResolveCmd("/workspace")
-	want := "curl -fsS -m 30 -u opencode:opencode --get --data-urlencode 'location[directory]=/workspace' http://127.0.0.1:4096/api/location"
+	want := `curl -sS -m 30 -w '\n%{http_code}' -u opencode:opencode --get --data-urlencode 'location[directory]=/workspace' http://127.0.0.1:4096/api/location`
 	if got != want {
 		t.Errorf("WorktreeResolveCmd = %q, want %q", got, want)
 	}
@@ -198,7 +198,7 @@ func TestOpencode2WorktreeListCmd(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
 	got := worktree.WorktreeListCmd(agent.WorktreeProject{ID: "abc"})
-	want := "curl -fsS -m 30 -u opencode:opencode http://127.0.0.1:4096/api/worktree?projectID='abc'"
+	want := `curl -sS -m 30 -w '\n%{http_code}' -u opencode:opencode http://127.0.0.1:4096/api/worktree?projectID='abc'`
 	if got != want {
 		t.Errorf("WorktreeListCmd = %q, want %q", got, want)
 	}
@@ -223,11 +223,11 @@ func TestOpencode2WorktreeCommandsHaveNoJq(t *testing.T) {
 	}
 }
 
-// TestOpencode2WorktreeCurlsBoundedAndKeepStderr pins that every v2 worktree
-// curl carries a bounded timeout and keeps curl's error message, so a hung
-// daemon cannot block the launcher forever and an HTTP failure reaches the user
-// instead of emerging as an empty stderr.
-func TestOpencode2WorktreeCurlsBoundedAndKeepStderr(t *testing.T) {
+// TestOpencode2WorktreeCurlsBoundedAndKeepTheResponse pins that every v2
+// worktree curl carries a bounded timeout, keeps curl's error message, and
+// requests the complete response with its HTTP status so a rejected request
+// keeps the daemon's reason.
+func TestOpencode2WorktreeCurlsBoundedAndKeepTheResponse(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
 	commands := map[string]string{
@@ -238,8 +238,12 @@ func TestOpencode2WorktreeCurlsBoundedAndKeepStderr(t *testing.T) {
 		),
 	}
 	for name, cmd := range commands {
-		if !strings.HasPrefix(cmd, "curl -fsS -m 30 -u opencode:opencode ") {
-			t.Errorf("%s command must lead with the bounded, authenticated curl: %q", name, cmd)
+		if !strings.HasPrefix(cmd, `curl -sS -m 30 -w '\n%{http_code}' -u opencode:opencode `) {
+			t.Errorf(
+				"%s command must lead with the bounded, authenticated curl that keeps status and body: %q",
+				name,
+				cmd,
+			)
 		}
 	}
 }
@@ -248,7 +252,7 @@ func TestOpencode2WorktreeCreateCmd(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
 	got := worktree.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"})
-	want := `curl -fsS -m 30 -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x"}'`
+	want := `curl -sS -m 30 -w '\n%{http_code}' -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x"}'`
 	if got != want {
 		t.Errorf("WorktreeCreateCmd = %q, want %q", got, want)
 	}
@@ -260,7 +264,7 @@ func TestOpencode2WorktreeCreateCmdWithBase(t *testing.T) {
 	got := worktree.WorktreeCreateCmd(
 		agent.WorktreeSpec{Name: "feature-x", Base: "main"}, agent.WorktreeProject{ID: "abc"},
 	)
-	want := `curl -fsS -m 30 -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x","branch":"main"}'`
+	want := `curl -sS -m 30 -w '\n%{http_code}' -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x","branch":"main"}'`
 	if got != want {
 		t.Errorf("WorktreeCreateCmd(with base) = %q, want %q", got, want)
 	}
@@ -356,6 +360,37 @@ func TestParseOpencode2WorktreeList(t *testing.T) {
 			got, ok := worktree.WorktreeParseList(tc.in, project)
 			if ok != tc.ok || !slices.Equal(got, tc.want) {
 				t.Errorf("WorktreeParseList(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestOpencode2WorktreeParseError pins the daemon's error shapes: WorktreeError
+// nests its message, every other error carries it at the top.
+func TestOpencode2WorktreeParseError(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	worktree := mustWorktree(t, a)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{
+			name: "worktree error",
+			body: `{"_tag":"WorktreeError","name":"WorktreeError","data":{"message":"fatal: invalid reference: HEAD","forceRequired":false}}`,
+			want: "fatal: invalid reference: HEAD",
+		},
+		{
+			name: "project not found",
+			body: `{"_tag":"ProjectNotFoundError","projectID":"abc","message":"Project not found: abc"}`,
+			want: "Project not found: abc",
+		},
+		{name: "other data", body: `{"message":"refused","data":"detail"}`, want: "refused"},
+		{name: "no message", body: `{"_tag":"Other"}`},
+		{name: "not JSON", body: `oops`},
+		{name: "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := worktree.WorktreeParseError(tc.body); got != tc.want {
+				t.Errorf("WorktreeParseError = %q, want %q", got, tc.want)
 			}
 		})
 	}

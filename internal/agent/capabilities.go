@@ -132,6 +132,10 @@ type WorktreeProvider interface {
 	// WorktreeParseDir decodes the create command's stdout into the created
 	// worktree directory.
 	WorktreeParseDir(stdout string) (string, bool)
+	// WorktreeParseError decodes the daemon's message from the body of a
+	// rejected request, or returns "" when the body carries none. The message
+	// is untrusted text.
+	WorktreeParseError(body string) string
 }
 
 // UpgradeChecker can resolve and compare releases.
