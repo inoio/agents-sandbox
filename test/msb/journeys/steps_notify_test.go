@@ -205,7 +205,7 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nsleep 0.2\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
-		"[ -z \"$answer\" ] || exit 93\n"
+		"[ -z \"$answer\" ] || exit 93\nIFS= read -r next\n[ \"$next\" = end ] || exit 94\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,12 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
 		t.Fatal(err)
 	}
+	// A second Enter would reach the launcher ahead of this line.
+	if err := c.Session.Write([]byte("end\r")); err != nil {
+		t.Fatal(err)
+	}
 	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
-		t.Errorf("launcher exit = %d, %v; want the Enter to answer the question; output: %s",
+		t.Errorf("launcher exit = %d, %v; want one Enter to answer the question; output: %s",
 			code, err, c.Session.OutputTail())
 	}
 }
@@ -331,6 +335,46 @@ func TestStepAnswerQuestionAnswersADialogThatAnimates(t *testing.T) {
 	}
 }
 
+func TestStepAnswerQuestionConfirmsOnTheReviewScreen(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nprintf 'Review answers\\n'\n" +
+		"IFS= read -r confirmation\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnswerReviewMarker = "Review answers"
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
+		t.Errorf("launcher exit = %d, %v; want a second Enter; output: %s", code, err, c.Session.OutputTail())
+	}
+}
+
+func TestStepAnswerQuestionFailsWithoutTheReviewScreen(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, "launcher")
+	script := "#!/bin/sh\nprintf 'Journeys question?\\n'\nIFS= read -r answer\nIFS= read -r confirmation\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := notifyContext(t)
+	c.Root, c.Project, c.Binary = root, root, binary
+	c.Harness.Drive.AnswerReviewMarker = "Review answers"
+	launchClient(c, []string{"shell"}, nil)
+	defer c.Session.Close()
+
+	if err := stepAnswerQuestion("Journeys question?", time.Second).Run(c); err == nil {
+		t.Error("a review screen never shown: got no error")
+	}
+}
+
 func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 	call := claudeCodeHarness.Drive.QuestionCall("Proceed?")
 
@@ -339,11 +383,17 @@ func TestClaudeCodeAsksThroughItsQuestionTool(t *testing.T) {
 	}
 }
 
-func TestCodexAndVibeAskThroughTheirQuestionTools(t *testing.T) {
-	for tool, harness := range map[string]Harness{"request_user_input": codexHarness, "ask_user_question": vibeHarness} {
-		call := harness.Drive.QuestionCall("Proceed?")
+func TestHarnessesAskThroughTheirQuestionTools(t *testing.T) {
+	for name, tool := range map[string]string{
+		codexAgentName:       "request_user_input",
+		grokAgentName:        "ask_user_question",
+		kimiAgentName:        "AskUserQuestion",
+		mistralVibeAgentName: "ask_user_question",
+		qwenAgentName:        "ask_user_question",
+	} {
+		call := Harnesses[name].Drive.QuestionCall("Proceed?")
 		if call.Name != tool || !strings.Contains(call.Arguments, `"question":"Proceed?"`) {
-			t.Errorf("%s: call = %+v", tool, call)
+			t.Errorf("%s: call = %+v", name, call)
 		}
 	}
 }

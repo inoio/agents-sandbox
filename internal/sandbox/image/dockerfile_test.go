@@ -1113,50 +1113,26 @@ func TestRenderDockerfileHasNoGuestToolRequirerBlock(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileQwenSystemSettingsSurviveTheToolTreeCopy guards that
-// qwen's update-disable reaches the shipped image: only the agent's tool tree
-// is copied into the runner, so the system settings file is written under it in
-// the agent stage, and the final stage points qwen at it with
-// QWEN_CODE_SYSTEM_SETTINGS_PATH. A write to the default /etc path would be in
-// a stage the runner does not include.
-func TestRenderDockerfileQwenSystemSettingsSurviveTheToolTreeCopy(t *testing.T) {
+// TestRenderDockerfilePointsQwenAtItsSystemSettings guards that qwen reads the
+// system settings file the launcher ships: it is copied after the tool tree that
+// holds its directory, and the final stage names it in
+// QWEN_CODE_SYSTEM_SETTINGS_PATH.
+func TestRenderDockerfilePointsQwenAtItsSystemSettings(t *testing.T) {
 	a, _ := agent.Lookup("qwen-code")
 	rendered := mustRender(t, a, nil, dockerOff)
 
-	agentStage := stageBlock(t, rendered, agentStageAlias)
-	if !strings.Contains(agentStage, "> /opt/agents-sandbox/qwen-code/system-settings.json") {
-		t.Errorf("the agent stage must write the system settings file under the tool tree; got:\n%s", agentStage)
-	}
+	const settings = "/opt/agents-sandbox/qwen-code/system-settings.json"
 	final := finalStage(t, rendered)
-	if !strings.Contains(
-		final,
-		"ENV QWEN_CODE_SYSTEM_SETTINGS_PATH=/opt/agents-sandbox/qwen-code/system-settings.json",
-	) {
+	treeCopy := strings.Index(final, "COPY --from="+agentStageAlias)
+	settingsCopy := strings.Index(final, "COPY hooks-qwen-code.json "+settings)
+	if treeCopy < 0 || settingsCopy < treeCopy {
+		t.Errorf("tool tree copied at %d, settings at %d, want the settings after the tree", treeCopy, settingsCopy)
+	}
+	if !strings.Contains(final, "ENV QWEN_CODE_SYSTEM_SETTINGS_PATH="+settings) {
 		t.Errorf("the final stage must point qwen at the system settings file; got:\n%s", final)
 	}
 	if strings.Contains(rendered, "/etc/qwen-code") {
 		t.Errorf("rendered Dockerfile must not name the default /etc/qwen-code path; got:\n%s", rendered)
-	}
-}
-
-// TestRenderDockerfileRunsAgentRunnerCommand guards that an agent whose install
-// must land a system config file outside its tool tree gets a command in the
-// final runner stage: the agent stage is not in the runner's lineage and only
-// its tool tree is copied, so a write there is discarded. grok-build pins its
-// auto-updater off in /etc/grok/requirements.toml.
-func TestRenderDockerfileRunsAgentRunnerCommand(t *testing.T) {
-	grok, _ := agent.Lookup("grok-build")
-	rendered := mustRender(t, grok, nil, dockerOff)
-	if agentStage := stageBlock(t, rendered, agentStageAlias); strings.Contains(agentStage, "requirements.toml") {
-		t.Errorf("the agent stage must not write the runner-stage requirements pin; got:\n%s", agentStage)
-	}
-	if want := "/etc/grok/requirements.toml"; !strings.Contains(finalStage(t, rendered), want) {
-		t.Errorf("the final stage must write %s; got:\n%s", want, rendered)
-	}
-
-	opencode, _ := agent.Lookup("opencode2")
-	if other := finalStage(t, mustRender(t, opencode, nil, dockerOff)); strings.Contains(other, "requirements.toml") {
-		t.Errorf("opencode declares no runner command, so no write is expected; got:\n%s", other)
 	}
 }
 

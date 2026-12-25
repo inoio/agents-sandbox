@@ -2,7 +2,6 @@ package agent_test
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -153,38 +152,6 @@ func TestOnlyAgentsWithStateDefaultsImplementStateDefaulter(t *testing.T) {
 	if _, ok := agent.AsStateDefaulter(codex); ok {
 		t.Error("codex declares no state defaults")
 	}
-}
-
-// jsonHooks renders each matcher group of a claude-style hooks file as
-// "<event> <matcher>" to "<type> <notify-hook argument>".
-func jsonHooks(t *testing.T, content []byte) map[string]string {
-	t.Helper()
-	var settings struct {
-		Hooks map[string][]struct {
-			Matcher string `json:"matcher"`
-			Hooks   []struct {
-				Type    string `json:"type"`
-				Command string `json:"command"`
-				Timeout int    `json:"timeout"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err := json.Unmarshal(content, &settings); err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for event, groups := range settings.Hooks {
-		for _, group := range groups {
-			handler := group.Hooks[0]
-			// A hook that hangs must not hold the agent for the default ten minutes.
-			if handler.Timeout != 10 {
-				t.Errorf("%s: timeout = %d, want 10", event, handler.Timeout)
-			}
-			_, verb, _ := strings.Cut(handler.Command, " notify-hook ")
-			got[event+" "+group.Matcher] = handler.Type + " " + verb
-		}
-	}
-	return got
 }
 
 func TestClaudeCodeHooksReportEachEvent(t *testing.T) {

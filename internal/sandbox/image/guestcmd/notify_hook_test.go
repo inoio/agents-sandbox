@@ -28,6 +28,28 @@ func TestNotifyHookReportsTheEvent(t *testing.T) {
 				`{"type":"monitor","status":"running"},{"type":"shell","status":"completed"}]}`,
 			map[string]any{"event": "done", "subagents": 1.0, "commands": 2.0},
 		},
+		// qwen-code lists its subagents only and gives them no type.
+		"done with qwen-code subagents left": {
+			[]string{"done"},
+			`{"background_tasks":[{"agent_type":"Explore","status":"running"},{"agent_type":"unknown","status":"paused"}]}`,
+			map[string]any{"event": "done", "subagents": 1.0, "commands": 0.0},
+		},
+		"done with grok-build work left": {
+			[]string{"done"},
+			`{"reason":"end_turn","backgroundTasks":[{"type":"subagent","status":"running","agentType":"explore"},` +
+				`{"type":"shell","status":"running"}]}`,
+			map[string]any{"event": "done", "subagents": 1.0, "commands": 1.0},
+		},
+		"kimi-code main agent done": {
+			[]string{"done"},
+			`{"hook_event_name":"Stop","agent_id":"main"}`,
+			map[string]any{"event": "done", "subagents": 0.0, "commands": 0.0},
+		},
+		"kimi-code main agent question": {
+			[]string{"input"},
+			`{"hook_event_name":"PreToolUse","agent_id":"main"}`,
+			map[string]any{"event": "input"},
+		},
 		"unreadable input": {
 			[]string{"done"},
 			"not json",
@@ -82,6 +104,19 @@ func TestNotifyHookStaysSilentWhereTheUserSeesNothing(t *testing.T) {
 	}{
 		"subagent question": {
 			event: "input", stdin: `{"hook_event_name":"PreToolUse","agent_id":"a1"}`,
+		},
+		"grok-build subagent question": {
+			event: "input", stdin: `{"hook_event_name":"PreToolUse","subagentType":"explore"}`,
+		},
+		"failed subagent": {
+			event: "error", stdin: `{"hook_event_name":"StopFailure","subagentType":"explore"}`,
+		},
+		"finished subagent": {
+			event: "done", stdin: `{"hook_event_name":"Stop","agent_id":"a1"}`,
+		},
+		// grok-build runs its Stop hooks once more when a session ends.
+		"session end": {
+			event: "done", stdin: `{"hook_event_name":"Stop","reason":"channel_closed"}`,
 		},
 		"memory consolidation": {
 			event: "done", codexHome: codexHome,

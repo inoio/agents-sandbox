@@ -1,6 +1,6 @@
 ---
 description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -45,12 +45,12 @@ FROM agents-sandbox-base AS runner
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
-  [plugin link] [adoption] [runner command] [reporting hooks] [finalize] [runtime library checks] [launcher tool checks]
+  [plugin link] [adoption] [reporting hooks] [finalize] [runtime library checks] [launcher tool checks]
 ```
 
-The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
-block; the agent's runtime shared libraries (`ImageSpec.RuntimeLibs`) and the launcher's own in-VM tools
-(`launcherGuestTools`: `tar` and `sh` on `PATH`, plus the `/bin/sh` path floor) run after it, so they resolve on the
+The final-stage checks are the runner's contract with the base. The agent's runtime shared libraries (`ImageSpec.RuntimeLibs`) and the launcher's own in-VM tools
+(`launcherGuestTools`: `tar` and `sh` on `PATH`, plus the `/bin/sh` path floor) run after the finalize
+block, so they resolve on the
 finalized `PATH`. `docker-engine.md` owns what each one verifies.
 
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,

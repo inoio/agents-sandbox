@@ -33,7 +33,6 @@ func (claudeCodeProfile) ImageSpec() ImageSpec {
 		RequiresNode:   false,
 		OwnsToolTree:   false,
 		RuntimeLibs:    nil,
-		RunnerCommand:  "",
 	}
 }
 
@@ -134,12 +133,12 @@ func (claudeCodeProfile) InstructionPaths() []string {
 // ReportingHooks reports the end of a turn, a failed turn, and a request for
 // input. The idle notification is left out: it repeats a finished turn.
 func (claudeCodeProfile) ReportingHooks() HookFile {
-	return jsonHookFile(claudeCodeHooksPath, map[string]any{
-		"Stop":        reportGroup(guest.EventDone, ""),
-		"StopFailure": reportGroup(guest.EventError, ""),
+	return jsonHookFile(claudeCodeHooksPath, map[string]any{hooksKey: map[string]any{
+		hookStop:        reportGroup(guest.EventDone, ""),
+		hookStopFailure: reportGroup(guest.EventError, ""),
 		// The permission notification waits seconds, this event does not. It
 		// covers the question tool too, also without permission prompts.
-		"PermissionRequest": reportGroup(guest.EventInput, ""),
-		"Notification":      reportGroup(guest.EventInput, "elicitation_dialog"),
-	})
+		hookPermissionRequest: reportGroup(guest.EventInput, ""),
+		"Notification":        reportGroup(guest.EventInput, "elicitation_dialog"),
+	}})
 }

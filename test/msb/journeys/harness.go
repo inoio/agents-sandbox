@@ -76,6 +76,10 @@ type Driving struct {
 	// AnimatedDialog marks a harness whose question dialog keeps repainting,
 	// so the answer step cannot wait for quiet output and waits a fixed time.
 	AnimatedDialog bool
+	// AnswerReviewMarker, when set, is text of the screen on which the harness's
+	// question dialog asks to submit the chosen answers, which takes another
+	// Enter.
+	AnswerReviewMarker string
 	// ResumeArgs are the agent arguments that continue the last session.
 	ResumeArgs []string
 	// WriteFileCall is the harness's tool call that writes content to the
@@ -219,4 +223,17 @@ const continueFlag = "--continue"
 // path under pathKey (the harness's own name for it) and the content.
 func writeToolArguments(pathKey, guestPath, content string) string {
 	return jsonObject(map[string]string{pathKey: guestPath, "content": content})
+}
+
+// questionToolArguments renders a question tool's JSON arguments: question with
+// a header and two options.
+func questionToolArguments(question string) string {
+	return mustJSON(map[string]any{"questions": []map[string]any{{
+		"question": question,
+		"header":   "Choice",
+		"options": []map[string]any{
+			{"label": "Yes", "description": "go on"},
+			{"label": "No", "description": "stop"},
+		},
+	}}})
 }

@@ -349,11 +349,14 @@ Some images also carry hooks that report the events behind
 |---|---|
 | `claude-code` | `/etc/claude-code/managed-settings.d/50-agents-sandbox.json` |
 | `codex` | `/etc/codex/config.toml` |
+| `grok-build` | `/etc/grok/requirements.toml` |
+| `kimi-code` | `/etc/kimi/code/config.d/50-agents-sandbox.toml` |
 | `mistral-vibe` | `/etc/mistral-vibe/hooks.d/50-agents-sandbox.toml` |
+| `qwen-code` | `/opt/agents-sandbox/qwen-code/system-settings.json` |
 
 `/etc/codex/config.toml` also holds the launcher's codex defaults and replaces a file of that name from a custom base
 or your Dockerfile. A `/etc/codex/hooks.json` of yours stays and runs too; `codex` then warns that it loads hooks from
-both files.
+both files. `/etc/grok/requirements.toml` replaces a file of that name too; it also turns grok's auto-updater off.
 
 The runner links `/usr/local/bin/notify-send` to the compiled guest helper too, which forwards a
 [notification]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) to the host.
@@ -666,7 +669,7 @@ discarded (about 585 MB in all); uv trusts the build's system CA store, so a bui
 works; their images contain no
 tool-installed node/npm. The `qwen-code`
 image also bakes a system settings file (under `/opt/agents-sandbox/qwen-code`, pointed at by
-`QWEN_CODE_SYSTEM_SETTINGS_PATH`) to turn off Qwen's update check. `hermes` is the one whose installer needs more than a
+`QWEN_CODE_SYSTEM_SETTINGS_PATH`) to turn off Qwen's update check and report session alerts. `hermes` is the one whose installer needs more than a
 binary copy: it clones the pinned release tag into `/opt/agents-sandbox/hermes` and provisions its own Python (and
 Node, for the TUI/web product build) into `/opt/agents-sandbox/hermes-home`, so the tool stage needs no node of its
 own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree outside `/home/dev` — which the sandbox

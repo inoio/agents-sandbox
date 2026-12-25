@@ -167,14 +167,6 @@ func TestCodexSystemConfigCarriesDefaultsAndHooks(t *testing.T) {
 		Projects                map[string]struct {
 			TrustLevel string `toml:"trust_level"`
 		} `toml:"projects"`
-		Hooks map[string][]struct {
-			Matcher string `toml:"matcher"`
-			Hooks   []struct {
-				Type    string `toml:"type"`
-				Command string `toml:"command"`
-				Timeout int    `toml:"timeout"`
-			} `toml:"hooks"`
-		} `toml:"hooks"`
 	}
 	if err := toml.Unmarshal(file.Content, &config); err != nil {
 		t.Fatalf("not valid TOML: %v\n%s", err, file.Content)
@@ -188,24 +180,13 @@ func TestCodexSystemConfigCarriesDefaultsAndHooks(t *testing.T) {
 	if got := config.Projects["/workspace"].TrustLevel; got != "trusted" {
 		t.Errorf(`projects."/workspace".trust_level = %q, want trusted`, got)
 	}
-	got := map[string]string{}
-	for event, groups := range config.Hooks {
-		for _, group := range groups {
-			handler := group.Hooks[0]
-			if handler.Timeout != 10 {
-				t.Errorf("%s: timeout = %d, want 10", event, handler.Timeout)
-			}
-			_, verb, _ := strings.Cut(handler.Command, " notify-hook ")
-			got[event+" "+group.Matcher] = handler.Type + " " + verb
-		}
-	}
 	questionMatcher := "^request_user_input(_async)?$"
 	want := map[string]string{
 		"Stop ":                         "command done",
 		"PermissionRequest ":            "command input",
 		"PreToolUse " + questionMatcher: "command input",
 	}
-	if !maps.Equal(got, want) {
+	if got := tomlHooks(t, file.Content); !maps.Equal(got, want) {
 		t.Errorf("hooks = %v, want %v", got, want)
 	}
 	question := regexp.MustCompile(questionMatcher)

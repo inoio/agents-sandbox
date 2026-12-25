@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. `opencode2`, `claude-code`, `codex` and `mistral-vibe` raise these alerts. Every agent can also notify you through
-[`notify-send` in the sandbox](#notify-send-in-the-sandbox).
+audio notifications. `opencode2`, `claude-code`, `codex`, `grok-build`, `kimi-code`, `mistral-vibe` and `qwen-code` raise these
+alerts. Every agent can also notify you through [`notify-send` in the sandbox](#notify-send-in-the-sandbox).
 
 The `notify:` block controls the channels and the triggers:
 
@@ -34,7 +34,9 @@ The trigger defaults hold whether or not you set any `notify:` key: `on-input`, 
 A done alert fires when its pending reasons are enabled. `on-done` gates the empty set (the session is fully at rest),
 and each reason toggle gates its own reason. Under the defaults a done that still has live work stays silent — only the
 genuinely-quiet done alerts. In `opencode2` it arrives as the session's later, real execution-succeeded event once the
-tree is quiet; in `claude-code` it arrives when claude stops again with nothing left running.
+tree is quiet; in `claude-code` it arrives when claude stops again with nothing left running. The same applies to `grok-build` while a subagent or
+background command runs, and to `qwen-code` while a subagent runs: their done alerts stay silent unless you enable the
+matching toggle.
 
 A subagent (child) session carries a `parentID`. `opencode2` tracks the whole session tree: a child never notifies for
 its own done or error, but its input request surfaces as the top-level session's input, since the tree is blocked on
@@ -90,6 +92,39 @@ and it names no session. Each alert is shown once, by one of the attached client
 - A `codex exec` started inside the sandbox, by a script or by the agent, probably raises its own done alert.
 - With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
+### grok-build
+
+The runner image carries [hooks](https://docs.x.ai/build/features/hooks) in grok's system requirements file,
+`/etc/grok/requirements.toml`, that report a finished turn, a failed turn, and a request for your input (an approval or
+a question). They run beside your own hooks, and besides a channel nothing needs to be configured. A VM that predates
+the hooks reports nothing until it is recreated from a rebuilt image. The file replaces one of that name from a custom
+base or your Dockerfile.
+
+A done alert counts the subagents and background commands that are still running, and it names no session. Each alert
+is shown once, by one of the attached clients that has a channel on. An interrupted turn raises no alert.
+
+- A `Stop` hook of yours that makes `grok-build` continue gives a done alert each time it stops.
+- A `grok -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
+### kimi-code
+
+The runner image carries hooks in kimi's managed configuration,
+`/etc/kimi/code/config.d/50-agents-sandbox.toml`, that report a finished turn, a failed turn, and a request for your
+input (an approval or a question). They run beside your own hooks, and besides a channel nothing needs to be configured.
+A VM that predates the hooks reports nothing until it is recreated from a rebuilt image. You need `kimi-code` 2.9.0 or
+newer: older versions do not read that directory.
+
+An alert names no session, and a done alert does not count work that is still running. Each alert is shown once, by one
+of the attached clients that has a channel on. An interrupted turn raises no alert.
+
+- With `--auto` or in a `kimi -p` run, a question raises the input alert although `kimi-code` refuses it without asking
+  you: the hook runs before that.
+- A question that a subagent asks raises no alert. Its approvals do.
+- A `Stop` hook of yours that makes `kimi-code` continue gives a done alert each time it stops.
+- A `kimi -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
+
 ### mistral-vibe
 
 The runner image carries [managed hooks](https://docs.mistral.ai/vibe/code/cli/hooks) in
@@ -101,6 +136,24 @@ versions do not read managed hooks.
 A done alert does not count work that is still running, and it names no session. Each alert is shown once, by one of the
 attached clients that has a channel on. With a hook of yours that calls `notify-send` for one of these events, you are
 notified twice.
+
+### qwen-code
+
+The runner image carries [hooks](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks) in qwen's system
+settings file, `/opt/agents-sandbox/qwen-code/system-settings.json`, that report a finished turn, a failed turn, and a
+request for your input (an approval or a question). Your own settings and hooks stay as they are, and besides a channel
+nothing needs to be configured. A VM that predates the hooks reports nothing until it is recreated from a rebuilt image.
+You need `qwen-code` 0.24.1 or newer: older versions ignore hooks in the system settings.
+
+A done alert counts the subagents that are still running, but not background commands, and it names no session. Each
+alert is shown once, by one of the attached clients that has a channel on.
+
+- `disableAllHooks` in your settings turns the alerts off too.
+- A background subagent that would need an approval raises the input alert, although `qwen-code` denies the call without
+  asking you: the hook runs before that.
+- A `Stop` hook of yours that makes `qwen-code` continue gives a done alert each time it stops.
+- A `qwen -p` started inside the sandbox, by a script or by the agent, reports like your session does.
+- With a hook of yours that calls `notify-send` for one of these events, you are notified twice.
 
 ## notify-send in the sandbox
 

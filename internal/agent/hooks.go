@@ -31,6 +31,14 @@ const hookTimeoutSeconds = 10
 // hooksKey is the key a claude-style hooks document lists its hooks under.
 const hooksKey = "hooks"
 
+// Hook events the claude-style agents share.
+const (
+	hookStop              = "Stop"
+	hookStopFailure       = "StopFailure"
+	hookPermissionRequest = "PermissionRequest"
+	hookPreToolUse        = "PreToolUse"
+)
+
 // reportCommand is the hook command that reports event to the launcher.
 func reportCommand(event string) string { return guest.HelperPath + " notify-hook " + event }
 
@@ -46,10 +54,9 @@ func reportGroup(event, matcher string) []any {
 	return []any{group}
 }
 
-// jsonHookFile is a claude-style hooks file at path, mapping hook events to
-// their matcher groups.
-func jsonHookFile(path string, hooks map[string]any) HookFile {
-	// Marshalling maps of strings and ints cannot fail.
-	content, _ := json.MarshalIndent(map[string]any{hooksKey: hooks}, "", "  ")
+// jsonHookFile is a JSON settings file at path.
+func jsonHookFile(path string, settings map[string]any) HookFile {
+	// Marshalling maps of strings, booleans and ints cannot fail.
+	content, _ := json.MarshalIndent(settings, "", "  ")
 	return HookFile{Path: path, Content: append(content, '\n')}
 }

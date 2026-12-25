@@ -325,7 +325,7 @@ with a 1 MiB bound; the Docker result uses its narrower limit.
 
 ## Notifications (#791)
 
-`notify` (opencode2) drives `run --notify desktop` and asserts what the launcher asks the host to show. A
+`notify` drives `run --notify desktop` and asserts what the launcher asks the host to show. A
 fake desktop notifier, named like the launcher's command (`notify-send`, `osascript` on macOS), is first on
 each launcher's `PATH` and records title and body instead of showing them; each client gets its own, so a
 check reads one client's notifications. A check matches the title from `specs/agents/notify.md` alone: the
@@ -346,11 +346,11 @@ that. The journey runs with no `notify.*` key configured, so `--notify` alone mu
 
 The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
 call without asking, so a permission prompt would need a config change, while the `question` tool needs
-none. The other profiles have no event stream.
+none. The other harnesses report through hooks (`specs/agents/notify.md`); which journey each runs in is in `table.go`.
 
 ## Curl-less custom base (#263)
 
-Two opencode2 journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
+Two journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
 fixture (`curl-less-worktree-session`, `curl-less-notify`). The fixture (`driver.CurlLessProjectDockerfile`)
 builds `FROM debian:trixie-slim` with git from `trixie-backports` (for relative worktrees) and the test
 label, installing no `curl`; the steps select their own projects and prebuild those images through

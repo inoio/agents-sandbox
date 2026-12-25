@@ -55,10 +55,9 @@ func (codexProfile) ImageSpec() ImageSpec {
 			`curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-package-$(uname -m)-unknown-linux-musl.tar.gz" | ` +
 			`tar -xz -C /opt/agents-sandbox/codex && ` +
 			`ln -s ../codex/bin/codex /opt/agents-sandbox/bin/codex`,
-		RequiresNode:  false,
-		OwnsToolTree:  false,
-		RuntimeLibs:   nil,
-		RunnerCommand: "",
+		RequiresNode: false,
+		OwnsToolTree: false,
+		RuntimeLibs:  nil,
 	}
 }
 
@@ -146,10 +145,10 @@ func (codexProfile) InstructionPaths() []string {
 func (codexProfile) ReportingHooks() HookFile {
 	// Marshalling maps of strings and ints cannot fail.
 	hooks, _ := toml.Marshal(map[string]any{hooksKey: map[string]any{
-		"Stop":              reportGroup(guest.EventDone, ""),
-		"PermissionRequest": reportGroup(guest.EventInput, ""),
+		hookStop:              reportGroup(guest.EventDone, ""),
+		hookPermissionRequest: reportGroup(guest.EventInput, ""),
 		// The question tool asks for no permission.
-		"PreToolUse": reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
+		hookPreToolUse: reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
 	}})
 	config := strings.Join(codexSystemConfigLines, "\n") + "\n\n" + string(hooks)
 	return HookFile{Path: codexSystemConfigPath, Content: []byte(config)}
