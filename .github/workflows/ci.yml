@@ -280,6 +280,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: make open-backport-pr-test
         if: ${{ !cancelled() }}
+      - run: make scheduled-failure-test
+        if: ${{ !cancelled() }}
 
   test:
     name: test

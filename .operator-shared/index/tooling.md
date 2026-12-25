@@ -40,7 +40,7 @@ read_if: 'Working on scripts/, cmd/devtool/, internal/devtool/, ci/, test/, docs
 
 ## `.github/` Index
 
-- `workflows/` — `ci.yml`, `msb.yml` (nightly/dispatch KVM acceptance), `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`, `backport-audit.yml`.
+- `workflows/` — `ci.yml`, `msb.yml` (nightly/dispatch KVM acceptance), `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`, `backport-audit.yml`, `scheduled-failure.yml` (issue per failing scheduled workflow, via `ci/report-scheduled-failure.sh`).
 - `stubs/*.tbd` — macOS framework/library stubs the darwin cross-build needs (see `specs/release/darwin-cross-compile.md`); `ISSUE_TEMPLATE/`, `PULL_REQUEST_TEMPLATE.md`, `dependabot.yml`.
 
 ## `Formula/` Index

@@ -111,7 +111,7 @@
 
 - `specs/ci/`
   - Description: CI contracts: `ci-pipeline.md`, `auxiliary-workflows.md`, `hosted-msb-workflows.md`, `changelog-fragments.md`, `quality-gates.md`, `mutation-testing.md`, `review-gate.md`.
-  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
+  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport/scheduled-failure issues, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
 
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
