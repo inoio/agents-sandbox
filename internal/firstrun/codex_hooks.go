@@ -89,7 +89,7 @@ func readCodexHooks(hostHome string) codexHookSources {
 	path = filepath.Join(hostHome, codexConfigPath)
 	content, _ := readback.ReadCappedFile(path, readback.MaxHashedBytes)
 	// The config import reports a file that does not decode.
-	if _, hooks, err := transfer.SplitCodexConfig(content); err == nil {
+	if hooks, err := transfer.CodexConfigHooks(content); err == nil {
 		sources.turnedOff = transfer.TurnsOffCodexHooks(hooks)
 		document, known := transfer.ParseCodexHooksTable(hooks)
 		add(path, document, known)

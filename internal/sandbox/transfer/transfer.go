@@ -84,8 +84,9 @@ type Decision struct {
 	// decision binds, and the secret a refusal for a missing declaration
 	// lacks; nil otherwise.
 	Binding *CredentialBinding
-	// ChildrenDecided marks a container whose every child a row decides, so
-	// the shape rules for the container as a whole do not apply.
+	// ChildrenDecided marks a container whose every child a row decides, or a
+	// leaf whose domain holds no credential, so the shape rules, which go by the
+	// key's wording, do not apply to it.
 	//exhaustruct:optional
 	ChildrenDecided bool
 }
@@ -106,6 +107,10 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// RenamedTo, when set, is the member that names EnvVar in place of the
+	// literal credential, for a harness that expands no placeholder.
+	//exhaustruct:optional
+	RenamedTo string
 	// Form is the spelling of a reference.
 	//exhaustruct:optional
 	Form ReferenceForm
@@ -229,6 +234,7 @@ func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
 var transferPolicies = map[string]func() TransferPolicy{
 	"opencode2":   opencode2TransferPolicy,
 	"claude-code": claudeCodeTransferPolicy,
+	"codex":       codexTransferPolicy,
 }
 
 // PolicyFor returns the reviewed transfer policy for a harness.
@@ -305,6 +311,10 @@ type TransferRefusal struct {
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
+	// Lacks is the secret a bare variable name refers to and nothing declares,
+	// when the name can be shown.
+	//exhaustruct:optional
+	Lacks *CredentialBinding
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -359,6 +369,9 @@ type TransferResult struct {
 	Approved [][]string
 	// Omitted holds the decoded path of each entry the walk left out.
 	Omitted [][]string
+	// DroppedState holds the path of each piece of the harness's own state the
+	// walk removed.
+	DroppedState [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -402,6 +415,13 @@ type transferWalk struct {
 	declarable   []DeclarablePath
 	missing      []MissingSecret
 	omitted      [][]string
+	droppedState [][]string
+}
+
+// stateDropper is the optional policy role that removes what a harness keeps in
+// its config beside the user's settings. It returns the paths to report.
+type stateDropper interface {
+	DropState(document *configdecode.TransferDocument) [][]string
 }
 
 // Transfer walks one file through its harness's policy and the user path tier
@@ -421,6 +441,8 @@ func Transfer(req TransferRequest) TransferResult {
 		Missing:    walk.missing,
 		Automatic:  walk.automatic,
 		Omitted:    walk.omitted,
+
+		DroppedState: walk.droppedState,
 	}
 	if len(walk.refusals) > 0 {
 		return result
@@ -438,6 +460,14 @@ func Transfer(req TransferRequest) TransferResult {
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)
+	for _, reference := range walk.references {
+		// ReferenceNames does not know a bare variable name as a reference.
+		if reference.Form == ReferenceVariable {
+			result.Dependencies = append(result.Dependencies, reference.EnvVar)
+		}
+	}
+	slices.Sort(result.Dependencies)
+	result.Dependencies = slices.Compact(result.Dependencies)
 	return result
 }
 
@@ -457,6 +487,9 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
+	if dropper, ok := policy.(stateDropper); ok {
+		walk.droppedState = dropper.DropState(document)
+	}
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
 	// A table left out as a whole needs no pruning.
@@ -672,14 +705,10 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
-		// Only a missing declaration refuses with a binding: the secret that would satisfy it.
-		if decision.Binding != nil {
-			v.walk.missing = append(v.walk.missing, MissingSecret{
-				EnvVar: decision.Binding.EnvVar, Host: decision.Binding.Host,
-				HeaderField: decision.Binding.HeaderField, Path: slices.Clone(decoded),
-			})
-		}
 		v.refuse(decision.Reason, rendered, node.Offset)
+		if decision.Binding != nil {
+			v.recordMissing(*decision.Binding, decoded)
+		}
 		return
 	}
 	// A key that refuses on its own wording is never offered as declarable.
@@ -729,6 +758,19 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	if container {
 		v.visitContainer(decoded, rendered, node, name)
 	}
+}
+
+// recordMissing records the secret that would satisfy the refusal just made: a
+// bare variable name only names it there, any other reference lets the seed offer
+// to create it.
+func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []string) {
+	if binding.Form == ReferenceVariable {
+		v.walk.refusals[len(v.walk.refusals)-1].Lacks = &binding
+		return
+	}
+	v.walk.missing = append(v.walk.missing, MissingSecret{
+		EnvVar: binding.EnvVar, Host: binding.Host, HeaderField: binding.HeaderField, Path: slices.Clone(decoded),
+	})
 }
 
 // descendantsRefuse walks an offered container's members as if its offer were

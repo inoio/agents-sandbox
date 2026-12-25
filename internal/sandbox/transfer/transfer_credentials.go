@@ -31,6 +31,9 @@ const (
 	// ReferenceUnterminated is an opening of one of the forms without its
 	// closing brace.
 	ReferenceUnterminated
+	// ReferenceVariable is a bare environment-variable name, a reference only in
+	// a setting that holds nothing else.
+	ReferenceVariable
 )
 
 // referenceName lexes a whole value as one of the three reference forms or an
@@ -72,9 +75,15 @@ func replaceStaticCredentials(
 ) ([]readback.Credential, TransferRefusal, bool) {
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
-		placeholder := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
-		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, placeholder) {
+		value := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
+		if static.binding.RenamedTo != "" {
+			value = static.binding.EnvVar
+		}
+		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, value) {
 			return nil, FileRefusal(ReasonCredentialUnclassified), false
+		}
+		if static.binding.RenamedTo != "" {
+			renameMember(document, static.path, static.binding.RenamedTo)
 		}
 		credentials = append(credentials, credentialForNode(static, source))
 	}
@@ -110,6 +119,16 @@ func replaceTransferNode(document *configdecode.TransferDocument, keyPath []stri
 	}
 	node.Scalar = placeholder
 	return true
+}
+
+// renameMember renames the member at keyPath, which exists.
+func renameMember(document *configdecode.TransferDocument, keyPath []string, name string) {
+	last := len(keyPath) - 1
+	parent := lookupMember(document, keyPath[:last]...)
+	index := slices.IndexFunc(parent.Members, func(member configdecode.TransferMember) bool {
+		return member.Key == keyPath[last]
+	})
+	parent.Members[index].Key = name
 }
 
 // DocumentContains reports whether any decoded scalar or member name in

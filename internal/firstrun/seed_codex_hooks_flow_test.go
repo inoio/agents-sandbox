@@ -232,7 +232,7 @@ func TestCodexSeedImportsConfigAndHooksIndependently(t *testing.T) {
 		".codex/hooks.json":  codexStopHooks,
 	})
 	result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
-	require.ErrorContains(t, err, "could not be seeded")
+	require.ErrorContains(t, err, "it holds a credential (at `model_providers.corp.http_headers`)")
 	require.Equal(t, 1, result.CodexHooks.Imported)
 	require.NoFileExists(t, host.managed("config.toml"))
 
@@ -265,7 +265,7 @@ func TestCodexSeedNamesAConfigItCannotDecodeOnce(t *testing.T) {
 
 	result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
 
-	require.ErrorContains(t, err, "could not be seeded")
+	require.ErrorContains(t, err, "it does not parse")
 	require.Equal(t, HookImport{}, result.CodexHooks)
 }
 
@@ -430,26 +430,6 @@ func TestCodexSeedReportsAnInvalidHooksFileOnItsOwn(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.CodexHooks.Problems, 1)
 	require.False(t, result.CodexHooks.Declined)
-}
-
-// The hooks files hold no config of their own, and do not stop the next file.
-func TestCodexSeedGoesOnPastAFileThatHoldsOnlyHooks(t *testing.T) {
-	host := newCodexHost(t, map[string]string{
-		".codex/hooks.json": codexStopHooks, ".codex/config.toml": codexTOMLHooks,
-		".codex/config-extra.toml": "model = \"gpt-5\"\n",
-	})
-
-	_, err := SeedFromHost(Facts{
-		Agent: "codex", Slug: "widget-abc", StrictTransfer: true,
-		HostFiles: []string{
-			filepath.Join(host.home, ".codex/hooks.json"), filepath.Join(host.home, ".codex/config.toml"),
-			filepath.Join(host.home, ".codex/config-extra.toml"),
-		},
-	}, host.paths, host.home, SeedOptions{})
-
-	require.NoError(t, err)
-	require.NoFileExists(t, host.managed("config.toml"))
-	require.Equal(t, "model = \"gpt-5\"\n", host.read(t, "config-extra.toml"))
 }
 
 func TestStrictSeedOfAnotherAgentReportsNoCodexHooks(t *testing.T) {

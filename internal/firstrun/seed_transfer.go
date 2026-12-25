@@ -103,6 +103,9 @@ type transferUnit struct {
 	unconfirmed bool
 	// checkedOnly holds the members checked but never copied (config.json).
 	checkedOnly []string
+	// droppedState names the harness's own state the walk removed from a unit
+	// that passed.
+	droppedState []string
 	// acceptedPatterns are the offered patterns the installs rely on; they are
 	// saved only once the unit's bindings and destinations are admitted.
 	acceptedPatterns []string
@@ -337,7 +340,7 @@ func (run seedRun) transferSeedUnit(
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
-		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
+		unsaved: false, unconfirmed: false, checkedOnly: nil, droppedState: nil, acceptedPatterns: nil,
 	}
 	if decl.stoppedAtPlugin != "" {
 		unit.refusals = append(unit.refusals, fmt.Sprintf(
@@ -380,10 +383,13 @@ func (run seedRun) transferSeedUnit(
 		return unit
 	}
 	for _, file := range walked {
-		if file.copied {
-			unit.installs = append(unit.installs, file)
-		} else {
+		unit.droppedState = append(unit.droppedState, droppedState(file.result)...)
+		switch {
+		case !file.copied:
 			unit.checkedOnly = append(unit.checkedOnly, file.hostPath)
+		case len(file.result.Content) != 0:
+			// A TOML file that held only state and hooks has nothing left to copy.
+			unit.installs = append(unit.installs, file)
 		}
 	}
 	if len(unit.installs) > 0 {
@@ -391,6 +397,15 @@ func (run seedRun) transferSeedUnit(
 		unit.acceptedPatterns = decl.raw
 	}
 	return unit
+}
+
+// droppedState names the state a member's walk removed.
+func droppedState(result transfer.TransferResult) []string {
+	var names []string
+	for _, path := range result.DroppedState {
+		names = append(names, strings.Join(path, "."))
+	}
+	return names
 }
 
 // changedSinceQuestions reports whether a member refuses because a setting the

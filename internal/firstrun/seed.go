@@ -87,11 +87,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		plugins:       nil,
 		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
 		lookupEnv:     opts.LookupEnv,
-		withoutHooks:  false,
 	}
 	var codexHooks codexHookChoice
 	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
-		run.withoutHooks = true
 		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir, scopes)
 		codexHooks = run.chooseCodexHooks(hostHome, opts)
 	}
@@ -151,9 +149,6 @@ func (run seedRun) seedHeuristic(
 	var prepared []preparedFile
 	for _, candidate := range candidates {
 		file, err := run.prepareHostFile(candidate)
-		if errors.Is(err, errOnlyHooks) {
-			continue
-		}
 		if err != nil {
 			unseedable = append(unseedable, candidate.hostPath)
 			continue
@@ -178,6 +173,7 @@ func (run seedRun) seedHeuristic(
 		Secrets:                migrated,
 		HeaderSecrets:          nil,
 		OmittedEntries:         nil,
+		DroppedState:           nil,
 		LeftOutHooks:           nil,
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         nil,
@@ -211,8 +207,8 @@ func (run seedRun) seedStrict(
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var omittedEntries [][]string
-	var leftOutHooks []transfer.Hook
-	var nodeHooks []transfer.Hook
+	var droppedState []string
+	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins []string
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
@@ -259,6 +255,7 @@ func (run seedRun) seedStrict(
 		} else {
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
+			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
 			leftOutPlugins = decl.leftOutPlugins
 			// A refused member leaves nothing admitted, so no hook was imported.
@@ -276,6 +273,7 @@ func (run seedRun) seedStrict(
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
 		OmittedEntries:         omittedEntries,
+		DroppedState:           droppedState,
 		CreatedSecrets:         created,
 		LeftOutHooks:           leftOutHooks,
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
@@ -467,8 +465,6 @@ type seedRun struct {
 	// hookScripts reads the scripts the pruned hooks call.
 	hookScripts *hookScripts
 	lookupEnv   func(name string) (string, bool)
-	// withoutHooks removes codex's hooks from the config copy (transfer.SeparatesHooks).
-	withoutHooks bool
 }
 
 // hostVariable reads a host environment variable through the seam, else the
@@ -494,6 +490,9 @@ type SeedResult struct {
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
 	OmittedEntries [][]string
+	// DroppedState names the settings the import left out because the agent
+	// records its own use in them.
+	DroppedState []string
 	// LeftOutHooks are the hooks the import left out because they cannot run in
 	// the sandbox, as the user accepted.
 	LeftOutHooks []transfer.Hook
@@ -658,9 +657,6 @@ type admittedFile struct {
 	newBindings []readback.Credential
 }
 
-// errOnlyHooks reports a config that is empty without its hooks.
-var errOnlyHooks = errors.New("the config holds nothing but hooks")
-
 // prepareHostFile reads one host config file under the read-back cap,
 // classifies it, and substitutes every classified value, refusing — with an
 // error — a file it cannot sanitize, so a raw value never reaches the managed
@@ -669,15 +665,6 @@ func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error
 	content, ok := readback.ReadCappedFile(candidate.hostPath, readback.MaxHashedBytes)
 	if !ok {
 		return preparedFile{}, fmt.Errorf("unreadable or over the %d-byte cap", readback.MaxHashedBytes)
-	}
-	if run.withoutHooks {
-		// A config that does not decode is refused below.
-		if rest, _, err := transfer.SplitCodexConfig(content); err == nil {
-			content = rest
-		}
-		if content == nil {
-			return preparedFile{}, errOnlyHooks
-		}
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a known-format decode failure is refused identically downstream: SanitizeConfig retains the value and leaves the file unseeded either way"
 	if _, _, err := readback.ClassifyConfigContent(candidate.path, content, run.agentName); err != nil {

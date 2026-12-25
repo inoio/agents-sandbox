@@ -26,9 +26,9 @@ func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
 	if !known {
 		t.Fatalf("codex refuses %s", files[codexSeedHooksRelPath])
 	}
-	rest, hooks, err := transfer.SplitCodexConfig([]byte(files[codexSeedConfigRelPath]))
-	if err != nil || !strings.Contains(string(rest), stubProviderModel) {
-		t.Fatalf("config = %q, %v; want the stub's model", rest, err)
+	hooks, err := transfer.CodexConfigHooks([]byte(files[codexSeedConfigRelPath]))
+	if err != nil {
+		t.Fatal(err)
 	}
 	second, known := transfer.ParseCodexHooksTable(hooks)
 	if !known || !transfer.DefinesHooks(second) {
@@ -50,6 +50,25 @@ func TestCodexSeedHostConfigDefinesTheHooksInBothFiles(t *testing.T) {
 	}
 	if _, err := codexSeedHostConfig(&Context{}); err == nil {
 		t.Error("without a stub: want an error")
+	}
+}
+
+// The seed must have nothing to refuse or ask about beside the MCP server.
+func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
+	stub := &recordingStubProvider{}
+	files, err := codexSeedHostConfig(&Context{Stub: stub, Home: "/runs/codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := transfer.PolicyFor(codexAgentName)
+	result := transfer.Transfer(transfer.TransferRequest{
+		Path: codexSeedConfigRelPath, Policy: policy,
+		Content: []byte(strings.ReplaceAll(files[codexSeedConfigRelPath], stub.Addr(), "http://127.0.0.1:1")),
+		Omit:    []transfer.OmitEntry{{Path: []string{"mcp_servers", codexSeedServer}}},
+	})
+	if len(result.Refusals) > 0 || len(result.Omitted) != 1 || len(result.DroppedState) != 1 {
+		t.Errorf("refusals = %+v, omitted = %v, dropped = %v",
+			result.Refusals, result.Omitted, result.DroppedState)
 	}
 }
 
@@ -94,6 +113,14 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 		},
 		"trust": {
 			hooks: hooks, config: config + "[hooks.state.x]\ntrusted_hash = \"h\"\n",
+			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
+		},
+		"the server left out": {
+			hooks: hooks, config: config + "[mcp_servers." + codexSeedServer + "]\ncommand = \"x\"\n",
+			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
+		},
+		"a trusted project of the host": {
+			hooks: hooks, config: config + "[projects.\"" + codexSeedProject + "\"]\ntrust_level = \"trusted\"\n",
 			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
 		},
 		"no model": {hooks: hooks, scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true},

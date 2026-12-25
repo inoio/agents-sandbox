@@ -68,26 +68,11 @@ func SeparatesHooks(agentName string, strictTransfer bool) bool {
 	return strictTransfer && agentName == codexHooks.name
 }
 
-// SplitCodexConfig separates the hooks setting of a codex config.toml, with the
-// trust codex keeps in it, from the rest. Without the setting rest is content
-// itself; otherwise it is encoded again, without comments, and nil when nothing
-// else is there.
-func SplitCodexConfig(content []byte) ([]byte, any, error) {
+// CodexConfigHooks returns the hooks setting of a codex config.toml, with the
+// trust codex keeps in it, or nil without one.
+func CodexConfigHooks(content []byte) (any, error) {
 	settings, err := configdecode.Decode(configdecode.FormatTOML, content)
-	if err != nil {
-		return nil, nil, err
-	}
-	hooks, found := settings[keyHooks]
-	if !found {
-		return content, nil, nil
-	}
-	delete(settings, keyHooks)
-	if len(settings) == 0 {
-		return nil, hooks, nil
-	}
-	rest, err := toml.Marshal(settings)
-	// gomutants:disable-next-line RETURN_ERROR_NIL reason="what the decoder or parser returned always encodes"
-	return rest, hooks, err
+	return settings[keyHooks], err
 }
 
 // WithHooksOf returns the session's codex config.toml with the hooks setting of
@@ -173,7 +158,7 @@ func ParseCodexHooksFile(content []byte) (*configdecode.TransferDocument, bool) 
 }
 
 // ParseCodexHooksTable is ParseCodexHooksFile for the hooks setting of a
-// config.toml, as SplitCodexConfig returns it.
+// config.toml, as CodexConfigHooks returns it.
 func ParseCodexHooksTable(hooks any) (*configdecode.TransferDocument, bool) {
 	table, isTable := hooks.(map[string]any)
 	if hooks != nil && !isTable {
