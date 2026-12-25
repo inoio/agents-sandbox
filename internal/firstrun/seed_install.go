@@ -149,6 +149,12 @@ type installOutcome struct {
 	// changedSecretFile is the secret file the rollback left as it is, because
 	// someone else changed it.
 	changedSecretFile string
+	// removedSecretFile is the secret file someone else removed, which the
+	// rollback did not restore.
+	removedSecretFile string
+	// writtenSecrets names the secrets written to a secret file the rollback
+	// did not put back.
+	writtenSecrets []string
 	// unconfirmed are the files an install wrote whose durability could not be
 	// confirmed: each is in place, so it is reported, never rolled back.
 	unconfirmed []string
@@ -235,7 +241,7 @@ func (run seedRun) installTransferred(
 			if !outcome.installed(secrets.path, err) {
 				return rollBack(err)
 			}
-			secrets.record(edit)
+			secrets.record(credential.EnvVar, edit)
 		}
 		outcome.migrated += len(file.result.Credentials)
 	}
@@ -310,10 +316,12 @@ func (run seedRun) rollBack(written []managedCopy, secrets *fileSnapshot) instal
 	// A file the seed never wrote needs no restore.
 	switch {
 	case secrets == nil || !secrets.wrote:
+	case secrets.removedByOthers():
+		outcome.removedSecretFile, outcome.writtenSecrets = secrets.path, secrets.names
 	case secrets.changedByOthers():
-		outcome.changedSecretFile = secrets.path
+		outcome.changedSecretFile, outcome.writtenSecrets = secrets.path, secrets.names
 	case secrets.restore() != nil:
-		outcome.unrestoredSecretFile = secrets.path
+		outcome.unrestoredSecretFile, outcome.writtenSecrets = secrets.path, secrets.names
 	}
 	return outcome
 }
@@ -354,6 +362,8 @@ type fileSnapshot struct {
 	// overwroteForeign is true once a write of the seed's read a file that was
 	// not as the seed had left it.
 	overwroteForeign bool
+	// names are the secrets the seed wrote.
+	names []string
 }
 
 func snapshotFile(path string) (*fileSnapshot, error) {
@@ -362,7 +372,7 @@ func snapshotFile(path string) (*fileSnapshot, error) {
 		return &fileSnapshot{
 			// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="restore removes a file that did not exist, so its mode is never read"
 			path: path, existed: false, data: nil, mode: 0,
-			wrote: false, lastWritten: nil, overwroteForeign: false,
+			wrote: false, lastWritten: nil, overwroteForeign: false, names: nil,
 		}, nil
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="a path stat cannot read, the read cannot open either, and it fails with the same error"
@@ -375,12 +385,15 @@ func snapshotFile(path string) (*fileSnapshot, error) {
 	}
 	return &fileSnapshot{
 		path: path, existed: true, data: data, mode: info.Mode().Perm(),
-		wrote: false, lastWritten: nil, overwroteForeign: false,
+		wrote: false, lastWritten: nil, overwroteForeign: false, names: nil,
 	}, nil
 }
 
 // record notes a write of the seed's.
-func (s *fileSnapshot) record(edit envsecret.SecretEdit) {
+func (s *fileSnapshot) record(name string, edit envsecret.SecretEdit) {
+	if !slices.Contains(s.names, name) {
+		s.names = append(s.names, name)
+	}
 	existed, content := s.existed, s.data
 	if s.wrote {
 		existed, content = true, s.lastWritten
@@ -391,16 +404,17 @@ func (s *fileSnapshot) record(edit envsecret.SecretEdit) {
 	s.wrote, s.lastWritten = true, edit.After
 }
 
-// changedByOthers reports whether the file holds, or lost, something the seed
-// did not write. A file the seed created and that is gone has nothing to keep.
+// removedByOthers reports whether the file is gone although it held something
+// the seed did not write.
+func (s fileSnapshot) removedByOthers() bool {
+	_, err := os.Lstat(s.path)
+	return errors.Is(err, os.ErrNotExist) && (s.existed || s.overwroteForeign)
+}
+
+// changedByOthers reports whether the file holds something the seed did not
+// write. A file that is gone holds nothing.
 func (s fileSnapshot) changedByOthers() bool {
-	if s.overwroteForeign {
-		return true
-	}
-	if _, err := os.Lstat(s.path); errors.Is(err, os.ErrNotExist) {
-		return s.existed
-	}
-	return managedCopy{path: s.path, content: s.lastWritten}.changed()
+	return s.overwroteForeign || managedCopy{path: s.path, content: s.lastWritten}.changed()
 }
 
 // restore puts the file back as the snapshot found it.

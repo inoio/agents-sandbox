@@ -535,6 +535,12 @@ type seedSkips struct {
 	// changedSecretFile is the secret file a failed install left as it is,
 	// because someone else changed it.
 	changedSecretFile string
+	// removedSecretFile is the secret file that was removed during a failed
+	// install and left removed.
+	removedSecretFile string
+	// writtenSecrets names the secrets the failed install wrote and did not
+	// undo.
+	writtenSecrets []string
 	// unconfirmedWrites are the files the install wrote whose durability could
 	// not be confirmed.
 	unconfirmedWrites []string
@@ -550,21 +556,23 @@ type seedSkips struct {
 	overCapInstructions     int
 }
 
-// err names what the seed left uncopied: the host files it could not sanitize,
-// read, or write, the config files the agent's merge would never read, the
-// instruction files that look like they hold a secret, the skills with
-// non-Markdown files, the symlinks leaving the home, and the number of
-// instruction files past the seed cap. It is the one reporting point, so the
-// caller's warning covers every reason; nil when nothing was skipped.
 // addInstall records what an install left behind.
 func (s *seedSkips) addInstall(outcome installOutcome) {
 	s.partial = outcome.leftoverCopies
 	s.preservedCopies = outcome.preservedCopies
 	s.unrestoredSecretFile = outcome.unrestoredSecretFile
 	s.changedSecretFile = outcome.changedSecretFile
+	s.removedSecretFile = outcome.removedSecretFile
+	s.writtenSecrets = outcome.writtenSecrets
 	s.unconfirmedWrites = outcome.unconfirmed
 }
 
+// err names what the seed left uncopied: the host files it could not sanitize,
+// read, or write, the config files the agent's merge would never read, the
+// instruction files that look like they hold a secret, the skills with
+// non-Markdown files, the symlinks leaving the home, and the number of
+// instruction files past the seed cap. It is the one reporting point, so the
+// caller's warning covers every reason; nil when nothing was skipped.
 // addInstructions records the instruction files the seed skipped.
 func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unseedable = append(s.unseedable, instructions.unseedable...)
@@ -608,15 +616,19 @@ func (s seedSkips) err() error {
 	}
 	addList("wrote %d file(s) whose durability could not be confirmed; check them after a crash or power loss: %s",
 		s.unconfirmedWrites)
+	declared := fmt.Sprintf("the install wrote %s there, and each of these it still holds stays declared and is "+
+		"bound to sessions, including this run, until you delete its entry", strings.Join(s.writtenSecrets, ", "))
 	if s.unrestoredSecretFile != "" {
-		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install; it may hold "+
-			"declarations the install added beside your own, so restore or reconcile it before you retry",
-			s.unrestoredSecretFile))
+		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install. Note that %s, so "+
+			"restore or reconcile it before you retry", s.unrestoredSecretFile, declared))
 	}
 	if s.changedSecretFile != "" {
-		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install; "+
-			"it may hold declarations the install added beside your own, so reconcile it before you retry",
-			s.changedSecretFile))
+		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install. "+
+			"Note that %s, so reconcile it before you retry", s.changedSecretFile, declared))
+	}
+	if s.removedSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("%s was removed during a failed install and was not restored, so "+
+			"restore any declarations you still need before you retry", s.removedSecretFile))
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("kept %d managed config file(s) that already exist instead of the host copy: %s", s.existing)

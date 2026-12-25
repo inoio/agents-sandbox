@@ -637,7 +637,9 @@ copy to install, so consent is recorded exactly when the copy goes ahead. If a s
 write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
 it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. It does so only while the secret
 file holds what the seed last wrote and every seed write read the file as the seed had left it; otherwise the file, or its
-removal, is left as it is and reported for reconciliation. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
+removal, is left as it is and reported for reconciliation; a removed file is reported as removed and not restored.
+A secret file the rollback leaves in place is reported with the names of the secrets the seed wrote, never their values,
+since those stay declared and are bound to sessions until removed. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
 the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
 restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the

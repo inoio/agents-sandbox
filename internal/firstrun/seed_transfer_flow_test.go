@@ -1526,6 +1526,7 @@ func TestSeedReportsASecretFileItCouldNotRestoreApartFromLeftoverCopies(t *testi
 	secretFile := filepath.Join(slugDir, "env.secret.yaml")
 	require.ErrorContains(t, err, "left 1 managed config file(s) from a failed install in place")
 	require.ErrorContains(t, err, "could not restore "+secretFile+" after a failed install")
+	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
 	for clause := range strings.SplitSeq(err.Error(), "; ") {
 		if strings.Contains(clause, "remove them") {
 			require.NotContains(t, clause, secretFile, "the secret file is never offered for removal")
@@ -1553,6 +1554,34 @@ func TestSeedSaysItLeftASecretFileThatChangedDuringAFailedInstall(t *testing.T) 
 	)
 
 	require.ErrorContains(t, err, "left "+secretFile+" as it is, because it changed during a failed install")
+	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
+	require.ErrorContains(t, err, "bound to sessions, including this run, until you delete its entry")
+	require.NotContains(t, err.Error(), "sk-x-AAAAAAAA")
+}
+
+func TestSeedSaysTheSecretFileWasRemovedDuringAFailedInstall(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	secretFile := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(secretFile), 0o700))
+	require.NoError(t, os.WriteFile(secretFile, []byte("MINE: {value: v, hosts: [h]}\n"), 0o600))
+	restore := writeManagedCopy
+	t.Cleanup(func() { writeManagedCopy = restore })
+	writeManagedCopy = func(string, []byte, os.FileMode) error {
+		require.NoError(t, os.Remove(secretFile))
+		return errors.New("disk full")
+	}
+	hostFiles := writeOpencode2HostFiles(t, map[string]string{
+		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+	})
+
+	_, err := SeedFromHost(
+		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
+		paths, hostFiles.home, SeedOptions{},
+	)
+
+	require.ErrorContains(t, err, secretFile+" was removed during a failed install and was not restored")
+	require.NotContains(t, err.Error(), "bound to sessions")
 }
 
 func TestSeedRefusesTheUnitWhenAnotherManagedMemberExists(t *testing.T) {

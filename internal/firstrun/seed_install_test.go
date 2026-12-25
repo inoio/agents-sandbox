@@ -208,22 +208,42 @@ func TestRollBackKeepsASecretFileEditedAfterTheSeedWroteIt(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(path, nil, 0o600))
 	}
+	both := []string{"A_API_KEY", "B_API_KEY"}
 	tests := []struct {
 		name     string
 		existing string
 		// atSecret runs before the seed's secret write of that number, atCopy
 		// before the copy write that fails.
-		atSecret   int
-		change     func(t *testing.T, path string)
-		want       string
-		wantAbsent bool
+		atSecret    int
+		change      func(t *testing.T, path string)
+		want        string
+		wantRemoved bool
+		wantNames   []string
 	}{
-		{name: "created file edited", change: edit, want: operatorEdit},
-		{name: "existing file edited", existing: "OLD: {value: v, hosts: [h]}\n", change: edit, want: operatorEdit},
-		{name: "existing file removed", existing: "OLD: {value: v, hosts: [h]}\n", change: remove, wantAbsent: true},
-		{name: "edited before the first write", atSecret: 1, change: edit, want: "OPERATOR"},
-		{name: "empty file created before the first write", atSecret: 1, change: empty, want: "A_API_KEY"},
-		{name: "edited between two writes", atSecret: 2, change: edit, want: "OPERATOR"},
+		{name: "created file edited", change: edit, want: operatorEdit, wantNames: both},
+		{
+			name:      "existing file edited",
+			existing:  "OLD: {value: v, hosts: [h]}\n",
+			change:    edit,
+			want:      operatorEdit,
+			wantNames: both,
+		},
+		{
+			name:        "existing file removed",
+			existing:    "OLD: {value: v, hosts: [h]}\n",
+			change:      remove,
+			wantRemoved: true,
+			wantNames:   both,
+		},
+		{name: "edited before the first write", atSecret: 1, change: edit, want: "OPERATOR", wantNames: both},
+		{
+			name:      "empty file created before the first write",
+			atSecret:  1,
+			change:    empty,
+			want:      "A_API_KEY",
+			wantNames: both,
+		},
+		{name: "edited between two writes", atSecret: 2, change: edit, want: "OPERATOR", wantNames: both},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -253,12 +273,16 @@ func TestRollBackKeepsASecretFileEditedAfterTheSeedWroteIt(t *testing.T) {
 				[]admittedTransfer{fileBinding("A_API_KEY", "B_API_KEY")}, &transferUnit{}, nil)
 
 			require.Error(t, err)
-			require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+			require.Equal(t, test.wantNames, outcome.writtenSecrets)
 			require.Empty(t, outcome.unrestoredSecretFile)
-			if test.wantAbsent {
+			if test.wantRemoved {
+				require.Equal(t, run.secretFile(), outcome.removedSecretFile)
+				require.Empty(t, outcome.changedSecretFile)
 				require.NoFileExists(t, run.secretFile())
 				return
 			}
+			require.Equal(t, run.secretFile(), outcome.changedSecretFile)
+			require.Empty(t, outcome.removedSecretFile)
 			content, readErr := os.ReadFile(run.secretFile())
 			require.NoError(t, readErr)
 			require.Contains(t, string(content), test.want)
@@ -319,6 +343,7 @@ func TestRollBackSaysNothingAboutACreatedSecretFileThatIsGone(t *testing.T) {
 
 	require.Error(t, err)
 	require.Empty(t, outcome.changedSecretFile)
+	require.Empty(t, outcome.removedSecretFile)
 	require.Empty(t, outcome.unrestoredSecretFile)
 	require.NoFileExists(t, run.secretFile())
 }
@@ -332,4 +357,11 @@ func fileBinding(names ...string) admittedTransfer {
 			readback.Credential{EnvVar: name, Value: "sk-" + name, Hosts: []string{"api.x.example"}})
 	}
 	return file
+}
+
+func TestRemovedByOthersCountsAForeignFileThatIsGone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.secret.yaml")
+
+	require.True(t, fileSnapshot{path: path, overwroteForeign: true}.removedByOthers())
+	require.False(t, fileSnapshot{path: path}.removedByOthers())
 }
