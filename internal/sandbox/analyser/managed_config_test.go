@@ -1214,7 +1214,7 @@ func TestStrictCodexSessionConfigIsNotSaved(t *testing.T) {
 			}
 			require.Len(t, logger.WarnCalls, 1)
 			for _, part := range []string{
-				"Not saved", "`.codex/config.toml`", "home volume",
+				"Not saved", "`.codex/config.toml`", "next run resets",
 				filepath.Join(paths.UserConfigDir(), "codex", "config.toml"),
 				filepath.Join(paths.UserSlugConfigDir("slug"), "codex", "config.toml"),
 			} {

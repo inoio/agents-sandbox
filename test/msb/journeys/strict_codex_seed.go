@@ -49,7 +49,7 @@ const (
 	// codexSeedSessionSetting is a setting the session adds to its config, and
 	// codexSeedNotSaved the line that says it is not saved.
 	codexSeedSessionSetting = "model_verbosity"
-	codexSeedNotSaved       = "Not saved: the session changed `" + codexSeedConfigRelPath + "`"
+	codexSeedNotSaved       = "Not saved: `" + codexSeedConfigRelPath + "` holds other settings"
 )
 
 // The files the turns' shell commands create: the guard refuses the one naming

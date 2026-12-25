@@ -22,16 +22,17 @@ func seedOnlyPolicy(agentName string, strictTransfer bool) (transfer.TransferPol
 	return policy, strictTransfer && reviewed && !writesBack
 }
 
-// reportUnsaved says, for each config file the session changed away from the
-// launcher's, that the change is not saved and where to set it instead.
+// reportUnsaved says, for each config file the session touched that holds other
+// settings than the launcher's, that they are not saved and where to set them.
 func (f ManagedConfigFacts) reportUnsaved(policy transfer.TransferPolicy) {
 	for _, configPath := range f.ReadBack.ConfigPaths {
 		if !f.changed(configPath) || !policy.FileSupported(configPath) || f.launcherProvides(policy, configPath) {
 			continue
 		}
 		name := path.Base(configPath)
-		f.warnf("Not saved: the session changed `%s`, and the change stays in this project's home volume. "+
-			"For a setting in every project, edit `%s`; a setting `%s` already holds must be changed there.",
+		f.warnf("Not saved: `%s` holds other settings than your agents-sandbox config gives it. "+
+			"The next run resets the ones that config holds. For a setting in every project, edit `%s`; "+
+			"a setting `%s` already holds must be changed there.",
 			configPath,
 			f.scopeFile(configpaths.ScopeGenericUser, f.Paths.UserConfigDir(), name),
 			f.scopeFile(configpaths.ScopePerSlugUser, f.Paths.UserSlugConfigDir(f.Slug), name))

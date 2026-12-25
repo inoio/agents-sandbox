@@ -435,7 +435,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 - **Left out on request.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`
   ([entry omission](entry-omission.md)).
 - **No write-back.** The policy is no `WriteBackPolicy`, and an agent with such a policy gets no managed-config finding
-  and no heuristic fallback (`analyser.seedOnlyPolicy`). A session's changes stay in the project's home volume. When a
+  and no heuristic fallback (`analyser.seedOnlyPolicy`). The next run re-applies launcher keys; other settings stay in
+  the project's home volume. When a
   changed `config.toml` holds other settings than the launcher's merged snippets, state and hooks aside
   (`transfer.SameSettings`), one line says so: the file, that it is not saved, the generic-user file for a setting in
   every project, and the per-slug file, whose settings merge later. A file or snippet that cannot be read counts as

@@ -196,8 +196,8 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
 After a learning session, agents-sandbox saves no change to `config.toml`. When the file holds other settings than the
-ones agents-sandbox provides, hooks and codex's own records aside, one line says that the change is not saved. It stays
-in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
+ones agents-sandbox provides, hooks and codex's own records aside, one line says that they are not saved. The next run
+resets the settings your agents-sandbox config holds; others stay in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
 `$XDG_CONFIG_HOME` when set). A setting that `<slug>/codex/config.toml` beside it already holds merges later, so change
 it there. The line also appears when `provision-host-config` or a `home:` mapping provides the file instead. If you
 typed a token into the file inside the sandbox, learn mode still proposes to store it as a secret; name it with
