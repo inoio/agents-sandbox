@@ -120,7 +120,8 @@ func Decide(request Request) (Decision, error) {
 // provides reports whether the declaration serves the proposed binding. A
 // proposal naming no header is also served by one limited to every header the
 // provider's imported key is sent in; the declaration keeps its limit. A
-// provider whose key stays unlimited has no such headers.
+// provider whose key stays unlimited has no such headers, so its proposal
+// stays unlimited.
 func provides(declared, proposed envsecret.SecretSpec, provider string) bool {
 	if envsecret.SpecProvides(declared, proposed) {
 		return true
@@ -129,9 +130,6 @@ func provides(declared, proposed envsecret.SecretSpec, provider string) bool {
 		return false
 	}
 	proposed.HeaderFields = modelsdev.Pin().KeyHeadersFor(provider)
-	if len(proposed.HeaderFields) == 0 {
-		return false
-	}
 	return envsecret.SpecProvides(declared, proposed)
 }
 

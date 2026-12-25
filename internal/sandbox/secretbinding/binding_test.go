@@ -128,6 +128,7 @@ func TestDecideJudgesAProposalNamingHeadersByThoseHeaders(t *testing.T) {
 			require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
 			proposal := request(paths)
 			proposal.Spec.HeaderFields = testCase.proposed
+			proposal.Provider = "openai"
 
 			decision, err := Decide(proposal)
 
