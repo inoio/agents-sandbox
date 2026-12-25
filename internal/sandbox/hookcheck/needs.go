@@ -37,7 +37,7 @@ var sandboxVariables = strings.Fields(`
 	DIRSTACK EPOCHREALTIME EPOCHSECONDS EUID FUNCNAME GROUPS HOSTTYPE IFS LINENO LINES MACHTYPE MAPFILE OPTARG OPTIND
 	OSTYPE PIPESTATUS PPID RANDOM REPLY SECONDS SHELLOPTS SHLVL SRANDOM UID
 	CLAUDECODE CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_REMOTE CLAUDE_EFFORT CLAUDE_ENV_FILE CLAUDE_PLUGIN_DATA
-	CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR
+	CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR _
 `)
 
 // sandboxPrefixes begin the names of further variables of that kind.
@@ -192,9 +192,6 @@ func (use *shellUse) arithmetic(expression syntax.ArithmExpr) {
 // wrappers run the program named by their first argument that is no option.
 var wrappers = []string{"command", "exec", "nohup", "xargs"}
 
-// probes look a program up, so the script copes without it.
-var probes = []string{"command -v", "command -V", "which", "type", "hash"}
-
 // wordTexts are the texts of words, empty for one that is not wholly literal:
 // part of a name is no name.
 func wordTexts(words []*syntax.Word) []string {
@@ -225,15 +222,10 @@ func (use *shellUse) call(words []*syntax.Word) {
 			use.assigned[arguments[1]] = true
 		}
 	}
-	for _, probe := range probes {
-		program, option, _ := strings.Cut(probe, " ")
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="an option alone names no program to skip"
-		if name == program && (option == "" || len(arguments) > 0 && arguments[0] == option) {
-			for _, argument := range arguments {
-				use.own[argument] = true
-			}
-			return
-		}
+	// "command -v" only looks a program up. What the script calls after it
+	// counts, since nothing tells that the lookup guards the call.
+	if name == "command" && len(arguments) > 0 && (arguments[0] == "-v" || arguments[0] == "-V") {
+		return
 	}
 	for slices.Contains(wrappers, name) {
 		next := slices.IndexFunc(arguments, func(argument string) bool { return !strings.HasPrefix(argument, "-") })
