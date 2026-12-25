@@ -44,6 +44,11 @@ the same holds for a config-shaped file a broad glob selects inside `themes/`, `
 drop-in-copied config and credential files are removed. `Provision` reports each removal through the
 UI, so a path that disappears has a visible cause.
 
+`Materialize`'s target may reach the host home the drop-in copies from (`config provision --target "$HOME"`, or
+through symlinks). It never deletes a file that is, after following symlinks, the host home's file at the same
+home-relative path, neither as a stale sibling nor by retracting the main config; only the launcher's own recorded
+base is exempt. Such a target is not refused, because seeding the machine's own home is a documented use.
+
 ## Retired drop-in copies
 
 Narrowing a rule leaves an earlier copy in existing home volumes, and the stale-removal set cannot

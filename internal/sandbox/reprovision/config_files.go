@@ -251,6 +251,9 @@ type ConfigFiles struct {
 	// machine where the agent itself may write them.
 	Retired []string
 	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
+	// HostHome is the host home the drop-in copies from. Materialize never
+	// deletes a file in it.
+	HostHome string
 	// StateDefaults are keys merged into the agent's own state files.
 	StateDefaults []StateDefault
 	// SuggestedSnippetDir is the generic user config dir for the agent, shown
@@ -415,6 +418,7 @@ func LoadConfigFilesForHost(
 		Remove:              remove,
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
+		HostHome:            hostHome,
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
@@ -539,11 +543,13 @@ func (s configSubject) applyPrecedence(
 	for path := range homeFiles {
 		delete(provisioned, path)
 	}
-	// The merged config overrides the drop-in copy when snippets exist.
+	// The harness reads its config-file family together, so with snippets a
+	// copied host file of any of those names would add to the merged config.
 	if hasSnippets {
-		delete(provisioned, s.vmConfigPath)
-		// gomutants:disable-next-line STATEMENT_REMOVE reason="the mirror-override block below removes this same key from modes under the identical hasSnippets condition, so dropping the statement leaves ConfigFiles.Modes unchanged"
-		delete(modes, s.vmConfigPath)
+		for _, path := range configFileFamilyPaths(s.vmConfigPath, s.familyNames) {
+			delete(provisioned, path)
+			delete(modes, path)
+		}
 	}
 	// The mirror's modes take effect, then the home files' modes are applied
 	// last so they win over both the drop-in copy and the mirror.
@@ -734,7 +740,8 @@ func isExplicitTarget(destination string, explicitTargets []map[string][]byte) b
 type HostFile struct {
 	HostPath string
 	VMPath   string
-	Merged   bool
+	Merged   bool // reconciled as the agent's main config
+	Skipped  bool // not copied, because snippets supply the config
 }
 
 // MirrorFile is one host file the verbatim config-dir mirror would provision.
@@ -782,22 +789,17 @@ func (s configSubject) mirrorFilesFromConfig(src ConfigSource) []MirrorFile {
 }
 
 // hostFilesFromProvisioner walks the subject's provision rules against hostHome
-// and records each host file it would copy, marking whether the VM destination
-// is the agent's main config (reconciled with the agent's own settings) or one
-// of its removed siblings, rather than copied as a drop-in. It never modifies
-// any state.
+// and records each host file they select, marking the agent's main config
+// (reconciled with the agent's own settings) and, with snippets, the skipped
+// config-file family. Every other file is copied verbatim. It never modifies any
+// state.
 func (s configSubject) hostFilesFromProvisioner(hostHome string, cf *ConfigFiles) []HostFile {
 	if s.provisioner == nil {
 		return nil
 	}
-	merged := make(map[string]struct{})
-	if cf.MergedPath != "" {
-		// The main config path is reconciled and its siblings are removed, so a
-		// host drop-in there is never copied verbatim — with or without
-		// snippets.
-		for _, path := range configFileFamilyPaths(cf.MergedPath, s.familyNames) {
-			merged[path] = struct{}{}
-		}
+	var skipped []string
+	if cf.HasSnippets {
+		skipped = configFileFamilyPaths(cf.MergedPath, s.familyNames)
 	}
 	var files []HostFile
 	_, _ = agent.EvalProvisionRules(
@@ -805,11 +807,12 @@ func (s configSubject) hostFilesFromProvisioner(hostHome string, cf *ConfigFiles
 		hostHome,
 		s.vmHome,
 		func(dst string, _ []byte, _ os.FileMode) error {
-			_, isMerged := merged[dst]
+			isSkipped := slices.Contains(skipped, dst)
 			files = append(files, HostFile{
 				HostPath: hostPathForDst(dst, hostHome, s.vmHome),
 				VMPath:   dst,
-				Merged:   isMerged,
+				Merged:   !isSkipped && dst == cf.MergedPath,
+				Skipped:  isSkipped,
 			})
 			return nil
 		},

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -370,12 +372,15 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	)
 
 	// Host files the drop-in copy would pick up: opencode.jsonc is the merged
-	// config filename, other.json is unrelated.
+	// config filename, opencode.json and config.json are its siblings, which
+	// opencode2 would read beside it, and other.json is unrelated.
 	ocConfig := filepath.Join(hostHome, ".config/opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, ocConfig, "opencode.jsonc", `{"model":"host"}`)
+	testutil.WriteFile(t, ocConfig, "opencode.json", `{"mcp":{"servers":{}}}`)
+	testutil.WriteFile(t, ocConfig, "config.json", `{"model":"host"}`)
 	testutil.WriteFile(t, ocConfig, "other.json", `{"host":1}`)
 
 	ui := termiotest.NewTestMock(t)
@@ -399,6 +404,9 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 		}
 		if _, ok := cf.Provisioned[want]; ok {
 			t.Errorf("config file %s must not be in Provisioned when snippets exist, got %v", want, cf.Provisioned)
+		}
+		if _, ok := cf.Modes[want]; ok {
+			t.Errorf("config file %s must have no mode when snippets exist, got %v", want, cf.Modes)
 		}
 	}
 	if _, ok := cf.Provisioned[mergedPath]; ok {
@@ -636,7 +644,7 @@ func TestResolveConfigSubjectZeroForPlainAgent(t *testing.T) {
 
 // TestHostFilesFromProvisioner verifies hostFilesFromProvisioner reports each
 // host file the drop-in copy would pick up, marking config-family destinations
-// as Merged when snippets produce a merged config.
+// as Skipped when snippets produce a merged config.
 func TestHostFilesFromProvisioner(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
@@ -649,13 +657,19 @@ func TestHostFilesFromProvisioner(t *testing.T) {
 	}
 	testutil.WriteFile(t, ocConfig, "opencode.json", `{"a":1}`)
 	testutil.WriteFile(t, ocConfig, "other.json", `{"host":1}`)
+	testutil.WriteFile(t, ocConfig, "opencode.jsonc", `{"a":1}`)
 
 	mergedPath := filepath.Join(vmHome, ".config", "opencode", "opencode.jsonc")
 	cf := &ConfigFiles{HasSnippets: true, MergedPath: mergedPath}
 	files := resolveConfigSubject(agent.Resolve(a), vmHome).hostFilesFromProvisioner(hostHome, cf)
 
-	if len(files) != 2 {
-		t.Fatalf("hostFilesFromProvisioner = %+v, want 2 files", files)
+	if len(files) != 3 {
+		t.Fatalf("hostFilesFromProvisioner = %+v, want 3 files", files)
+	}
+	for _, f := range files {
+		if f.VMPath == mergedPath {
+			require.True(t, f.Skipped && !f.Merged, "%+v", f)
+		}
 	}
 	var configFile, otherFile *HostFile
 	for i := range files {
@@ -667,20 +681,20 @@ func TestHostFilesFromProvisioner(t *testing.T) {
 			otherFile = f
 		}
 	}
-	if configFile == nil || !configFile.Merged {
-		t.Errorf("config-family file should be marked Merged, got %+v", files)
+	if configFile == nil || !configFile.Skipped || configFile.Merged {
+		t.Errorf("config-family file should be marked Skipped, got %+v", files)
 	}
 	if configFile != nil && configFile.HostPath != filepath.Join(hostHome, ".config", "opencode", "opencode.json") {
 		t.Errorf("config-file HostPath = %q", configFile.HostPath)
 	}
-	if otherFile == nil || otherFile.Merged {
+	if otherFile == nil || otherFile.Merged || otherFile.Skipped {
 		t.Errorf("non-family file should not be Merged, got %+v", files)
 	}
 }
 
 // TestHostFilesFromProvisionerNoSnippets verifies that without snippets the
-// drop-in's main-config destination is still marked merged: it is reconciled
-// with the agent's own settings, not copied verbatim.
+// drop-in's main-config destination is marked merged, since it is reconciled
+// with the agent's own settings, and its sibling is copied verbatim.
 func TestHostFilesFromProvisionerNoSnippets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
@@ -692,13 +706,17 @@ func TestHostFilesFromProvisionerNoSnippets(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, ocConfig, "opencode.json", `{"a":1}`)
+	testutil.WriteFile(t, ocConfig, "opencode.jsonc", `{"a":1}`)
 
 	mergedPath := filepath.Join(vmHome, ".config", "opencode", "opencode.jsonc")
 	cf := &ConfigFiles{HasSnippets: false, MergedPath: mergedPath}
 	files := resolveConfigSubject(agent.Resolve(a), vmHome).hostFilesFromProvisioner(hostHome, cf)
-	if len(files) != 1 || !files[0].Merged {
-		t.Errorf("hostFilesFromProvisioner = %+v, want 1 reconciled file", files)
+	merged := map[string]bool{}
+	for _, f := range files {
+		require.False(t, f.Skipped, "%+v", f)
+		merged[filepath.Base(f.VMPath)] = f.Merged
 	}
+	require.Equal(t, map[string]bool{"opencode.json": false, "opencode.jsonc": true}, merged)
 }
 
 func TestLoadConfigFilesPopulatesHooks(t *testing.T) {
