@@ -84,8 +84,8 @@ func TestMistralVibeImageSpec(t *testing.T) {
 	if spec.RequiresNode || spec.OwnsToolTree {
 		t.Errorf("RequiresNode = %v, OwnsToolTree = %v, want both false", spec.RequiresNode, spec.OwnsToolTree)
 	}
-	if len(spec.RuntimeLibs) != 0 || spec.RunnerCommand != "" {
-		t.Errorf("RuntimeLibs = %v, RunnerCommand = %q, want none", spec.RuntimeLibs, spec.RunnerCommand)
+	if len(spec.RuntimeLibs) != 0 {
+		t.Errorf("RuntimeLibs = %v, want none", spec.RuntimeLibs)
 	}
 }
 

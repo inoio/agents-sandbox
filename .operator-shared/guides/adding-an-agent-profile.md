@@ -32,12 +32,12 @@ Probes that worked:
   held to the release tag's lock file. An official installer is used only if it can install a pinned version.
 - **Only the tool tree ships.** The runner copies just `/opt/agents-sandbox` from the agent stage. Anything the install
   writes elsewhere (`/etc`, `/root`, `/usr`) is lost. Either relocate it into the tool tree through an environment
-  variable the agent honours (qwen's `QWEN_CODE_SYSTEM_SETTINGS_PATH`), or write it in the runner stage with
-  `ImageSpec.RunnerCommand` (grok's `/etc/grok/requirements.toml`).
+  variable the agent honours (qwen's `QWEN_CODE_SYSTEM_SETTINGS_PATH`), or return the file from
+  `ReportingHooks()`, which the runner stage copies to its path (grok's `/etc/grok/requirements.toml`).
 - **The integration build does not prove the ancillary final-stage content.** `TestRenderDockerfileBuildsEveryAgent`
   builds the full final Dockerfile and runs the agent's version probe in the built final image, so the agent binary is
-  proven. It does not assert ancillary final-stage content (`ImageSpec.RunnerCommand` artifacts such as grok's
-  `/etc/grok/requirements.toml`). Pin that content with a render test instead (see the qwen and grok render tests).
+  proven. It does not assert ancillary final-stage content (files from `ReportingHooks()` such as grok's
+  `/etc/grok/requirements.toml`). Pin that content with a profile test instead (see the qwen and grok tests).
 - **Turn the update check off and prove it.** Use an environment variable or a pinned system setting, verified as
   above. The sandbox pins the baked version and offers upgrades itself.
 - Integration builds of heavy installs exceed `go test`'s default 10-minute timeout, so pass `-timeout 40m`.

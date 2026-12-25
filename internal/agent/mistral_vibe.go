@@ -104,8 +104,7 @@ func (mistralVibeProfile) ImageSpec() ImageSpec {
 		// volume, so the tool tree stays root-owned.
 		OwnsToolTree: false,
 		// The managed CPython and vibe's bundled TUI binary link only glibc.
-		RuntimeLibs:   nil,
-		RunnerCommand: "",
+		RuntimeLibs: nil,
 	}
 }
 

@@ -67,9 +67,8 @@ func (grokBuildProfile) ImageSpec() ImageSpec {
 		RequiresNode: false,
 		// grok keeps its sessions and caches under ~/.grok on the home volume, so
 		// the tool tree stays root-owned.
-		OwnsToolTree:  false,
-		RuntimeLibs:   nil,
-		RunnerCommand: "",
+		OwnsToolTree: false,
+		RuntimeLibs:  nil,
 	}
 }
 
