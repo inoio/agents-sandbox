@@ -139,14 +139,15 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets:          migrated,
-		HeaderSecrets:    nil,
-		OmittedEntries:   nil,
-		LeftOutHooks:     nil,
-		NeedsNode:        false,
-		CreatedSecrets:   nil,
-		InstructionFiles: instructions.copied,
-		InstructionDir:   targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          nil,
+		OmittedEntries:         nil,
+		LeftOutHooks:           nil,
+		NeedsNode:              false,
+		CreatedSecrets:         nil,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
 	return result, skips.err()
 }
@@ -227,14 +228,15 @@ func (run seedRun) seedStrict(
 	skips.unconfirmedPatterns = unit.unconfirmed
 	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
 	result := SeedResult{
-		Secrets:          migrated,
-		HeaderSecrets:    headerSecrets,
-		OmittedEntries:   omittedEntries,
-		CreatedSecrets:   created,
-		LeftOutHooks:     leftOutHooks,
-		NeedsNode:        needsNode,
-		InstructionFiles: instructions.copied,
-		InstructionDir:   run.targetDir,
+		Secrets:                migrated,
+		HeaderSecrets:          headerSecrets,
+		OmittedEntries:         omittedEntries,
+		CreatedSecrets:         created,
+		LeftOutHooks:           leftOutHooks,
+		NeedsNode:              needsNode,
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
 	}
 	return result, skips.err()
 }
@@ -462,6 +464,9 @@ type SeedResult struct {
 	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int
 	InstructionDir   string
+	// UnreviewedInstructions are the copied instruction files whose frontmatter
+	// declares what no one reviewed.
+	UnreviewedInstructions []UnreviewedInstruction
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.

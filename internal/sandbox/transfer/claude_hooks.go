@@ -22,14 +22,25 @@ const (
 	hookAgent   = "agent"
 	hookTimeout = "timeout"
 	hookType    = "type"
+	// The optional handler settings. if and async change when or how a handler
+	// runs, so the prompt names them; statusMessage is only a spinner label.
+	hookCondition     = "if"
+	hookAsync         = "async"
+	hookStatusMessage = "statusMessage"
 )
 
 // handlerKeys are the keys of each handler type the review understands. A
 // handler with another key is not imported: the prompt would not show it.
 var handlerKeys = map[string][]string{
-	hookCommand: {hookType, hookCommand, "args", hookTimeout},
-	hookPrompt:  {hookType, hookPrompt, hookTimeout},
-	hookAgent:   {hookType, hookPrompt, hookTimeout},
+	hookCommand: {hookType, hookCommand, "args", hookTimeout, hookCondition, hookStatusMessage, hookAsync},
+	hookPrompt:  {hookType, hookPrompt, hookTimeout, hookCondition, hookStatusMessage},
+	hookAgent:   {hookType, hookPrompt, hookTimeout, hookCondition, hookStatusMessage},
+}
+
+// conditionEvents are the events on which claude-code evaluates a handler's if
+// (https://code.claude.com/docs/en/hooks). On any other the handler never runs.
+var conditionEvents = []string{
+	"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied", "PreSkillShellCommand",
 }
 
 // webhookHosts are endpoints whose URL is itself the credential.
@@ -72,14 +83,16 @@ type HookScripts func(call hookcheck.ScriptCall) string
 // prompt may print of it, and Reason why it cannot run in the sandbox, "" when
 // it can. Script is the script below hookcheck.ScriptsDir it needs, "" when
 // it needs none. Command is the command a shell reads, "" for the exec form and
-// for hooks that run no command.
+// for hooks that run no command. Background marks a command that runs in the
+// background, where it blocks nothing.
 type Hook struct {
-	Event   string
-	Matcher string
-	Shown   string
-	Reason  string
-	Script  string
-	Command string
+	Event      string
+	Matcher    string
+	Shown      string
+	Reason     string
+	Script     string
+	Command    string
+	Background bool
 }
 
 // HookReview is a settings file's hooks, split by whether they can run in the
@@ -199,12 +212,12 @@ func scalarOf(node *configdecode.TransferValue, name string) string {
 // reviewHandler decides one handler. A handler whose text cannot be shown for
 // review never runs: the user could not judge it.
 func reviewHandler(event, matcher string, handler *configdecode.TransferValue, scripts HookScripts) Hook {
-	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: "", Command: ""}
+	hook := Hook{Event: event, Matcher: "", Shown: "", Reason: "", Script: "", Command: "", Background: false}
 	if matcher != "" {
 		hook.Matcher = shownText(matcher)
 	}
 	kind := scalarOf(handler, hookType)
-	if keys, known := handlerKeys[kind]; known && !onlyKeys(handler, keys) {
+	if keys, known := handlerKeys[kind]; known && (!onlyKeys(handler, keys) || !knownSettingTypes(handler)) {
 		hook.Shown, hook.Reason = hiddenHook, "has settings the prompt cannot show"
 		return hook
 	}
@@ -217,6 +230,7 @@ func reviewHandler(event, matcher string, handler *configdecode.TransferValue, s
 	}
 	switch kind {
 	case hookCommand:
+		hook.Background = runsInBackground(handler)
 		reviewCommand(&hook, handler, scripts)
 	case hookPrompt, hookAgent:
 		hook.Shown = shownText(kind + ": " + scalarOf(handler, hookPrompt))
@@ -225,9 +239,12 @@ func reviewHandler(event, matcher string, handler *configdecode.TransferValue, s
 	default:
 		hook.Shown, hook.Reason = hiddenHook, "has a type that is not known"
 	}
+	suffix := settingsSuffix(handler)
 	switch {
-	case hook.Reason == "" && (hook.Shown == hiddenHook || hook.Matcher == hiddenHook):
+	case hook.Reason == "" && (hook.Shown == hiddenHook || hook.Matcher == hiddenHook || suffix == hiddenHook):
 		hook.Reason = "cannot be shown for review (too long, or it may hold a secret)"
+	case hook.Reason == "" && scalarOf(handler, hookCondition) != "" && !slices.Contains(conditionEvents, event):
+		hook.Reason = "never runs: claude-code supports its if condition on tool events only"
 	case hook.Reason == "":
 		refusal, refused := importRefusal(event, matcher, handler)
 		if !refused {
@@ -239,7 +256,54 @@ func reviewHandler(event, matcher string, handler *configdecode.TransferValue, s
 			hook.Shown = hiddenHook
 		}
 	}
+	if hook.Reason == "" {
+		hook.Shown += suffix
+	}
 	return hook
+}
+
+// knownSettingTypes reports whether the optional settings hold the documented
+// types, so the prompt says what claude-code would do with them.
+func knownSettingTypes(handler *configdecode.TransferValue) bool {
+	return !slices.ContainsFunc(handler.Members, func(member configdecode.TransferMember) bool {
+		switch member.Key {
+		case hookCondition, hookStatusMessage:
+			return member.Value.Kind != configdecode.TransferString
+		case hookAsync:
+			return member.Value.Kind != configdecode.TransferBool
+		case hookTimeout:
+			return member.Value.Kind != configdecode.TransferNumber
+		}
+		return false
+	})
+}
+
+// settingsSuffix is what the prompt adds for a handler's condition and
+// background run, and hiddenHook when one of its texts may not be printed. The
+// status message is not printed, but must be free of secrets like the rest.
+func settingsSuffix(handler *configdecode.TransferValue) string {
+	if shownText(scalarOf(handler, hookStatusMessage)) == hiddenHook {
+		return hiddenHook
+	}
+	suffix := ""
+	if condition := scalarOf(handler, hookCondition); condition != "" {
+		shown := shownText(condition)
+		if shown == hiddenHook {
+			return hiddenHook
+		}
+		suffix = " (only if " + shown + ")"
+	}
+	if runsInBackground(handler) {
+		suffix += " (in the background, cannot block)"
+	}
+	return suffix
+}
+
+// runsInBackground reports whether claude-code runs the handler without
+// waiting for it.
+func runsInBackground(handler *configdecode.TransferValue) bool {
+	async := lookupChildValue(handler, hookAsync)
+	return async != nil && async.Scalar == "true"
 }
 
 // importRefusal is the refusal the import would give the handler: it walks a

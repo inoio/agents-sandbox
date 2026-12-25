@@ -21,7 +21,3 @@ handlers, 2026-12-24). It is mostly project-level configuration, so it is a prox
    never edit without consent. To settle: the check must then read the image that will be built, not the default base.
 2. **Extend `strict-claude-seed`** to confirm that a `PreToolUse` check whose program is missing does not block (per
    the hooks reference only exit code 2 does).
-
-## Unchecked
-
-- Whether the instruction seed carries hooks in the frontmatter of skills and subagents unreviewed.

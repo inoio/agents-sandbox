@@ -1923,6 +1923,21 @@ func TestSelectRunnableHooksWarnsOfWhatTheSandboxLacks(t *testing.T) {
 	}
 }
 
+func TestSelectRunnableHooksSaysNothingOfBlockingForABackgroundCheck(t *testing.T) {
+	hook := transfer.Hook{
+		Event: "PreToolUse", Shown: "x (in the background, cannot block)", Background: true,
+	}
+
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Runnable: []transfer.Hook{hook},
+		Needs:    map[transfer.Hook]hookcheck.Needs{hook: {Programs: []string{"go"}}},
+	})
+
+	if !strings.Contains(prompt, "calls go") || strings.Contains(prompt, "exits with code 2") {
+		t.Errorf("prompt = %q, want the warning without the blocking note", prompt)
+	}
+}
+
 func TestSelectRunnableHooksHintsOnlyAtWhatIsMissing(t *testing.T) {
 	const variables, programs = "Set a variable in", "Install a program in"
 	hook := transfer.Hook{Event: "PreToolUse", Shown: "x"}

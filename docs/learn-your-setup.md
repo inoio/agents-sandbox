@@ -78,6 +78,8 @@ rest; decline that and it offers to declare it. Any other unreviewed entry keeps
 
 ### Claude Code hooks
 
+This applies to Claude Code when `experimental.strict-config-transfer` is `true`.
+
 On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot,
 and asks once whether to import the first group, every time it imports. A command counts as runnable when the programs
 it calls are on a short list of shell builtins and tools of the
@@ -106,8 +108,8 @@ Under each hook it offers, the dialog warns about what is likely to be missing i
 - common programs that a shell script calls and the default image lacks, such as `prettier`, `go` or `ssh`. Install
   them in your [project Dockerfile]({% link runner-image.md %}).
 
-A warning never leaves a hook out. A `PreToolUse` hook that fails for such a reason does not block the tool call, since
-only exit code 2 does. The check reads the text and covers common cases only: it does not follow imports, sourced files
+A warning never leaves a hook out. A `PreToolUse` hook that fails for such a reason usually does not block the tool
+call, since [only exit code 2 blocks](https://code.claude.com/docs/en/hooks). The check reads the text and covers common cases only: it does not follow imports, sourced files
 or other programs, and it does not look into
 Python and Node scripts at all, so a hook without a warning can still fail.
 
@@ -122,10 +124,14 @@ the `hooks/` directory beside it, which holds the copied scripts, and run with `
 
 Left out are, with the reason shown: other scripts, programs the image lacks such as
 `npx`, host desktop tools such as `osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks
-with settings beyond the command or prompt and a timeout, and anything too long to show or holding what looks like a
-secret or a webhook URL. A `PreToolUse` check that is left out protects nothing in
+with settings other than the command or prompt, `args`, `timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
+runs those), and anything too
+long to show or holding what looks like a secret or a webhook URL. The dialog shows an `if` condition and whether a
+command runs in the background, where it cannot block. A `PreToolUse` check that is left out protects nothing in
 the sandbox. Declining the question brings back the choice to leave `hooks` out or to copy all of it unchanged. Hooks in
 a project's `.claude/settings.json` are part of the workspace and are not affected by any of this.
+
+A `statusLine` is never imported together with the script it calls, even if you declare it.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
@@ -210,7 +216,9 @@ It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, 
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
 and so is a file with a line such as `export OPENAI_API_KEY=...`. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. This is a one-time copy into the per-checkout config
+checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+`hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
+reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.

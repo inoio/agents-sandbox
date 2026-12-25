@@ -325,8 +325,11 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
-  `ReviewHooks`): one question naming every handler, default no. Consent covers what that question showed: a handler or
-  matcher group with any other key, or a text that cannot be shown whole (too long, control characters, secret or
+  `ReviewHooks`): one question naming every handler, default no. Consent covers what that question showed: a handler
+  may add `timeout`, `statusMessage` (a spinner label, not shown), `if`, and, on a command, `async`; the question shows
+  the last two, since they change when or whether the handler can block. One with `if` on an event claude-code never
+  evaluates it on is left out, since it never runs. A handler or
+  matcher group with any other key or another type of those, or a text that cannot be shown whole (too long, control characters, secret or
   webhook shaped), or that the walk would refuse on its own (`importRefusal`), never runs, a reason never repeats a hidden text, and a saved `hooks` pattern is ignored by every seed. The pattern is still saved, since
   the write-back needs it to hold the imported hooks fixed. `hookcheck` is a conservative filter over the command text,
   not a proof: a short program list without interpreters and script runners, read-only `git`, no host path.

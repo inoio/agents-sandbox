@@ -113,7 +113,14 @@ func TestReviewHooksImportsNothingThePromptCannotShow(t *testing.T) {
 		`{"type":"command","command":"echo","args":"rm -rf x"}`,
 		`{"type":"command","command":"echo","args":[1]}`,
 		`{"type":"command","command":"echo","shell":"powershell"}`,
-		`{"type":"command","command":"echo","statusMessage":"ok"}`,
+		`{"type":"command","command":"echo","once":true}`,
+		`{"type":"command","command":"echo","asyncRewake":true}`,
+		`{"type":"command","command":"echo","onFailure":"block"}`,
+		`{"type":"command","command":"echo","statusMessage":5}`,
+		`{"type":"command","command":"echo","if":["Bash(rm *)"]}`,
+		`{"type":"command","command":"echo","async":"true"}`,
+		`{"type":"command","command":"echo","timeout":"9"}`,
+		`{"type":"prompt","prompt":"ok","async":true}`,
 		`{"type":"prompt","prompt":"ok","model":"x"}`,
 	} {
 		review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`), nil)
@@ -131,11 +138,71 @@ func TestReviewHooksImportsNothingThePromptCannotShow(t *testing.T) {
 
 func reviewStopHandler(t *testing.T, handler string) Hook {
 	t.Helper()
-	review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"Stop":[{"hooks":[`+handler+`]}]}}`), nil)
+	return reviewHandlerOn(t, "Stop", handler)
+}
+
+func reviewHandlerOn(t *testing.T, event, handler string) Hook {
+	t.Helper()
+	review, ok := ReviewHooks(hooksDocument(t, `{"hooks":{"`+event+`":[{"hooks":[`+handler+`]}]}}`), nil)
 	require.True(t, ok, handler)
 	hooks := slices.Concat(review.Runnable, review.Blocked)
 	require.Len(t, hooks, 1, handler)
 	return hooks[0]
+}
+
+// A condition or background run changes what the user consents to, so the
+// prompt shows it; the status message is only the spinner's label.
+func TestReviewHooksShowsWhatChangesWhenOrHowAHandlerRuns(t *testing.T) {
+	t.Parallel()
+	for handler, shown := range map[string]string{
+		`{"type":"command","command":"echo","statusMessage":"Formatting"}`: "echo",
+		`{"type":"command","command":"echo","async":false}`:                "echo",
+		`{"type":"command","command":"echo","async":true}`:                 "echo (in the background, cannot block)",
+		`{"type":"command","command":"echo","if":"Bash(git *)"}`:           "echo (only if Bash(git *))",
+		`{"type":"command","command":"echo","if":"Edit(*.ts)","async":true}`: "echo (only if Edit(*.ts)) " +
+			"(in the background, cannot block)",
+		`{"type":"prompt","prompt":"ok","if":"Bash(rm *)","statusMessage":"x"}`: "prompt: ok (only if Bash(rm *))",
+		`{"type":"agent","prompt":"ok","statusMessage":"x"}`:                    "agent: ok",
+	} {
+		hook := reviewHandlerOn(t, "PreToolUse", handler)
+
+		require.Empty(t, hook.Reason, handler)
+		require.Equal(t, shown, hook.Shown, handler)
+		require.Equal(t, strings.Contains(shown, "in the background"), hook.Background, handler)
+	}
+}
+
+func TestReviewHooksBlocksAConditionOrStatusMessageItCannotShow(t *testing.T) {
+	t.Parallel()
+	for _, handler := range []string{
+		`{"type":"command","command":"echo","statusMessage":"https://hooks.slack.com/services/T0/B0/x"}`,
+		`{"type":"command","command":"echo","if":"Bash(PASSWORD=hunter2 *)"}`,
+		`{"type":"command","command":"echo","if":"Bash(a\u0007)"}`,
+	} {
+		hook := reviewHandlerOn(t, "PreToolUse", handler)
+
+		require.Equal(t, "cannot be shown for review (too long, or it may hold a secret)", hook.Reason, handler)
+	}
+}
+
+// claude-code evaluates a condition on tool events only and never runs the
+// handler elsewhere.
+func TestReviewHooksLeavesOutAConditionOnAnotherEvent(t *testing.T) {
+	t.Parallel()
+	const conditional = `{"type":"command","command":"echo","if":"Bash(git *)"}`
+	for event, runs := range map[string]bool{
+		"PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true, "PermissionRequest": true,
+		"PermissionDenied": true, "PreSkillShellCommand": true, "Stop": false, "SessionStart": false,
+	} {
+		hook := reviewHandlerOn(t, event, conditional)
+
+		require.Equal(t, runs, hook.Reason == "", event)
+		if !runs {
+			require.Contains(t, hook.Reason, "never runs", event)
+		}
+	}
+	require.Equal(t, "say drives the host desktop",
+		reviewStopHandler(t, `{"type":"command","command":"say x","if":"Bash(git *)"}`).Reason)
 }
 
 func TestReviewHooksRejectsAHandlerWithoutATextToShow(t *testing.T) {

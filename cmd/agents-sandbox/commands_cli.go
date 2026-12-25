@@ -208,6 +208,10 @@ func seedSetupFromHost(
 			seeded.InstructionDir,
 		)
 	}
+	for _, file := range seeded.UnreviewedInstructions {
+		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
+			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
+	}
 }
 
 // seedOptions loads the user path tier the first-run seed applies and, on an
@@ -319,7 +323,7 @@ func needLines(hook transfer.Hook, needs hookcheck.Needs) []string {
 		lines = append(lines, "    calls "+termio.EscapeControl(strings.Join(needs.Programs, ", "))+
 			", which the default sandbox image lacks")
 	}
-	if hook.Event == "PreToolUse" {
+	if hook.Event == "PreToolUse" && !hook.Background {
 		lines = append(lines, "    If the check fails for lack of it, the tool call still runs, "+
 			"unless the hook itself then exits with code 2 or denies the call.")
 	}
