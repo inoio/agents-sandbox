@@ -160,9 +160,13 @@ number, because the warning line is its only source.
 
 **Every protocol upgrade is relayed and joined at teardown.** goproxy relays any valid `101 Switching Protocols`, not
 only a WebSocket's, so the channel tracks each upgraded connection alike: Stop closes both ends and waits for its
-pending relay warnings. A client's half-close is forwarded upstream, so a protocol that answers after the client's
-stream ends still gets its reply; the relay then stays open until the upstream ends its side or Stop closes it. An upgrade the channel cannot track is answered `502 Bad Gateway` instead of being
-relayed untracked.
+pending relay warnings. A warning is pending only for a failure goproxy logs: that of a relay copy. On the client
+connection only reads count, and only after net/http has handed it to a hijacker. net/http's own I/O, such as the
+background read it aborts, and goproxy's writes outside its copies, such as the `close_notify` of a TLS half-close,
+fail without a warning, and a relay would await one forever. A client's half-close is forwarded upstream, so a protocol
+that answers after the client's stream ends still gets its reply; the relay then stays open until the upstream ends its
+side or Stop closes it. An upgrade the channel cannot track is answered `502 Bad Gateway` instead of being relayed
+untracked.
 
 **The proxy log is a separate, bounded diagnostic file.** The proxy's warnings go to a unique
 `<UserStateDir>/learn/proxy-logs/<startUnix>-<unique>.log` file (0600), opened on the first warning only, so a clean
