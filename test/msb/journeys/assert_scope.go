@@ -199,6 +199,9 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 		if !strings.Contains(text, placeholder) {
 			return fmt.Errorf("the managed agent config in %s does not carry %s:\n%s", dir, placeholder, text)
 		}
+		if want.reference != "" && strings.Contains(text, "experimental_bearer_token") {
+			return fmt.Errorf("the managed agent config in %s still carries an inline token:\n%s", dir, text)
+		}
 	}
 	return nil
 }

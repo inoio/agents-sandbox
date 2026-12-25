@@ -202,6 +202,8 @@ func TestAssertManagedConfigAcceptsTheHarnesssOwnCredentialReference(t *testing.
 		`env_key = "STUB_API_KEY"`:                      false,
 		`env_key = 'STUB_API_KEY'`:                      false,
 		`experimental_bearer_token = "${STUB_API_KEY}"`: true,
+		// The reference next to the token it should have replaced is a leak.
+		"env_key = \"STUB_API_KEY\"\nexperimental_bearer_token = 'raw'": true,
 	} {
 		dir := t.TempDir()
 		scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
