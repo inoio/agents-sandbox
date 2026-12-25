@@ -261,7 +261,8 @@ A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-
 (`reviewedKeyPackages`, checked against opencode2's reviewed release) or the provider is outside the catalogue. Any
 other package keeps an unlimited secret; the import is not refused. One list, not one header per provider: a provider's
 models may use different packages against one host, and opencode2 remaps some packages to clients that send another
-header. The login keys `learn` moves out of codex's and claude-code's stores take the same list.
+header. A config provider id is in the catalogue only when spelled exactly; an id read from a login store may omit
+`-` and `_`. The login keys `learn` moves out of codex's and claude-code's stores take the same list.
 
 The list applies to those two only: opencode2's strict seed (`experimental.strict-config-transfer`) and the moved login
 keys. An MCP header token, claude-code's key and codex's provider token are limited to the one header each is sent in

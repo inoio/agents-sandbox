@@ -2210,6 +2210,20 @@ func TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 	require.Empty(t, unreviewed.Credentials[0].HeaderFields)
 }
 
+// TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider: a
+// config id that is no exact catalogue key is its own provider, outside the
+// catalogue.
+func TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"cloudflareaigateway", "amazonbedrock"} {
+		seed := opencode2Seed(t, `{"provider":{"`+provider+`":{"options":{"apiKey":"sk-literal",`+
+			`"baseURL":"https://api.example.com/v1"}}}}`)
+
+		require.Len(t, seed.Credentials, 1, provider)
+		require.Equal(t, modelsdev.KeyHeaders(), seed.Credentials[0].HeaderFields, provider)
+	}
+}
+
 // TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret: a declaration
 // limited to header fields covers a key reference only when it names every
 // header the key may be sent in.
