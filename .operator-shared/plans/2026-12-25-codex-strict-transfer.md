@@ -68,7 +68,8 @@ and the proxy substitutes it at the scoped host. That the request arrives upstre
 | Host config | Result |
 |---|---|
 | `experimental_bearer_token` literal | Secret `<ID>_API_KEY` for the `base_url` host and the `authorization` header; the member becomes `env_key` |
-| `env_key` declared for the host | Kept |
+| `env_key` declared for the host, headers unrestricted or including `authorization` | Kept |
+| `env_key` declared for the host but other headers only | Refused, `credential-conflict` (to be covered by a seed test) |
 | `env_key` declared for another host | Refused, `credential-conflict` |
 | `env_key` not declared | Refused, `dependency-missing`, naming variable, host and `env.secret.yaml`; with the offer, created from the host variable |
 | `env_key` that is no env-var name | Refused; it may be a pasted key |
@@ -82,7 +83,7 @@ form, `TransferResult.Dependencies` must include accepted references (else an of
 
 With the switch on, a changed `config.toml` yields one line: which file changed, that it was not saved, that it stays
 in this project's home volume, and where a setting for every project goes
-(`~/.config/agents-sandbox/<slug>/codex/config.toml`). The line appears only if something besides hooks and dropped
+(`$XDG_CONFIG_HOME/agents-sandbox/codex/config.toml`, `~/.config` when unset). The line appears only if something besides hooks and dropped
 state changed (generalise `transfer.WithHooksOf`). The proposal to store a token typed inside the VM stays, and says
 that the managed file needs `env_key = "<NAME>"`.
 

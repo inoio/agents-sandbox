@@ -37,7 +37,7 @@ type TransferError struct {
 }
 
 func (e *TransferError) Error() string {
-	return fmt.Sprintf("config transfer: %s at byte %d", e.Reason, e.Offset)
+	return fmt.Sprintf("config transfer: %s at offset %d", e.Reason, e.Offset)
 }
 
 const (
