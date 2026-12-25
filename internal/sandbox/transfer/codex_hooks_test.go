@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -287,4 +288,55 @@ func TestReviewShowsTheTimeoutOfAHook(t *testing.T) {
 		shown = append(shown, hook.Shown)
 	}
 	require.Equal(t, []string{"echo hi (times out after 1s)", "echo hi (times out after 30s)", "echo hi"}, shown)
+}
+
+func TestCodexCredentialsAreWhatNoHookMayHold(t *testing.T) {
+	const config = `
+model = "gpt-5"
+[model_providers.unset]
+experimental_bearer_token = ""
+[model_providers.corp]
+experimental_bearer_token = "short"
+http_headers = { Authorization = "Bearer opaque-header-value" }
+[mcp_servers.corp]
+env = { LONG = "eight888", SHORT = "seven77" }
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "API_KEY=in-a-hook-only run"
+`
+
+	require.ElementsMatch(t,
+		[]string{"short", "opaque-header-value", "eight888"}, CodexCredentials([]byte(config)))
+	require.Empty(t, CodexCredentials([]byte("not = = toml")))
+}
+
+func TestWithholdingBlocksHooksThatHoldACredentialInTheirOrder(t *testing.T) {
+	const token = "opaque"
+	review := HookReview{
+		Runnable: []Hook{
+			{Command: "echo opaque", Shown: "echo opaque", Position: 2},
+			{Matcher: "opaque", Command: "echo a", Shown: "echo a", Position: 3},
+			{Command: "echo b", Shown: "echo b", Position: 4},
+		},
+		Blocked: []Hook{
+			{Shown: "curl opaque", Reason: "no curl", Position: 0},
+			{Shown: "osascript", Reason: "no osascript", Position: 1},
+		},
+		Fingerprint: "reviewed",
+	}
+
+	withheld := review.Withholding(func(text string) bool { return strings.Contains(text, token) })
+
+	const reason = "holds a credential of your config"
+	require.Equal(t, HookReview{
+		Runnable: []Hook{{Command: "echo b", Shown: "echo b", Position: 4}},
+		Blocked: []Hook{
+			{Shown: hiddenHook, Reason: reason, Position: 0},
+			{Shown: "osascript", Reason: "no osascript", Position: 1},
+			{Command: "echo opaque", Shown: hiddenHook, Reason: reason, Position: 2},
+			{Matcher: hiddenHook, Command: "echo a", Shown: hiddenHook, Reason: reason, Position: 3},
+		},
+		Fingerprint: "reviewed",
+	}, withheld)
 }

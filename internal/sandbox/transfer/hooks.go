@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -143,6 +144,28 @@ func (dialect hookDialect) review(document *configdecode.TransferDocument, scrip
 		return true
 	})
 	return review, known && len(review.Runnable)+len(review.Blocked) > 0
+}
+
+// Withholding blocks, without showing them, the hooks whose shown command or
+// matcher holds reports a credential in.
+func (review HookReview) Withholding(holds func(text string) bool) HookReview {
+	withheld := HookReview{Runnable: nil, Blocked: nil, Fingerprint: review.Fingerprint}
+	for _, hook := range slices.Concat(review.Runnable, review.Blocked) {
+		switch {
+		case holds(hook.Matcher) || holds(hook.Shown):
+			hook.Shown, hook.Reason = hiddenHook, "holds a credential of your config"
+			if holds(hook.Matcher) {
+				hook.Matcher = hiddenHook
+			}
+			withheld.Blocked = append(withheld.Blocked, hook)
+		case hook.Reason == "":
+			withheld.Runnable = append(withheld.Runnable, hook)
+		default:
+			withheld.Blocked = append(withheld.Blocked, hook)
+		}
+	}
+	slices.SortFunc(withheld.Blocked, func(a, b Hook) int { return cmp.Compare(a.Position, b.Position) })
+	return withheld
 }
 
 // prune removes every handler whose position is not among kept, then every

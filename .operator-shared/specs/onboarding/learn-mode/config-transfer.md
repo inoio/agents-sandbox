@@ -419,6 +419,10 @@ Facts about codex below were read in its source at rust-v0.180.0; the parts mark
   whole file. `${NAME}` in a command is the shell's: no placeholder resolution applies to `hooks.json`. An expansion with an operand
   (`${NAME:-text}`) is left out, since it can carry a literal secret. A script named by its
   absolute host path is called from `$HOME` in the copy (`hookcheck.Agent.FromHome`), and the offer shows that form.
+- **Credentials.** A handler whose command, matcher, or script holds a value of `transfer.CodexCredentials` (the
+  classified credentials of `config.toml`, and the values of at least eight characters that its copy would refuse as a
+  raw secret) is left out unshown. The config is read again under the lock, where the whole `hooks.json` and the chosen
+  scripts are judged. `auth.json` is not read; only the shape rules cover its tokens.
 - **Trust.** codex runs a hook only once the user trusts its definition, and keeps that in `[hooks.state]` of the VM's
   `config.toml`, keyed by the file, event and position. The import neither copies nor writes it: codex's review is the second
   consent, given where the hook runs. It survives a restart with the home volume (VM). The hash codex trusts covers the

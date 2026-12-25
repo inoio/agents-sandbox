@@ -370,3 +370,18 @@ func TestEnvEntryIsSafeClearsAPathUnderASecretShapedKey(t *testing.T) {
 	require.True(t, envEntryIsSafe("SSH_KEY_FILE", "/home/dev/.ssh/id_ed25519"))
 	require.False(t, envEntryIsSafe("SSH_KEY_FILE", "id_ed25519_literal"))
 }
+
+func TestLeakedValuesReturnsEachRawSecretOfADocument(t *testing.T) {
+	document := map[string]any{
+		"model":   "gpt-5",
+		"api_key": "literal-key-value",
+		"env_key": "CORP_API_KEY",
+		"servers": []any{map[string]any{
+			"env":          map[string]any{"CORP": "literal-env-value", "LOG_LEVEL": "debug", "REF": "${CORP}"},
+			"http_headers": map[string]any{"Accept": "application/json", "X-Corp": "literal-header-value"},
+		}},
+	}
+
+	require.ElementsMatch(t,
+		[]string{"literal-key-value", "literal-env-value", "literal-header-value"}, LeakedValues(document))
+}

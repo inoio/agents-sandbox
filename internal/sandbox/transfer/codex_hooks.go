@@ -5,15 +5,20 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
-const keyHookState = "state"
+const (
+	keyHookState    = "state"
+	codexConfigName = "config.toml"
+)
 
 // codexHooks are codex's hooks, read in its source at rust-v0.180.0
 // (protocol/src/hooks.rs, hooks/src/engine/discovery.rs).
@@ -113,6 +118,30 @@ func WithHooksOf(session, managed []byte) ([]byte, bool, error) {
 	merged, err := toml.Marshal(settings)
 	// gomutants:disable-next-line RETURN_TRUE,RETURN_ERROR_NIL reason="what the decoder or parser returned always encodes"
 	return merged, err == nil, err
+}
+
+// minSearchedSecretRunes keeps a short setting of a secret-by-default table
+// ("dev") from matching hooks that merely use the word.
+const minSearchedSecretRunes = 8
+
+// CodexCredentials are the values of a codex config.toml that no hook may carry
+// into the sandbox: the credentials the import classifies, and what it would
+// refuse to copy as a raw secret, each also without its scheme word.
+func CodexCredentials(content []byte) []string {
+	var values []string
+	for _, credential := range readback.InlineCredentialsIn(codexConfigName, content) {
+		values = append(values, credential.Value)
+	}
+	// A config that does not decode holds nothing that can be told apart.
+	settings, _ := configdecode.Decode(configdecode.FormatTOML, content)
+	delete(settings, keyHooks)
+	for _, value := range secretshape.LeakedValues(settings) {
+		_, credential := mcpSplitScheme(value)
+		if utf8.RuneCountInString(credential) >= minSearchedSecretRunes {
+			values = append(values, credential)
+		}
+	}
+	return slices.DeleteFunc(values, func(value string) bool { return value == "" })
 }
 
 // TurnsOffCodexHooks reports whether the trust codex keeps in the hooks setting

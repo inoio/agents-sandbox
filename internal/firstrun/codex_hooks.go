@@ -113,7 +113,10 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.outcome.Declined = true
 		return choice
 	}
+	run.hookScripts.credentials = codexCredentials(hostHome)
+	// A command or matcher is judged like a script.
 	review, _ := transfer.ReviewCodexHooks(sources.document, run.hookScripts.check)
+	review = review.Withholding(run.holdsCredential)
 	if len(review.Runnable) == 0 {
 		choice.selected.leftOut = review.Blocked
 		return choice
@@ -156,8 +159,16 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 		return refused(keptCodexHooks(present))
 	}
 	document := readCodexHooks(hostHome).document
+	// The config may have named a new credential since the question.
+	run.hookScripts.credentials = codexCredentials(hostHome)
 	review, _ := transfer.ReviewCodexHooks(document, run.hookScripts.check)
 	content, runnable := transfer.CodexHooksFile(document, run.hookScripts.check, choice.selection.kept)
+	// The file also holds what no prompt shows, such as a status message.
+	if run.holdsCredential(string(content)) || run.hookScripts.anyHoldsCredential(choice.selected.scripts) {
+		return refused("left out the codex hooks: a hook or its script holds a credential of your config, " +
+			"which would reach the sandbox with it; remove it, delete the codex config this import wrote " +
+			"and run with --setup.")
+	}
 	if review.Fingerprint != choice.selection.fingerprint || !runnable {
 		return refused("left out the codex hooks: they, or a script they call, changed while you were choosing. " +
 			"To choose again, delete the codex config this import wrote and run with --setup.")
@@ -183,9 +194,21 @@ func (run seedRun) writeCodexHooks(scripts []string, target string, content []by
 	}
 	rolledBack := run.rollBack(written, nil)
 	if left := slices.Concat(rolledBack.leftoverCopies, rolledBack.preservedCopies); len(left) > 0 {
+		// gomutants:disable-next-line ERRORF_WRAP reason="the caller only prints the cause"
 		return fmt.Errorf("%w; delete %s yourself", err, strings.Join(left, ", "))
 	}
 	return err
+}
+
+// codexCredentials are what no codex hook of the host may hold.
+func codexCredentials(hostHome string) []string {
+	// A config that cannot be read names none.
+	content, _ := readback.ReadCappedFile(filepath.Join(hostHome, codexConfigPath), readback.MaxHashedBytes)
+	return transfer.CodexCredentials(content)
+}
+
+func (run seedRun) holdsCredential(text string) bool {
+	return run.hookScripts.holdsCredential([]byte(text))
 }
 
 // presentCodexHooks returns a hooks.json the launcher already provides to codex,

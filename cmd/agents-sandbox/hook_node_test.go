@@ -613,3 +613,21 @@ func TestAddNodeEscapesThePathItNames(t *testing.T) {
 		})
 	}
 }
+
+// codex blocks the call of a hook set to block when it fails, so a missing node
+// is not silent there.
+func TestAddNodeSaysWhichFailedCheckStillBlocks(t *testing.T) {
+	projectDockerfile(t, "FROM alpine\n")
+	for name, blocks := range map[string]bool{"blocks when it fails": true, "continues": false} {
+		ui := &termiotest.Mock{}
+		hooks := []transfer.Hook{{Event: "PreToolUse", Shown: "node check.js", BlocksOnFailure: blocks}}
+
+		addNode(ui, newNodeAddition(configpaths.Get()), firstrun.SeedResult{NodeHooks: hooks})
+
+		warnings := strings.Join(ui.WarnCalls, "\n")
+		if !strings.Contains(warnings, "does not block") ||
+			strings.Contains(warnings, "unless it is set to block when it fails") != blocks {
+			t.Errorf("%s: warnings = %q", name, warnings)
+		}
+	}
+}

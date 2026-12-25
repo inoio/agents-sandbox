@@ -407,6 +407,7 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 	none := selectedHooks{}
 	chosen, accepted := opts.SelectHooks(offer)
 	if !accepted {
+		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
 		return none, false
 	}
 	leftOut := slices.Clone(offer.Blocked)
@@ -420,6 +421,7 @@ func (run seedRun) selectHooks(offer HookOffer, opts SeedOptions) (selectedHooks
 		nodeHooks = nil
 	}
 	if len(chosen) == 0 && len(offer.Runnable) > 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="none is the zero value"
 		return none, false
 	}
 	var scripts []string

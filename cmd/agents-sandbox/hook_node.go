@@ -197,6 +197,10 @@ func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.H
 			"in its final stage and before a non-root USER instruction, and rebuild:",
 			indented(image.NodeBlock))
 	}
-	lines = append(lines, "Until node is there they do not work, and a PreToolUse check among them does not block.")
+	consequence := "Until node is there they do not work, and a PreToolUse check among them does not block"
+	if slices.ContainsFunc(hooks, func(hook transfer.Hook) bool { return hook.BlocksOnFailure }) {
+		consequence += " unless it is set to block when it fails"
+	}
+	lines = append(lines, consequence+".")
 	ui.Warn(strings.Join(lines, "\n"))
 }

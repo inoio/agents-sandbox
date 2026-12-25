@@ -174,6 +174,9 @@ With `provision-host-config: true`, your host's `config.toml` reaches the sandbo
 secrets in them included, whatever you chose, unless agents-sandbox provides a `config.toml` of its own. The import
 writes none when your file holds only hooks or is refused.
 
+A hook whose command, matcher or script holds a key, token or other secret value of your `config.toml`, such as an
+`experimental_bearer_token` or an `http_headers` entry, is left out. Tokens of `~/.codex/auth.json` are not compared.
+
 What differs from Claude Code:
 
 - `prompt` and `agent` hooks are left out, since codex does not run them, and so is a hook on an event codex does not

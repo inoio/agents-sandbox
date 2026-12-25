@@ -477,3 +477,41 @@ func StringKeyedEntries(node any) map[string]any {
 	}
 	return nil
 }
+
+// LeakedValues returns the strings of a decoded document that EntryLeaksValue
+// takes for a raw secret, each where it sits.
+func LeakedValues(node any) []string {
+	var values []string
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			values = append(values, leakedEntryValues(key, child)...)
+		}
+	case []any:
+		for _, element := range typed {
+			values = append(values, LeakedValues(element)...)
+		}
+	}
+	return values
+}
+
+func leakedEntryValues(key string, child any) []string {
+	if IsSecretTable(key, child) {
+		var values []string
+		for name, value := range StringKeyedEntries(child) {
+			// Another kind is the empty string here, which leaks nothing.
+			text, _ := value.(string)
+			if TableLeaksValue(key, map[string]any{name: text}) {
+				values = append(values, text)
+			}
+		}
+		return values
+	}
+	if text, isString := child.(string); isString {
+		if EntryLeaksValue(key, text) {
+			return []string{text}
+		}
+		return nil
+	}
+	return LeakedValues(child)
+}

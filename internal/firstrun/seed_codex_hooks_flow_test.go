@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -356,6 +357,7 @@ func TestCodexSeedReportsHooksItCannotWrite(t *testing.T) {
 			require.Zero(t, result.CodexHooks.Imported)
 			require.Len(t, result.CodexHooks.Problems, 1)
 			require.Contains(t, result.CodexHooks.Problems[0], test.problem)
+			require.NoFileExists(t, host.managed("hooks.json"), "no hook without its script")
 		})
 	}
 }
@@ -436,4 +438,135 @@ func TestCodexHostWithOnlyAHooksFileHasNothingToLearnWithoutTheStrictSwitch(t *t
 
 	require.NoError(t, err)
 	require.Empty(t, facts.HostFiles)
+}
+
+// An opaque token has no shape a hook check could know: only the config that
+// names it tells that a hook holds a credential.
+func TestCodexSeedLeavesOutHooksThatHoldACredentialOfTheConfig(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	const provider = "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n"
+	for source, config := range map[string]string{
+		"bearer token":  provider + "experimental_bearer_token = \"" + token + "\"\n",
+		"http header":   provider + "http_headers = { \"X-Corp\" = \"" + token + "\" }\n",
+		"bearer header": provider + "http_headers = { Authorization = \"Bearer " + token + "\" }\n",
+		"mcp env":       "[mcp_servers.corp]\ncommand = \"corp\"\nenv = { CORP = \"" + token + "\" }\n",
+	} {
+		for place, hook := range map[string]string{
+			"script":  `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
+			"command": `{"type":"command","command":"echo ` + token + `"}`,
+			"matcher": `{"type":"command","command":"echo matched"}]},{"matcher":"` + token +
+				`","hooks":[{"type":"command","command":"echo other"}`,
+		} {
+			t.Run(source+" in a "+place, func(t *testing.T) {
+				host := newCodexHost(t, map[string]string{
+					".codex/config.toml": config,
+					".codex/hooks.json": `{"hooks":{"Stop":[{"hooks":[` + hook + `]},{"hooks":[` +
+						`{"type":"command","command":"echo finished"}]}]}}`,
+					".codex/hooks/leak.sh": "#!/bin/sh\nclient " + token + "\n",
+				})
+				var offers []HookOffer
+
+				// The config itself may be refused for the same token.
+				result, _ := host.seed(t, true, SeedOptions{SelectHooks: recordOffers(&offers)})
+
+				require.Len(t, offers, 1)
+				require.Len(t, offers[0].Blocked, 1)
+				blocked := offers[0].Blocked[0]
+				require.Contains(t, blocked.Reason, "credential")
+				require.NotContains(t, blocked.Shown+blocked.Matcher+blocked.Reason, token)
+				require.Equal(t, offers[0].Blocked, result.LeftOutHooks)
+				require.NotContains(t, host.read(t, "hooks.json"), token)
+				require.NoFileExists(t, host.managed("hooks/leak.sh"))
+			})
+		}
+	}
+}
+
+// Short values of a config's tables are no credential a script could be searched for.
+func TestCodexSeedImportsAScriptThatMerelyRepeatsAShortSetting(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":  "[mcp_servers.corp]\ncommand = \"corp\"\nenv = { STAGE = \"dev\" }\n",
+		".codex/hooks.json":   `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.codex/hooks/dev.sh"}]}]}}`,
+		".codex/hooks/dev.sh": "#!/bin/sh\nexit 0 # dev\n",
+	})
+
+	result, _ := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.Equal(t, 1, result.CodexHooks.Imported)
+}
+
+// The token may reach the config only while the question is open.
+func TestCodexSeedRefusesHooksThatHoldACredentialAddedWhileItAsked(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	for place, hooks := range map[string]string{
+		"script":         `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
+		"command":        `{"type":"command","command":"echo ` + token + `"}`,
+		"status message": `{"type":"command","command":"echo hi","statusMessage":"` + token + `"}`,
+	} {
+		t.Run(place, func(t *testing.T) {
+			host := newCodexHost(t, map[string]string{
+				".codex/hooks.json":    `{"hooks":{"Stop":[{"hooks":[` + hooks + `]}]}}`,
+				".codex/hooks/leak.sh": "#!/bin/sh\nclient " + token + "\n",
+			})
+
+			result, _ := host.seed(t, true, SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+				writeHostFile(t, host.home, ".codex/config.toml",
+					"[model_providers.corp]\nexperimental_bearer_token = \""+token+"\"\n")
+				return importAllHooks(offer)
+			}})
+
+			require.Zero(t, result.CodexHooks.Imported)
+			require.Len(t, result.CodexHooks.Problems, 1)
+			require.NotContains(t, result.CodexHooks.Problems[0], token)
+			require.Contains(t, result.CodexHooks.Problems[0], "holds a credential")
+			require.NoFileExists(t, host.managed("hooks.json"))
+			require.NoFileExists(t, host.managed("hooks/leak.sh"))
+		})
+	}
+}
+
+// A guard hook without its script would let every call pass, and a script
+// without its hook is a leftover.
+func TestCodexSeedRemovesTheScriptsWhenHooksJSONCannotBeWritten(t *testing.T) {
+	restore := writeManagedCopy
+	t.Cleanup(func() { writeManagedCopy = restore })
+	writeManagedCopy = func(path string, data []byte, mode os.FileMode) error {
+		if filepath.Base(path) == "hooks.json" {
+			return errors.New("disk full")
+		}
+		return restore(path, data, mode)
+	}
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":    codexTOMLHooks,
+		".codex/hooks/guard.sh": codexGuard,
+	})
+
+	result, _ := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.Zero(t, result.CodexHooks.Imported)
+	require.Len(t, result.CodexHooks.Problems, 1)
+	require.Contains(t, result.CodexHooks.Problems[0], "hooks.json")
+	require.NotContains(t, result.CodexHooks.Problems[0], "yourself", "nothing is left to delete")
+	require.NoFileExists(t, host.managed("hooks/guard.sh"))
+}
+
+func TestCodexSeedNamesAScriptItCannotRemoveAgain(t *testing.T) {
+	restoreWrite, restoreRemove := writeManagedCopy, removeManagedCopy
+	t.Cleanup(func() { writeManagedCopy, removeManagedCopy = restoreWrite, restoreRemove })
+	writeManagedCopy = func(path string, data []byte, mode os.FileMode) error {
+		if filepath.Base(path) == "hooks.json" {
+			return errors.New("disk full")
+		}
+		return restoreWrite(path, data, mode)
+	}
+	removeManagedCopy = func(string) error { return errors.New("read-only") }
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":    codexTOMLHooks,
+		".codex/hooks/guard.sh": codexGuard,
+	})
+
+	result, _ := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.Len(t, result.CodexHooks.Problems, 1)
+	require.Contains(t, result.CodexHooks.Problems[0], "delete "+host.managed("hooks/guard.sh")+" yourself")
 }
