@@ -103,8 +103,8 @@ var opencode2Rows = func() []policyRow {
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, reviewed.endpoints...),
 					under(server, named("url"))...),
-				rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
-				rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
+				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...),
+				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
 				// Spelled so a refusal below them can name them.
 				rowAndBelow(nil, under(server, named("command", "cwd"))...),
 			)
@@ -112,12 +112,12 @@ var opencode2Rows = func() []policyRow {
 	}
 	return append(
 		rows,
-		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),
-		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), matching(legacyServerName), named(keyOAuth)),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
+		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),
+		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
 		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).

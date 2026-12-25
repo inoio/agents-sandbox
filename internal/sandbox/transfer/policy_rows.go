@@ -3,6 +3,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -168,6 +169,10 @@ func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
 }
 
+func matchingRow(pattern *regexp.Regexp) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
+}
+
 func numberRow(low, high float64, integer bool) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return numberIn(node, low, high, integer) })
 }
@@ -196,6 +201,17 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 		}
 	}
 	return unreviewed()
+}
+
+// reviews reports whether the row that decides keyPath has a decision of its
+// own, rather than only naming it.
+func (t rowTable) reviews(keyPath []string) bool {
+	for _, candidate := range t.rows {
+		if candidate.matches(keyPath) {
+			return candidate.decide != nil
+		}
+	}
+	return false
 }
 
 // compareMode is the comparison of the first row that carries one and covers

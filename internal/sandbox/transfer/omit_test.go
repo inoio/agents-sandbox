@@ -135,9 +135,13 @@ func TestReferencesOmittedEntryReadsAParsedDocument(t *testing.T) {
 		return document
 	}
 
-	require.True(t, ReferencesOmittedEntry(parse(`{"a":"ask jira_search"}`), [][]string{{"jira"}}))
-	require.False(t, ReferencesOmittedEntry(parse(`{"a":"ask search"}`), [][]string{{"jira"}}))
-	require.False(t, ReferencesOmittedEntry(nil, [][]string{{"jira"}}), "an unparsed member refers to nothing")
+	require.True(t, ReferencesOmittedEntry(nil, parse(`{"a":"ask jira_search"}`), [][]string{{"mcp", "jira"}}))
+	require.False(t, ReferencesOmittedEntry(nil, parse(`{"a":"ask search"}`), [][]string{{"mcp", "jira"}}))
+	require.False(
+		t,
+		ReferencesOmittedEntry(nil, nil, [][]string{{"mcp", "jira"}}),
+		"an unparsed member refers to nothing",
+	)
 }
 
 func TestTransferRefusesAnOmittedEntryThatChangedSinceTheOffer(t *testing.T) {
@@ -218,9 +222,9 @@ func TestReferencesOmittedEntryMatchesTheHarnessSpellingOfANonBasicPlaneName(t *
 	}
 	name := "my\U0001F600server"
 
-	require.True(t, ReferencesOmittedEntry(document(`{"c":"ask my__server_search"}`), [][]string{{name}}))
-	require.True(t, ReferencesOmittedEntry(document(`{"c":"ask my_server_search"}`), [][]string{{name}}))
-	require.False(t, ReferencesOmittedEntry(document(`{"c":"ask my___server_search"}`), [][]string{{name}}))
+	require.True(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my__server_search"}`), [][]string{{"mcp", name}}))
+	require.True(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my_server_search"}`), [][]string{{"mcp", name}}))
+	require.False(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my___server_search"}`), [][]string{{"mcp", name}}))
 }
 
 func TestEntryFingerprintCoversKeysAndMemberCounts(t *testing.T) {
@@ -392,7 +396,7 @@ func TestTransferRefusesAReferenceToAnEntryTheUnitLeavesOutInAnotherFile(t *test
 	result := Transfer(TransferRequest{
 		Path: opencode2ConfigPath, Content: []byte(`{"command":{"run":{"template":"ask jira_search"}}}`),
 		Policy: opencode2TransferPolicy(), Direction: TransferSeed, UserPatterns: patterns(t, "command.**"),
-		DeclaredEnvVars: map[string][]string{}, OmitPaths: [][]string{{"jira"}},
+		DeclaredEnvVars: map[string][]string{}, OmitPaths: [][]string{{"mcp", "jira"}},
 	})
 
 	require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(result.Refusals))
@@ -462,23 +466,46 @@ func TestOpencode2OmittableEntriesOfferAFormatterTableThatDisablesNothing(t *tes
 	}
 }
 
-// "formatter" is a config key, not a name a setting refers to, so only another
-// formatter table counts as a reference to the one left out.
-func TestReferencesOmittedEntryCountsOnlyAnotherTableForTheFormatterTable(t *testing.T) {
+// A top-level setting is a config key, not a name another setting refers to, so
+// only the same key in another member counts as a reference to the one left out.
+func TestReferencesOmittedEntryCountsOnlyTheSameKeyForATopLevelSetting(t *testing.T) {
 	t.Parallel()
 	for content, want := range map[string]bool{
 		`{"plugins":["opencode-formatter"]}`:                        false,
 		`{"command":{"formatter":{"template":"run formatter"}}}`:    false,
 		`{"formatter":true}`:                                        true,
 		`{"formatter":{"mine":{"command":["x"]}},"share":"manual"}`: true,
+		`{"permissions":{"deny":["Edit(.claude/hooks/**)"]}}`:       false,
+		`{"hooks":{}}`: true,
 	} {
 		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 		require.NoError(t, err)
-		require.Equal(t, want, ReferencesOmittedEntry(document, [][]string{{"formatter"}}), content)
+		require.Equal(t, want, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"hooks"}}), content)
 	}
 	document, err := configdecode.ParseTransfer(
 		configdecode.FormatJSON, []byte(`{"command":{"x":{"template":"formatter_run"}}}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	require.True(t, ReferencesOmittedEntry(document, [][]string{{"formatter"}, {"mcp", "servers", "formatter"}}),
+	require.True(t, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"mcp", "servers", "formatter"}}),
 		"a server of that name is still a name")
+}
+
+func TestRemoveUntransferredLeavesAPolicyThatDropsNoStateAlone(t *testing.T) {
+	t.Parallel()
+	parse := func(format configdecode.Format, content string) *configdecode.TransferDocument {
+		document, err := configdecode.ParseTransfer(format, []byte(content), len(content))
+		require.NoError(t, err)
+		return document
+	}
+	codex := parse(configdecode.FormatTOML,
+		"model = \"x\"\nnotify = [\"a\"]\n[projects.\"/w\"]\n[mcp_servers.docs]\ncommand = \"x\"\n")
+
+	RemoveUntransferred(codexTransferPolicy(), codex)
+
+	require.Nil(t, lookupMember(codex, "notify"))
+	require.Nil(t, lookupMember(codex, "projects"))
+	require.NotNil(t, lookupMember(codex, "mcp_servers", "docs"), "a server is no top-level entry")
+
+	claude := parse(configdecode.FormatJSON, `{"hooks":{}}`)
+	RemoveUntransferred(tierOnlyPolicy{}, claude)
+	require.NotNil(t, lookupMember(claude, "hooks"))
 }

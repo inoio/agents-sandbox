@@ -117,6 +117,24 @@ func TestConfigUnitOfReportsAProfileWithoutAUnit(t *testing.T) {
 	require.Empty(t, unit.Files)
 }
 
+func TestCodexConfigUnitNamesItsConfigFile(t *testing.T) {
+	t.Parallel()
+	profile, ok := agent.Lookup("codex")
+	require.True(t, ok)
+
+	unit, declared := agent.ConfigUnitOf(profile)
+
+	require.True(t, declared)
+	require.Equal(t, []string{".codex/config.toml"}, unit.HomePaths())
+	require.Equal(t, ".codex/config.toml", unit.ManagedPath())
+	require.False(t, unit.Reads("work.config.toml"), "a profile file is not part of the unit")
+	require.Equal(t, "model_providers", unit.ProviderKey)
+	require.Equal(t, []string{".codex/auth.json"}, unit.CredentialStores)
+	for _, home := range append(unit.HomePaths(), unit.CredentialStores...) {
+		require.True(t, readBackCovers(profile, home), "read back covers %s", home)
+	}
+}
+
 func TestClaudeCodeConfigUnitNamesItsSettingsFile(t *testing.T) {
 	t.Parallel()
 	profile, ok := agent.Lookup("claude-code")

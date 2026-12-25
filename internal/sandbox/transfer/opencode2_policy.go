@@ -303,7 +303,7 @@ func (p opencode2Policy) baseURLAllowed(
 	switch endpoint.Scheme {
 	case schemeHTTPS:
 		return allow()
-	case "http":
+	case schemeHTTP:
 		if localEndpointHost(endpoint.Hostname()) || !providerHasAPIKey(ctx.Document, keyPath[1]) {
 			return allow()
 		}
@@ -375,7 +375,7 @@ func (p opencode2Policy) apiKeyDecision(
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
 	// A literal yields no name, which nothing declares.
-	scopes, declared := ctx.DeclaredEnvVars[name]
+	_, declared := ctx.DeclaredEnvVars[name]
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -392,28 +392,15 @@ func (p opencode2Policy) apiKeyDecision(
 			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
 		}}
 	}
-	covering := coveringScopes(scopes, host)
-	switch {
-	case !declared && p.providerBaseURLRefused(keyPath, ctx):
+	if !declared && p.providerBaseURLRefused(keyPath, ctx) {
 		// The unit refuses on its baseURL (a key over http to a remote host, a
 		// pattern, userinfo, query, or path outside the catalogue), so creating a
 		// secret would not help.
 		return refuse(ReasonDependencyMissing)
-	case !declared:
-		return missingSecret(ctx, form, CredentialBinding{
-			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host,
-		})
-	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
-		return refuse(ReasonUnauthorizedReference)
-	case len(covering) == 0:
-		if ctx.Direction == TransferWriteBack {
-			return refuse(ReasonWriteBackChanged)
-		}
-		return refuse(ReasonCredentialConflict)
 	}
-	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host,
-	}}
+	return declaredReference(ctx, CredentialBinding{
+		Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, Form: form,
+	})
 }
 
 // hostsForProvider returns a provider's endpoint host: its baseURL's host,
@@ -910,16 +897,16 @@ func reviewedServerNamed(name string) (reviewedServer, bool) {
 	return reviewedServers[index], true
 }
 
-func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+func falseOnly(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
 		return allow()
 	}
-	return unsupportedMCPSetting(keyPath, node, ctx)
+	return unsupportedSetting(keyPath, node, ctx)
 }
 
 // Unsupported integration fields stay refused even when their shape carries
 // no credential. The shape check only selects the diagnostic.
-func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+func unsupportedSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if secretshape.EntryLeaksValue(keyPath[len(keyPath)-1], transferToAny(node)) {
 		return refuse(ReasonExcludedPath)
 	}
@@ -972,7 +959,10 @@ var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-k
 // carry a session or steer the request to another host or proxy.
 var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
 
-const schemeHTTPS = "https"
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
 
 // ambiguousHostSpelling reports a host the secret scope could not name exactly
 // or that names no remote machine: an unspecified address, a trailing dot, a number, decimal or hexadecimal, that is not a dotted-quad
@@ -1039,23 +1029,12 @@ func (opencode2Policy) mcpHeaderDecision(
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:
-		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
-		switch {
-		case !declared && neverSubstituted:
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
+		if !declared && neverSubstituted {
 			return refuse(ReasonCredentialEndpointPort)
-		case !declared:
-			binding.EnvVar = envVar
-			return missingSecret(ctx, form, binding)
-		case form == ReferenceDollar && !ctx.LiteralPlaceholders[envVar]:
-			return refuse(ReasonUnauthorizedReference)
-		case len(coveringScopes(scopes, host)) == 0:
-			if ctx.Direction == TransferWriteBack {
-				return refuse(ReasonWriteBackChanged)
-			}
-			return refuse(ReasonCredentialConflict)
 		}
-		binding.EnvVar, binding.Hosts = envVar, coveringScopes(scopes, host)
-		return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding, ChildrenDecided: false}
+		binding.EnvVar, binding.Form = envVar, form
+		return declaredReference(ctx, binding)
 	case ctx.Direction != TransferSeed, token == "", holdsReference(token),
 		strings.ContainsFunc(token, unicode.IsSpace):
 		return refuse(ReasonMCPHeaderUnsupported)
@@ -1110,9 +1089,9 @@ const (
 	maximumSecretNameLength = 255
 )
 
-func missingSecret(ctx *PolicyContext, form ReferenceForm, binding CredentialBinding) Decision {
+func missingSecret(ctx *PolicyContext, binding CredentialBinding) Decision {
 	// A pattern or local host takes no substituted secret: never offered.
-	if form != ReferenceEnv || ctx.Direction != TransferSeed ||
+	if binding.Form != ReferenceEnv || ctx.Direction != TransferSeed ||
 		!secretHostName.MatchString(binding.Host) || localEndpointHost(binding.Host) ||
 		ambiguousHostSpelling(binding.Host) || systemVariableName(binding.EnvVar) ||
 		len(binding.Host) > maximumSecretHostLength || len(binding.EnvVar) > maximumSecretNameLength {

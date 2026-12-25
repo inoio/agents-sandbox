@@ -72,6 +72,22 @@ func (codexProfile) SnippetPattern() string { return configTOMLSnippetPattern }
 func (codexProfile) VMConfigPath(home string) string {
 	return filepath.Join(home, ".codex", codexConfigFileName)
 }
+
+// codexConfigUnit is the one file the strict transfer copies from codex's
+// config directory.
+var codexConfigUnit = ConfigUnit{
+	Dir:              ".codex",
+	Files:            []string{codexConfigFileName},
+	Uncopied:         nil,
+	Managed:          codexConfigFileName,
+	ProviderKey:      "model_providers",
+	CredentialStores: []string{".codex/auth.json"},
+	Retired:          nil,
+}
+
+// ConfigUnit returns the file codex reads its settings from.
+func (codexProfile) ConfigUnit() ConfigUnit { return codexConfigUnit }
+
 func (codexProfile) ConfigFileNames() []string { return []string{codexConfigFileName} }
 
 // ProvisionRules copies config.toml and the global instructions (AGENTS.md,

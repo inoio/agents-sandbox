@@ -105,7 +105,7 @@ func TestParseCodexHooksFileRefusesWhatCodexDoes(t *testing.T) {
 func TestParseCodexHooksTableRefusesAnUnknownShape(t *testing.T) {
 	t.Parallel()
 	for _, table := range []string{"hooks = 1\n", "hooks.Stop = 1\n", "[[hooks.Stop]]\nmatcher = nan\n"} {
-		_, hooks, err := SplitCodexConfig([]byte(table))
+		hooks, err := CodexConfigHooks([]byte(table))
 		require.NoError(t, err)
 
 		_, known := ParseCodexHooksTable(hooks)
@@ -121,20 +121,15 @@ func TestParseCodexHooksTableTakesAConfigWithoutHooks(t *testing.T) {
 	require.False(t, DefinesHooks(document))
 }
 
-func TestSplitCodexConfig(t *testing.T) {
+func TestCodexConfigHooksReturnsTheTableWithItsTrust(t *testing.T) {
 	t.Parallel()
-	const plain = "# my model\nmodel = \"gpt-5\"\n"
-	rest, hooks, err := SplitCodexConfig([]byte(plain))
+	hooks, err := CodexConfigHooks([]byte("model = \"gpt-5\"\n"))
 	require.NoError(t, err)
-	require.Equal(t, plain, string(rest), "a config without hooks keeps its bytes")
 	require.Nil(t, hooks)
 
-	rest, hooks, err = SplitCodexConfig([]byte(plain + "[hooks.state.\"/x:stop:0:0\"]\ntrusted_hash = \"h\"\n" +
-		"[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo\"\n[tui]\ntheme = \"x\"\n"))
+	hooks, err = CodexConfigHooks([]byte("[hooks.state.\"/x:stop:0:0\"]\ntrusted_hash = \"h\"\n" +
+		"[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo\"\n"))
 	require.NoError(t, err)
-	settings, err := configdecode.Decode(configdecode.FormatTOML, rest)
-	require.NoError(t, err)
-	require.Equal(t, map[string]any{"model": "gpt-5", "tui": map[string]any{"theme": "x"}}, settings)
 	require.Len(t, hooks, 2)
 	document, known := ParseCodexHooksTable(hooks)
 	require.True(t, known)
@@ -142,12 +137,7 @@ func TestSplitCodexConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo"}]}]}}`, string(encoded))
 
-	rest, hooks, err = SplitCodexConfig([]byte("[[hooks.Stop]]\n"))
-	require.NoError(t, err)
-	require.Nil(t, rest, "nothing is left without the hooks")
-	require.NotNil(t, hooks)
-
-	_, _, err = SplitCodexConfig([]byte("model ="))
+	_, err = CodexConfigHooks([]byte("model ="))
 	require.Error(t, err)
 }
 
@@ -248,7 +238,7 @@ func TestTurnsOffCodexHooks(t *testing.T) {
 		"[hooks.state.a]\nenabled = true\n":       false,
 		"[hooks.state.a]\nenabled = true\n[hooks.state.b]\nenabled = false\n": true,
 	} {
-		_, hooks, err := SplitCodexConfig([]byte(config))
+		hooks, err := CodexConfigHooks([]byte(config))
 		require.NoError(t, err)
 		require.Equal(t, want, TurnsOffCodexHooks(hooks), config)
 	}

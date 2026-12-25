@@ -329,3 +329,39 @@ func TestReopenSetupProtectsConfigFromHomeMapping(t *testing.T) {
 	require.ErrorContains(t, facts.seedConflict, "current.json")
 	require.False(t, facts.canOfferHostSeed())
 }
+
+// The setup check compares what the seed would install, not the raw host file.
+func TestReopenSetupComparesTheCodexConfigTheSeedWouldInstall(t *testing.T) {
+	const (
+		project = "[projects.\"/w\"]\ntrust_level = \"trusted\"\n"
+		hooks   = "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo\"\n"
+	)
+	for name, test := range map[string]struct {
+		host, snippet string
+		conflict      bool
+	}{
+		"both record projects": {host: "model = \"gpt-5\"\n" + project, snippet: project},
+		"both hold hooks":      {host: "model = \"gpt-5\"\n" + hooks, snippet: hooks},
+		"host holds only nux":  {host: "[tui.model_availability_nux]\nx = 1\n", snippet: "[tui]\ntheme = \"nord\"\n"},
+		"notify may be left out": {
+			host: "model = \"gpt-5\"\nnotify = [\"a\"]\n", snippet: "notify = [\"b\"]\n",
+		},
+		"the same setting": {host: "model = \"gpt-5\"\n", snippet: "model = \"x\"\n", conflict: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newCodexHost(t, map[string]string{".codex/config.toml": test.host})
+			writeHostFile(t, host.paths.UserConfigDir(), "codex/config.toml", test.snippet)
+			facts, err := BuildFacts(
+				"codex", "widget-abc", host.home, Gates{Learn: true, StrictTransfer: true}, host.paths)
+			require.NoError(t, err)
+
+			facts.ReopenSetup(host.paths, host.home, false)
+
+			if test.conflict {
+				require.ErrorContains(t, facts.seedConflict, "would overlap")
+				return
+			}
+			require.NoError(t, facts.seedConflict)
+		})
+	}
+}

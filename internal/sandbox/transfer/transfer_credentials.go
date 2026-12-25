@@ -31,6 +31,9 @@ const (
 	// ReferenceUnterminated is an opening of one of the forms without its
 	// closing brace.
 	ReferenceUnterminated
+	// ReferenceVariable is a bare environment-variable name, a reference only in
+	// a setting that holds nothing else.
+	ReferenceVariable
 )
 
 // referenceName lexes a whole value as one of the three reference forms or an
@@ -72,9 +75,15 @@ func replaceStaticCredentials(
 ) ([]readback.Credential, TransferRefusal, bool) {
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
-		placeholder := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
-		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, placeholder) {
+		value := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
+		if static.binding.RenamedTo != "" {
+			value = static.binding.EnvVar
+		}
+		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, value) {
 			return nil, FileRefusal(ReasonCredentialUnclassified), false
+		}
+		if static.binding.RenamedTo != "" {
+			renameMember(document, static.path, static.binding.RenamedTo)
 		}
 		credentials = append(credentials, credentialForNode(static, source))
 	}
@@ -110,6 +119,16 @@ func replaceTransferNode(document *configdecode.TransferDocument, keyPath []stri
 	}
 	node.Scalar = placeholder
 	return true
+}
+
+// renameMember renames the member at keyPath, which exists.
+func renameMember(document *configdecode.TransferDocument, keyPath []string, name string) {
+	last := len(keyPath) - 1
+	parent := lookupMember(document, keyPath[:last]...)
+	index := slices.IndexFunc(parent.Members, func(member configdecode.TransferMember) bool {
+		return member.Key == keyPath[last]
+	})
+	parent.Members[index].Key = name
 }
 
 // DocumentContains reports whether any decoded scalar or member name in
@@ -176,6 +195,26 @@ func scopesFor(
 		return nil, false
 	}
 	return bound.Hosts, true
+}
+
+// declaredReference decides a reference to the secret binding.EnvVar: it is
+// authorized when a declaration reaches binding.HeaderField, has the placeholder
+// a ${NAME} reference needs, and covers binding.Host.
+func declaredReference(ctx *PolicyContext, binding CredentialBinding) Decision {
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, binding.EnvVar, binding.HeaderField)
+	covering := coveringScopes(scopes, binding.Host)
+	switch {
+	case !declared:
+		return missingSecret(ctx, binding)
+	case binding.Form == ReferenceDollar && !ctx.LiteralPlaceholders[binding.EnvVar]:
+		return refuse(ReasonUnauthorizedReference)
+	case len(covering) == 0 && ctx.Direction == TransferWriteBack:
+		return refuse(ReasonWriteBackChanged)
+	case len(covering) == 0:
+		return refuse(ReasonCredentialConflict)
+	}
+	binding.Hosts = covering
+	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding}
 }
 
 // authorizableReference returns the form and name of a whole-value ${NAME}

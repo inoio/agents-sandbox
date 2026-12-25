@@ -34,10 +34,10 @@ const (
 	// first-run choice and the seed's reading of the host config.
 	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a ceiling on the seed's wait, not a contract; no unit test can wait it out"
 	secretOfferTimeout = 2 * time.Minute
-	// formatterOmissionQuestion ends the omission prompt, and
+	// omissionQuestion ends the omission prompt, and
 	// formatterLossNotice is the line that says what the sandbox then lacks.
-	formatterOmissionQuestion = "are not copied. [y/N]"
-	formatterLossNotice       = "Your formatters do not run in the sandbox"
+	omissionQuestion    = "are not copied. [y/N]"
+	formatterLossNotice = "Your formatters do not run in the sandbox"
 	// pluginQuestion starts the question about the host config's plugin,
 	// pluginQuestionClosing ends it, and pluginLossNotice says what leaving
 	// the plugin out loses.
@@ -97,8 +97,8 @@ var strictSeedJourney = Journey{
 		When(StepAcceptSecretOffer()),
 		Then(StepAssertPluginQuestion()),
 		When(StepLeaveOutThePlugin()),
-		Then(StepAssertFormatterOmissionOffer()),
-		When(StepAcceptFormatterOmission()),
+		Then(StepAssertOmissionOffer("the formatter table", formatterLossNotice)),
+		When(StepAcceptOmission("the formatter table")),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		And(StepAssertStrictSeedScope()),
@@ -194,30 +194,30 @@ func StepLeaveOutThePlugin() Step {
 	}}
 }
 
-// StepAssertFormatterOmissionOffer waits for the offer to import without the
-// formatter table and checks that it says what the sandbox then lacks.
-func StepAssertFormatterOmissionOffer() Step {
+// StepAssertOmissionOffer waits for the offer to import without entry and checks
+// that it shows want.
+func StepAssertOmissionOffer(entry, want string) Step {
 	return AsCheck(Step{
-		Name: "the seed offers to leave out the formatter table and says what is lost",
+		Name: "the seed offers to leave out " + entry + " (\"" + want + "\")",
 		Run: func(c *Context) error {
 			ses, err := session(c)
 			if err != nil {
 				return err
 			}
-			if err := ses.WaitForMarker(formatterOmissionQuestion, scaled(secretOfferTimeout)); err != nil {
+			if err := ses.WaitForMarker(omissionQuestion, scaled(secretOfferTimeout)); err != nil {
 				return fmt.Errorf("the omission offer was not asked: %w", err)
 			}
-			if !strings.Contains(driver.StripANSI(ses.Output()), formatterLossNotice) {
-				return fmt.Errorf("the omission offer does not say %q:\n%s", formatterLossNotice, ses.OutputTail())
+			if !strings.Contains(driver.StripANSI(ses.Output()), want) {
+				return fmt.Errorf("the omission offer does not say %q:\n%s", want, ses.OutputTail())
 			}
 			return nil
 		},
 	})
 }
 
-// StepAcceptFormatterOmission answers the omission prompt with yes.
-func StepAcceptFormatterOmission() Step {
-	return Step{Name: "the user imports the rest without the formatter table", Run: func(c *Context) error {
+// StepAcceptOmission answers the omission prompt with yes.
+func StepAcceptOmission(entry string) Step {
+	return Step{Name: "the user imports the rest without " + entry, Run: func(c *Context) error {
 		if _, err := session(c); err != nil {
 			return err
 		}
