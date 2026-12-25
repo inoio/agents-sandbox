@@ -165,6 +165,8 @@ func TestHookScriptsNameTheHooksThatNeedNode(t *testing.T) {
 		byName,
 		{Command: "~/.claude/hooks/done.sh", Script: "done.sh"},
 		byShebang,
+		// The named shell runs it, whatever its first line says.
+		{Command: "sh ~/.claude/hooks/tool.js", Script: "tool.js"},
 	})
 
 	require.Equal(t, []transfer.Hook{byName, byShebang}, needing)

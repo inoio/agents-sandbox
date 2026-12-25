@@ -637,6 +637,7 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 					},
 					ImportNodeHooks: func(hooks []transfer.Hook) bool {
 						require.True(t, chosen, "node is asked about after the selection")
+						require.NotEmpty(t, hooks, "asked without a hook that needs node")
 						for _, hook := range hooks {
 							asked = append(asked, hook.Shown)
 						}

@@ -191,6 +191,40 @@ func TestNodeAdditionKeepsADockerfileCreatedSinceTheQuestion(t *testing.T) {
 	assertNodeNotice(t, ui)
 }
 
+func TestNodeAdditionRefusesAConfigDirThatBecameALink(t *testing.T) {
+	path := projectDockerfile(t, "")
+	ui := acceptingUI()
+	addition := newNodeAddition(configpaths.Get())
+	addition.offer(ui, nodeHook)
+	elsewhere := t.TempDir()
+	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+
+	addNode(ui, addition, firstrun.SeedResult{NodeHooks: nodeHook})
+
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Errorf("entries = %v, %v; want nothing written through the link", entries, err)
+	}
+	assertNodeNotice(t, ui)
+}
+
+func TestCreateFileMakesAPrivateDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config", "Dockerfile")
+
+	if err := createFile(path, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(filepath.Dir(path))
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("mode = %v, %v", info, err)
+	}
+}
+
 // The last line of defence against a file that appears between check and write.
 func TestCreateFileNeverOverwrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Dockerfile")

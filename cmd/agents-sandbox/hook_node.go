@@ -114,7 +114,9 @@ func createFile(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="writing a file just created only fails on a full disk"
 	_, err = file.Write(content)
+	// gomutants:disable-next-line RETURN_ERROR_NIL reason="writing and closing a file just created only fail on a full disk"
 	return errors.Join(err, file.Close())
 }
 
