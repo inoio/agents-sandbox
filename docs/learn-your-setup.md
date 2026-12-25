@@ -177,7 +177,7 @@ writes none when your file holds only hooks or is refused.
 A hook whose command, matcher, status message or script holds a key, token or other secret value of your `config.toml`, such as an
 `experimental_bearer_token`, an `http_headers` entry, a token among an MCP server's `args` or a password in a URL, is left
 out. Values shorter than eight characters outside the provider and environment credentials are not compared, and neither is
-an encoded form of a value or an upper-case word after a flag or a `=`, which names a variable. Tokens of `~/.codex/auth.json` are not compared.
+an encoded form of a value. A word of upper-case letters, digits and underscores after a flag or a `=` is taken for a variable name and not compared either, even if it is a literal secret. Tokens of `~/.codex/auth.json` are not compared.
 
 What differs from Claude Code:
 
