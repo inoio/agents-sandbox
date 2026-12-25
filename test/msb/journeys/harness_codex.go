@@ -11,6 +11,9 @@ const codexAgentName = "codex"
 // codexAuthPath is codex's login file, home-relative.
 const codexAuthPath = ".codex/auth.json"
 
+// codexConfigPath is codex's config file, home-relative.
+const codexConfigPath = ".codex/config.toml"
+
 // codexStubSnippet is the launcher snippet that merges the stub provider into
 // codex's config.toml; the launcher merges only snippets named config*.toml.
 const codexStubSnippet = "config-journeys-stub.toml"
@@ -26,8 +29,23 @@ var codexHarness = Harness{
 			return map[string]string{codexAuthPath: jsonObject(map[string]string{"OPENAI_API_KEY": stubProviderAPIKey})}
 		},
 		Snippets: func(addr string) map[string]string {
-			return map[string]string{codexStubSnippet: codexStubConfig(addr)}
+			return map[string]string{codexStubSnippet: codexStubConfig(addr, "")}
 		},
+	},
+	Learn: &LearnFacts{
+		HostConfig: func(addr string) map[string]string {
+			token := fmt.Sprintf("experimental_bearer_token = %q\n", stubProviderAPIKey)
+			return map[string]string{codexConfigPath: codexStubConfig(addr, token)}
+		},
+		// A ChatGPT login: no static value for the seed to rewrite.
+		HostLoginStore: map[string]string{codexAuthPath: `{"auth_mode":"chatgpt"}`},
+		// The read-back derives <PROVIDERID>_API_KEY from the inline token, and
+		// the seed and the write-back replace it with codex's env_key.
+		CredentialEnvVar:             stubCredentialEnvVar,
+		CredentialReference:          `env_key = "` + stubCredentialEnvVar + `"`,
+		ProviderConfigInVM:           true,
+		ManagedConfigKeys:            []string{"model_provider", "base_url"},
+		ManagedConfigHoldsCredential: true,
 	},
 	Drive: Driving{
 		// codex writes through its exec_command tool, a shell command line.
@@ -77,9 +95,9 @@ var codexHarness = Harness{
 const codexMCPSnippet = "config-journeys-mcp.toml"
 
 // codexStubConfig renders the config.toml fragment that selects the stub
-// provider at addr. Go's %q stands in for TOML string escaping, which holds for
+// provider at addr, with providerLines added to the provider's table. Go's %q stands in for TOML string escaping, which holds for
 // its inputs only: ASCII identifiers and an http URL with no control characters.
-func codexStubConfig(addr string) string {
+func codexStubConfig(addr, providerLines string) string {
 	return fmt.Sprintf(`model = %q
 model_provider = %q
 
@@ -87,11 +105,11 @@ model_provider = %q
 name = %q
 base_url = %q
 wire_api = "responses"
-
+%s
 [features]
 # Offers the question tool outside plan mode, so a journey's turn can ask.
 default_mode_request_user_input = true
-`, stubProviderModel, stubProviderID, stubProviderID, stubProviderID, addr+"/v1")
+`, stubProviderModel, stubProviderID, stubProviderID, stubProviderID, addr+"/v1", providerLines)
 }
 
 // shellQuote quotes s as one POSIX shell word.

@@ -58,9 +58,14 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, 
   once per home volume; the journey cannot show that, because its `home:` seed rewrites `~/.claude.json` on every
   start.
 
+**codex.** The `home:` key refuses `~/.codex/config.toml`, so a journey without host config (UC1, `config learn`)
+writes the provider config inside the VM with a startup hook that leaves an existing file alone
+(`StepSeedProviderInVM`). The seed and the write-back replace codex's inline token with `env_key = "<ENVVAR>"`, so
+that is the reference the journeys assert. All four run with the strict config transfer off.
+
 **Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
 golden: the credential's env-var name appears in `env.secret.yaml` with its host scoping, the managed
-config file contains the `${ENVVAR}` placeholder, and the expected config keys are present. This
+config file contains the `${ENVVAR}` placeholder (or the harness's own reference form), and the expected config keys are present. This
 keeps the "adapt the test when the harness's layout changes" triage cheap; a full-file golden would
 recouple the test to every incidental byte of a harness's authored config.
 

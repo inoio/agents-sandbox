@@ -132,8 +132,16 @@ type LearnFacts struct {
 	// ManagedConfigKeys are config keys the managed agent config carries once
 	// the host seed or the write-back copied HostConfig.
 	ManagedConfigKeys []string
+	// CredentialReference is the text the managed config names the credential
+	// with, for a harness whose config does not expand ${ENVVAR}; empty means
+	// ${CredentialEnvVar}.
+	CredentialReference string
+	// ProviderConfigInVM marks a harness whose HostConfig holds the provider in
+	// a file the home: key refuses, so a journey without host config writes it
+	// inside the VM (StepSeedProviderInVM).
+	ProviderConfigInVM bool
 	// ManagedConfigHoldsCredential is whether the managed agent config carries
-	// the stub credential, as the ${ENVVAR} placeholder, once the host seed or
+	// the stub credential, as its reference, once the host seed or
 	// the write-back copied the harness's config. A harness whose provider and
 	// key live in a file neither copies (the pi family's models file) never
 	// carries it.
