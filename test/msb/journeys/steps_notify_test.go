@@ -205,7 +205,7 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	root := t.TempDir()
 	binary := filepath.Join(root, "launcher")
 	script := "#!/bin/sh\nsleep 0.2\nprintf 'Journeys question?\\n'\nIFS= read -r answer\n" +
-		"[ -z \"$answer\" ] || exit 93\n"
+		"[ -z \"$answer\" ] || exit 93\nIFS= read -r next\n[ \"$next\" = end ] || exit 94\n"
 	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +216,12 @@ func TestStepAnswerQuestionWaitsForTheQuestionThenPressesEnter(t *testing.T) {
 	if err := stepAnswerQuestion("Journeys question?", 5*time.Second).Run(c); err != nil {
 		t.Fatal(err)
 	}
+	// A second Enter would reach the launcher ahead of this line.
+	if err := c.Session.Write([]byte("end\r")); err != nil {
+		t.Fatal(err)
+	}
 	if code, err := c.Session.WaitExit(5 * time.Second); err != nil || code != 0 {
-		t.Errorf("launcher exit = %d, %v; want the Enter to answer the question; output: %s",
+		t.Errorf("launcher exit = %d, %v; want one Enter to answer the question; output: %s",
 			code, err, c.Session.OutputTail())
 	}
 }
