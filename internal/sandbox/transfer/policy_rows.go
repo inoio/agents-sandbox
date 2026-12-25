@@ -3,6 +3,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -166,6 +167,10 @@ func pathRow(decide func([]string, *configdecode.TransferValue, *PolicyContext) 
 
 func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
+}
+
+func matchingRow(pattern *regexp.Regexp) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
 }
 
 func numberRow(low, high float64, integer bool) rowDecision {

@@ -303,7 +303,7 @@ func (p opencode2Policy) baseURLAllowed(
 	switch endpoint.Scheme {
 	case schemeHTTPS:
 		return allow()
-	case "http":
+	case schemeHTTP:
 		if localEndpointHost(endpoint.Hostname()) || !providerHasAPIKey(ctx.Document, keyPath[1]) {
 			return allow()
 		}
@@ -897,16 +897,16 @@ func reviewedServerNamed(name string) (reviewedServer, bool) {
 	return reviewedServers[index], true
 }
 
-func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+func falseOnly(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
 		return allow()
 	}
-	return unsupportedMCPSetting(keyPath, node, ctx)
+	return unsupportedSetting(keyPath, node, ctx)
 }
 
 // Unsupported integration fields stay refused even when their shape carries
 // no credential. The shape check only selects the diagnostic.
-func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+func unsupportedSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if secretshape.EntryLeaksValue(keyPath[len(keyPath)-1], transferToAny(node)) {
 		return refuse(ReasonExcludedPath)
 	}
@@ -959,7 +959,10 @@ var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-k
 // carry a session or steer the request to another host or proxy.
 var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
 
-const schemeHTTPS = "https"
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
 
 // ambiguousHostSpelling reports a host the secret scope could not name exactly
 // or that names no remote machine: an unspecified address, a trailing dot, a number, decimal or hexadecimal, that is not a dotted-quad
