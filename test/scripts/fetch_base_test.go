@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestFetchBase(t *testing.T) {
@@ -62,13 +64,7 @@ func TestFetchBase(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		if err := os.WriteFile(
-			hook,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write reference-transaction hook: %v", err)
-		}
+		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"))
 
 		result := RunScript(
 			t,

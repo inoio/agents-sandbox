@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestWaitForReview drives scripts/wait-for-review.sh: the bounded wait for a
@@ -1232,9 +1234,7 @@ func (h *waitForReviewHarness) writeGateScript(body string) {
 		"printf 'call\\n' >> \"$WAIT_FAKE_GATE_CALLS\"\n" +
 		body
 	path := filepath.Join(h.workDir, "pr-review-gate.sh")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		h.t.Fatalf("write fake gate: %v", err)
-	}
+	testutil.WriteExecutable(h.t, path, []byte(script))
 	h.gatePath = path
 }
 
@@ -1372,9 +1372,7 @@ func writePaddedWcShim(t *testing.T) string {
 	shim := "#!/usr/bin/env bash\n" +
 		"out=\"$(" + shellQuote(realWc) + " \"$@\")\"\n" +
 		"printf '%7s\\n' \"$out\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "wc"), []byte(shim), 0o755); err != nil {
-		t.Fatalf("write wc shim: %v", err)
-	}
+	testutil.WriteExecutable(t, filepath.Join(shimDir, "wc"), []byte(shim))
 	return shimDir
 }
 
@@ -1401,9 +1399,7 @@ func writeFailingSecondMktempShim(t *testing.T) string {
 		"fi\n" +
 		": > \"$served\"\n" +
 		"exec " + shellQuote(realMktemp) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "mktemp"), []byte(shim), 0o755); err != nil {
-		t.Fatalf("write mktemp shim: %v", err)
-	}
+	testutil.WriteExecutable(t, filepath.Join(shimDir, "mktemp"), []byte(shim))
 	return shimDir
 }
 

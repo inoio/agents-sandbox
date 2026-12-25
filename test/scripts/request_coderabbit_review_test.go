@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestRequestCoderabbitReview drives scripts/request-coderabbit-review.sh
@@ -627,9 +629,7 @@ func (h *coderabbitSweepHarness) setAllowance(status int, stdout, stderr string)
 		stderr,
 		status,
 	)
-	if err := os.WriteFile(h.allowancePath, []byte(script), 0o755); err != nil {
-		h.t.Fatalf("write allowance stub: %v", err)
-	}
+	testutil.WriteExecutable(h.t, h.allowancePath, []byte(script))
 }
 
 // setAllowanceSequence makes the stub answer spent on its first call and free
@@ -648,9 +648,7 @@ func (h *coderabbitSweepHarness) setAllowanceSequence(spent, free string) {
 			"exit 0\n",
 		marker, marker, spent, free,
 	)
-	if err := os.WriteFile(h.allowancePath, []byte(script), 0o755); err != nil {
-		h.t.Fatalf("write allowance stub: %v", err)
-	}
+	testutil.WriteExecutable(h.t, h.allowancePath, []byte(script))
 }
 
 func (h *coderabbitSweepHarness) addPR(pr coderabbitSweepPR) {

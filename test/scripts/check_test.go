@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // checkStubSource is the fixture `make` scripts/check.sh invokes: it records the
@@ -82,9 +84,7 @@ func newCheckHarness(t *testing.T) *checkHarness {
 	t.Helper()
 	dir := t.TempDir()
 	stub := filepath.Join(dir, "make")
-	if err := os.WriteFile(stub, []byte(checkStubSource), 0o755); err != nil {
-		t.Fatalf("write stub make: %v", err)
-	}
+	testutil.WriteExecutable(t, stub, []byte(checkStubSource))
 	return &checkHarness{t: t, dir: dir, stub: stub, orderPath: filepath.Join(dir, "order")}
 }
 
@@ -665,9 +665,7 @@ func (h *checkHarness) writeSelectedRunner(record string) string {
 		"\"${CHECK_HEAVY_TARGETS:-}\" \"${MODE:-}\" \"${BASE:-}\" \"$*\" >\"" + record + "\"\n" +
 		"exit 0\n"
 	runner := filepath.Join(h.dir, "selected-runner")
-	if err := os.WriteFile(runner, []byte(source), 0o755); err != nil {
-		h.t.Fatalf("write selected runner: %v", err)
-	}
+	testutil.WriteExecutable(h.t, runner, []byte(source))
 	return runner
 }
 

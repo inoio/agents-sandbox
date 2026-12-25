@@ -57,7 +57,7 @@ func assertStopWaitsForADirectUpgradeResetWarning(t *testing.T, protocol string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Stop()
+	defer stopWithin(t, handle)
 	proxy := handle.state.server.Handler.(proxyHandler).Handler.(*goproxy.ProxyHttpServer)
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -143,7 +143,7 @@ func assertDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses(t *testing.T, pro
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handle.Stop()
+	defer stopWithin(t, handle)
 	//testenv:allow the test dials its own freshly bound loopback proxy
 	connection, err := net.DialTimeout("tcp", handle.Addr, time.Second)
 	if err != nil {
@@ -216,6 +216,7 @@ func TestStopClosesADirectUpgrade(t *testing.T) {
 	if _, err := io.ReadFull(reader, echo); err != nil || string(echo) != "ping" {
 		t.Fatalf("upgrade relay = %q, %v", echo, err)
 	}
+	assertHandedOver(t, handle)
 	stopped := make(chan Observation, 1)
 	go func() { stopped <- handle.Stop() }()
 	select {
@@ -225,6 +226,39 @@ func TestStopClosesADirectUpgrade(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Stop did not join the direct WebSocket upgrade")
+	}
+}
+
+// assertHandedOver checks that the server reports the hijack to the upgraded
+// client connection, without which its relay counts none of its I/O.
+func assertHandedOver(t *testing.T, handle Handle) {
+	t.Helper()
+	connections := handle.state.connections
+	connections.mu.Lock()
+	defer connections.mu.Unlock()
+	if len(connections.active) != 1 {
+		t.Fatalf("active connections = %d, want the upgraded one", len(connections.active))
+	}
+	for connection := range connections.active {
+		if connection.ioRelay() == nil {
+			t.Error("the upgraded connection's I/O is not counted toward its relay")
+		}
+	}
+}
+
+// stopWithin stops the proxy and fails the test, instead of hanging the
+// package, when a relay keeps Stop from returning.
+func stopWithin(t *testing.T, handle Handle) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() {
+		handle.Stop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Error("Stop did not return: an upgrade relay still waits for its I/O or for a goproxy warning")
 	}
 }
 

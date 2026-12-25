@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestSurfaceSweep ports every case of the bash harness scripts/test-surface-sweep.sh,
@@ -158,9 +160,7 @@ func TestSurfaceSweep(t *testing.T) {
 		assertContains(t, "env stdout", result.Stdout, "MSB_HOME")
 
 		evalScript := filepath.Join(t.TempDir(), "eval-env.sh")
-		if err := os.WriteFile(evalScript, []byte(surfaceSweepEvalBody), 0o700); err != nil {
-			t.Fatalf("write eval script: %v", err)
-		}
+		testutil.WriteExecutable(t, evalScript, []byte(surfaceSweepEvalBody))
 		evalResult := RunScript(t, h.root, leak, evalScript, h.root, h.scriptPath)
 
 		assertStatus(t, evalResult, 0)

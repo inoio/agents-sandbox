@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // goDocs is the target set a changed Go file selects.
@@ -751,19 +753,15 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 				if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
 					t.Fatalf("create scripts dir: %v", err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "scripts", "devtool.sh"), launcher, 0o755); err != nil {
-					t.Fatalf("copy devtool launcher: %v", err)
-				}
+				testutil.WriteExecutable(t, filepath.Join(dir, "scripts", "devtool.sh"), launcher)
 				if err := os.MkdirAll(filepath.Join(dir, "ci"), 0o750); err != nil {
 					t.Fatalf("create ci dir: %v", err)
 				}
-				if err := os.WriteFile(
+				testutil.WriteExecutable(
+					t,
 					filepath.Join(dir, "ci", "check-changelog.sh"),
 					[]byte("#!/bin/sh\nexit 0\n"),
-					0o755,
-				); err != nil {
-					t.Fatalf("write changelog stub: %v", err)
-				}
+				)
 				devtoolPath := filepath.Join(dir, "devtool")
 				if mode.space {
 					spaceDir := filepath.Join(dir, "with space")
@@ -772,9 +770,7 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 					}
 					devtoolPath = filepath.Join(spaceDir, "devtool")
 				}
-				if err := os.WriteFile(devtoolPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-					t.Fatalf("write fake devtool: %v", err)
-				}
+				testutil.WriteExecutable(t, devtoolPath, []byte("#!/bin/sh\nexit 0\n"))
 				devtool := devtoolPath
 				if !mode.space {
 					devtool = "devtool"
@@ -930,9 +926,7 @@ func writeFailingLSFilesGitShim(tb testing.TB) string {
 		"  fi\n" +
 		"done\n" +
 		"exec " + realGit + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
-		tb.Fatalf("write git shim: %v", err)
-	}
+	testutil.WriteExecutable(tb, filepath.Join(shimDir, "git"), []byte(shim))
 	return shimDir
 }
 
