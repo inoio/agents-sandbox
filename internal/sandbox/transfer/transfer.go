@@ -512,7 +512,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		}
 		return walk
 	}
-	if ReferencesOmittedEntry(document, slices.Concat(req.OmitPaths, removed)) {
+	if ReferencesOmittedEntry(policy, document, slices.Concat(req.OmitPaths, removed)) {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}

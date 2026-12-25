@@ -34,9 +34,8 @@ const (
 )
 
 var (
-	codexEffort      = regexp.MustCompile(`^[a-z]{1,16}$`)
-	codexTheme       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
-	codexFeatureName = regexp.MustCompile(`^[a-z0-9_]{1,48}$`)
+	codexEffort = regexp.MustCompile(`^[a-z]{1,16}$`)
+	codexTheme  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 	// codexVariableName is a variable name a refusal may show: a pasted key is
 	// no upper-case words joined by underscores.
 	codexVariableName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$`)
@@ -50,6 +49,15 @@ var (
 	// login for a provider of any id.
 	codexBuiltInAuthNames = []string{"OpenAI", "Amazon Bedrock", "Amazon Bedrock Runtime", "Google Cloud Vertex AI"}
 	codexBasePaths        = []string{"", "/v1", "/openai/v1", "/api/v1"}
+
+	// codexFeatures are the switches reviewed to neither reduce an approval prompt
+	// nor load remote code, whichever way they are set; any other is the user
+	// tier's.
+	codexFeatures = []string{
+		"shell_tool", "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
+		"fast_mode", "ultrafast_mode", "image_generation", "mentions_v2", "prevent_idle_sleep",
+		"enable_request_compression", "unbounded_connection_retries", "default_mode_request_user_input",
+	}
 
 	codexSizes = []string{
 		"model_context_window", "tool_output_token_limit", "model_auto_compact_token_limit", "project_doc_max_bytes",
@@ -170,7 +178,7 @@ var codexRows = func() []policyRow {
 		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")),
 		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")),
 		row(objectRow, named("features")),
-		row(switchRow, named("features"), matching(codexFeatureName.MatchString)),
+		row(switchRow, named("features"), named(codexFeatures...)),
 		// "never" asks for nothing, so the user has to declare it.
 		row(reviewedScalarRow(configdecode.TransferString, "on-request", "untrusted"), named("approval_policy")),
 		row(inSetRow([]string{"read-only", "workspace-write", "danger-full-access"}), named("sandbox_mode")),
@@ -190,6 +198,7 @@ var codexRows = func() []policyRow {
 			"http_headers", "env_http_headers", "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
+		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
 
 		row(objectRow, named(keyCodexMCP)),
 		rowAndBelow(nil, named(keyCodexMCP), id),
@@ -197,6 +206,7 @@ var codexRows = func() []policyRow {
 		// Unreviewed settings, spelled so a refusal can name them.
 		rowAndBelow(nil, providers, id, id),
 		rowAndBelow(nil, named(keyCodexTUI), id),
+		rowAndBelow(nil, named("features"), id),
 		rowAndBelow(nil, id),
 	}
 }()
@@ -204,6 +214,31 @@ var codexRows = func() []policyRow {
 // codexTable is the codex rows; they read nothing from the opencode2 policy
 // value a decision is called with.
 var codexTable = rowTable{rows: codexRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}
+
+// referringSettings collects the values no row of the policy decides, each
+// under its own name: only there can a word name an MCP server. A server's id
+// is its own name and refers to nothing.
+func (codexPolicy) referringSettings(document *configdecode.TransferDocument) *configdecode.TransferValue {
+	referring := *document.Root
+	referring.Members = codexUnreviewedSettings(nil, document.Root)
+	return &referring
+}
+
+func codexUnreviewedSettings(path []string, node *configdecode.TransferValue) []configdecode.TransferMember {
+	var settings []configdecode.TransferMember
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(path), member.Key)
+		if codexTable.reviews(memberPath) {
+			settings = append(settings, codexUnreviewedSettings(memberPath, member.Value)...)
+			continue
+		}
+		if memberPath[0] == keyCodexMCP {
+			member.Key = ""
+		}
+		settings = append(settings, member)
+	}
+	return settings
+}
 
 // codexSizeDecision admits a count. Its key may say "token", which the shape
 // rules would read as a credential's.
@@ -295,13 +330,16 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 	switch {
 	case node.Kind != configdecode.TransferString:
 		return refuse(ReasonCredentialUnclassified)
+	case node.Scalar == "":
+		return refuse(ReasonValueOutsideDomain)
 	case holdsReference(node.Scalar):
 		// gomutants:disable-next-line RETURN_ZERO reason="the walker refuses an admitted value that holds a reference with the same reason"
 		return refuse(ReasonUnauthorizedReference)
 	case lookupMember(ctx.Document, envKey...) != nil:
 		return refuse(ReasonCredentialConflict)
-	case !ok, localEndpointHost(binding.Host):
-		// The sandbox substitutes no secret for a local host.
+	case !ok, localEndpointHost(binding.Host), !isEnvVarName(binding.EnvVar):
+		// The sandbox substitutes no secret for a local host, and a variable
+		// name cannot start with a digit.
 		return refuse(ReasonCredentialUnclassified)
 	case seedsForUninterceptedPort(ctx, append(slices.Clone(provider), keyCodexBaseURL)...):
 		return refuse(ReasonCredentialEndpointPort)
@@ -318,6 +356,10 @@ func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx
 	if !ok || node.Kind != configdecode.TransferString || !isEnvVarName(name) ||
 		secretshape.LooksLikeSecretValue(name) {
 		// What is no variable name may be the key itself.
+		return refuse(ReasonCredentialUnclassified)
+	}
+	if localEndpointHost(binding.Host) {
+		// The sandbox substitutes no secret for a local host, declared or not.
 		return refuse(ReasonCredentialUnclassified)
 	}
 	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, codexAuthHeader)

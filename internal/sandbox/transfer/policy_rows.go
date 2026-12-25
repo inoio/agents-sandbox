@@ -203,6 +203,17 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 	return unreviewed()
 }
 
+// reviews reports whether the row that decides keyPath has a decision of its
+// own, rather than only naming it.
+func (t rowTable) reviews(keyPath []string) bool {
+	for _, candidate := range t.rows {
+		if candidate.matches(keyPath) {
+			return candidate.decide != nil
+		}
+	}
+	return false
+}
+
 // compareMode is the comparison of the first row that carries one and covers
 // keyPath: it spells keyPath, or a prefix of it for a row that compares below.
 func (t rowTable) compareMode(keyPath []string) CompareMode {

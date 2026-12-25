@@ -135,9 +135,13 @@ func TestReferencesOmittedEntryReadsAParsedDocument(t *testing.T) {
 		return document
 	}
 
-	require.True(t, ReferencesOmittedEntry(parse(`{"a":"ask jira_search"}`), [][]string{{"mcp", "jira"}}))
-	require.False(t, ReferencesOmittedEntry(parse(`{"a":"ask search"}`), [][]string{{"mcp", "jira"}}))
-	require.False(t, ReferencesOmittedEntry(nil, [][]string{{"mcp", "jira"}}), "an unparsed member refers to nothing")
+	require.True(t, ReferencesOmittedEntry(nil, parse(`{"a":"ask jira_search"}`), [][]string{{"mcp", "jira"}}))
+	require.False(t, ReferencesOmittedEntry(nil, parse(`{"a":"ask search"}`), [][]string{{"mcp", "jira"}}))
+	require.False(
+		t,
+		ReferencesOmittedEntry(nil, nil, [][]string{{"mcp", "jira"}}),
+		"an unparsed member refers to nothing",
+	)
 }
 
 func TestTransferRefusesAnOmittedEntryThatChangedSinceTheOffer(t *testing.T) {
@@ -218,9 +222,9 @@ func TestReferencesOmittedEntryMatchesTheHarnessSpellingOfANonBasicPlaneName(t *
 	}
 	name := "my\U0001F600server"
 
-	require.True(t, ReferencesOmittedEntry(document(`{"c":"ask my__server_search"}`), [][]string{{"mcp", name}}))
-	require.True(t, ReferencesOmittedEntry(document(`{"c":"ask my_server_search"}`), [][]string{{"mcp", name}}))
-	require.False(t, ReferencesOmittedEntry(document(`{"c":"ask my___server_search"}`), [][]string{{"mcp", name}}))
+	require.True(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my__server_search"}`), [][]string{{"mcp", name}}))
+	require.True(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my_server_search"}`), [][]string{{"mcp", name}}))
+	require.False(t, ReferencesOmittedEntry(nil, document(`{"c":"ask my___server_search"}`), [][]string{{"mcp", name}}))
 }
 
 func TestEntryFingerprintCoversKeysAndMemberCounts(t *testing.T) {
@@ -476,11 +480,32 @@ func TestReferencesOmittedEntryCountsOnlyTheSameKeyForATopLevelSetting(t *testin
 	} {
 		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 		require.NoError(t, err)
-		require.Equal(t, want, ReferencesOmittedEntry(document, [][]string{{"formatter"}, {"hooks"}}), content)
+		require.Equal(t, want, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"hooks"}}), content)
 	}
 	document, err := configdecode.ParseTransfer(
 		configdecode.FormatJSON, []byte(`{"command":{"x":{"template":"formatter_run"}}}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	require.True(t, ReferencesOmittedEntry(document, [][]string{{"formatter"}, {"mcp", "servers", "formatter"}}),
+	require.True(t, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"mcp", "servers", "formatter"}}),
 		"a server of that name is still a name")
+}
+
+func TestRemoveUntransferredLeavesAPolicyThatDropsNoStateAlone(t *testing.T) {
+	t.Parallel()
+	parse := func(format configdecode.Format, content string) *configdecode.TransferDocument {
+		document, err := configdecode.ParseTransfer(format, []byte(content), len(content))
+		require.NoError(t, err)
+		return document
+	}
+	codex := parse(configdecode.FormatTOML,
+		"model = \"x\"\nnotify = [\"a\"]\n[projects.\"/w\"]\n[mcp_servers.docs]\ncommand = \"x\"\n")
+
+	RemoveUntransferred(codexTransferPolicy(), codex)
+
+	require.Nil(t, lookupMember(codex, "notify"))
+	require.Nil(t, lookupMember(codex, "projects"))
+	require.NotNil(t, lookupMember(codex, "mcp_servers", "docs"), "a server is no top-level entry")
+
+	claude := parse(configdecode.FormatJSON, `{"hooks":{}}`)
+	RemoveUntransferred(tierOnlyPolicy{}, claude)
+	require.NotNil(t, lookupMember(claude, "hooks"))
 }

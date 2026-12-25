@@ -38,7 +38,7 @@ The unit is `config.toml` alone; `<name>.config.toml` profile files are not copi
 | `model_context_window`, `tool_output_token_limit`, `model_auto_compact_token_limit`, `project_doc_max_bytes` | Bounded integer; the `token` names skip the key-name shape rule |
 | `hide_agent_reasoning`, `show_raw_agent_reasoning`, `tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default` | Boolean |
 | `tui.theme` | Lowercase name |
-| `features.<name>` | Boolean, name `[a-z0-9_]+` |
+| `features.<name>` | Boolean, for a reviewed list of names (see the spec) |
 | `approval_policy` | `on-request`, `untrusted`; `never` and `granular` go to the user tier |
 | `sandbox_mode` | codex's three values |
 | `model_providers.<id>` | `name`, `base_url`, `wire_api = "responses"`, `requires_openai_auth = false`, retry and timeout integers, `supports_websockets = false`, a key |

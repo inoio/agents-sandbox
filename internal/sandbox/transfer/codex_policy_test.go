@@ -108,9 +108,15 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`tui.theme = "base16-1337"`:                                "",
 		`tui.theme = "My Theme"`:                                   outside,
 		`tui.notifications = true`:                                 unreviewed,
-		`features.web_2 = true`:                                    "",
-		`features.web_2 = "yes"`:                                   unreviewed,
-		`features."Web" = true`:                                    unreviewed,
+		`features.shell_tool = true`:                               "",
+		`features.unified_exec = false`:                            "",
+		`features.shell_tool = "yes"`:                              unreviewed,
+		`features.write_stdin_approval = false`:                    unreviewed,
+		`features.guardian_approval = true`:                        unreviewed,
+		`features.hooks = false`:                                   unreviewed,
+		`features.plugins = true`:                                  unreviewed,
+		`features.memories = true`:                                 unreviewed,
+		`features.web_2 = true`:                                    unreviewed,
 		`features = 1`:                                             outside,
 		`approval_policy = "on-request"`:                           "",
 		`approval_policy = "untrusted"`:                            "",
@@ -120,6 +126,8 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`sandbox_mode = "off"`:                                     outside,
 		`openai_base_url = "https://x.example"`:                    outside,
 		`chatgpt_base_url = "https://x.example"`:                   outside,
+		`profiles.work.chatgpt_base_url = "https://x.example"`:     outside,
+		`profiles.work.model = "gpt-5"`:                            unreviewed,
 		`notify = ["say"]`:                                         unreviewed,
 		`otel.environment = "dev"`:                                 unreviewed,
 		`profile = "work"`:                                         unreviewed,
@@ -356,6 +364,105 @@ func TestCodexEnvKeyRefusalNamesTheVariableUnlessItMayBeAKey(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, reasons(codexSeed(t,
 		"[model_providers.corp]\nbase_url = \"https://llm.corp.example:8443/v1\"\nenv_key = \"CORP_KEY\"\n").Refusals),
 		"a declared secret would not reach this port")
+}
+
+func TestCodexPolicyRefusesARedirectedLoginEvenWhenTheUserDeclaresProfiles(t *testing.T) {
+	t.Parallel()
+	request := codexRequest("[profiles.work]\nchatgpt_base_url = \"https://x.example\"\n")
+	pattern, err := keypattern.Compile("profiles.**")
+	require.NoError(t, err)
+	request.UserPatterns = append(request.UserPatterns, pattern)
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(Transfer(request).Refusals))
+}
+
+func TestCodexAdmitsOnlyReviewedFeatureSwitches(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"shell_tool", "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
+		"fast_mode", "ultrafast_mode", "image_generation", "mentions_v2", "prevent_idle_sleep",
+		"enable_request_compression", "unbounded_connection_retries", "default_mode_request_user_input",
+	} {
+		for _, value := range []string{"true", "false"} {
+			require.Empty(t, codexSeed(t, "features."+name+" = "+value+"\n").Refusals, name)
+		}
+	}
+}
+
+// A provider or a setting of codex's own may share a word with an MCP server.
+func TestCodexReviewedSettingsDoNotReferToAnOmittedServer(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"web":          "web_search = \"live\"\n",
+		"web_search":   "web_search = \"live\"\n",
+		"corp":         "model_provider = \"corp\"\n" + corpProvider(`name = "Corp"`),
+		"shell":        "features.shell_tool = true\n",
+		"gpt":          "model = \"gpt-5\"\n",
+		"docs":         "[mcp_servers.docs-search]\ncommand = \"x\"\n",
+		"animations":   "tui.animations = true\n",
+		"model":        "model = \"gpt-5\"\nmodel_reasoning_effort = \"low\"\n",
+		"llm":          corpProvider(),
+		"cursor":       "file_opener = \"cursor\"\n",
+		"never-listed": "",
+	} {
+		request := codexRequest(document + "\n[mcp_servers.\"" + name + "\"]\ncommand = \"x\"\n")
+		request.Omit = []OmitEntry{{Path: []string{"mcp_servers", name}}}
+		pattern, err := keypattern.Compile("mcp_servers.**")
+		require.NoError(t, err)
+		request.UserPatterns = []keypattern.Pattern{pattern}
+
+		require.Empty(t, Transfer(request).Refusals, name)
+	}
+}
+
+func TestCodexSettingsTheUserDeclaresStillReferToAnOmittedServer(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"a value":          "instructions = \"use docs\"\n",
+		"a top-level key":  "docs_prompt = \"x\"\n",
+		"a profile table":  "profiles.work.mcp_servers.docs.enabled = true\n",
+		"a nested key":     "tui.docs_view = true\n",
+		"a tui setting":    "tui.status_line = [\"docs\"]\n",
+		"a provider extra": "model_providers.corp.usage_url = \"https://docs.example/u\"\n",
+		"another server":   "mcp_servers.jira.args = [\"--with\", \"docs\"]\n",
+		"a notify command": "notify = [\"docs\"]\n",
+	} {
+		request := codexRequest(document + "[mcp_servers.docs]\ncommand = \"x\"\n")
+		request.Omit = []OmitEntry{{Path: []string{"mcp_servers", "docs"}}}
+
+		require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(Transfer(request).Refusals), name)
+	}
+}
+
+func TestCodexLocalProviderHoldsNoKey(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"http://localhost:1234/v1", "https://host.microsandbox.internal/v1"} {
+		request := codexRequest(fmt.Sprintf("[model_providers.corp]\nbase_url = %q\nenv_key = \"CORP_KEY\"\n", address))
+
+		require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(request).Refusals), address)
+
+		request.DeclaredEnvVars = map[string][]string{"CORP_KEY": {"localhost", "host.microsandbox.internal"}}
+		require.Equal(t, []TransferReason{ReasonCredentialUnclassified}, reasons(Transfer(request).Refusals), address)
+	}
+}
+
+func TestCodexBearerTokenNeedsAUsableNameAndValue(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		id, token string
+		reason    TransferReason
+	}{
+		"an id that starts with a digit": {"1x", "opaque-gateway-value", ReasonCredentialUnclassified},
+		"an empty token":                 {"corp", "", ReasonValueOutsideDomain},
+	} {
+		result := codexSeed(t, fmt.Sprintf(
+			"[model_providers.%s]\nbase_url = \"https://llm.corp.example/v1\"\nexperimental_bearer_token = %q\n",
+			test.id, test.token))
+
+		require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
+		require.NotEmpty(t, result.Refusals[0].Location, name)
+		require.Empty(t, result.Credentials, name)
+	}
 }
 
 func TestCodexPolicyShowsNoTokenPastedIntoAName(t *testing.T) {

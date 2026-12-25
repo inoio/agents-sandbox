@@ -403,25 +403,31 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 `transfer/codex_policy.go` decides the host seed of `~/.codex/config.toml`; its rows were read from codex's source at
 rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 
-- **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, boolean `features.<name>`,
+- **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
   `sandbox_mode`, and `approval_policy` with `on-request` or `untrusted`. `never`, `granular` and every path without a
   row are left to the user tier. The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
+- **Features.** A feature is admitted by name (`codexFeatures`) only when it was reviewed to neither reduce an approval
+  prompt nor load remote code, whichever way it is set. Switches such as `write_stdin_approval`, `guardian_approval`,
+  `hooks`, `plugins`, `apps` and `memories` (its consolidation agent runs without approvals), and every unlisted name,
+  are the user tier's, so a feature codex adds later is never copied unasked.
 - **Providers.** `model_provider` is a built-in id or one this file declares. A declared id is a plain name and no
   built-in id, which codex refuses to redefine. A `name` that selects a login of codex's own (`OpenAI`,
   `Amazon Bedrock`, `Amazon Bedrock Runtime`, `Google Cloud Vertex AI`) is unreviewed. `base_url` is `https` with a
   plain DNS name, or `http`/`https` to a loopback host or the host gateway, without userinfo, query or fragment; a path
   other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. Header tables,
   `query_params`, `auth`, `aws`, `gateway_oauth`, `credential_file`, `requires_openai_auth = true`,
-  `supports_websockets = true`, `openai_base_url` and `chatgpt_base_url` refuse.
+  `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url` and `profiles.<name>.chatgpt_base_url` refuse.
 - **Key.** codex expands no placeholder in its config. It reads the variable `env_key` names and sends the value as a
   bearer token. A literal `experimental_bearer_token` therefore becomes a secret for the `base_url` host and the
   `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
-  refuses beside an `env_key`, without an accepted `base_url`, for a local host and for a port other than 443.
+  refuses beside an `env_key`, without an accepted `base_url`, for a local host, for a port other than 443, when empty,
+  and for a provider id whose derived name starts with a digit.
 - **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a declared
   secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
   `credential-conflict`. An undeclared name is `dependency-missing`; the refusal names variable, host and
   `env.secret.yaml` when the name is upper-case words joined by `_`, and no secret is offered. A value that is no
-  variable name or looks like a key is refused unshown.
+  variable name or looks like a key is refused unshown. For a local host every `env_key` refuses like a literal token,
+  declared or not: no secret is substituted there.
 - **Dropped without a question.** `[projects]`, `[notice]` and `[tui.model_availability_nux]` are codex's records of its
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
   nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).

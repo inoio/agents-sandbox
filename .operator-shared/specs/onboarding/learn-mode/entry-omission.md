@@ -24,7 +24,9 @@ One unsupported entry refuses the whole transfer unit. In an interactive seed th
   `jira`, text mentioning it) refuses the file, in every member of the unit, copied or not, with the reason `omitted-entry-referenced`; only keys and string values count: matching ignores case and reads any character outside
   `a-z0-9_` as `_`, as a tool name does (a character outside the basic plane counts as two, as in a UTF-16 harness; both spellings are checked). A setting that may refer to a dropped server keeps the import refused.
   A dropped top-level setting (`formatter`, `hooks`, `statusLine`) is a config key that nothing refers to, so only the
-  same key in another unit member counts as a reference; its word in a name, a rule or text does not. An empty id is
+  same key in another unit member counts as a reference; its word in a name, a rule or text does not. For codex, a
+  server id counts only in values no policy row decides (those of the user tier, other servers included, but not their
+  ids), since a reviewed setting or a provider id refers to no server. An empty id is
   never omittable. Each offered entry shows the reason of the refusals its own omission clears; an entry whose omission only leaves a reference refusing is not offered. The result reports omissions only when the import installed something. An omission names one host file's entry; a same-named server in another file is not dropped with it.
 - **Prompt.** `SeedOptions.OmitEntries` (interactive only) lists each entry by location and reason, never a value; an id shows
   only when it fits the server-name grammar and does not read as a secret. Declining or a non-interactive run refuses as

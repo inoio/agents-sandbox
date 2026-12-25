@@ -166,9 +166,14 @@ change from that file.
 This applies to codex when `experimental.strict-config-transfer` is `true`. The first-run copy of `~/.codex/config.toml`
 then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
 
-- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `features`, `sandbox_mode`,
+- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
   `approval_policy` with `on-request` or `untrusted`, the theme and a few display switches, and `model_providers`
   entries. Comments are not copied.
+- Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
+  `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
+  `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and
+  `default_mode_request_user_input`. Any other one could reduce an approval prompt or load code, or has not been
+  reviewed.
 - What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`) is left out, and the
   import says so. Your `hooks` have [their own import](#codex-hooks).
 - For each MCP server, and for `notify`, `plugins`, `marketplaces` and `otel`, the dialog offers to leave the entry out
@@ -181,14 +186,18 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 `/v1`, `/openai/v1`, `/api/v1` or none; you can declare another path. Its key is handled like this:
 
 - A literal `experimental_bearer_token` becomes a secret in `env.secret.yaml` for the provider's host, and the copy names
-  it with `env_key`. This needs port 443 and does not work for a provider on your own machine.
+  it with `env_key`. This needs port 443.
+- A provider on your own machine (`localhost`, a loopback address or `host.microsandbox.internal`) cannot have a key:
+  the sandbox substitutes no secret there, so `experimental_bearer_token` and `env_key` refuse the file, even with a
+  declared secret. Remove the key from the provider to import it.
 - An `env_key` is kept when `env.secret.yaml` declares that variable for the provider's host. If it does not, the import
   refuses the file and names the variable and the host. Declare the secret, then import again with `--setup`.
 - A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
 The policy covers the import only. After a learning session, changes to `config.toml` are saved with the default copy,
-except for hooks and their trust.
+except for hooks and their trust. The default copy takes a setting with `token` in its name for a credential, so it
+saves no change to a `config.toml` that holds `tool_output_token_limit`, with or without the strict switch.
 
 ### Codex hooks
 
