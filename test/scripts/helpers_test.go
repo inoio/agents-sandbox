@@ -16,6 +16,8 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // fakeGhHandler serves the `gh` a script under test calls, the way the bash
@@ -392,9 +394,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 		t.Fatalf("create scripts dir: %v", err)
 	}
 	stub := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> \"$MAKE_ARGS_RECORD\"\n"
-	if err := os.WriteFile(scriptPath, []byte(stub), 0o755); err != nil {
-		t.Fatalf("write script stub: %v", err)
-	}
+	testutil.WriteExecutable(t, scriptPath, []byte(stub))
 	binDir := t.TempDir()
 	fakeGo := "#!/usr/bin/env bash\n" +
 		"set -euo pipefail\n" +
@@ -404,9 +404,7 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 		"  printf 'total: (statements) 100.0%%\\n'\n" +
 		"fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte(fakeGo), 0o755); err != nil {
-		t.Fatalf("write fake go: %v", err)
-	}
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(fakeGo))
 	if err := os.WriteFile(filepath.Join(dir, ".go-version"), []byte("1.27\n"), 0o600); err != nil {
 		t.Fatalf("write .go-version: %v", err)
 	}

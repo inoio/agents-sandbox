@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestCIGuards ports every case of the bash harness ci/test-check-ci-guards.sh.
@@ -1180,9 +1182,7 @@ func copyCIGuardsScript(t *testing.T, appended string) string {
 		t.Fatalf("read %s: %v", source, err)
 	}
 	path := filepath.Join(t.TempDir(), "check-ci-guards.sh")
-	if err := os.WriteFile(path, append(data, []byte(appended)...), 0o755); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	testutil.WriteExecutable(t, path, append(data, []byte(appended)...))
 	return path
 }
 

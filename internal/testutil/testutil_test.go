@@ -1,8 +1,11 @@
 package testutil
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,6 +201,27 @@ func TestWritePath_OverwritesExisting(t *testing.T) {
 	}
 	if string(got) != "new" {
 		t.Errorf("file content = %q, want %q", got, "new")
+	}
+}
+
+// Without the helper's lock, a concurrently forked child inherits the write
+// descriptor and a few percent of these executions fail with ETXTBSY
+// (golang/go#22315).
+func TestWriteExecutableCanRunWhileOtherTestsFork(t *testing.T) {
+	t.Parallel()
+	const writers, runsPerWriter = 8, 100
+	dir := t.TempDir()
+	for writer := range writers {
+		t.Run(strconv.Itoa(writer), func(t *testing.T) {
+			t.Parallel()
+			for run := range runsPerWriter {
+				path := filepath.Join(dir, fmt.Sprintf("script-%d-%d", writer, run))
+				WriteExecutable(t, path, []byte("#!/bin/sh\nexit 0\n"))
+				if err := exec.Command(path).Run(); err != nil {
+					t.Fatalf("run %s: %v", path, err)
+				}
+			}
+		})
 	}
 }
 
