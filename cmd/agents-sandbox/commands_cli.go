@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
+	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -145,7 +146,7 @@ func runSetupMenu(
 		return learn.SetupReservation{}, err
 	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seedSetupFromHost(ui, facts, paths, hostHome, opts.Setup)
+		seedSetupFromHost(ui, facts, paths, hostHome, *opts)
 	}
 	if err := outcome.Apply(opts, slug, key.Agent); err != nil {
 		if !state.WriteInstalled(err) {
@@ -162,13 +163,13 @@ func seedSetupFromHost(
 	facts firstrun.Facts,
 	paths configpaths.ConfigPaths,
 	hostHome string,
-	setup bool,
+	opts options.RunOptions,
 ) {
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
 	switch {
 	case err != nil:
 		ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
-		if setup {
+		if opts.Setup {
 			ui.Warn("The learning session will start with the configuration in place after the import attempt.")
 		} else if facts.StrictTransfer {
 			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
@@ -189,6 +190,12 @@ func seedSetupFromHost(
 	}
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
+	}
+	if seeded.Secrets > 0 || len(seeded.CreatedSecrets) > 0 {
+		launch := interceptconflict.Launch{Paths: paths, Slug: facts.Slug, Agent: facts.Agent, Policy: opts.Network}
+		if warning := launch.SavedSecretWarning(); warning != "" {
+			ui.Warnf("first-run setup: %s", warning)
+		}
 	}
 	if seeded.InstructionFiles != 0 {
 		ui.Infof(

@@ -1555,6 +1555,7 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			enableLearnMode(t)
 			enableStrictConfigTransfer(t)
 			t.Setenv("P_API_KEY", value)
+			t.Setenv("AGENTS_SANDBOX_NETWORK_INTERCEPT_TLS", "off")
 
 			captureSessionRun(t)
 			root, ui := setupRunMocks(
@@ -1593,6 +1594,9 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 			}
 			if strings.Contains(prompt, value) {
 				t.Errorf("prompt = %q, want no secret value", prompt)
+			}
+			if warned := containsSubstring(ui.WarnCalls, "TLS interception is off for opencode2"); warned != accept {
+				t.Errorf("warnings = %q, want the interception warning only for a created secret", ui.WarnCalls)
 			}
 			secrets, readErr := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "env.secret.yaml"))
 			if accept != (readErr == nil && strings.Contains(string(secrets), "P_API_KEY")) {

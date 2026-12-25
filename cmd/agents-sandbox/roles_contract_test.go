@@ -151,7 +151,7 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 		loggerPrompterUI, *options.RunOptions, state.Key, string, bool,
 	) (learn.SetupReservation, error)](runSetupMenu)
 	assertAssignable[func(
-		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, bool,
+		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, options.RunOptions,
 	)](seedSetupFromHost)
 	assertAssignable[func(*cobra.Command, interactiveUI, string) error](validateExplicitSetup)
 	assertAssignable[func(
