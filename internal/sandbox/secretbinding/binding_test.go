@@ -101,21 +101,33 @@ func TestDecideReusesAKeyHeaderLimitForAProposalNamingNoHeader(t *testing.T) {
 	}
 }
 
-// TestDecideRefusesANarrowerLimitForAProposalNamingHeaders pins that a proposal
-// naming headers is not served by a declaration that lacks one of them.
-func TestDecideRefusesANarrowerLimitForAProposalNamingHeaders(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	declared := proposedSpec()
-	declared.HeaderFields = []string{"authorization"}
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
-	narrower := request(paths)
-	narrower.Spec.HeaderFields = []string{"authorization", "x-api-key"}
+// TestDecideJudgesAProposalNamingHeadersByThoseHeaders pins that a proposal
+// naming headers is served by a declaration reaching all of them, and not by the
+// key headers when it names another one.
+func TestDecideJudgesAProposalNamingHeadersByThoseHeaders(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		declared, proposed []string
+		want               Outcome
+	}{
+		"a wider declaration":        {[]string{"authorization", "cookie"}, []string{"cookie"}, Reuse},
+		"a narrower declaration":     {[]string{"authorization"}, []string{"authorization", "x-api-key"}, Conflict},
+		"the key headers, not named": {modelsdev.KeyHeaders(), []string{"cookie"}, Conflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			declared := proposedSpec()
+			declared.HeaderFields = testCase.declared
+			require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir(testSlug), "KEY", declared))
+			proposal := request(paths)
+			proposal.Spec.HeaderFields = testCase.proposed
 
-	decision, err := Decide(narrower)
+			decision, err := Decide(proposal)
 
-	require.NoError(t, err)
-	require.Equal(t, Conflict, decision.Outcome)
+			require.NoError(t, err)
+			require.Equal(t, testCase.want, decision.Outcome)
+		})
+	}
 }
 
 // TestDecideRefusesADifferentDeclaration pins that a declaration in either user
