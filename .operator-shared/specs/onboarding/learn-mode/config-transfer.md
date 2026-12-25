@@ -265,7 +265,7 @@ header. The login keys `learn` moves out of codex's and claude-code's stores tak
 
 The list applies to those two only: opencode2's strict seed (`experimental.strict-config-transfer`) and the moved login
 keys. An MCP header token, claude-code's key and codex's provider token are limited to the one header each is sent in
-(codex: `authorization`). The default (heuristic) seed and the other learn and harden paths add no limit.
+(codex: `authorization`). The default config copy adds no limit. Otherwise learn mode limits a new secret to the headers it observed or knows for the key, if any, and `config harden` keeps a secret's list.
 
 ## Authorization
 
