@@ -56,6 +56,9 @@ missing, and `.operator-shared/guides/ai-code-review.md` covers the accepted sou
 whole-branch correctness review uses `.agents/skills/correctness-review/SKILL.md`, the third axis beside the
 `code-review` skill's Standards and Spec.
 
+Handle the surviving mutants in the PR's `mutation-sweep` comment before merging: kill each with a test, or suppress an
+equivalent one with a reason. No gate checks this.
+
 Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
 mechanics are in `.operator-shared/guides/github-workflow.md` and the reviewer rounds in
 `.operator-shared/guides/ai-code-review.md`.
