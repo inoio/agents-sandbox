@@ -144,9 +144,9 @@ func (t rowTable) partAt(
 	}
 	switch {
 	case part.leftOut != "":
-	case slices.ContainsFunc(effects, func(effect settingEffect) bool { return effect.kind == effectRestricts }):
+	case slices.ContainsFunc(effects, func(effect settingEffect) bool { return effect.kind == EffectRestricts }):
 		part.leftOut = restrictionMissing
-	case part.effect.kind == effectUndecided:
+	case part.effect.kind == EffectUndecided:
 		part.leftOut = restrictionMaybeMissing
 	}
 	return part
@@ -169,8 +169,8 @@ func (t rowTable) effectsWithin(
 
 // effectStrength orders the effects by what decides about a part that has
 // several, strongest first.
-var effectStrength = []effectKind{
-	effectRunsProgram, effectUndecided, effectLoosens, effectRestricts, effectHarmless,
+var effectStrength = []EffectKind{
+	EffectRunsProgram, EffectUndecided, EffectLoosens, EffectRestricts, EffectHarmless,
 }
 
 func strongestEffect(effects []settingEffect) settingEffect {

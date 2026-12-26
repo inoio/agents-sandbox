@@ -655,3 +655,72 @@ func TestAPathThatMayBeACredentialStillCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewImportSaysWhatASettingDoesAndWhatAppliesWithoutIt(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		policy  TransferPolicy
+		files   []UnitFile
+		setting string
+		effect  EffectKind
+		without string
+	}{
+		"claude-code's mode": {
+			claudeCodeTransferPolicy(), claudeSettings(`{"permissions":{"defaultMode":"plan"}}`),
+			"permissions.defaultMode", EffectRestricts, "auto mode, or asking where auto mode is not available",
+		},
+		"codex's sandbox": {
+			codexTransferPolicy(), codexConfigFile("sandbox_mode = \"read-only\"\n"),
+			"sandbox_mode", EffectRestricts, codexSandboxDefault,
+		},
+		"codex's approval policy": {
+			codexTransferPolicy(), codexConfigFile("approval_policy = \"never\"\n"),
+			"approval_policy", EffectLoosens, "`on-request`",
+		},
+		"codex's search under the launcher's sandbox": {
+			codexTransferPolicy(), codexConfigFile("web_search = \"disabled\"\n"),
+			"web_search", EffectRestricts, "live web search",
+		},
+		"codex's search beside its own sandbox": {
+			codexTransferPolicy(), codexConfigFile("web_search = \"live\"\nsandbox_mode = \"read-only\"\n"),
+			"web_search", EffectLoosens, "cached search results",
+		},
+		"codex's shell tool": {
+			codexTransferPolicy(), codexConfigFile("[features]\nshell_tool = false\n"),
+			"features.shell_tool", EffectRestricts, "the agent runs commands",
+		},
+		"an opencode2 permission": {
+			opencode2TransferPolicy(),
+			[]UnitFile{{Path: unitJSON, Content: []byte(`{"permission":{"bash":"deny"}}`)}},
+			"permission", EffectRestricts, opencode2RuleDefault,
+		},
+		"a harmless setting": {
+			claudeCodeTransferPolicy(), claudeSettings(`{"model":"opus"}`), "model", EffectHarmless, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			setting := namedSetting(t, review(t, test.policy, test.files), test.setting)
+
+			require.Equal(t, test.effect, setting.Effect)
+			require.Equal(t, test.without, setting.Default)
+		})
+	}
+}
+
+func TestReviewImportTakesWhatSavedPatternsAlreadyAuthorize(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("statusLine.**")
+	require.NoError(t, err)
+	shared := seedShared()
+	shared.UserPatterns = []keypattern.Pattern{saved}
+
+	result := ReviewImport(UnitWalkRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+		Files: claudeSettings(`{"statusLine":{"type":"command","command":"jq"},"fooPolicy":true}`),
+	}, nil)
+
+	require.Equal(t, AdviseTakeOver, namedSetting(t, result, "statusLine").Advice)
+	require.Empty(t, namedSetting(t, result, "statusLine").Consent)
+	require.Equal(t, AdviseNothing, namedSetting(t, result, "fooPolicy").Advice)
+}

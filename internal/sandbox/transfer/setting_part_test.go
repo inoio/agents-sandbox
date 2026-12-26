@@ -124,91 +124,91 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 	for name, test := range map[string]struct {
 		policy    string
 		content   string
-		effect    effectKind
+		effect    EffectKind
 		recommend ImportAdvice
 	}{
 		"reviewed provider": {
 			opencode2PolicyName, `{"provider":{"acme":{"options":{"baseURL":"u","apiKey":"k"}}}}`,
-			effectHarmless, AdviseTakeOver,
+			EffectHarmless, AdviseTakeOver,
 		},
 		"provider with an unreviewed option": {
 			opencode2PolicyName, `{"provider":{"acme":{"options":{"foo":1,"baseURL":"u"}}}}`,
-			effectUndecided, AdviseNothing,
+			EffectUndecided, AdviseNothing,
 		},
 		"codex provider": {
-			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, effectHarmless, AdviseTakeOver,
+			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, EffectHarmless, AdviseTakeOver,
 		},
 		"codex provider with an unreviewed option": {
-			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, effectUndecided, AdviseNothing,
+			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, EffectUndecided, AdviseNothing,
 		},
 		"permission block that only restricts": {
-			opencode2PolicyName, `{"permission":{"*":"deny","bash":{"git *":"ask"}}}`, effectRestricts, AdviseTakeOver,
+			opencode2PolicyName, `{"permission":{"*":"deny","bash":{"git *":"ask"}}}`, EffectRestricts, AdviseTakeOver,
 		},
 		"permission block with an allow rule": {
 			opencode2PolicyName, `{"permission":{"bash":{"*":"deny","git *":"allow"},"edit":"deny"}}`,
-			effectLoosens, AdviseTakeOver,
+			EffectLoosens, AdviseTakeOver,
 		},
 		"permission list that only restricts": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"deny"},` +
 				`{"action":"shell","resource":"ls","effect":"ask"}]}`,
-			effectRestricts, AdviseTakeOver,
+			EffectRestricts, AdviseTakeOver,
 		},
 		"permission list with an allow rule": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"allow"},` +
 				`{"action":"shell","resource":"rm *","effect":"deny"}]}`,
-			effectLoosens, AdviseTakeOver,
+			EffectLoosens, AdviseTakeOver,
 		},
 		"permission list with an unknown effect": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"someday"},` +
 				`{"action":"shell","resource":"*","effect":"allow"}]}`,
-			effectUndecided, AdviseNothing,
+			EffectUndecided, AdviseNothing,
 		},
-		"empty permission block": {opencode2PolicyName, `{"permission":{}}`, effectHarmless, AdviseTakeOver},
+		"empty permission block": {opencode2PolicyName, `{"permission":{}}`, EffectHarmless, AdviseTakeOver},
 		"claude key and base URL": {
 			claudeCodePolicyName, `{"env":{"ANTHROPIC_API_KEY":"x","ANTHROPIC_BASE_URL":"u"}}`,
-			effectHarmless, AdviseTakeOver,
+			EffectHarmless, AdviseTakeOver,
 		},
 
 		"claude local server": {
-			claudeCodePolicyName, `{"mcpServers":{"a":{"command":"npx","args":["x"]}}}`, effectRunsProgram, AdviseLeaveOut,
+			claudeCodePolicyName, `{"mcpServers":{"a":{"command":"npx","args":["x"]}}}`, EffectRunsProgram, AdviseLeaveOut,
 		},
 		"claude remote server": {
-			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u"}}}`, effectUndecided, AdviseNothing,
+			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u"}}}`, EffectUndecided, AdviseNothing,
 		},
 		"claude remote server with a header command": {
 			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u","headersHelper":"x"}}}`,
-			effectRunsProgram, AdviseLeaveOut,
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"codex local server": {
-			codexPolicyName, `{"mcp_servers":{"a":{"command":"npx"}}}`, effectRunsProgram, AdviseLeaveOut,
+			codexPolicyName, `{"mcp_servers":{"a":{"command":"npx"}}}`, EffectRunsProgram, AdviseLeaveOut,
 		},
 		"codex remote server": {
 			codexPolicyName, `{"mcp_servers":{"a":{"url":"u","tools":{"command":{"approval_mode":"auto"}}}}}`,
-			effectUndecided, AdviseNothing,
+			EffectUndecided, AdviseNothing,
 		},
 		"codex remote server with a header command": {
 			codexPolicyName, `{"mcp_servers":{"a":{"url":"u","http_headers_helper":"x"}}}`,
-			effectRunsProgram, AdviseLeaveOut,
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 local server": {
-			opencode2PolicyName, `{"mcp":{"a":{"type":"local","command":["npx"]}}}`, effectRunsProgram, AdviseLeaveOut,
+			opencode2PolicyName, `{"mcp":{"a":{"type":"local","command":["npx"]}}}`, EffectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 local server, native spelling": {
 			opencode2PolicyName, `{"mcp":{"servers":{"a":{"type":"local","command":["npx"]}}}}`,
-			effectRunsProgram, AdviseLeaveOut,
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 remote server": {
-			opencode2PolicyName, `{"mcp":{"a":{"type":"remote","url":"u"}}}`, effectUndecided, AdviseNothing,
+			opencode2PolicyName, `{"mcp":{"a":{"type":"remote","url":"u"}}}`, EffectUndecided, AdviseNothing,
 		},
 		"opencode2 local server under a reviewed name": {
 			opencode2PolicyName, `{"mcp":{"context7":{"type":"local","command":["npx"]}}}`,
-			effectRunsProgram, AdviseLeaveOut,
+			EffectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 reviewed server": {
-			opencode2PolicyName, `{"mcp":{"context7":` + context7 + `}}`, effectHarmless, AdviseTakeOver,
+			opencode2PolicyName, `{"mcp":{"context7":` + context7 + `}}`, EffectHarmless, AdviseTakeOver,
 		},
 		"opencode2 reviewed server with a token": {
-			opencode2PolicyName, `{"mcp":{"servers":{"github":` + github + `}}}`, effectHarmless, AdviseTakeOver,
+			opencode2PolicyName, `{"mcp":{"servers":{"github":` + github + `}}}`, EffectHarmless, AdviseTakeOver,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 			require.Len(t, parts, 1)
 			require.Equal(t, test.effect, parts[0].effect.kind)
 			require.Equal(t, test.recommend, parts[0].effect.recommendation())
-			explained := test.effect != effectHarmless && test.effect != effectUndecided
+			explained := test.effect != EffectHarmless && test.effect != EffectUndecided
 			require.Equal(t, explained, parts[0].effect.reason != "")
 		})
 	}

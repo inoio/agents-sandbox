@@ -14,12 +14,17 @@ var (
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
 
+// opencode2RuleDefault is what opencode2 v2.2.5 does without a matching rule:
+// its agents start with every action allowed and ask before reading a .env file.
+const opencode2RuleDefault = "opencode2 allows it, and asks before it reads a .env file"
+
 // opencode2RuleEffects are the effects of a permission rule. The last matching
 // rule wins, so an import takes over or leaves out only the whole block.
 var opencode2RuleEffects = map[string]settingEffect{
-	"allow":              loosensByChoice("the agent does what this allows without asking"),
-	claudePermissionAsk:  restricts("the agent asks first"),
-	claudePermissionDeny: restricts("the agent may not do this"),
+	"allow": loosensByChoice("the agent does what this allows without asking").
+		otherwise(opencode2RuleDefault),
+	claudePermissionAsk:  restricts("the agent asks first").otherwise(opencode2RuleDefault),
+	claudePermissionDeny: restricts("the agent may not do this").otherwise(opencode2RuleDefault),
 }
 
 // reviewedEntryEffect is harmless for the reviewed entry of server. Another
@@ -44,14 +49,15 @@ func onlyHarmless(scalars ...string) map[string]settingEffect {
 
 var opencode2AgentEffects = map[string]settingEffect{
 	agentBuild: harmless,
-	agentPlan:  restricts("the agent plans and does not edit files"),
+	agentPlan:  restricts("the agent plans and does not edit files").otherwise("the `build` agent"),
 }
 
 // opencode2FormatterEffects: without the setting no formatter runs, and false
 // also switches off what an earlier file turned on.
 var opencode2FormatterEffects = map[string]settingEffect{
 	jsonTrue:  runsProgram("runs formatters on edited files"),
-	jsonFalse: restricts("switches formatters off"),
+	jsonFalse: restricts("switches formatters off").
+		otherwise("no formatter runs unless another config switches them on"),
 }
 
 // opencode2Rows is the reviewed opencode2 policy, checked against v2.2.5: the
@@ -104,11 +110,13 @@ var opencode2Rows = func() []policyRow {
 		).consenting(modelConsent).
 			having(harmless),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
-			comparingBelow(CompareExact).having(restricts("limits the providers")),
+			comparingBelow(CompareExact).having(restricts("limits the providers").otherwise("no provider is excluded")),
 		row(objectRow, named(keyWebsearch)).having(harmless),
 		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)).
 			consenting(websearchConsent).
-			havingByValue(map[string]settingEffect{jsonFalse: restricts("the agent cannot search the web")}, harmless),
+			havingByValue(map[string]settingEffect{
+				jsonFalse: restricts("the agent cannot search the web").otherwise("web search is not switched off"),
+			}, harmless),
 
 		row(
 			pathRow(v2PermissionListDecision),

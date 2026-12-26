@@ -28,6 +28,11 @@ type ImportSetting struct {
 	// Consent are the unreviewed paths taking the setting over authorizes.
 	Consent []DeclarablePath
 	Advice  ImportAdvice
+	// Effect is what the setting does for the user.
+	Effect EffectKind
+	// Default says what applies in the sandbox without a setting that loosens or
+	// restricts; empty when there is nothing to name.
+	Default string
 	// Reason says in a few words what the setting does; empty when harmless or
 	// undecided.
 	Reason string
@@ -128,17 +133,17 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
-		// What the user has to authorize is theirs to decide.
-		if advice == AdviseTakeOver && slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+		if slices.ContainsFunc(consented[setting.file], func(path []string) bool {
 			return overlaps(path, setting.part.paths)
 		}) {
-			advice = AdviseNothing
+			advice = authorized(advice, consent[index])
 		}
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
 			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
-			Advice: advice, Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
+			Advice: advice, Effect: judged.effect.kind, Default: judged.effect.without,
+			Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
 			Refusal:     refused[index], Missing: unit.missing[index], Invalid: nil, Needs: nil,
 		}
@@ -149,6 +154,19 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		review.Settings[index] = line
 	}
 	return review
+}
+
+// authorized is the advice for a setting with a path the user tier has to
+// authorize. One that still needs consent is theirs to decide; one their saved
+// patterns cover is decided already.
+func authorized(advice ImportAdvice, consent []DeclarablePath) ImportAdvice {
+	if len(consent) == 0 {
+		return AdviseTakeOver
+	}
+	if advice == AdviseTakeOver {
+		return AdviseNothing
+	}
+	return advice
 }
 
 func indexSet(indexes []int) map[int]bool {

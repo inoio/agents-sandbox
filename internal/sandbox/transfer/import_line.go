@@ -122,7 +122,7 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 		switch {
 		case t.isStored(setting.file, setting.part.paths[index]):
 			continue
-		case setting.part.effect.kind == effectRunsProgram:
+		case setting.part.effect.kind == EffectRunsProgram:
 			text, whole = t.command(node)
 		case reviewed:
 			text, whole = t.plain(node)
