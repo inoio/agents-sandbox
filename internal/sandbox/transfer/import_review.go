@@ -137,6 +137,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		}
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
 			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
 			Advice: advice, Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
@@ -180,6 +181,7 @@ func (u *importUnit) consent(
 		case unnameable(needed):
 			refusal := FileRefusal(ReasonUnsupportedPath)
 			refused[index] = &refusal
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="storing no paths reads back as storing none"
 		case len(needed) > 0:
 			consent[index] = needed
 		}

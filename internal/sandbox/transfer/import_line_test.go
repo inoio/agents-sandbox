@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
 func TestReviewImportNamesEachSettingAndItsLine(t *testing.T) {
@@ -140,4 +142,112 @@ func TestReviewImportRefusesASettingNoPatternCanName(t *testing.T) {
 	require.Equal(t, ReasonUnsupportedPath, setting.Refusal.Reason)
 	require.Empty(t, setting.Consent)
 	require.Equal(t, [][]string{{"a/b"}}, result.LeftOutPaths[".claude/settings.json"])
+}
+
+func parsedValue(t *testing.T, content string) *configdecode.TransferValue {
+	t.Helper()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"v":`+content+`}`), 1<<20)
+	require.NoError(t, err)
+	return document.Root.Members[0].Value
+}
+
+func TestLineTextShowsOnlyWhatItCanShowWhole(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{secrets: []string{"abcdefgh1234"}}
+
+	for text, want := range map[string]bool{
+		strings.Repeat("ä ", 100):          true,
+		strings.Repeat("ä ", 100) + "a":    false,
+		"a\tb":                             false,
+		"a\u202eb":                         false,
+		"\xff":                             false,
+		"see abcdefgh1234":                 false,
+		"ghp_" + strings.Repeat("aB3", 12): false,
+		"abcdefgh":                         true,
+	} {
+		require.Equal(t, want, texts.showable(text), "%q", text)
+	}
+}
+
+func TestLineTextShowsScalarsAndListsOfThem(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	for content, want := range map[string]string{`"a"`: "a", `[1, true, "b"]`: "1, true, b"} {
+		text, whole := texts.plain(parsedValue(t, content))
+		require.True(t, whole, content)
+		require.Equal(t, want, text)
+	}
+	long := `"` + strings.Repeat("a ", 60) + `"`
+	for _, content := range []string{
+		`{}`, `{"a": 1}`, `[{}]`, `[[]]`, `["a", "b\n"]`, `[` + long + `, ` + long + `]`,
+	} {
+		_, whole := texts.plain(parsedValue(t, content))
+		require.False(t, whole, content)
+	}
+}
+
+func TestLineTextShowsACommandOnlyWhole(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	for content, want := range map[string]string{
+		`"jq -r .a"`:                           "jq -r .a",
+		`{"command": "jq -r .a"}`:              "jq -r .a",
+		`{"command": "npx", "args": ["a b"]}`:  `npx "a b"`,
+		`["` + strings.Repeat("a", 200) + `"]`: strings.Repeat("a", 200),
+	} {
+		text, whole := texts.command(parsedValue(t, content))
+		require.True(t, whole, content)
+		require.Equal(t, want, text)
+	}
+	half := `"` + strings.Repeat("a", 100) + `"`
+	for _, content := range []string{`[]`, `{}`, `[1]`, `["a \n", "b"]`, `[` + half + `, ` + half + `]`} {
+		_, whole := texts.command(parsedValue(t, content))
+		require.False(t, whole, content)
+	}
+}
+
+func TestReviewImportBoundsTheValueOnRequest(t *testing.T) {
+	t.Parallel()
+	// The quotes around the value count.
+	longest := strings.Repeat("a ", 2047)
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"fits": "`+longest+`", "over": "`+longest+`a"}`))
+
+	require.Equal(t, `"`+longest+`"`, namedSetting(t, result, "fits").Value)
+	require.Equal(t, valueTooLong, namedSetting(t, result, "over").Value)
+}
+
+func TestReviewImportShowsWhatStandsBesideAStoredSecret(t *testing.T) {
+	t.Parallel()
+	claude := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"env": {"ANTHROPIC_API_KEY": "tiny", "ANTHROPIC_BASE_URL": "https://llm.example.com"}}`))
+	codex := review(t, codexTransferPolicy(), codexConfigFile(
+		"[model_providers.acme]\nbase_url = \"https://llm.example.com\"\n"+
+			"experimental_bearer_token = \"tiny\"\nwire_api = \"responses\"\n"))
+
+	require.Equal(t, "https://llm.example.com", claude.Settings[0].Shown)
+	//nolint:testifylint // the exact spacing is what a dialog prints
+	require.Equal(t,
+		`{"base_url": "https://llm.example.com", "experimental_bearer_token": (hidden), "wire_api": "responses"}`,
+		namedSetting(t, codex, "model_providers.acme").Value)
+}
+
+func TestReviewImportHidesACredentialOfARefusedSettingWhereverItStands(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"apiKeyHelper": "echo token=abcdefgh1234", "note": ["abcdefgh1234", "plain"]}`))
+
+	require.Equal(t, `[(hidden), "plain"]`, namedSetting(t, result, "note").Value)
+}
+
+func TestReviewImportAuthorizesNothingForARefusedSetting(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"foo": {"ok": 1, "apiKey": "abc123def456"}, "bar": true}`))
+
+	require.NotNil(t, namedSetting(t, result, "foo").Refusal)
+	require.Empty(t, namedSetting(t, result, "foo").Consent)
+	require.NotEmpty(t, namedSetting(t, result, "bar").Consent)
 }
