@@ -113,7 +113,7 @@ structural and secrecy checks.
   files is not a reviewed fact. The merged members are the candidate effect.
 - **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`; declared on the policy's row beside its authorization and consent, so the three cannot drift) whose value the session
   added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for the explicitly
-   consented additions below; so does a user-tier path whose
+   consented additions and the unreviewed settings below; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
   digest of every node a pattern covered (`transfer.HeldPaths`), so a leaf removed below a `.**` pattern refuses
   too, without a name. `enabled_providers` and `disabled_providers` are compared like the other fixed groups:
@@ -122,6 +122,30 @@ structural and secrecy checks.
   type and domain and writes back unconfirmed: none of them redirects data, runs code, or widens access. A
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted.
+- **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
+  aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
+  its own. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
+  secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses, such as
+  `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
+  meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
+  - it lies in a provider entry that holds an unreviewed setting, changed or not;
+  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
+    file (`config.json`) names that provider anywhere;
+  - it targets a provider whose entry is not saved as the session left it;
+  - it is a permission rule that names an MCP server that is left out.
+
+  A change that sets or targets a provider refuses the write when the session also edited or deleted another provisioned
+  member: the next start writes that member again, and the digest baseline cannot tell what it holds. A plain value that
+  would replace an object of a snippet is withheld, since the object can hold unreviewed settings.
+
+  Without a snippet the whole effect would replace the drop-in, so an unreviewed or withheld setting in the managed file
+  refuses the write and names the per-slug file to create.
+- **Result.** Before it is offered, the patched per-slug file is merged with the other snippets as provisioning does,
+  and that config, beside the unit's other files, walks the boundary again with the proposed secrets counted as declared
+  (`WriteBackResult.CheckSaved`). A reference that no longer resolves, both spellings of a pair, a setting in two files,
+  or a written change that depends on an unreviewed setting there, for example one added to the host config since the
+  launch, refuses the write. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
    finding names them with their hosts in one question it asks even under `Save all`. It also names each
@@ -182,7 +206,7 @@ and [remote-server.md](https://github.com/github/github-mcp-server/blob/main/doc
 | `mcp.servers.github` or legacy `mcp.github` | Admits `type: "remote"`, the endpoint `https://api.githubcopilot.com/mcp/` or `https://api.githubcopilot.com/mcp/readonly`, `oauth: false`, and a `headers` table holding the `Authorization` header alone, all required. The header is a credential header like any other (below): a literal is stored as `MCP_GITHUB_TOKEN`, scoped to `api.githubcopilot.com` and that header; a `Bearer {env:NAME}` reference needs the declaration or the secret offer. An entry without the header, with `oauth` absent or any other value, with another header (the `X-MCP-*` headers choose toolsets and modes and are not reviewed), another path, a data-residency `ghe.com` endpoint, or any other field is an unevaluated path. | As the Context7 row; the consent names every reviewed server's endpoint in the group. A literal token in the header is refused on write-back. |
 | `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
 
-Replacement, removal, or reordering of configured integrations refuses write-back. The first addition must also
+Replacement or reordering of reviewed integrations and removal of any refuse write-back; a changed unreviewed one is left out ([Write-back comparison](#write-back-comparison)). The first addition must also
 leave intact any configuration saved since the baseline: the destination snippet and the other snippets' merged
 configuration must still leave the slot empty. A plugin addition must not introduce both spellings of the list.
 Only changes eligible for the snippet patch are checked for a competing integration. A change in another unit member
@@ -451,7 +475,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   literal-placeholder secret whose scope covers the key's host and, when it is limited to header fields, the header
   claude-code sends the key in, is an authorized reference on write-back (the seed wrote it); any other reference
   refuses. `ProviderEntry` is nil. An unreviewed path, which claude-code itself may write,
-  refuses the unit, like the seed.
+  is left out and named when it changed ([Write-back comparison](#write-back-comparison)).
 - `agent.ReadBackPaths` declares `.claude/settings.json` so the strict write-back sees the session change it; the
   read-back never classifies it (`readback.SkipsInlineCredentials`) and the heuristic write-back skips it.
 - Under the strict seed `managedConfigPresent` ignores env-secret files for claude-code too, as for opencode2.
@@ -696,7 +720,11 @@ the unit would write it, so it never overwrites a file it did not write nor inst
 harness would merge. The accepted patterns are the install's last write, saved only for a unit with a
 copy to install, so consent is recorded exactly when the copy goes ahead. If a secret, config, or pattern
 write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
-it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
+it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. It does so only while the secret
+file holds what the seed last wrote and every seed write read the file as the seed had left it; otherwise the file, or its
+removal, is left as it is and reported for reconciliation; a removed file is reported as removed and not restored.
+A secret file the rollback leaves in place is reported with the names of the secrets the seed wrote, never their values,
+since those stay declared and are bound to sessions until removed. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
 the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
 restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the

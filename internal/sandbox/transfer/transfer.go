@@ -311,6 +311,12 @@ type TransferRequest struct {
 	PrunePlugins PluginSelection
 	// HookScripts decides the scripts the pruned hooks may call, as the review did.
 	HookScripts HookScripts
+	// SetAsideUnreviewed removes each unreviewed setting the user did not
+	// authorize from the content instead of refusing the file for it, and lists
+	// it in TransferResult.SetAside. Every other setting is still decided with
+	// the whole file in view.
+	//exhaustruct:optional
+	SetAsideUnreviewed bool
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -392,6 +398,10 @@ type TransferResult struct {
 	// DroppedState holds the path of each piece of the harness's own state the
 	// walk removed.
 	DroppedState [][]string
+	// SetAside holds the topmost path of each unreviewed setting left out under
+	// TransferRequest.SetAsideUnreviewed. Original still holds them; Installed
+	// and Content never do.
+	SetAside [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -436,6 +446,7 @@ type transferWalk struct {
 	missing      []MissingSecret
 	omitted      [][]string
 	droppedState [][]string
+	setAside     [][]string
 }
 
 // stateDropper is the optional policy role that removes what a harness keeps in
@@ -463,11 +474,13 @@ func Transfer(req TransferRequest) TransferResult {
 		Omitted:    walk.omitted,
 
 		DroppedState: walk.droppedState,
+		SetAside:     walk.setAside,
 	}
 	if len(walk.refusals) > 0 {
 		return result
 	}
 	result.Original = cloneTransferDocument(walk.document)
+	removeMembers(walk.document, walk.setAside)
 	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
 	if !replaced {
 		result.Refusals = []TransferRefusal{refusal}
@@ -560,9 +573,10 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
 		},
-		walk:             &walk,
-		unnamed:          0,
-		assumeAuthorized: false,
+		walk:               &walk,
+		unnamed:            0,
+		assumeAuthorized:   false,
+		setAsideUnreviewed: req.SetAsideUnreviewed,
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
 	visitor.visitContainer(nil, nil, document.Root, memberName{key: "", named: true, offset: -1, own: false})
@@ -620,6 +634,8 @@ type transferVisitor struct {
 	// assumeAuthorized treats every path as user-authorized: a trial walk
 	// below an offered container sets it to see what accepting the offer leaves.
 	assumeAuthorized bool
+	// setAsideUnreviewed is TransferRequest.SetAsideUnreviewed.
+	setAsideUnreviewed bool
 }
 
 // segmentShower is the optional policy role that lets a refusal location print
@@ -732,6 +748,9 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		}
 		return
 	}
+	if v.setsAside(decision, decoded, node, container) {
+		return
+	}
 	// A key that refuses on its own wording is never offered as declarable.
 	if v.refusesMemberKey(name, rendered, tier) {
 		return
@@ -779,6 +798,20 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	if container {
 		v.visitContainer(decoded, rendered, node, name)
 	}
+}
+
+// setsAside records an unreviewed node that is left out rather than refused, and
+// reports whether it did. A node inside a list has no path of its own to leave
+// out, so it refuses.
+func (v *transferVisitor) setsAside(
+	decision Decision, decoded []string, node *configdecode.TransferValue, container bool,
+) bool {
+	if !v.setAsideUnreviewed || decision.Disposition != Unreviewed || v.userAuthorized(decoded, container) ||
+		lookupMember(v.context.Document, decoded...) != node {
+		return false
+	}
+	v.walk.setAside = append(v.walk.setAside, slices.Clone(decoded))
+	return true
 }
 
 // recordMissing records the secret that would satisfy the refusal just made: a

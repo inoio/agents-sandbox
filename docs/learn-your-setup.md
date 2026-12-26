@@ -354,6 +354,16 @@ yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to c
 value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
+A project config can mention a variable the project declares no secret for, such as `{env:NAME}` or `$NAME`. A secret
+the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries the
+real value. The import still saves the secret and warns you, naming the files. If the project should not use it, rename
+or remove the name in those files. Removing the secret from the per-slug `env.secret.yaml` instead leaves the imported
+config with an unresolved placeholder.
+
+The warning covers only the agent config in `.agents-sandbox` and the sources of its `home:` entries. Workspace files the
+agent reads itself, such as `opencode.json`, `.mcp.json`, `.claude/settings.json`, or `.codex/config.toml`, are not
+searched.
+
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
@@ -450,7 +460,11 @@ so every clone of it shares the same settings. It proposes:
   host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
   lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
   through only if it lists the host;
-- a static secret for each credential it can attribute to a destination;
+- a static secret for each credential it can attribute to a destination. In pi's `models.json` and `mcp.json` and in
+  oh-my-pi's `models.yml`, this covers header values under any name, because a token can sit under a harmless one. A
+  value of fewer than eight characters, or the headers `Accept`, `User-Agent`, `HTTP-Referer`, `X-Title` and a few
+  like them, count as settings unless they look like a key. An MCP server's `oauth.clientSecret` in pi's `mcp.json` is
+  never proposed, because the host it is sent to is only known from the server's metadata; add the secret yourself;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
   `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a
@@ -466,9 +480,10 @@ so every clone of it shares the same settings. It proposes:
   formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
   config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
 
-  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an existing MCP server or plugin,
-  or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
-  opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
+  or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
+  opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
+  another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
   configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
   plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
@@ -497,8 +512,15 @@ so every clone of it shares the same settings. It proposes:
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
   what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
   of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
-  session removed a rule from `ask` or `deny`, changed anything in the `env` table (the key's placeholder, the base
-  URL), or wrote a setting outside the reviewed ones, such as `hooks` or `enabledPlugins`.
+  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
+
+  For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
+  is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
+  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
+  provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
+  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
+  you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
+  and the warning names the file to create.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a

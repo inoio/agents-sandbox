@@ -3,6 +3,7 @@ package firstrun
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,6 +117,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 			return SeedResult{}, err
 		}
 	}
+	// The names the seed adds to the per-slug scope are new bindings. A file
+	// that cannot be listed fails the seed's own write.
+	declaredBefore, _ := envsecret.SecretSpecNames(run.scopeDir)
 	var result SeedResult
 	var skips seedSkips
 	if strict {
@@ -133,6 +137,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	// The strict seed removes a new agent directory it leaves empty, so the
 	// hooks are written after it.
 	codexHooks = run.installCodexHooks(hostHome, codexHooks)
+	result.ProjectReferenceWarnings = run.projectReferenceWarnings(declaredBefore)
 	result.CodexHooks = codexHooks.outcome
 	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
 	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
@@ -182,6 +187,8 @@ func (run seedRun) seedHeuristic(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		// The caller adds them once every write is done.
+		ProjectReferenceWarnings: nil,
 	}
 	return result, skips
 }
@@ -240,10 +247,7 @@ func (run seedRun) seedStrict(
 				"declare the secrets yourself.", run.secretFile()))
 	default:
 		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
-		skips.partial = outcome.leftoverCopies
-		skips.preservedCopies = outcome.preservedCopies
-		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
-		skips.unconfirmedWrites = outcome.unconfirmed
+		skips.addInstall(outcome)
 		if err != nil {
 			installFailed = true
 			if errors.Is(err, errHookScript) {
@@ -282,6 +286,8 @@ func (run seedRun) seedStrict(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		// The caller adds them once every write is done.
+		ProjectReferenceWarnings: nil,
 	}
 	return result, skips, nil
 }
@@ -510,6 +516,9 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
+	// ProjectReferenceWarnings name the project config files that already
+	// mention a secret the seed created, see secretbinding.ProjectWarning.
+	ProjectReferenceWarnings []string
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.
@@ -535,6 +544,15 @@ type seedSkips struct {
 	// unrestoredSecretFile is the secret file a failed install's rollback could
 	// not restore.
 	unrestoredSecretFile string
+	// changedSecretFile is the secret file a failed install left as it is,
+	// because someone else changed it.
+	changedSecretFile string
+	// removedSecretFile is the secret file that was removed during a failed
+	// install and left removed.
+	removedSecretFile string
+	// writtenSecrets names the secrets the failed install wrote and did not
+	// undo.
+	writtenSecrets []string
 	// unconfirmedWrites are the files the install wrote whose durability could
 	// not be confirmed.
 	unconfirmedWrites []string
@@ -548,6 +566,17 @@ type seedSkips struct {
 	scriptedSkills          []string
 	escapingLinks           []string
 	overCapInstructions     int
+}
+
+// addInstall records what an install left behind.
+func (s *seedSkips) addInstall(outcome installOutcome) {
+	s.partial = outcome.leftoverCopies
+	s.preservedCopies = outcome.preservedCopies
+	s.unrestoredSecretFile = outcome.unrestoredSecretFile
+	s.changedSecretFile = outcome.changedSecretFile
+	s.removedSecretFile = outcome.removedSecretFile
+	s.writtenSecrets = outcome.writtenSecrets
+	s.unconfirmedWrites = outcome.unconfirmed
 }
 
 // err names what the seed left uncopied: the host files it could not sanitize,
@@ -599,10 +628,19 @@ func (s seedSkips) err() error {
 	}
 	addList("wrote %d file(s) whose durability could not be confirmed; check them after a crash or power loss: %s",
 		s.unconfirmedWrites)
+	declared := fmt.Sprintf("the install wrote %s there, and each of these it still holds stays declared and is "+
+		"bound to sessions, including this run, until you delete its entry", strings.Join(s.writtenSecrets, ", "))
 	if s.unrestoredSecretFile != "" {
-		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install; it may hold "+
-			"declarations the install added beside your own, so restore or reconcile it before you retry",
-			s.unrestoredSecretFile))
+		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install. Note that %s, so "+
+			"restore or reconcile it before you retry", s.unrestoredSecretFile, declared))
+	}
+	if s.changedSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("left %s as it is, because it changed during a failed install. "+
+			"Note that %s, so reconcile it before you retry", s.changedSecretFile, declared))
+	}
+	if s.removedSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("%s was removed during a failed install and was not restored, so "+
+			"restore any declarations you still need before you retry", s.removedSecretFile))
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("kept %d managed config file(s) that already exist instead of the host copy: %s", s.existing)
@@ -821,17 +859,25 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 	return spec
 }
 
-// writeSeedSecrets writes each static credential to the per-slug secret file
-// through the shared secret writer, so the value lands exactly where the VM
-// build reads it. The value is never logged; only env.secret.yaml holds it.
+// writeSeedSecrets writes each static credential to the per-slug secret file.
 func writeSeedSecrets(dir string, credentials []readback.Credential) error {
 	for _, credential := range credentials {
-		err := envsecret.WriteSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
-		if err != nil {
-			return fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+		if _, err := writeSeedSecret(dir, credential); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// writeSeedSecret writes a static credential to the per-slug secret file
+// through the shared secret writer, so the value lands exactly where the VM
+// build reads it. The value is never logged; only env.secret.yaml holds it.
+func writeSeedSecret(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+	edit, err := envsecret.EditSecretSpec(dir, credential.EnvVar, seedSecretSpec(credential))
+	if err != nil {
+		err = fmt.Errorf("firstrun: write secret %s: %w", credential.EnvVar, err)
+	}
+	return edit, err
 }
 
 // placeholderStaticValues replaces every static credential value in content with
@@ -862,4 +908,20 @@ func placeholderStaticValues(
 		IndirectionKey:             indirectionKey,
 		RefuseUndeclaredSecretKeys: true,
 	})
+}
+
+// projectReferenceWarnings returns what to tell the user about each secret the
+// per-slug scope declares now and did not in declaredBefore.
+func (run seedRun) projectReferenceWarnings(declaredBefore map[string]bool) []string {
+	declared, _ := envsecret.SecretSpecNames(run.scopeDir)
+	var warnings []string
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		if declaredBefore[name] {
+			continue
+		}
+		if warning := secretbinding.ProjectWarning(run.paths, run.slug, name); warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
 }

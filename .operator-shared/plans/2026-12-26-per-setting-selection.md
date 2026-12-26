@@ -285,7 +285,8 @@ The step therefore blocks neither release.
 Today `WriteBack` returns no result once a setting refuses, so "leave this one out" cannot be a filter behind it.
 
 1. Start from the managed files as they are now. Unreviewed settings in them stay where they are and are never copied
-   from the sandbox (#1450).
+   from the sandbox. Built with #1450, with step 3 for the automatic changes: contract in
+   [config transfer](../specs/onboarding/learn-mode/config-transfer.md#write-back-comparison).
 2. Add the chosen changes from the bytes the analysis read. The sandbox home is not read again. A chosen removal
    deletes the key, which today's patch does not do; if another snippet or a default still sets it, the line names what
    applies instead.
@@ -362,7 +363,7 @@ Each PR that changes behaviour brings its journey.
 | 2 | Import summary for the omission and declare questions; removal across the whole unit; import journey | L | #1458 | opt-in |
 | 3 | Import of programs: status line and Dockerfile offer | M | #1458 | default |
 | 4 | claude-code rows for what it writes itself | S | #1451 | default |
-| 5 | Save built from the managed config plus eligible changes | L, safety review | #1450 | default |
+| 5 | Done with #1450: unreviewed settings left out, dependent changes withheld, result validated. Left for step 6: chosen changes and removals, which need the dialog, and refusals that still stop the whole save (a changed compared or user-declared setting, a credential helper) | L, safety review | #1450 | default |
 | 6 | Save summary for opencode2 and claude-code, reviewed and unknown settings without credentials, with an existing snippet; journey: save, restart, value is there; also "Save all", a declined provider key, and a refused edit beside an ordinary one | M, safety review | #1459 | default |
 | 7 | codex save for the same settings; journey | L, safety review | #1459 | default |
 | 8 | Providers with their key and changed endpoints in the selection, codex included; journey | L, safety review | #1459 | default |

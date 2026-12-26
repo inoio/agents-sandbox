@@ -75,8 +75,8 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 var learnBlockers = map[string]string{
 	"claude-code": "learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login " +
 		"store and withholds settings.json, which only the strict first-run seed reviews (#821)",
-	"pi": "learn mode on this harness waits for the product: its read-back withholds models.json, where a " +
-		"custom provider's key lives, until provider headers are classified (#1356)",
+	"pi": "learn mode on this harness waits for its journey facts: the read-back classifies models.json and " +
+		"mcp.json, and the adapter has no Learn facts yet (#1356)",
 }
 
 // The fallback reasons per journey family.

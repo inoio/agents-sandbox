@@ -98,6 +98,14 @@ run exempts it: the entry it copies is removed by that acceptance, so the C1 mov
 The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
 the accept-all semantics in Applying below hold.
 
+The project scope never refuses a binding. After the host seed saves a name the per-slug scope did not declare, it warns
+(`secretbinding.ProjectWarning`), naming every file, when the project's `.agents-sandbox` agent config or `home:`
+sources mention the name, by the same whole-word rule, and no project secret file declares it in a form the loader reads:
+the new secret applies there. Workspace files an agent reads itself (`opencode.json`, `.mcp.json`,
+`.claude/settings.json`, `.codex/config.toml`) are not searched, nor is a project layer left out as unapproved. Project
+files are read verified against the approval; a changed one, or a `home:` source that cannot be read, is reported as a
+check that could not be made. Learn apply does not warn.
+
 The after-run copies an agent config file the session authored into the per-slug user scope's agent config
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
 content is replaced by its **placeholder**, which is also recorded on the secret's `env.secret.yaml` entry, so the

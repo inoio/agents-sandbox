@@ -319,7 +319,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "workflow selects actionlint and ci guards",
 			files: []string{".github/workflows/ci.yml"},
-			want:  []string{"actionlint", "ci-guards-check"},
+			want:  []string{"actionlint", "ci-guards-check", "scheduled-failure-test"},
 		},
 		{
 			name:  "deadcode check selects its test",

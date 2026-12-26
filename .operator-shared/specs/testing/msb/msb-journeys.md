@@ -286,9 +286,9 @@ The learn-mode journeys cover **opencode2, oh-my-pi, and codex** (the exposed-lo
 claude-code); core-session covers opencode2, claude-code, codex,
 pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
 covers codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
-provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
-read-back finds no host-scoped credential to learn (the exemption reasons in `table.go` name each blocker:
-#821, #1356). The rollout harnesses are #794.
+provider-login journey's stored-login check. The rest of the #852 slice waits: on claude-code the read-back finds no
+host-scoped credential to learn, and the pi adapter has no `Learn` facts yet (the exemption reasons in `table.go` name
+each blocker: #821, #1356). The rollout harnesses are #794.
 
 - **A shell beside the journey's run takes the launcher's reconfig prompt default.** A shell client (assertions,
   cleanup, diagnostics) launches without the run's learn overlay, so the launcher sees a policy change and asks whether

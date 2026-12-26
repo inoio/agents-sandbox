@@ -69,13 +69,13 @@ func (piProfile) ProvisionRules() []ProvisionRule {
 	}
 }
 
-// ReadBackPaths declares pi's settings and its login store. models.json and
-// mcp.json are withheld: a provider's or MCP server's headers can carry a token
-// the reader does not classify yet, which would reach the managed-config
-// write-back verbatim.
+// ReadBackPaths declares pi's settings, its provider and MCP files, and its
+// login store. mcp-auth.json and trust.json hold nothing the read-back uses.
 func (piProfile) ReadBackPaths() []string {
 	return []string{
 		piAgentDir + "/" + settingsFileName,
+		piAgentDir + "/models.json",
+		piAgentDir + "/mcp.json",
 		piAgentDir + "/" + piLoginFileName,
 	}
 }
