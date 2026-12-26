@@ -124,6 +124,13 @@ func TestReviewImportRefusesAUnitAsAWhole(t *testing.T) {
 		"a file the transfer never copies that does not parse": {
 			[]UnitFile{{Path: unitConfig, Content: []byte(`{`)}}, ReasonInvalidSyntax,
 		},
+		"an MCP server split between two files": {
+			[]UnitFile{
+				{Path: unitJSON, Content: []byte(`{"mcp":{"jira":{"url":"u"}}}`)},
+				{Path: unitJSONC, Content: []byte(`{"mcp":{"jira":{"url":"v"}}}`)},
+			},
+			ReasonSplitMCPServer,
+		},
 		"one setting in two files": {
 			[]UnitFile{
 				{Path: unitJSON, Content: []byte(`{"share":"manual"}`)},
@@ -159,6 +166,33 @@ func TestReviewImportNamesWhatASettingCannotStayWithout(t *testing.T) {
 	require.NotNil(t, dependent.Invalid)
 	require.Equal(t, []int{provider}, dependent.Needs)
 	require.Nil(t, result.Settings[provider].Invalid, "a left-out setting is not judged")
+}
+
+func TestReviewImportNeedsOnlyWhatClearsTheRefusal(t *testing.T) {
+	t.Parallel()
+	files := codexConfigFile("model = \"m\"\nsandbox_mode = \"read-only\"\n" + codexWithProvider)
+	complete := review(t, codexTransferPolicy(), files)
+	provider := settingNamed(t, complete, "model_providers.acme")
+
+	result := review(t, codexTransferPolicy(), files, settingNamed(t, complete, "model"), provider)
+
+	require.Equal(t, []int{provider}, namedSetting(t, result, "model_provider").Needs)
+	require.Nil(t, namedSetting(t, result, "sandbox_mode").Needs)
+	require.Nil(t, namedSetting(t, result, "sandbox_mode").Invalid)
+}
+
+func TestReviewImportAttributesARefusalToItsOwnFile(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{
+		{Path: unitConfig, Content: []byte(`{}`)},
+		{Path: unitJSON, Content: []byte(`{"foo":{"a":1}}`)},
+		{Path: unitJSONC, Content: []byte(`{"foo":{"apiKey":"abc123def456"}}`)},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Settings, 2)
+	require.Nil(t, result.Settings[0].Refusal)
+	require.NotNil(t, result.Settings[1].Refusal)
 }
 
 func TestReviewImportNeedsASettingThatIsRefusedInAnyCase(t *testing.T) {
@@ -301,4 +335,16 @@ func TestReviewImportRefusesACredentialThatStandsInAnotherSetting(t *testing.T) 
 
 	require.Len(t, result.Refusals, 1)
 	require.Equal(t, ".claude/settings.json", result.Refusals[0].File)
+}
+
+func TestLeavingOutKeepsTheRestOfATable(t *testing.T) {
+	t.Parallel()
+	result := Transfer(TransferRequest{
+		Path: unitJSON, Policy: opencode2TransferPolicy(), DeclaredEnvVars: map[string][]string{},
+		Content: []byte(`{"compaction":{"auto":true,"prune":true},"share":"manual"}`),
+		LeftOut: [][]string{{"compaction", "auto"}, {"absent", "setting"}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.JSONEq(t, `{"compaction":{"prune":true},"share":"manual"}`, string(result.Content))
 }

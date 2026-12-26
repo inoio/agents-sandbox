@@ -184,10 +184,10 @@ func strongestEffect(effects []settingEffect) settingEffect {
 // server. What refers to a server is what the omission check says
 // (ReferencesOmittedEntry).
 func (p settingPart) mentionedBy(policy TransferPolicy, parts []settingPart) []int {
-	var mentioning []int
 	if p.mcpServer == "" {
-		return mentioning
+		return nil
 	}
+	var mentioning []int
 	for index, other := range parts {
 		if other.mcpServer != p.mcpServer && ReferencesOmittedEntry(policy, other.document(), p.paths) {
 			mentioning = append(mentioning, index)

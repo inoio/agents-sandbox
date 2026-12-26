@@ -81,6 +81,7 @@ func (e settingEffect) recommendation() ImportAdvice {
 		return AdviseLeaveOut
 	case effectUndecided:
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="AdviseNothing is the zero ImportAdvice"
 	return AdviseNothing
 }
 

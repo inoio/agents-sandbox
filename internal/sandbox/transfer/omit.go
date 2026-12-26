@@ -202,16 +202,15 @@ func omitEntries(document *configdecode.TransferDocument, entries []OmitEntry) (
 }
 
 // removeSettings removes the member at each path, and every table above it that
-// the removal empties.
+// the removal empties. A path the document lacks is ignored.
 func removeSettings(document *configdecode.TransferDocument, paths [][]string) {
 	for _, path := range paths {
 		for depth := len(path); depth > 0; depth-- {
-			node := lookupMember(document, path[:depth]...)
-			if depth < len(path) && (node == nil || node.Kind != configdecode.TransferObject || len(node.Members) > 0) {
-				break
-			}
 			// Without a fingerprint nothing counts as changed.
 			omitEntries(document, []OmitEntry{{Path: path[:depth], Fingerprint: ""}})
+			if table := lookupMember(document, path[:depth-1]...); table == nil || len(table.Members) > 0 {
+				break
+			}
 		}
 	}
 }

@@ -524,10 +524,11 @@ func Transfer(req TransferRequest) TransferResult {
 // leftOutCredentials are the literal credentials of the whole file, when
 // settings are left out of it: a left-out one is replaced nowhere.
 func leftOutCredentials(policy TransferPolicy, automatic bool, req TransferRequest) []string {
-	var values []string
+	// gomutants:disable-next-line BRANCH_IF,INTEGER_DECREMENT reason="without left-out settings a second walk finds only what the first replaced"
 	if len(req.LeftOut) == 0 {
-		return values
+		return nil
 	}
+	var values []string
 	req.LeftOut, req.authorizeAll = nil, true
 	for _, static := range walkTransfer(policy, automatic, req).statics {
 		values = append(values, static.value)

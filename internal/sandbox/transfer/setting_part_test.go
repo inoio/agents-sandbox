@@ -336,6 +336,9 @@ func TestPartsThatMentionAnMCPServerAreNamed(t *testing.T) {
 		"its own entry and a reviewed codex setting": {
 			codexPolicyName, `{"mcp_servers":{"jira":{"command":"jira"}},"model":"jira"}`, []string{},
 		},
+		"a part that is no server but below a table": {
+			claudeCodePolicyName, `{"permissions":{"deny":["a"]},"mcpServers":{"deny-x":{"url":"u"}}}`, []string{},
+		},
 		"a part that is no server": {
 			codexPolicyName, `{"model_providers":{"jira":{}},"foo":"jira"}`, []string{},
 		},

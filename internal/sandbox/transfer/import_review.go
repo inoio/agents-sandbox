@@ -112,7 +112,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 			MentionedBy: setting.part.mentionedBy(req.Policy, parts),
 			Refusal:     refused[index], Invalid: nil, Needs: nil,
 		}
-		if refusal := invalid[index]; refusal != nil && !gone[index] {
+		if refusal := invalid[index]; refusal != nil {
 			line.Invalid, line.Needs = refusal, unit.needs(index, gone)
 		}
 		review.Settings[index] = line
@@ -131,7 +131,7 @@ func (u *importUnit) divide(walk UnitWalk) (map[int]*TransferRefusal, []UnitRefu
 			continue
 		}
 		// A file that does not parse has no document and no settings.
-		if document := member.Result.Original; document != nil && document.Root.Kind == configdecode.TransferObject {
+		if document := member.Result.Original; document != nil {
 			for _, part := range u.table.parts(document) {
 				u.settings = append(u.settings, unitSetting{file: member.File.Path, document: document, part: part})
 			}
@@ -225,17 +225,19 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 // those whose return clears its refusal.
 func (u *importUnit) needs(index int, gone map[int]bool) []int {
 	var needs []int
-	for other := range u.settings {
-		if !gone[other] {
-			continue
-		}
-		delete(gone, other)
-		if refused, _ := u.refusedWithout(gone); refused[index] == nil {
+	for _, other := range slices.Sorted(maps.Keys(gone)) {
+		if refused, _ := u.refusedWithout(allBut(gone, other)); refused[index] == nil {
 			needs = append(needs, other)
 		}
-		gone[other] = true
 	}
 	return needs
+}
+
+// allBut is gone without the setting at index.
+func allBut(gone map[int]bool, index int) map[int]bool {
+	rest := maps.Clone(gone)
+	delete(rest, index)
+	return rest
 }
 
 // judged is the setting at index as it reads in its file without the other
@@ -243,11 +245,7 @@ func (u *importUnit) needs(index int, gone map[int]bool) []int {
 func (u *importUnit) judged(index int, gone map[int]bool) settingPart {
 	setting := u.settings[index]
 	document := cloneTransferDocument(setting.document)
-	for other, removed := range u.settings {
-		if other != index && gone[other] && removed.file == setting.file {
-			removeSettings(document, removed.part.paths)
-		}
-	}
+	removeSettings(document, u.paths(allBut(gone, index))[setting.file])
 	parts := u.table.parts(document)
 	return parts[slices.IndexFunc(parts, func(part settingPart) bool {
 		return slices.Equal(part.paths[0], setting.part.paths[0])
