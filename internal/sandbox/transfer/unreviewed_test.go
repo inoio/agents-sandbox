@@ -410,12 +410,17 @@ func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
 func TestWriteBackRefusesAChangedUnreviewedSettingThatHoldsARefusedOne(t *testing.T) {
 	t.Parallel()
 	const oauth = `"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":true}}}`
+	const cookie = `"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example/mcp","headers":{"Cookie":"x"}}}}`
 	for name, tc := range map[string]struct {
 		added    string
 		location []string
+		reason   TransferReason
 	}{
-		"a member":       {oauth, []string{"mcp", "servers", "context7", "oauth"}},
-		"a list element": {`"plugins":["other@1.2.3","./local.js"]`, []string{"plugins"}},
+		"a member": {oauth, []string{"mcp", "servers", "context7", "oauth"}, ReasonValueOutsideDomain},
+		"a nested member": {
+			cookie, []string{"mcp", "servers", "jira", "headers", "Cookie"}, ReasonMCPHeaderUnsupported,
+		},
+		"a list element": {`"plugins":["other@1.2.3","./local.js"]`, []string{"plugins"}, ReasonValueOutsideDomain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -423,7 +428,7 @@ func TestWriteBackRefusesAChangedUnreviewedSettingThatHoldsARefusedOne(t *testin
 			unchanged := writeBackOf(t, `{`+tc.added+`}`, `{`+tc.added+`,"snapshot":true}`)
 
 			require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
-				Reason: ReasonValueOutsideDomain, Location: tc.location, Offset: -1,
+				Reason: tc.reason, Location: tc.location, Offset: -1,
 			}}}, added.Refusals)
 			require.Nil(t, added.Effect)
 			require.Empty(t, unchanged.Refusals)

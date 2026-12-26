@@ -201,7 +201,7 @@ func TestStrictWriteBackRefusesAProviderChangeBesideAnEditedProvisionedFile(t *t
 
 func TestStrictWriteBackKeepsASettingWithMembersASavedValueWouldReplace(t *testing.T) {
 	const config = `{"provider":{"openrouter":{"models":{"m":{"interleaved":%s}}}}`
-	custom := fmt.Sprintf(config, `{"field":"reasoning_content","custom":true}`)
+	custom := fmt.Sprintf(config, `{"field":"reasoning_content"}`)
 	for name, inPerSlug := range map[string]bool{"in the per-slug file": true, "in another snippet": false} {
 		t.Run(name, func(t *testing.T) {
 			facts, ui := strictFacts(t, custom+`}`, fmt.Sprintf(config, `true`)+`,"compaction":{"auto":true}}`)
