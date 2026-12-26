@@ -90,13 +90,20 @@ func TestScheduledFailureCoversEveryScheduledWorkflow(t *testing.T) {
 	var scheduled []string
 	for _, path := range paths {
 		var workflow struct {
-			Name string         `yaml:"name"`
-			On   map[string]any `yaml:"on"`
+			Name string    `yaml:"name"`
+			On   yaml.Node `yaml:"on"`
 		}
 		if err := yaml.Unmarshal([]byte(readText(t, path)), &workflow); err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
-		if _, ok := workflow.On["schedule"]; !ok {
+		// Only the mapping form of "on" can carry a schedule.
+		var triggers map[string]any
+		if workflow.On.Kind == yaml.MappingNode {
+			if err := workflow.On.Decode(&triggers); err != nil {
+				t.Fatalf("parse the triggers of %s: %v", path, err)
+			}
+		}
+		if _, ok := triggers["schedule"]; !ok {
 			continue
 		}
 		if workflow.Name == "" {
