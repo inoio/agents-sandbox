@@ -2,6 +2,7 @@ package firstrun
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -222,8 +223,14 @@ func (run seedRun) installTransferred(
 	}
 	var written []managedCopy
 	rollBack := func(cause error) (installOutcome, error) {
-		// A rolled-back write is no longer in place, so none is unconfirmed.
-		return run.rollBack(written, secrets), cause
+		undone := run.rollBack(written, secrets)
+		// A secret file the rollback left in place still holds the seed's write,
+		// so that write stays unconfirmed.
+		kept := cmp.Or(undone.changedSecretFile, undone.unrestoredSecretFile)
+		if slices.Contains(outcome.unconfirmed, kept) {
+			undone.unconfirmed = []string{kept}
+		}
+		return undone, cause
 	}
 	if len(admitted) == 0 {
 		// A refused unit installs no hook that would call one.

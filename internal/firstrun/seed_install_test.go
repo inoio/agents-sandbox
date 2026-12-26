@@ -365,3 +365,50 @@ func TestRemovedByOthersCountsAForeignFileThatIsGone(t *testing.T) {
 	require.True(t, fileSnapshot{path: path, overwroteForeign: true}.removedByOthers())
 	require.False(t, fileSnapshot{path: path}.removedByOthers())
 }
+
+func TestRollBackStillReportsAnUnconfirmedSecretFileItLeavesInPlace(t *testing.T) {
+	tests := []struct {
+		name         string
+		edited       bool
+		removeFails  bool
+		wantReported bool
+	}{
+		{name: "kept because it changed", edited: true, wantReported: true},
+		{name: "could not be restored", removeFails: true, wantReported: true},
+		{name: "restored"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			restoreSecret, restoreCopy, restoreRemove := writeTransferSecret, writeManagedCopy, removeManagedCopy
+			t.Cleanup(func() {
+				writeTransferSecret, writeManagedCopy, removeManagedCopy = restoreSecret, restoreCopy, restoreRemove
+			})
+			scopeDir := t.TempDir()
+			run := seedRun{agentName: "opencode2", scopeDir: scopeDir, targetDir: filepath.Join(scopeDir, "opencode2")}
+			writeTransferSecret = func(dir string, credential readback.Credential) (envsecret.SecretEdit, error) {
+				edit, err := restoreSecret(dir, credential)
+				require.NoError(t, err)
+				return edit, atomicwrite.ErrInstalled
+			}
+			writeManagedCopy = func(string, []byte, os.FileMode) error {
+				if test.edited {
+					require.NoError(t, os.WriteFile(run.secretFile(), []byte("mine"), 0o600))
+				}
+				return errors.New("disk full")
+			}
+			if test.removeFails {
+				removeManagedCopy = func(string) error { return syscall.EBUSY }
+			}
+
+			outcome, err := run.installTransferred(
+				[]admittedTransfer{fileBinding("A_API_KEY")}, &transferUnit{}, nil)
+
+			require.Error(t, err)
+			if test.wantReported {
+				require.Equal(t, []string{run.secretFile()}, outcome.unconfirmed)
+			} else {
+				require.Empty(t, outcome.unconfirmed)
+			}
+		})
+	}
+}
