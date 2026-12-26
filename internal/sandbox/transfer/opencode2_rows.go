@@ -1,7 +1,5 @@
 package transfer
 
-// gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
-
 import (
 	"slices"
 
@@ -16,49 +14,22 @@ var (
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
 
-// opencode2RuleEffects are the effects of a permission rule. Rules are ordered,
-// so what a whole block does depends on more than one rule.
+// opencode2RuleEffects are the effects of a permission rule. The last matching
+// rule wins, so an import takes over or leaves out only the whole block.
 var opencode2RuleEffects = map[string]settingEffect{
-	"allow":              loosensByChoice("the agent does this without asking"),
+	"allow":              loosensByChoice("the agent does what this allows without asking"),
 	claudePermissionAsk:  restricts("the agent asks first"),
 	claudePermissionDeny: restricts("the agent may not do this"),
 }
 
-// opencode2RuleEffect is the effect of one rule, and otherwise for a value that
-// is not a rule. The last matching rule wins, so beside a deny an ask can reopen
-// what the deny closed and has no effect of its own.
-func opencode2RuleEffect(otherwise settingEffect) rowEffect {
-	return func(node *configdecode.TransferValue, document *configdecode.TransferDocument) settingEffect {
-		if node.Scalar == claudePermissionAsk && (holdsDeny(lookupMember(document, keyPermissions)) ||
-			holdsDeny(lookupMember(document, keyPermission))) {
-			return undecided
-		}
-		if effect, ok := opencode2RuleEffects[node.Scalar]; ok {
-			return effect
-		}
-		return otherwise
-	}
-}
-
-// holdsDeny reports whether any string below node is "deny".
-func holdsDeny(node *configdecode.TransferValue) bool {
-	if node == nil {
-		return false
-	}
-	return node.Scalar == claudePermissionDeny || slices.ContainsFunc(node.Elements, holdsDeny) ||
-		slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
-			return holdsDeny(member.Value)
-		})
-}
-
 // reviewedEntryEffect is harmless for the reviewed entry of server. Another
-// entry under the name may start a process, so it has no effect.
+// entry under the name is judged like any other server.
 func reviewedEntryEffect(server reviewedServer) rowEffect {
-	return func(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	return func(node *configdecode.TransferValue, document *configdecode.TransferDocument) settingEffect {
 		if server.reviews(node) {
 			return harmless
 		}
-		return undecided
+		return mcpServerEffect(node, document)
 	}
 }
 
@@ -95,7 +66,8 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(inSetRow(opencode2SchemaURLs), named("$schema")).having(harmless),
 
 		row(objectRow, provider).having(harmless),
-		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent).having(harmless),
+		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent).having(harmless).
+			asOnePart(),
 		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).having(harmless),
 		row(objectRow, options...).having(harmless),
@@ -142,27 +114,27 @@ var opencode2Rows = func() []policyRow {
 			pathRow(v2PermissionListDecision),
 			named(keyPermissions),
 		).comparingBelow(CompareOrderedGroup).
-			having(harmless),
+			having(harmless).asOnePart(),
 		rowAndBelow(inSetRow(opencode2Actions), named(keyPermissions), named(keyAction)).having(harmless),
 		rowAndBelow(
 			inSetRow(opencode2Effects),
 			named(keyPermissions),
 			named(keyEffect),
-		).havingEffect(opencode2RuleEffect(undecided)),
+		).havingByValue(opencode2RuleEffects, undecided),
 		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
-		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless),
+		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless).asOnePart(),
 		row(
 			valueRow(v1PermissionRuleDecision),
 			named(keyPermission),
 			vocabulary(opencode2V1Key),
-		).havingEffect(opencode2RuleEffect(harmless)),
+		).havingByValue(opencode2RuleEffects, harmless),
 		row(
 			pathRow(v1PermissionResourceDecision),
 			named(keyPermission),
 			anyKey,
 			anyKey,
-		).havingEffect(opencode2RuleEffect(undecided)),
+		).havingByValue(opencode2RuleEffects, undecided),
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
@@ -184,7 +156,7 @@ var opencode2Rows = func() []policyRow {
 			boolRow,
 			named(keyFormatter),
 		).comparingBelow(CompareExact).
-			havingByValue(opencode2FormatterEffects, undecided),
+			havingByValue(opencode2FormatterEffects, undecided).leftOutWarning(leftOutFormatters),
 		// opencode2 reads share and lsp and does nothing with them (v2.2.5).
 		rowAndBelow(
 			boolRow,
@@ -214,7 +186,7 @@ var opencode2Rows = func() []policyRow {
 		} {
 			rows = append(
 				rows,
-				row(valueRow(reviewed.decision), server...).havingEffect(reviewedEntryEffect(reviewed)),
+				row(valueRow(reviewed.decision), server...).asMCPServer(reviewedEntryEffect(reviewed)),
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, remoteServerType),
 					under(server, named("type"))...).
@@ -235,13 +207,14 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)).having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
-		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
-		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
+		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
+		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
-			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")),
+			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")).
+			leftOutWarning(leftOutPlugins),
 		rowAndBelow(
 			nil,
 			named("agent"),

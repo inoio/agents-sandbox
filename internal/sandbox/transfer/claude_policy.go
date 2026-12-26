@@ -156,18 +156,20 @@ var claudeCodeRows = []policyRow{
 		comparing(CompareAppend).having(restricts("restricts the agent")),
 
 	row(valueRow(claudeEnvTableDecision), named(keyEnv)).having(harmless),
+	// A key left without its base URL would be scoped to Anthropic's host.
 	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).
-		comparingExactly().having(harmless),
+		comparingExactly().having(harmless).asJointPart(),
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
-		comparingExactly().having(harmless),
+		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().having(harmless),
+		comparingExactly().having(harmless).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
 	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
-	// Whether a server runs a program depends on its entry, so it has no effect.
-	rowAndBelow(nil, named(claudeMCPServers)),
+	row(nil, named(claudeMCPServers)),
+	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
+	rowAndBelow(nil, named(claudeMCPServers), anyKey),
 }
 
 // claudeDefaultModeEffects judges a mode against claude-code's own default,

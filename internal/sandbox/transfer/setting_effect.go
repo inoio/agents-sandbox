@@ -118,14 +118,8 @@ func (r policyRow) havingEffect(effect rowEffect) policyRow {
 func (t rowTable) effectOf(
 	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
-	for _, candidate := range t.rows {
-		if !candidate.matches(keyPath) {
-			continue
-		}
-		if candidate.effect == nil {
-			return undecided
-		}
-		return candidate.effect(node, document)
+	if effect := t.rowFor(keyPath).effect; effect != nil {
+		return effect(node, document)
 	}
 	return undecided
 }

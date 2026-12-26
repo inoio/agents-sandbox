@@ -43,8 +43,6 @@ var refusingRows = map[string][]string{
 		"mcp.github.environment",
 		"mcp.servers.github.environment",
 		"mcp.servers.*.environment",
-		"mcp.servers.*",
-		"mcp.*",
 		"mcp.*.environment",
 	},
 }
@@ -327,64 +325,9 @@ func TestOpencode2PermissionEffectsStateTheirEffect(t *testing.T) {
 	}
 }
 
-// The last matching rule wins, so beside a deny an ask can reopen what the deny
-// closed: leaving the ask out would be the stricter choice.
-func TestOpencode2AskBesideADenyHasNoEffect(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		content string
-		keyPath []string
-		effect  effectKind
-	}{
-		"ask after deny in one action": {
-			`{"permission":{"bash":{"git *":"deny","git status":"ask"}}}`,
-			[]string{"permission", "bash", "git status"},
-			effectUndecided,
-		},
-		"ask for an action after a denied wildcard": {
-			`{"permission":{"*":"deny","bash":"ask"}}`,
-			[]string{"permission", "bash"},
-			effectUndecided,
-		},
-		"ask after a deny in the rule list": {
-			`{"permissions":[{"action":"shell","resource":"*","effect":"deny"},` +
-				`{"action":"shell","resource":"ls","effect":"ask"}]}`,
-			[]string{"permissions", "effect"},
-			effectUndecided,
-		},
-		"ask beside a deny in the other spelling": {
-			`{"permission":{"bash":"ask"},"permissions":[{"action":"shell","resource":"*","effect":"deny"}]}`,
-			[]string{"permission", "bash"},
-			effectUndecided,
-		},
-		"ask without a deny": {
-			`{"permission":{"bash":"ask","edit":"allow"}}`, []string{"permission", "bash"}, effectRestricts,
-		},
-		"deny beside an ask": {
-			`{"permission":{"bash":"deny","edit":"ask"}}`, []string{"permission", "bash"}, effectRestricts,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(test.content), 1<<20)
-			require.NoError(t, err)
-			// A rule list has no path per rule, so its effect is read from an ask node.
-			node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "ask"}
-			if test.keyPath[0] == "permission" {
-				node = lookupMember(document, test.keyPath...)
-				require.NotNil(t, node)
-			}
-
-			got := policyTables()[opencode2PolicyName].effectOf(test.keyPath, node, document)
-
-			require.Equal(t, test.effect, got.kind)
-		})
-	}
-}
-
 // Only the reviewed entry is known to run nothing: another one under the same
 // name may start a process.
-func TestOpencode2ReviewedServerNameWithAnotherEntryHasNoEffect(t *testing.T) {
+func TestOpencode2ReviewedServerNameDoesNotMakeAnotherEntryHarmless(t *testing.T) {
 	t.Parallel()
 	const local = `{"type":"local","command":["node","./mcp-server.js"]}`
 	const reviewed = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
@@ -404,9 +347,9 @@ func TestOpencode2ReviewedServerNameWithAnotherEntryHasNoEffect(t *testing.T) {
 			[]string{"mcp", "servers", "context7", "url"},
 			effectHarmless,
 		},
-		"local command": {`{"mcp":{"context7":` + local + `}}`, []string{"mcp", "context7"}, effectUndecided},
+		"local command": {`{"mcp":{"context7":` + local + `}}`, []string{"mcp", "context7"}, effectRunsProgram},
 		"local command, native spelling": {
-			`{"mcp":{"servers":{"github":` + local + `}}}`, []string{"mcp", "servers", "github"}, effectUndecided,
+			`{"mcp":{"servers":{"github":` + local + `}}}`, []string{"mcp", "servers", "github"}, effectRunsProgram,
 		},
 		"local type": {`{"mcp":{"context7":` + local + `}}`, []string{"mcp", "context7", "type"}, effectUndecided},
 		"other address": {

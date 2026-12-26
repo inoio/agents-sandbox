@@ -351,17 +351,38 @@ selection (#1458) will.
 - The effect is judged against what applies in the sandbox without the setting: the harness's default, or the launcher's
   where it sets one (codex's `danger-full-access`). It can depend on another setting: codex's `never` restricts only
   beside `sandbox_mode = "read-only"`, and `web_search` depends on codex's own sandbox, without which codex turns
-  `cached` into `live`. An opencode2 `ask` rule is undecided beside any `deny` in `permission` or `permissions`: the
-  last matching rule wins, so the `ask` can reopen what the `deny` closed.
+  `cached` into `live`.
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
   or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over.
-- A path without a row, and a row nobody classified, are undecided and get no advice. Among them are codex's `otel` and
-  each MCP server entry other than the reviewed ones, also under a reviewed name, since only the entry says whether it
-  runs a program. A row that admits a
-  value and states no effect fails a test.
+- A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
+  a value and states no effect fails a test.
+- An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
+  command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
+  `http_headers_helper` are commands too.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
   claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
+
+### Parts of a config
+
+A part is what the import selection (#1458) will take over or leave out as a whole, the smallest piece that is valid
+alone (`setting_part.go`). The rows divide a file: a table with rows below it is divided further, anything else is one
+part at its reviewed path or its topmost unreviewed one. Rows state the exceptions:
+
+- A provider's entry is one part, unreviewed options included. claude-code's API key, auth token and base URL are one
+  part, since a key left without its base URL would be scoped to Anthropic's host.
+- An MCP server's entry is one part, also where the walk refuses the whole table above it (claude-code's `mcpServers`).
+- opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
+  `agent` belongs to the part `agent`, which is unreviewed as a whole.
+
+A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless.
+So a permission block with an `allow` rule loosens and is still taken over.
+
+Leaving a part out never refuses here; it warns when a restriction goes with it, when the part is unreviewed and may be
+one, and when an opencode2 `formatter` table or plugin list switches something off that another config can switch on.
+`mentionedBy` names the parts that hold an omitted MCP server's name, over all files of the unit. It skips harmless
+settings, so a model of the same name is not reported. Whether what remains is valid, such as a `model` of a provider
+left out, is the walk's to decide.
 
 ### claude-code `settings.json`
 
