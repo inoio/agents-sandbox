@@ -251,3 +251,13 @@ func TestReviewImportAuthorizesNothingForARefusedSetting(t *testing.T) {
 	require.Empty(t, namedSetting(t, result, "foo").Consent)
 	require.NotEmpty(t, namedSetting(t, result, "bar").Consent)
 }
+
+func TestReviewImportAuthorizesNothingInsideARefusedProvider(t *testing.T) {
+	t.Parallel()
+	result := review(t, codexTransferPolicy(), codexConfigFile(
+		"[model_providers.acme]\nbase_url = \"https://llm.example.com\"\nfoo = 1\n"+
+			"[model_providers.acme.http_headers]\nx = \"y\"\n"))
+
+	require.NotNil(t, result.Settings[0].Refusal)
+	require.Empty(t, result.Settings[0].Consent)
+}

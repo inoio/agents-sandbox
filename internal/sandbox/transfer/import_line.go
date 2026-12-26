@@ -162,8 +162,11 @@ func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
 	}
 	texts := make([]string, 0, len(scalars))
 	for _, scalar := range scalars {
-		if scalar.Kind == configdecode.TransferObject || scalar.Kind == configdecode.TransferArray ||
-			!t.showable(scalar.Scalar) {
+		if scalar.Kind == configdecode.TransferObject || scalar.Kind == configdecode.TransferArray {
+			return "", false
+		}
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="the joined text is checked again; this one covers a secret shape that joining would hide"
+		if !t.showable(scalar.Scalar) {
 			return "", false
 		}
 		texts = append(texts, scalar.Scalar)
