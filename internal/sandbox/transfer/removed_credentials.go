@@ -1,7 +1,9 @@
 package transfer
 
 import (
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
@@ -22,10 +24,20 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 			if len(path) > 1 {
 				table = path[len(path)-2]
 			}
+			before := len(found)
 			found.collect(table, path[len(path)-1], node)
+			if len(path) == 1 && slices.Contains(claudeOmittableTopLevel, path[0]) {
+				found = append(found[:before], slices.DeleteFunc(found[before:], isProgramPath)...)
+			}
 		}
 	}
 	return found
+}
+
+// isProgramPath reports whether a value of a credential helper's command is the
+// path of a program or file, which yields the credential and is not one.
+func isProgramPath(value string) bool {
+	return secretshape.IsFilesystemPath(value) && !secretshape.LooksLikeSecretValue(value)
 }
 
 // removedValues are the possible credentials collected so far.
@@ -51,6 +63,7 @@ func (v *removedValues) collect(table, key string, node *configdecode.TransferVa
 		if words := strings.Fields(node.Scalar); len(words) > 1 {
 			v.add(words[len(words)-1])
 		}
+		v.addPairValues(node.Scalar)
 	}
 }
 
@@ -58,6 +71,20 @@ func (v *removedValues) add(value string) {
 	if len(value) >= minSecretLength {
 		*v = append(*v, value)
 	}
+}
+
+// addPairValues adds the value of each name=value pair in text, as a cookie, a
+// query, or a parameter list writes them.
+func (v *removedValues) addPairValues(text string) {
+	for _, pair := range strings.FieldsFunc(text, isPairDelimiter) {
+		if _, value, paired := strings.Cut(pair, "="); paired {
+			v.add(strings.Trim(value, `"'`))
+		}
+	}
+}
+
+func isPairDelimiter(character rune) bool {
+	return unicode.IsSpace(character) || strings.ContainsRune(";&,", character)
 }
 
 // mayBeCredential reports whether the scalar under key, in the table of that

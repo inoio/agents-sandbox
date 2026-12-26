@@ -565,3 +565,73 @@ func TestARemovedEntryIsReadByItsTable(t *testing.T) {
 
 	require.Equal(t, []string{"abcdefgh"}, credentialsAt(document, [][]string{{"env", "JIRA_PAT"}}))
 }
+
+// A header may wrap its token in pairs, so each pair's value is searched for.
+func TestARemovedPairValueDoesNotStayInAnotherSetting(t *testing.T) {
+	t.Parallel()
+	for name, header := range map[string]string{
+		"a cookie":           "session=opaque-value-1",
+		"among other pairs":  "a=1; session=opaque-value-1; b=2",
+		"a quoted value":     `session=\"opaque-value-1\"`,
+		"comma-separated":    "Digest user=x,response=opaque-value-1,qop=auth",
+		"query-like entries": "a=1&session=opaque-value-1&b=2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, refusal := parseUnitDocument(UnitFile{
+				Path: unitJSON, Content: []byte(`{"headers":{"Cookie":"` + header + `"}}`),
+			})
+			require.Nil(t, refusal)
+
+			require.Contains(t, credentialsAt(document, [][]string{{"headers"}}), "opaque-value-1")
+		})
+	}
+}
+
+// A credential helper names the program that yields the credential, and a
+// restriction may name that program too.
+func TestACredentialHelpersProgramPathIsNoCredential(t *testing.T) {
+	t.Parallel()
+	for _, key := range claudeOmittableTopLevel {
+		for name, command := range map[string]string{
+			"a program":                 "/opt/tools/print-key",
+			"below the home directory":  "~/.claude/print-key.sh",
+			"run by an interpreter":     "bash /opt/tools/print-key",
+			"a program with a variable": "/opt/tools/print-key ${PROFILE}",
+		} {
+			t.Run(key+", "+name, func(t *testing.T) {
+				t.Parallel()
+				result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+					`{"`+key+`":"`+command+`","permissions":{"deny":["Bash(/opt/tools/print-key)",`+
+						`"Read(~/.claude/print-key.sh)"]}}`))
+
+				require.Empty(t, result.Refusals)
+			})
+		}
+	}
+}
+
+// What a helper's command holds besides paths is still a credential.
+func TestACredentialHelpersLiteralStillCounts(t *testing.T) {
+	t.Parallel()
+	for name, command := range map[string]string{
+		"a bare literal":      "opaque-value-1",
+		"an argument":         "echo opaque-value-1",
+		"a flag's value":      "/opt/tools/print-key --token=opaque-value-1",
+		"a base64-like value": "/opaque-value-1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, refusal := parseUnitDocument(UnitFile{
+				Path: unitJSON, Content: []byte(`{"apiKeyHelper":"` + command + `"}`),
+			})
+			require.Nil(t, refusal)
+
+			found := credentialsAt(document, [][]string{{"apiKeyHelper"}})
+
+			require.True(t, slices.ContainsFunc(found, func(value string) bool {
+				return strings.HasSuffix(value, "opaque-value-1")
+			}), "%q", found)
+		})
+	}
+}
