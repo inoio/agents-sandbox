@@ -325,9 +325,14 @@ func (p opencode2Policy) envNamesDecision(
 		if !hasHost {
 			return refuse(ReasonCredentialUnclassified)
 		}
+		keyHeaders := p.configKeyHeaders(keyPath[1])
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, item.Scalar, keyHeaders)
+		if !declared && seedsForUninterceptedPort(ctx, keyProviders, keyPath[1], keySettings, keyBaseURL) {
+			return refuse(ReasonCredentialEndpointPort)
+		}
 		return declaredReference(ctx, CredentialBinding{
 			Provider: keyPath[1], EnvVar: item.Scalar, Hosts: []string{host}, Host: host,
-			Form: ReferenceEnv, KeyHeaders: p.configKeyHeaders(keyPath[1]),
+			Form: ReferenceEnv, KeyHeaders: keyHeaders,
 		})
 	})
 }
@@ -432,7 +437,11 @@ func (p opencode2Policy) nativeBaseURLAllowed(
 // A missing baseURL takes the catalogue default and is not refused.
 func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
 	baseURL := providerOption(ctx.Document, keyPath[1], keyBaseURL)
-	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
+	allowed := p.baseURLAllowed
+	if keyPath[0] == keyProviders {
+		allowed = p.nativeBaseURLAllowed
+	}
+	return baseURL != nil && allowed(keyPath, baseURL, ctx).Disposition == Refuse
 }
 
 // httpsHostGateway reports whether the provider's baseURL is an https URL on

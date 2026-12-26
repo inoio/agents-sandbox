@@ -2452,3 +2452,27 @@ func opencode2SeedDeclaring(t *testing.T, document string, declared map[string][
 		DeclaredEnvVars: declared,
 	})
 }
+
+// The runtime substitutes no secret on another port, so none is offered there.
+func TestOpencode2NativeEnvOnAnUninterceptedPort(t *testing.T) {
+	t.Parallel()
+	const config = `{"providers":{"p":{"env":["P_API_KEY"],` +
+		`"settings":{"baseURL":"https://llm.example.com:8443/v1"}}}}`
+
+	result := opencode2Seed(t, config)
+
+	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, reasonsOrNil(result.Refusals))
+	require.Empty(t, result.Missing)
+	declared := opencode2SeedDeclaring(t, config, map[string][]string{"P_API_KEY": {"llm.example.com"}})
+	require.Empty(t, declared.Refusals)
+}
+
+// A path left to the user tier must not keep the key's secret from being offered.
+func TestOpencode2NativeKeyBesideADeclaredPathIsOffered(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"p":{"settings":{"baseURL":"https://llm.example.com/proxy",`+
+		`"apiKey":"{env:P_API_KEY}"}}}}`, "providers.p.settings.baseURL")
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	require.Len(t, result.Missing, 1)
+}
