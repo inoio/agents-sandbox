@@ -85,6 +85,9 @@ type declarations struct {
 	// seen fingerprints the unit's files as the questions read them, nil when the
 	// import stopped before the settings.
 	seen map[string][sha256.Size]byte
+	// existingCopy is a managed copy that kept the settings from being asked
+	// about, empty when there was none.
+	existingCopy string
 	// importNothing is true when the user chose to import nothing.
 	importNothing bool
 	// refusal is why the unit is not imported without asking the user.

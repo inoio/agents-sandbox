@@ -60,8 +60,13 @@ type removedValues []string
 // collect adds those of the value under key, in the table of that name, and of
 // everything below it.
 func (v *removedValues) collect(table, key string, node *configdecode.TransferValue) {
+	record, _ := transferToAny(node).(map[string]any)
+	namedSecret := secretshape.NameValuePairLeaksValue(record)
 	for _, member := range node.Members {
 		v.collect(key, member.Key, member.Value)
+		if namedSecret && member.Key == "value" {
+			v.addScalars(member.Value)
+		}
 	}
 	for index, element := range node.Elements {
 		// A secret-named flag makes the next argument its value.
@@ -78,6 +83,17 @@ func (v *removedValues) collect(table, key string, node *configdecode.TransferVa
 			v.add(words[len(words)-1])
 		}
 		v.addPairValues(node.Scalar)
+	}
+}
+
+// addScalars adds every scalar at or below node.
+func (v *removedValues) addScalars(node *configdecode.TransferValue) {
+	v.add(node.Scalar)
+	for _, member := range node.Members {
+		v.addScalars(member.Value)
+	}
+	for _, element := range node.Elements {
+		v.addScalars(element)
 	}
 }
 

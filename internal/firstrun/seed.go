@@ -227,6 +227,10 @@ func (run seedRun) seedStrict(
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
 	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
+	existingCopy := decl.existingCopy
+	if copies := run.existingCopies(policy); len(copies) > 0 {
+		existingCopy = copies[0]
+	}
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
@@ -237,9 +241,9 @@ func (run seedRun) seedStrict(
 		// unknown until it is fixed.
 		skips.refused = append(skips.refused, fmt.Sprintf(
 			"Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile))
-	case len(run.existingCopies(policy)) > 0:
+	case existingCopy != "":
 		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: the managed config `%s` already exists.", run.existingCopies(policy)[0]))
+			"Did not copy the transfer unit: the managed config `%s` already exists.", existingCopy))
 	case writesSecrets(admitted) && run.secretFileIsLink():
 		skips.refused = append(skips.refused, fmt.Sprintf(
 			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+

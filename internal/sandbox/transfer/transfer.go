@@ -1010,9 +1010,10 @@ func (v *transferVisitor) admitsContainer(rendered []int, node *configdecode.Tra
 }
 
 // authorizesMembers reports whether a user pattern authorizes something inside
-// the table at the decoded path.
+// the table at the decoded path. It never does for an empty table, which consent
+// for a member would otherwise admit.
 func (v *transferVisitor) authorizesMembers(decoded []string, node *configdecode.TransferValue) bool {
-	return node.Kind == configdecode.TransferObject && v.patterns.Below(decoded)
+	return node.Kind == configdecode.TransferObject && len(node.Members) > 0 && v.patterns.Below(decoded)
 }
 
 // userAuthorized reports whether a user pattern authorizes the node at the

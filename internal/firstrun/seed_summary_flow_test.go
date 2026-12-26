@@ -137,6 +137,32 @@ func TestSeedRefusesAConfigEditedWhileItWaitedForTheLockThoughNothingWasAsked(t 
 	require.False(t, ok)
 }
 
+func TestSeedInstallsNothingUnshownWhenAManagedCopyDisappearsBeforeTheLock(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var managedCopy string
+
+	slugDir, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"formatter":true}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(paths configpaths.ConfigPaths, _ string) {
+			dir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			writeHostFile(t, dir, "opencode.jsonc", `{}`)
+			managedCopy = filepath.Join(dir, "opencode.jsonc")
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				require.NoError(t, os.Remove(managedCopy))
+				return acquire(slug, name, onWait)
+			}
+		})
+
+	require.ErrorContains(t, err, "already exist")
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
 func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
 	var offers []SummaryOffer
 

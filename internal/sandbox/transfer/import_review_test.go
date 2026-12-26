@@ -555,6 +555,24 @@ func TestReviewImportNamesAMissingSecretOnItsOwnSettingOnly(t *testing.T) {
 	require.Empty(t, result.Settings[2].Missing)
 }
 
+func TestANameValueRecordIsACredential(t *testing.T) {
+	t.Parallel()
+	for name, value := range map[string]string{"a string": `"plainvalue42"`, "a list": `["plainvalue42"]`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := review(t, opencode2TransferPolicy(), []UnitFile{
+				{Path: unitConfig, Content: []byte(`{"entries":[{"name":"API_KEY","value":` + value + `}]}`)},
+				{Path: unitJSON, Content: []byte(`{"provider":{"acme":{"name":"plainvalue42"}}}`)},
+			})
+
+			provider := namedSetting(t, result, "provider.acme")
+			require.NotContains(t, provider.Name+provider.Shown+provider.Value, "plainvalue42")
+			require.Len(t, result.Refusals, 1)
+			require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+		})
+	}
+}
+
 // A part such as env.JIRA_PAT is removed on its own, without its table.
 func TestARemovedEntryIsReadByItsTable(t *testing.T) {
 	t.Parallel()
@@ -725,6 +743,24 @@ func TestReviewImportKeepsProgramsLeftOutThatSavedPatternsAuthorize(t *testing.T
 	require.Equal(t, AdviseNothing, namedSetting(t, result, "fooPolicy").Advice)
 }
 
+func TestReviewImportKeepsALooseningThatASavedPatternCoversLeftOut(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("approval_policy")
+	require.NoError(t, err)
+	shared := seedShared()
+	shared.UserPatterns = []keypattern.Pattern{saved}
+	request := UnitWalkRequest{
+		Policy: codexTransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+		Files: codexConfigFile("sandbox_mode = \"read-only\"\napproval_policy = \"never\"\n"),
+	}
+	restricting := ReviewImport(request, nil)
+	require.Equal(t, AdviseTakeOver, namedSetting(t, restricting, "approval_policy").Advice)
+
+	loosening := ReviewImport(request, []int{settingNamed(t, restricting, "sandbox_mode")})
+
+	require.Equal(t, AdviseLeaveOut, namedSetting(t, loosening, "approval_policy").Advice)
+}
+
 func TestReviewImportAuthorizesEachServerNotTheTableAboveThem(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
@@ -747,6 +783,25 @@ func TestReviewImportHidesAndRefusesACredentialOfACheckedOnlyFile(t *testing.T) 
 	require.NotContains(t, note.Name+note.Shown+note.Value, "rosebudpass")
 	require.Len(t, result.Refusals, 1)
 	require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+}
+
+func TestConsentForAMemberDoesNotAdmitItsEmptyTable(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("mcpServers.docs.**")
+	require.NoError(t, err)
+	request := TransferRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Path: ".claude/settings.json",
+		Content: []byte(`{"mcpServers":{}}`), UserPatterns: []keypattern.Pattern{saved},
+	}
+
+	seed := Transfer(request)
+	request.Direction, request.SetAsideUnreviewed = TransferWriteBack, true
+	writeBack := Transfer(request)
+
+	require.Len(t, seed.Refusals, 1)
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}}, seed.Declarable)
+	require.Empty(t, writeBack.Refusals)
+	require.Nil(t, lookupMember(writeBack.Installed, "mcpServers"))
 }
 
 func TestWalkKeepsATableWithConsentForOneOfItsMembers(t *testing.T) {

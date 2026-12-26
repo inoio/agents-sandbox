@@ -413,8 +413,8 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
-  authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes it recommended,
-  except for a setting that runs a program: what it runs may have changed since.
+  authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes an undecided one
+  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since.
 - A mention of a left-out server is named only for settings that stay.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
   any reference is resolved. A remaining setting may mention a left-out server; the dialog names both.
@@ -467,8 +467,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
 possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
 (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, and any entry of an env, header or query table its rule does not
-clear. Values below 8 characters never count, since they stand in any config.
+a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
+entry of an env, header or query table its rule does not clear. Values below 8 characters never count, since they stand in any config.
 
 ### claude-code `settings.json`
 

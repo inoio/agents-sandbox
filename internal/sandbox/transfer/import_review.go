@@ -132,12 +132,9 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
-		// A saved pattern never preselects a program: what it runs may have
-		// changed since the pattern was saved.
-		if judged.effect.kind != EffectRunsProgram &&
-			slices.ContainsFunc(consented[setting.file], func(path []string) bool {
-				return overlaps(path, setting.part.paths)
-			}) {
+		if slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+			return overlaps(path, setting.part.paths)
+		}) {
 			advice = authorized(advice, consent[index])
 		}
 		line := ImportSetting{
@@ -160,15 +157,17 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 
 // authorized is the advice for a setting with a path the user tier has to
 // authorize. One that still needs consent is theirs to decide; one their saved
-// patterns cover is decided already.
+// patterns cover is decided already. A saved pattern never overrides advice to
+// leave a setting out: what it now does may differ from when it was saved.
 func authorized(advice ImportAdvice, consent []DeclarablePath) ImportAdvice {
-	if len(consent) == 0 {
+	switch {
+	case len(consent) == 0 && advice == AdviseNothing:
 		return AdviseTakeOver
-	}
-	if advice == AdviseTakeOver {
+	case len(consent) > 0 && advice == AdviseTakeOver:
 		return AdviseNothing
+	default:
+		return advice
 	}
-	return advice
 }
 
 func indexSet(indexes []int) map[int]bool {

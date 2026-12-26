@@ -133,8 +133,8 @@ Taking over a setting that is `not reviewed` also saves its name to learn.safe-k
 The [hook](#claude-code-hooks), [plugin](#opencode2-mcp-servers-and-plugins) and secret questions come first and are not
 repeated in the summary. Your host files are never edited.
 
-A setting that runs a program is never preselected, also when a saved `learn.safe-key-patterns` entry allows it.
-Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
+A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
+entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
 
 ### Claude Code hooks
 

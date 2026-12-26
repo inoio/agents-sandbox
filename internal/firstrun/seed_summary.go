@@ -56,8 +56,10 @@ func (run seedRun) offerSettings(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate,
 	declared envsecret.TransferDeclarations, opts SeedOptions,
 ) {
-	// The install refuses beside a managed copy whatever the user answers.
-	if len(run.existingCopies(policy)) > 0 {
+	// The install refuses beside a managed copy whatever the user answers, also
+	// one removed by then, since nothing was shown.
+	if copies := run.existingCopies(policy); len(copies) > 0 {
+		collected.existingCopy = copies[0]
 		return
 	}
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
