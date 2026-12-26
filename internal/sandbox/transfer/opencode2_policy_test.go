@@ -107,6 +107,13 @@ func requireRefused(t *testing.T, want TransferReason, decision Decision, msgAnd
 	require.Equal(t, Decision{Disposition: Refuse, Reason: want}, decision, msgAndArgs...)
 }
 
+func requireUncoveredSecret(t *testing.T, decision Decision) {
+	t.Helper()
+	require.Equal(t, Decision{
+		Disposition: Refuse, Reason: ReasonWriteBackChanged, Meaning: uncoveredSecretMeaning,
+	}, decision)
+}
+
 func TestOpencode2SchemaRow(t *testing.T) {
 	t.Parallel()
 
@@ -354,7 +361,7 @@ func TestOpencode2ExcludedPaths(t *testing.T) {
 	require.Equal(t, AuthorizedReference, apiKey(`"{env:OPENROUTER_API_KEY}"`).Disposition)
 	requireRefused(t, ReasonDependencyMissing, apiKey(`"${UNDECLARED}"`))
 	requireRefused(t, ReasonCredentialConflict, apiKey(`"${ELSEWHERE_KEY}"`))
-	requireRefused(t, ReasonWriteBackChanged, opencode2DecideIn(t, TransferWriteBack,
+	requireUncoveredSecret(t, opencode2DecideIn(t, TransferWriteBack,
 		`{"provider":{"openrouter":{"options":{"apiKey":"${ELSEWHERE_KEY}"}}}}`, declared,
 		"provider", "openrouter", "options", "apiKey"))
 	for _, form := range []string{`"{file:/etc/key}"`, `"prefix ${OPENROUTER_API_KEY}"`, `"${OPENROUTER_API_KEY"`} {
@@ -1488,7 +1495,7 @@ func TestOpencode2HeaderReferenceToAnotherHostIsAConflict(t *testing.T) {
 	document := mcpHeaderDocument(`{"Authorization":"Bearer ${K}"}`)
 
 	requireRefused(t, ReasonCredentialConflict, opencode2DecideIn(t, TransferSeed, document, declared, path...))
-	requireRefused(t, ReasonWriteBackChanged, opencode2DecideIn(t, TransferWriteBack, document, declared, path...))
+	requireUncoveredSecret(t, opencode2DecideIn(t, TransferWriteBack, document, declared, path...))
 }
 
 func TestSplitMCPServerMemberNamesTheSecondEndpoint(t *testing.T) {

@@ -338,7 +338,7 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 		},
 		ReasonSplitMCPServer: {"declare each server in one file", "declare each server in one file"},
 		ReasonExcludedPath: {
-			"Remove it from the config and declare it there, then import again.",
+			"Remove the setting from the config, then import again;",
 			"remove the credential and declare it as a secret in `env.secret.yaml`",
 		},
 		ReasonCredentialUnclassified: {
@@ -510,4 +510,47 @@ func TestWriteBackHidesAKeyEqualToACredentialOfASetAsideSetting(t *testing.T) {
 
 	require.Empty(t, result.Refusals)
 	require.Equal(t, []string{"unreviewed", "<key 1>"}, result.LeftOut)
+}
+
+// A header the policy shows by name is still hidden when it spells a credential.
+func TestRefusalLocationsHideAHeaderNameEqualToItsCredential(t *testing.T) {
+	t.Parallel()
+
+	for _, patterns := range [][]string{nil, {"mcp.**"}} {
+		result := opencode2Seed(t, mcpHeaderDocument(`{"plainvalue42":"Bearer plainvalue42"}`), patterns...)
+
+		require.NotEmpty(t, result.Refusals)
+		require.NotContains(t, strings.Join(locations(result.Refusals), " "), "plainvalue42")
+	}
+}
+
+func TestRenderAnExcludedPathDoesNotSuggestAReference(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"provider":{"openai":{"options":{"headers":{"X-Tenant":"{env:TENANT}"}}}}}`)
+	text := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
+
+	require.Contains(t, text, "(at `provider.openai.options.headers`)")
+	require.Contains(t, text, "Remove the setting from the config, then import again; a secret reference in its "+
+		"place is not taken either.")
+}
+
+// The session need not have changed anything: the declaration's host decides.
+func TestRenderAWriteBackForAnUncoveredSecretNamesItsHost(t *testing.T) {
+	t.Parallel()
+	const variable = "ANTHROPIC_API_KEY"
+	document := parsedEffect(t, `{"env":{"`+variable+`":"${`+variable+`}"}}`)
+	decision := claudePlaceholderDecision(lookupMember(document, "env", variable), &PolicyContext{
+		Direction: TransferWriteBack, Document: document,
+		DeclaredEnvVars:     map[string][]string{variable: {"llm.example.com"}},
+		LiteralPlaceholders: map[string]bool{variable: true},
+	}, variable, claudeAPIKeyHeader)
+
+	text := Render("settings.json", "claude-code", TransferWriteBack, []TransferRefusal{{
+		Reason: decision.Reason, Meaning: decision.Meaning, Location: []string{"env", variable}, Offset: -1,
+	}})
+
+	require.Contains(t, text, "does not cover the endpoint (at `env."+variable+"`)")
+	require.Contains(t, text, "add it to that secret's `host` in `env.secret.yaml`")
+	require.NotContains(t, text, "undo that change")
 }

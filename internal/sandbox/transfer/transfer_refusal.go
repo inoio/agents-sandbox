@@ -67,6 +67,11 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonOmittedEntryChanged:    "a setting the import asks about, or a script it calls, changed since",
 }
 
+// uncoveredSecretMeaning marks a write-back refusal for a secret reference
+// whose declaration does not reach the endpoint, which the session need not
+// have changed.
+const uncoveredSecretMeaning = "it references a secret whose `host` does not cover the endpoint"
+
 // userDirPlaceholder stands in a fix for the agent's user config directory.
 const userDirPlaceholder = "%DIR%"
 
@@ -205,9 +210,13 @@ func renderPrimaryRefusal(
 			"reviewed transfer policy" + first + "." + unchanged + " Copy the settings you need into your user " +
 			"config's `" + userConfigDir(agentName) + "/` directory, or " + howToAllow(all)
 	case ReasonExcludedPath, ReasonCredentialUnclassified:
+		next := "Remove it from the config and declare it there, then import again."
+		if refusal.Reason == ReasonExcludedPath {
+			next = "Remove the setting from the config, then import again; a secret reference in its place is " +
+				"not taken either."
+		}
 		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
-			"secrets (`env.secret.yaml`), and no path pattern can admit it. Remove it from the config and declare " +
-			"it there, then import again." + unchanged
+			"secrets (`env.secret.yaml`), and no path pattern can admit it. " + next + unchanged
 	case ReasonMCPHeaderUnsupported:
 		return "Did not copy `" + file + "`: an MCP header" + at + " cannot be taken. A credential header is " +
 			"stored as a secret only for an https remote server with a plain host and a single token, optionally " +
@@ -272,6 +281,11 @@ func renderWriteBack(file, agentName string, refusal TransferRefusal) string {
 		return "Did not update the managed `" + file + "`: an MCP header" + locationClause(refusal.Location) +
 			" no longer holds the declared secret reference, or is a header the transfer cannot take. Restore " +
 			"the reference (`${NAME}` or `{env:NAME}` of a scoped secret) or remove the header. It stays as it was."
+	}
+	if refusal.Meaning == uncoveredSecretMeaning {
+		return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was. " +
+			"To unblock it, point the endpoint back to a host the secret covers, or, if you trust the new one, " +
+			"add it to that secret's `host` in `env.secret.yaml`."
 	}
 	return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was. " +
 		"To unblock it, " + reasonFix(refusal.Reason, agentName) + "."
