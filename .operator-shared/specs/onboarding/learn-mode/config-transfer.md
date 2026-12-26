@@ -318,6 +318,27 @@ cannot be distinguished from a credential by intent. This is a bounded supported
 prevention of arbitrary covert encoding by a malicious writer. That limitation does not authorize
 unrestricted identifiers, prompts, commands, permission resources, package selectors, or endpoint paths.
 
+### Effect of a setting
+
+Every policy row that admits a value states what the setting does for the user (`setting_effect.go`): harmless,
+restricts, loosens or runs a program, each but the first with a short reason. Nothing reads the effects yet; the import
+selection (#1458) will.
+
+- The effect is judged against what applies in the sandbox without the setting: the harness's default, or the launcher's
+  where it sets one (codex's `danger-full-access`). It can depend on another setting: codex's `never` restricts only
+  beside `sandbox_mode = "read-only"`, and `web_search` depends on codex's own sandbox, without which codex turns
+  `cached` into `live`. An opencode2 `ask` rule is undecided beside any `deny` in `permission` or `permissions`: the
+  last matching rule wins, so the `ask` can reopen what the `deny` closed.
+- `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
+  or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over.
+- A path without a row, and a row nobody classified, are undecided and get no advice. Among them are codex's `otel` and
+  each MCP server entry other than the reviewed ones, also under a reviewed name, since only the entry says whether it
+  runs a program. A row that admits a
+  value and states no effect fails a test.
+- Plugins and hooks keep their own questions, whatever the advice for the setting is.
+- Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
+  claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
+
 ### claude-code `settings.json`
 
 `claudeCodePolicy` (`claude_policy.go`) decides the host seed of `~/.claude/settings.json`, the unit `agent.ConfigUnit`
@@ -327,7 +348,8 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 
 - **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
   `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
-  `permissions.defaultMode` in `default`, `acceptEdits`, `plan`. `bypassPermissions` is the user tier's.
+  `permissions.defaultMode` in `default`, `acceptEdits`, `plan`, `dontAsk`. `auto` and `bypassPermissions` refuse. The
+  write-back admits the same modes, so an imported one does not block a later save.
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the

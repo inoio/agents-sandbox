@@ -194,6 +194,11 @@ func TestClaudeWriteBackAsksConsentOnlyWhenTheDefaultModeLoosens(t *testing.T) {
 	require.Empty(t, tightened.Consents)
 	require.Equal(t, [][]string{{"permissions", "defaultMode"}}, tightened.Changes)
 
+	const held = `{"model":"opus","permissions":{"defaultMode":"dontAsk"}}`
+	besideDontAsk := claudeWriteBack(t, `{"permissions":{"defaultMode":"dontAsk"}}`, held)
+	require.Empty(t, besideDontAsk.Refusals, "an imported mode does not block a later save")
+	require.Empty(t, besideDontAsk.Consents)
+
 	bypass := claudeWriteBack(t, `{}`, `{"permissions":{"defaultMode":"bypassPermissions"}}`)
 	require.NotEmpty(t, bypass.Refusals, "bypassPermissions is the user tier's")
 }

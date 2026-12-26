@@ -1,6 +1,6 @@
 package transfer
 
-// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone|undecided)$ RETURN_ZERO reason="allow() is the zero Decision, CompareNone the zero CompareMode and undecided the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
 import (
 	"net/url"
@@ -29,6 +29,11 @@ const (
 	keyCodexBaseURL     = "base_url"
 	keyCodexEnvKey      = "env_key"
 	keyCodexBearerToken = "experimental_bearer_token"
+	keyCodexSandboxMode = "sandbox_mode"
+	codexReadOnly       = "read-only"
+	codexFullAccess     = "danger-full-access"
+	codexShellTool      = "shell_tool"
+	codexSearchOff      = "disabled"
 	// codexAuthHeader is the header codex sends a provider's key in.
 	codexAuthHeader = "authorization"
 )
@@ -54,7 +59,7 @@ var (
 	// nor load remote code, whichever way they are set; any other is the user
 	// tier's.
 	codexFeatures = []string{
-		"shell_tool", "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
+		codexShellTool, "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
 		"fast_mode", "ultrafast_mode", "image_generation", "mentions_v2", "prevent_idle_sleep",
 		"enable_request_compression", "unbounded_connection_retries", "default_mode_request_user_input",
 	}
@@ -165,44 +170,63 @@ var codexRows = func() []policyRow {
 	providers := named(codexConfigUnit().ProviderKey)
 	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
 	return []policyRow{
-		row(valueRow(modelNameDecision), named(keyModel, "review_model")),
-		row(pathRow(codexModelProviderDecision), named("model_provider")),
-		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")),
-		row(inSetRow([]string{keyAuto, "concise", "detailed", "none"}), named("model_reasoning_summary")),
-		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")),
-		row(inSetRow([]string{"disabled", "cached", "indexed", "live"}), named("web_search")),
-		row(inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", "none"}), named("file_opener")),
-		row(valueRow(codexSizeDecision), named(codexSizes...)),
-		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")),
-		row(objectRow, named(keyCodexTUI)),
-		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")),
-		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")),
-		row(objectRow, named("features")),
-		row(switchRow, named("features"), named(codexFeatures...)),
+		row(valueRow(modelNameDecision), named(keyModel, "review_model")).having(harmless),
+		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
+		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).having(harmless),
+		row(
+			inSetRow([]string{keyAuto, "concise", "detailed", "none"}),
+			named("model_reasoning_summary"),
+		).having(harmless),
+		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).having(harmless),
+		row(
+			inSetRow([]string{codexSearchOff, "cached", "indexed", "live"}),
+			named("web_search"),
+		).havingEffect(codexWebSearchEffect),
+		row(
+			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", "none"}),
+			named("file_opener"),
+		).having(harmless),
+		row(valueRow(codexSizeDecision), named(codexSizes...)).having(harmless),
+		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")).having(harmless),
+		row(objectRow, named(keyCodexTUI)).having(harmless),
+		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")).having(harmless),
+		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")).having(harmless),
+		row(objectRow, named("features")).having(harmless),
+		row(switchRow, named("features"), named(codexShellTool)).
+			havingByValue(map[string]settingEffect{jsonFalse: restricts("the agent runs no commands")}, harmless),
+		row(switchRow, named("features"), named(codexFeatures...)).having(harmless),
 		// "never" asks for nothing, so the user has to declare it.
-		row(reviewedScalarRow(configdecode.TransferString, "on-request", "untrusted"), named("approval_policy")),
-		row(inSetRow([]string{"read-only", "workspace-write", "danger-full-access"}), named("sandbox_mode")),
+		row(reviewedScalarRow(configdecode.TransferString, "on-request", "untrusted"), named("approval_policy")).
+			havingEffect(codexApprovalEffect),
+		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
+			havingByValue(map[string]settingEffect{
+				codexReadOnly:     restricts("codex keeps its commands from writing"),
+				"workspace-write": restricts("codex limits where its commands write"),
+				codexFullAccess:   harmless,
+			}, undecided),
 
-		row(objectRow, providers),
-		row(pathRow(codexProviderDecision), providers, id),
-		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)),
-		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)),
-		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")),
+		row(objectRow, providers).having(harmless),
+		row(pathRow(codexProviderDecision), providers, id).having(harmless),
+		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
+		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).having(harmless),
+		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
 		// Either sends a credential the import does not scope: the user's OpenAI
 		// login, or the key outside an HTTPS request.
-		row(pathRow(falseOnly), providers, id, named("requires_openai_auth", "supports_websockets")),
-		row(numberRow(0, maxCodexProviderNumber, true), providers, id, named(codexProviderNumbers...)),
-		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)),
-		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)),
+		row(pathRow(falseOnly), providers, id, named("requires_openai_auth", "supports_websockets")).having(harmless),
+		row(numberRow(0, maxCodexProviderNumber, true), providers, id, named(codexProviderNumbers...)).having(harmless),
+		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)).having(harmless),
+		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), providers, id, named(
 			"http_headers", "env_http_headers", "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
 
-		row(objectRow, named(keyCodexMCP)),
+		row(objectRow, named(keyCodexMCP)).having(harmless),
 		rowAndBelow(nil, named(keyCodexMCP), id),
-		rowAndBelow(nil, named(codexOmittableTopLevel...)),
+		rowAndBelow(nil, named("notify")).having(runsProgram("runs a program")),
+		rowAndBelow(nil, named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),
+		rowAndBelow(nil, named("otel")),
 		// Unreviewed settings, spelled so a refusal can name them.
 		rowAndBelow(nil, providers, id, id),
 		rowAndBelow(nil, named(keyCodexTUI), id),
@@ -210,6 +234,61 @@ var codexRows = func() []policyRow {
 		rowAndBelow(nil, id),
 	}
 }()
+
+// codexSandboxMode is the document's sandbox mode, or the launcher's default
+// from the system config when it sets none.
+func codexSandboxMode(document *configdecode.TransferDocument) string {
+	if mode := lookupMember(document, keyCodexSandboxMode); mode != nil {
+		return mode.Scalar
+	}
+	return codexFullAccess
+}
+
+// codexApprovalEffect judges an approval policy against on-request, codex's
+// default for the workspace the launcher trusts. Without prompts a read-only
+// agent cannot get out of its sandbox; in any other it only asks less.
+var codexApprovalEffect rowEffect = func(
+	node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	switch node.Scalar {
+	case "on-request":
+		return harmless
+	case "untrusted":
+		return restricts("the agent asks before a command no rule allows")
+	case "never":
+		if codexSandboxMode(document) == codexReadOnly {
+			return restricts("the agent cannot ask to leave its read-only sandbox")
+		}
+		return loosens("the agent never asks")
+	}
+	return undecided
+}
+
+// codexWebSearchEffect judges a search mode against codex's default, cached.
+// Without its own sandbox codex turns cached into live, but keeps a configured
+// indexed or disabled.
+var codexWebSearchEffect rowEffect = func(
+	node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	searchesLive := codexSandboxMode(document) == codexFullAccess
+	switch node.Scalar {
+	case codexSearchOff:
+		return restricts("the agent cannot search the web")
+	case "indexed":
+		if searchesLive {
+			return restricts("the agent searches an index, not the live web")
+		}
+		return loosens("the agent searches more than codex's cache")
+	case "live":
+		if searchesLive {
+			return harmless
+		}
+		return loosens("the agent searches the live web")
+	case "cached":
+		return harmless
+	}
+	return undecided
+}
 
 // codexTable is the codex rows; they read nothing from the opencode2 policy
 // value a decision is called with.
