@@ -1319,3 +1319,10 @@ func hostPathsOf(candidates []seedCandidate) []string {
 	}
 	return paths
 }
+
+func TestWriteSeedSecretNamesTheSecretItCouldNotWrite(t *testing.T) {
+	t.Parallel()
+	_, err := writeSeedSecret(t.TempDir(), readback.Credential{EnvVar: "X_API_KEY"})
+
+	require.ErrorContains(t, err, "firstrun: write secret X_API_KEY")
+}

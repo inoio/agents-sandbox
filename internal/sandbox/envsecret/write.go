@@ -1,6 +1,7 @@
 package envsecret
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -24,22 +25,40 @@ const secretFileName = configpaths.EnvSecretFileName + ".yaml"
 // directory otherwise produces.
 var writeSecretFile = atomicwrite.WriteFileMode
 
+// SecretEdit is what one write of env.secret.yaml read and what it wrote.
+type SecretEdit struct {
+	// Existed is false when the write found no file; Before is then empty.
+	Existed       bool
+	Before, After []byte
+}
+
 // WriteSecretSpec merges one keyed secret spec into <dir>/env.secret.yaml,
 // creating the file mode 0600 when absent and preserving every other key and
 // comment. It never writes a spec with an empty value or with neither hosts nor
 // an explicit dangerous flag (that spec would be dropped at VM build).
 func WriteSecretSpec(dir, envVar string, spec SecretSpec) error {
+	_, err := EditSecretSpec(dir, envVar, spec)
+	return err
+}
+
+// EditSecretSpec is WriteSecretSpec, also returning the edit it made, so a
+// caller can tell its own write from anyone else's. An error wrapping
+// atomicwrite.ErrInstalled comes with the edit, which is in place.
+func EditSecretSpec(dir, envVar string, spec SecretSpec) (SecretEdit, error) {
 	if reason, refused := refuseWrite(envVar, spec); refused {
-		return fmt.Errorf("write secret %q: %s", envVar, reason)
+		return SecretEdit{}, fmt.Errorf("write secret %q: %s", envVar, reason)
 	}
 	document, existed, err := parseSecretDocument(dir)
 	if err != nil {
-		return err
+		return SecretEdit{}, err
 	}
+	// An unedited document renders the bytes it was parsed from.
+	before := bytes.Clone(document.Bytes())
 	if err := setEntry(document, envVar, secretSpecValue(spec)); err != nil {
-		return fmt.Errorf("write secret %q in %s: %w", envVar, filepath.Join(dir, secretFileName), err)
+		return SecretEdit{}, fmt.Errorf("write secret %q in %s: %w", envVar, filepath.Join(dir, secretFileName), err)
 	}
-	return writeSecretDocument(dir, document, existed)
+	edit := SecretEdit{Existed: existed, Before: before, After: document.Bytes()}
+	return edit, writeSecretDocument(dir, document, existed)
 }
 
 // RemoveSecretSpec deletes envVar from <dir>/env.secret.yaml, preserving the

@@ -764,3 +764,23 @@ func TestLegacySecretSpecNames(t *testing.T) {
 	_, err = LegacySecretSpecNames(deleted)
 	require.ErrorIs(t, err, projectguard.ErrNotApproved, "a deleted approved file is refused, not read as absent")
 }
+
+func TestEditSecretSpecReportsWhatItReadAndWrote(t *testing.T) {
+	dir := t.TempDir()
+	spec := SecretSpec{Value: "v", Hosts: []string{"api.example"}}
+
+	created, err := EditSecretSpec(dir, "FIRST", spec)
+	require.NoError(t, err)
+	first, err := os.ReadFile(filepath.Join(dir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.False(t, created.Existed)
+	require.Equal(t, first, created.After)
+
+	edited, err := EditSecretSpec(dir, "SECOND", spec)
+	require.NoError(t, err)
+	second, err := os.ReadFile(filepath.Join(dir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.True(t, edited.Existed)
+	require.Equal(t, first, edited.Before)
+	require.Equal(t, second, edited.After)
+}
