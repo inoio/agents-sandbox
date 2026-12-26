@@ -15,10 +15,6 @@ recommended answers to the open questions.
 *Recommendation: offer it in step 8 like a new provider, off by default, with old and new host named.* Until then a
 changed endpoint is not saved.
 
-**2. Can an import take over a credential helper** (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`)? A session
-can save one, an import cannot: the strict walk refuses it. *Recommendation: keep it so.* A host helper usually calls a
-host password manager and prints an unscoped key into the VM.
-
 ## Decisions
 
 - `bypassPermissions`, claude-code `auto` and codex `never` are left out by default. The VM protects the host, not the
@@ -27,8 +23,11 @@ host password manager and prints an unscoped key into the VM.
 - The user decides about every setting. Recommendations are preselected.
 - A setting agents-sandbox does not know can be saved from a session: with a warning, never preselected, never part of
   "accept".
-- A setting that runs a program (hooks, `notify`, the status line, MCP commands, helpers) can be saved from a session,
-  with a warning, never preselected, the command shown in full, and a Dockerfile offer for a missing program.
+- A setting that runs a program (hooks, `notify`, the status line, MCP commands) can be saved from a session, with a
+  warning, never preselected, the command shown in full, and a Dockerfile offer for a missing program.
+- Credential helpers (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) are taken over neither on import nor on
+  save: they produce a real key inside the VM. Whoever needs one can set it up in an agents-sandbox startup hook, and
+  the key then exists in the VM.
 - The value of an unknown setting is described, and shown on request. Recognised secrets stay hidden.
 - Your own `allow` rules, `acceptEdits` and `dontAsk` (it denies whatever would prompt) are taken over. A restriction
   agents-sandbox already covers is taken over with a note. Only blocked hosts are translated to `network.egress-deny`.
@@ -61,7 +60,7 @@ Take over:
 Leave out:
    8  permissions.defaultMode  bypassPermissions                 the agent then hardly ever asks
    9  statusLine               jq -r .model.display_name         runs a program
-      apiKeyHelper             line 3                            cannot be taken over: runs a program for a key
+      apiKeyHelper             line 3                            cannot be taken over: produces a key in the VM
 
 You decide:
   10  spinnerTips              true or false, line 12            not reviewed
@@ -192,7 +191,7 @@ asking again:
 |---|---|
 | Save (preselected) | Reviewed and harmless; an added restriction (`ask`, `deny`) |
 | Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a permission mode that asks less often; a removed `ask` or `deny` rule; a setting agents-sandbox does not know; whatever runs a program; a new provider with its key; a changed endpoint of an existing one ([open question 1](#open-questions)) |
-| Not saved from here, with the reason per line | A recognised secret as a plain value, other than a provider's key; a command that cannot be shown whole |
+| Not saved from here, with the reason per line | A credential helper; a recognised secret as a plain value, other than a provider's key; a command that cannot be shown whole |
 
 - "Not saved from here" always says how to keep the setting by hand.
 - "Accept" saves only the preselected group, and so does "Save all" in the exit question.
@@ -314,7 +313,7 @@ that prepares the config and waits for Enter.
 | Hide a setting among many | Only reviewed harmless settings and added restrictions are preselected. All groups count towards the display limit; above it nothing is offered |
 | Fake the dialog with control, bidi or line-break characters | Text is escaped; what cannot be shown whole cannot be chosen |
 | Use an unknown setting to run code or weaken a check | Never preselected or part of "accept"; a second question names the risk. The user can still save it |
-| Use a hook, an MCP command or a helper to run code | Never preselected or part of "accept"; a second question shows the whole command and says where it will run. The user can still save it |
+| Use a hook or an MCP command to run code | Never preselected or part of "accept"; a second question shows the whole command and says where it will run. The user can still save it |
 | Use a plugin to run code | Exact plugin versions keep today's consent and checks |
 | Change a script after its command was saved | Managed scripts are copied from the bytes shown; a script in `/workspace` can change, which the warning says |
 | Redirect an existing key to another host | Not saved until step 8; then off by default, with old and new host named ([open question 1](#open-questions)) |
@@ -352,7 +351,7 @@ Each PR that changes behaviour brings its journey.
 | 6 | Save summary for opencode2 and claude-code, reviewed and unknown settings without credentials, with an existing snippet; journey: save, restart, value is there; also "Save all", a declined provider key, and a refused edit beside an ordinary one | M, safety review | #1459 | default |
 | 7 | codex save for the same settings; journey | L, safety review | #1459 | default |
 | 8 | Providers with their key and changed endpoints in the selection, codex included; journey | L, safety review | #1459 | default |
-| 9 | Saving programs: hooks, `notify`, status line, MCP commands, helpers; scripts, codex `hooks.json`, Dockerfile offer; journey | L, safety review | #1459 | default |
+| 9 | Saving programs: hooks, `notify`, status line, MCP commands; scripts, codex `hooks.json`, Dockerfile offer; journey | L, safety review | #1459 | default |
 | 10 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
 
 #1452 (fixtures) comes first. Step 2 needs step 1. Step 6 needs 2, 4 and 5, and steps 7 and 8 build on it; the codex
