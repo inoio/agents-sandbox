@@ -288,7 +288,7 @@ func (p opencode2Policy) table() rowTable { return rowTable{rows: opencode2Rows,
 // Decides finds the row that decides keyPath; a path in both spellings of a
 // pair the document carries is ambiguous whatever its row.
 func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if ambiguousSpelling(keyPath, ctx.Document) || ambiguousProvider(keyPath, ctx.Document) {
+	if ambiguousSpelling(keyPath, ctx.Document) || p.ambiguousProvider(keyPath, ctx) {
 		return refuse(ReasonAmbiguousDocument)
 	}
 	// A session's native setting is never saved: the write-back's consent,

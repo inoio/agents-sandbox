@@ -176,12 +176,18 @@ type providerIndex struct {
 	document *configdecode.TransferDocument
 	unitIDs  map[string]bool
 	counts   map[string]int
+	// declared and canonical hold each provider table's ids, as written and
+	// as canonicalProviderID names them.
+	declared  map[providerID]bool
+	canonical map[providerID]bool
 }
+
+type providerID struct{ table, id string }
 
 func opencode2TransferPolicy() TransferPolicy {
 	return opencode2Policy{
 		catalogue: modelsdev.Pin(),
-		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil},
+		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil, declared: nil, canonical: nil},
 	}
 }
 
@@ -270,6 +276,17 @@ func (p opencode2Policy) providerIndexFor(ctx *PolicyContext) *providerIndex {
 		index.document = ctx.Document
 		index.unitIDs = map[string]bool{}
 		index.counts = map[string]int{}
+		index.declared = map[providerID]bool{}
+		index.canonical = map[providerID]bool{}
+		for _, table := range []string{providerKey(), keyProviders} {
+			// Only an object has members.
+			if providers := lookupMember(ctx.Document, table); providers != nil {
+				for _, member := range providers.Members {
+					index.declared[providerID{table, member.Key}] = true
+					index.canonical[providerID{table, canonicalProviderID(member.Key)}] = true
+				}
+			}
+		}
 		for _, id := range documentProviderIDs(ctx.Document) {
 			index.counts[readback.DerivedEnvVarName(id)]++
 		}
@@ -370,21 +387,16 @@ func canonicalProviderID(id string) string {
 // ambiguousProvider reports whether keyPath is a provider entry whose provider
 // the document declares under both spellings, or one of a retired id that its
 // table holds beside the successor.
-func ambiguousProvider(keyPath []string, document *configdecode.TransferDocument) bool {
+func (p opencode2Policy) ambiguousProvider(keyPath []string, ctx *PolicyContext) bool {
 	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
 		return false
 	}
+	index := p.providerIndexFor(ctx)
 	id := canonicalProviderID(keyPath[1])
-	if id != keyPath[1] && lookupMember(document, keyPath[0], id) != nil {
+	if id != keyPath[1] && index.declared[providerID{keyPath[0], id}] {
 		return true
 	}
-	declaredIn := func(table string) bool {
-		entries := lookupMember(document, table)
-		return entries != nil && slices.ContainsFunc(entries.Members, func(member configdecode.TransferMember) bool {
-			return canonicalProviderID(member.Key) == id
-		})
-	}
-	return declaredIn(providerKey()) && declaredIn(keyProviders)
+	return index.canonical[providerID{providerKey(), id}] && index.canonical[providerID{keyProviders, id}]
 }
 
 // baseURLAllowed admits an http(s) URL without userinfo, query, or fragment
