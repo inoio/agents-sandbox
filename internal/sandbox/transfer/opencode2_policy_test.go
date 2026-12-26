@@ -2476,3 +2476,82 @@ func TestOpencode2NativeKeyBesideADeclaredPathIsOffered(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
 	require.Len(t, result.Missing, 1)
 }
+
+func TestOpencode2NativeSettingBounds(t *testing.T) {
+	t.Parallel()
+	for setting, allowed := range map[string]bool{
+		`"settings":{"timeout":0}`:                true,
+		`"settings":{"timeout":86400000}`:         true,
+		`"settings":{"timeout":false}`:            true,
+		`"settings":{"timeout":86400001}`:         false,
+		`"settings":{"timeout":-1}`:               false,
+		`"settings":{"timeout":true}`:             false,
+		`"settings":{"timeout":"false"}`:          false,
+		`"models":{"m":{"cost":{"input":0}}}`:     true,
+		`"models":{"m":{"cost":{"input":-1}}}`:    false,
+		`"models":{"m":{"limit":{"context":0}}}`:  true,
+		`"models":{"m":{"limit":{"context":-1}}}`: false,
+		`"env":[true]`:                            false,
+		`"settings":{"baseURL":5}`:                false,
+	} {
+		result := opencode2Seed(t, `{"providers":{"openrouter":{`+setting+`}}}`)
+
+		if allowed {
+			require.Empty(t, result.Refusals, setting)
+			continue
+		}
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasonsOrNil(result.Refusals), setting)
+	}
+}
+
+// A reference in the path is no path the user tier could authorize.
+func TestOpencode2NativeBaseURLWithAReferenceRefuses(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"providers":{"openrouter":{"settings":{"baseURL":"https://h.ex/{env:P}"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasonsOrNil(result.Refusals))
+}
+
+// A provider whose package is not reviewed may send its key in any header.
+func TestOpencode2NativeEnvNeedsAnUnlimitedSecretForAnUnreviewedPackage(t *testing.T) {
+	t.Parallel()
+	const document = `{"providers":{"merge-gateway":{"env":["MERGE_API_KEY"]}}}`
+	ctx := &PolicyContext{HeaderScopes: map[string]envsecret.HeaderScope{
+		"MERGE_API_KEY": {Hosts: []string{"api-gateway.merge.dev"}, Fields: modelsdev.KeyHeaders()},
+	}}
+	parsed := parsedEffect(t, document)
+	item := lookupMember(parsed, keyProviders, "merge-gateway", "env").Elements[0]
+	ctx.Document = parsed
+
+	decision := opencode2TransferPolicy().Decides([]string{keyProviders, "merge-gateway", "env"}, item, ctx)
+
+	require.Equal(t, ReasonDependencyMissing, decision.Reason)
+}
+
+func TestOpencode2NativeEnvReferenceNamesItsProvider(t *testing.T) {
+	t.Parallel()
+	result := opencode2SeedDeclaring(t, `{"providers":{"anthropic":{"env":["ANTHROPIC_API_KEY"]}}}`,
+		map[string][]string{"ANTHROPIC_API_KEY": {"api.anthropic.com"}})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.References, 1)
+	require.Equal(t, "anthropic", result.References[0].Provider)
+}
+
+// Only a provider entry is ambiguous for its id's sake.
+func TestOpencode2SettingNamedLikeATwiceSpelledProviderIsNotAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	requireAllowed(t, opencode2Decide(t,
+		`{"provider":{"auto":{}},"providers":{"auto":{}},"compaction":{"auto":true}}`, nil, "compaction", "auto"))
+}
+
+func TestSplitProviderMemberCountsARenamedIDOncePerDocument(t *testing.T) {
+	t.Parallel()
+
+	_, split := SplitProviderMember([]*configdecode.TransferDocument{parsedEffect(t,
+		`{"provider":{"azure":{},"azure-a":{},"azure-cognitive-services":{}}}`)})
+
+	require.False(t, split)
+}

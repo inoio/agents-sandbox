@@ -370,7 +370,7 @@ func canonicalProviderID(id string) string {
 // ambiguousProvider reports whether keyPath is a provider entry whose provider
 // the document declares under both spellings.
 func ambiguousProvider(keyPath []string, document *configdecode.TransferDocument) bool {
-	if len(keyPath) != 2 || keyPath[0] != providerKey() && keyPath[0] != keyProviders {
+	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
 		return false
 	}
 	declaredIn := func(table string) bool {
@@ -415,7 +415,8 @@ func (p opencode2Policy) nativeBaseURLAllowed(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	decision := p.baseURLAllowed(keyPath, node, ctx)
-	if decision.Disposition != Refuse || node.Kind != configdecode.TransferString || holdsReference(node.Scalar) {
+	// A value that is no string has no host, so it refuses again below.
+	if decision.Disposition != Refuse || holdsReference(node.Scalar) {
 		return decision
 	}
 	endpoint, err := url.Parse(node.Scalar)
@@ -888,7 +889,7 @@ func documentMCPEndpoints(document *configdecode.TransferDocument) []string {
 	return ids
 }
 
-// documentProviderIDs lists the provider ids the document declares, each once.
+// documentProviderIDs lists the provider ids of both provider tables.
 func documentProviderIDs(document *configdecode.TransferDocument) []string {
 	var ids []string
 	for _, table := range []string{providerKey(), keyProviders} {
@@ -901,8 +902,7 @@ func documentProviderIDs(document *configdecode.TransferDocument) []string {
 			ids = append(ids, member.Key)
 		}
 	}
-	slices.Sort(ids)
-	return slices.Compact(ids)
+	return ids
 }
 
 // modelIDDecision admits a model entry whose id the model grammar admits.
