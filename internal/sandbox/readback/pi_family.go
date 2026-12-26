@@ -166,12 +166,11 @@ func (w piFamilyWalk) record(site credentialSite, value string) {
 func (w piFamilyWalk) fragments(owner, literal string) []string {
 	var candidates []string
 	if token := w.file.interpolation; token != nil && token.MatchString(literal) {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit splits at every match"
 		for _, piece := range token.Split(literal, -1) {
 			candidates = append(candidates, strings.Trim(piece, fragmentSeparators))
 		}
-		if unescaped, ok := piUnescaped(literal); ok {
-			candidates = append(candidates, unescaped)
-		}
+		candidates = append(candidates, piUnescaper.Replace(literal))
 	}
 	words := strings.Fields(literal)
 	// A second word without a digit is taken for prose, not for a token.
@@ -197,19 +196,8 @@ func (w piFamilyWalk) fragments(owner, literal string) []string {
 // fragmentSeparators join a literal to the reference beside it.
 const fragmentSeparators = " \t\r\n-_.:;,/="
 
-// piUnescaped returns what pi sends for a value whose only interpolation is
-// escapes, and false for one holding a reference.
-func piUnescaped(value string) (string, bool) {
-	holdsReference := false
-	unescaped := piReferenceToken.ReplaceAllStringFunc(value, func(token string) string {
-		if token == "$$" || token == "$!" {
-			return token[1:]
-		}
-		holdsReference = true
-		return token
-	})
-	return unescaped, !holdsReference
-}
+// piUnescaper resolves pi's escapes.
+var piUnescaper = strings.NewReplacer("$$", "$", "$!", "!")
 
 // literalPart is the part of value that would be a credential: the value
 // without surrounding space and an authorization scheme, and nothing for a

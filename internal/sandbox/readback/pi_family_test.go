@@ -107,6 +107,10 @@ func TestPiValueGrammar(t *testing.T) {
 			{"", "", "abc$$defghij", nil},
 			{"", "", "abc$defghij", nil},
 		}},
+		"bang escape inside a literal": {"abc$!defghij", []classified{
+			{"", "", "abc$!defghij", nil},
+			{"", "", "abc!defghij", nil},
+		}},
 		"surrounding whitespace": {
 			`  abcdef123456\n`, []classified{{"ACME_API_KEY", "", "abcdef123456", nil}},
 		},
@@ -164,6 +168,24 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 			"Cookie", "theme=dark; sid=session-id-123456",
 			[]classified{
 				{"ACME_COOKIE", "cookie", "theme=dark; sid=session-id-123456", nil},
+				{"", "", "session-id-123456", nil},
+			},
+		},
+		"unknown scheme with padding": {
+			"Authorization", "Bot bot-token-123456==",
+			[]classified{
+				{"ACME_AUTHORIZATION", "authorization", "Bot bot-token-123456==", nil},
+				{"", "", "bot-token-123456==", nil},
+			},
+		},
+		"two words of prose": {
+			"X-Team", "Hello everybody",
+			[]classified{{"ACME_X_TEAM", "x-team", "Hello everybody", nil}},
+		},
+		"a repeated assignment": {
+			"Cookie", "a=session-id-123456;b=session-id-123456",
+			[]classified{
+				{"ACME_COOKIE", "cookie", "a=session-id-123456;b=session-id-123456", nil},
 				{"", "", "session-id-123456", nil},
 			},
 		},
@@ -273,6 +295,12 @@ func TestPiFilesWithAByteOrderMarkAreClassified(t *testing.T) {
 	static, _, err := ClassifyConfigContent(".pi/agent/models.json", []byte(document), "pi")
 	require.NoError(t, err)
 	require.Len(t, static, 1)
+}
+
+func TestByteOrderMarkIsStrippedFromPiFilesOnly(t *testing.T) {
+	document := "\ufeff" + `{"providers": {"acme": {"apiKey": "` + harmlessHeaderToken + `"}}}`
+
+	require.Empty(t, classify(".other/config.json", document))
 }
 
 func TestPiClientSecretIsScopedToTheAuthorizationServer(t *testing.T) {
