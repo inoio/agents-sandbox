@@ -426,3 +426,33 @@ func TestImportSummaryNamesASettingThatFailsForNoSingleLeftOutOne(t *testing.T) 
 
 	require.Equal(t, "`model` is left out too: "+setting.Invalid.Explanation()+".", summary.dependsNote(setting))
 }
+
+func TestImportSummaryTakesOverWhatTheQuestionIsAnsweredWith(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"fooPolicy":true}`))
+
+	require.Empty(t, answer.LeftOut)
+	require.Equal(t, []string{"first-run setup: taking over fooPolicy: not reviewed"}, ui.WarnCalls)
+}
+
+func TestReportLeftOutSettingsHintsAtTheSetupOnlyOutsideIt(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		setup bool
+		hint  bool
+	}{"first run": {false, true}, "setup": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := &termiotest.Mock{}
+
+			reportLeftOutSettings(ui, "codex", test.setup, firstrun.SeedResult{ImportDeclined: true})
+
+			require.Contains(t, ui.InfoCalls[0], "imported nothing of your codex config")
+			require.Equal(t, test.hint,
+				slices.Contains(ui.InfoCalls,
+					"first-run setup: to import it later, run: agents-sandbox run --agent codex --setup"))
+		})
+	}
+}

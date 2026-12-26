@@ -85,3 +85,25 @@ func TestSeedReportsTheSettingsTheAnswerLeftOutAndSavesThePatternsItTook(t *test
 	require.False(t, result.ImportDeclined)
 	require.Equal(t, []string{"theme"}, savedOpencode2Patterns())
 }
+
+func TestSeedShowsNoSummaryForAConfigOfTheReviewedPluginAlone(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, _, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
+
+	require.NoError(t, err)
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+}
+
+func TestSeedShowsTheSplitServerOfTwoFilesBesideAnUnreviewedSetting(t *testing.T) {
+	const server = `{"theme":"x","mcp":{"servers":{"srv":{"type":"remote","url":"https://mcp.example.com/mcp"}}}}`
+
+	_, _, err := opencode2Seed(t,
+		map[string]string{"opencode.json": server, "opencode.jsonc": server}, SeedOptions{})
+
+	require.ErrorContains(t, err, "more than one config file gives an MCP server")
+}
