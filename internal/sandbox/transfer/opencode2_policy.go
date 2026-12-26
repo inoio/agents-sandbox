@@ -368,18 +368,23 @@ func canonicalProviderID(id string) string {
 }
 
 // ambiguousProvider reports whether keyPath is a provider entry whose provider
-// the document declares more than once, under either spelling or a renamed id.
+// the document declares under both spellings, or one of a retired id that its
+// table holds beside the successor.
 func ambiguousProvider(keyPath []string, document *configdecode.TransferDocument) bool {
 	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
 		return false
 	}
-	declarations := 0
-	for _, id := range documentProviderIDs(document) {
-		if canonicalProviderID(id) == canonicalProviderID(keyPath[1]) {
-			declarations++
-		}
+	id := canonicalProviderID(keyPath[1])
+	if id != keyPath[1] && lookupMember(document, keyPath[0], id) != nil {
+		return true
 	}
-	return declarations > 1
+	declaredIn := func(table string) bool {
+		entries := lookupMember(document, table)
+		return entries != nil && slices.ContainsFunc(entries.Members, func(member configdecode.TransferMember) bool {
+			return canonicalProviderID(member.Key) == id
+		})
+	}
+	return declaredIn(providerKey()) && declaredIn(keyProviders)
 }
 
 // baseURLAllowed admits an http(s) URL without userinfo, query, or fragment
