@@ -362,7 +362,8 @@ func TestPiEnvFragmentsBesideAReferenceSurviveTheConfigRule(t *testing.T) {
 		"digit after a slash": {
 			"GREETING", "${BASE}/abcdefgh7", []string{"${BASE}/abcdefgh7", "abcdefgh7"},
 		},
-		"no slash": {"GREETING", "${BASE}-projects", []string{"projects"}},
+		"no slash":                         {"GREETING", "${BASE}-projects", []string{"projects"}},
+		"configuration beside a reference": {"LOG_LEVEL", "${PREFIX}information", nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -2603,3 +2603,17 @@ func TestSplitProviderMemberCountsARenamedIDOncePerDocument(t *testing.T) {
 
 	require.False(t, split)
 }
+
+func TestOpencode2DeclaredReferenceStatesNoHeaderLimit(t *testing.T) {
+	t.Parallel()
+	ctx := &PolicyContext{
+		DeclaredEnvVars: map[string][]string{"K": {"api.openai.com"}},
+		HeaderScopes:    map[string]envsecret.HeaderScope{"K": {Hosts: []string{"api.openai.com"}, Fields: nil}},
+	}
+
+	decision := opencode2DecideWith(t, `{"provider":{"openai":{"options":{"apiKey":"{env:K}"}}}}`, ctx,
+		"provider", "openai", "options", "apiKey")
+
+	require.Equal(t, AuthorizedReference, decision.Disposition)
+	require.Empty(t, decision.Meaning)
+}

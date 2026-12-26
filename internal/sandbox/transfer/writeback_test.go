@@ -837,3 +837,14 @@ func TestWriteBackRefusesASpellingSplitPastAnUncopiedMember(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonAmbiguousDocument}, refusalReasons(result))
 	require.Equal(t, []string{unitJSONC}, []string{result.Refusals[0].File})
 }
+
+func TestWriteBackRefusalNamesAStaticSegmentThatEqualsACredential(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	comparison := &writeBackComparison{
+		policy: policy, walked: walkedUnit{documentValues: []string{"share"}},
+	}
+
+	require.Equal(t, []string{"share"}, comparison.refusal([]string{"share"}).Refusal.Location)
+}
