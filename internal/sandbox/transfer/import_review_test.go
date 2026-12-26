@@ -124,6 +124,13 @@ func TestReviewImportRefusesAUnitAsAWhole(t *testing.T) {
 		"a file the transfer never copies that does not parse": {
 			[]UnitFile{{Path: unitConfig, Content: []byte(`{`)}}, ReasonInvalidSyntax,
 		},
+		"one setting in two files": {
+			[]UnitFile{
+				{Path: unitJSON, Content: []byte(`{"share":"manual"}`)},
+				{Path: unitJSONC, Content: []byte(`{"share":"manual"}`)},
+			},
+			ReasonAmbiguousDocument,
+		},
 		"a root that is no table": {
 			[]UnitFile{{Path: unitJSON, Content: []byte(`[]`)}}, ReasonValueOutsideDomain,
 		},
@@ -283,4 +290,15 @@ func TestALeftOutCredentialDoesNotStayInAnotherSetting(t *testing.T) {
 			require.NotNil(t, walk.Residue())
 		})
 	}
+}
+
+// The credential check needs a walk that passes, which it does only once what
+// is refused in any case is out.
+func TestReviewImportRefusesACredentialThatStandsInAnotherSetting(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"apiKeyHelper":"x","env":{"ANTHROPIC_API_KEY":"opaque-value-1"},"model":"opaque-value-1"}`))
+
+	require.Len(t, result.Refusals, 1)
+	require.Equal(t, ".claude/settings.json", result.Refusals[0].File)
 }
