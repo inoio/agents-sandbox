@@ -86,6 +86,35 @@ func TestSeedFromHostPlaceholdersStaticSecret(t *testing.T) {
 	}, secrets["MOONSHOT_API_KEY"])
 }
 
+// TestSeedFromHostWarnsOfAProjectMentionOfANewSecret pins that the project
+// scope does not refuse a new binding, and that the seed says when project
+// config already mentions the name.
+func TestSeedFromHostWarnsOfAProjectMentionOfANewSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
+	projectConfig := filepath.Join(paths.ProjectConfigDir(), "hermes", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(projectConfig), 0o700))
+	require.NoError(t, os.WriteFile(projectConfig, []byte("key: ${MOONSHOT_API_KEY}\n"), 0o600))
+
+	// A secret declared before the seed sorts ahead of the new one.
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "A_EARLIER",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.example"}, Placeholder: "${A_EARLIER}"}))
+
+	seeded, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, seeded.Secrets)
+	require.Len(t, seeded.ProjectReferenceWarnings, 1)
+	require.Contains(t, seeded.ProjectReferenceWarnings[0], projectConfig)
+
+	again, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "already exist")
+	require.Empty(t, again.ProjectReferenceWarnings, "nothing new was bound")
+}
+
 // TestSeedFromHostDropsLoginEntry pins invariant 2: a login store is never
 // copied into the managed scope and writes no secret.
 func TestSeedFromHostDropsLoginEntry(t *testing.T) {

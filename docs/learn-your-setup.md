@@ -354,6 +354,16 @@ yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to c
 value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
+A project config can mention a variable the project declares no secret for, such as `{env:NAME}` or `$NAME`. A secret
+the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries the
+real value. The import still saves the secret and warns you, naming the files. If the project should not use it, rename
+or remove the name in those files. Removing the secret from the per-slug `env.secret.yaml` instead leaves the imported
+config with an unresolved placeholder.
+
+The warning covers only the agent config in `.agents-sandbox` and the sources of its `home:` entries. Workspace files the
+agent reads itself, such as `opencode.json`, `.mcp.json`, `.claude/settings.json`, or `.codex/config.toml`, are not
+searched.
+
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),

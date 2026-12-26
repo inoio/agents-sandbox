@@ -3,6 +3,7 @@ package firstrun
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,6 +117,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 			return SeedResult{}, err
 		}
 	}
+	// The names the seed adds to the per-slug scope are new bindings. A file
+	// that cannot be listed fails the seed's own write.
+	declaredBefore, _ := envsecret.SecretSpecNames(run.scopeDir)
 	var result SeedResult
 	var skips seedSkips
 	if strict {
@@ -133,6 +137,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	// The strict seed removes a new agent directory it leaves empty, so the
 	// hooks are written after it.
 	codexHooks = run.installCodexHooks(hostHome, codexHooks)
+	result.ProjectReferenceWarnings = run.projectReferenceWarnings(declaredBefore)
 	result.CodexHooks = codexHooks.outcome
 	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
 	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
@@ -182,6 +187,8 @@ func (run seedRun) seedHeuristic(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		// The caller adds them once every write is done.
+		ProjectReferenceWarnings: nil,
 	}
 	return result, skips
 }
@@ -279,6 +286,8 @@ func (run seedRun) seedStrict(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		// The caller adds them once every write is done.
+		ProjectReferenceWarnings: nil,
 	}
 	return result, skips, nil
 }
@@ -507,6 +516,9 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
+	// ProjectReferenceWarnings name the project config files that already
+	// mention a secret the seed created, see secretbinding.ProjectWarning.
+	ProjectReferenceWarnings []string
 }
 
 // seedSkips are the host files the seed left uncopied, by reason.
@@ -896,4 +908,20 @@ func placeholderStaticValues(
 		IndirectionKey:             indirectionKey,
 		RefuseUndeclaredSecretKeys: true,
 	})
+}
+
+// projectReferenceWarnings returns what to tell the user about each secret the
+// per-slug scope declares now and did not in declaredBefore.
+func (run seedRun) projectReferenceWarnings(declaredBefore map[string]bool) []string {
+	declared, _ := envsecret.SecretSpecNames(run.scopeDir)
+	var warnings []string
+	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		if declaredBefore[name] {
+			continue
+		}
+		if warning := secretbinding.ProjectWarning(run.paths, run.slug, name); warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
 }

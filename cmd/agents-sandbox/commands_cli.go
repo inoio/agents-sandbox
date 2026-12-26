@@ -204,6 +204,9 @@ func seedSetupFromHost(
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
 	}
+	for _, warning := range seeded.ProjectReferenceWarnings {
+		ui.Warnf("first-run setup: %s", termio.EscapeControl(warning))
+	}
 	if seeded.Secrets > 0 || len(seeded.CreatedSecrets) > 0 {
 		launch := interceptconflict.Launch{Paths: paths, Slug: facts.Slug, Agent: facts.Agent, Policy: opts.Network}
 		if warning := launch.SavedSecretWarning(); warning != "" {
