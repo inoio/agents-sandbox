@@ -164,7 +164,8 @@ func (s *importSummary) rank(index int) int {
 
 // collapses reports whether a setting taken over shows as its name alone.
 func collapses(setting transfer.ImportSetting) bool {
-	return setting.Effect == transfer.EffectHarmless && len(setting.Secrets) == 0 && len(setting.Consent) == 0
+	return setting.Effect == transfer.EffectHarmless && setting.Reason == "" &&
+		len(setting.Secrets) == 0 && len(setting.Consent) == 0
 }
 
 // leftOut are the settings the current choice removes. An undecided setting
@@ -508,6 +509,9 @@ func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 	if warning != "" {
 		warning = "\nLeft out: " + warning + "."
 	}
+	if setting.Warning != "" {
+		warning = "\nWarning: it " + setting.Warning + "."
+	}
 	question := fmt.Sprintf("`%s` (%s): agents-sandbox has not reviewed this setting.%s", setting.Name, where, warning)
 	shown := ""
 	for {
@@ -544,7 +548,7 @@ func (s *importSummary) repeatChoices(ui importSummaryUI) {
 			continue
 		}
 		if setting.Effect == transfer.EffectLoosens || setting.Effect == transfer.EffectRunsProgram ||
-			len(setting.Consent) > 0 {
+			len(setting.Consent) > 0 || setting.Warning != "" {
 			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(setting, s.states[index]))
 		}
 	}

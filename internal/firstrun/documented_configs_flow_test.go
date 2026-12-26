@@ -163,14 +163,9 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "claude-code/permission-rules.json",
 		source:  "https://code.claude.com/docs/en/settings",
-		outcome: documentedAsked,
-		refused: []string{
-			"$schema: unsupported-path",
-		},
-		asked: []string{
-			"leave out entry 1",
-		},
+		outcome: documentedImported,
 		takes: []string{
+			"$schema",
 			"permissions.allow",
 			"permissions.deny",
 		},

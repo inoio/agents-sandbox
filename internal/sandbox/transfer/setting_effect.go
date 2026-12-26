@@ -2,7 +2,13 @@ package transfer
 
 // gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
-import "github.com/inoio/agents-sandbox/internal/configdecode"
+import (
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+)
 
 // EffectKind is what a setting changes for the user, compared with what applies in
 // the sandbox without it.
@@ -43,28 +49,99 @@ type settingEffect struct {
 	// without says what applies in the sandbox without the setting; empty when
 	// there is nothing to name.
 	without string
+	// askAlways marks an undecided setting the user chooses at every import,
+	// also once a saved pattern covers it; reason is the warning then.
+	askAlways bool
+	// withholdsValue keeps a value that may be a token off the summary line.
+	withholdsValue bool
 }
 
 var (
-	undecided = settingEffect{kind: EffectUndecided, reason: "", ownChoice: false, without: ""}
-	harmless  = settingEffect{kind: EffectHarmless, reason: "", ownChoice: false, without: ""}
+	undecided = settingEffect{
+		kind:           EffectUndecided,
+		reason:         "",
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
+	harmless = settingEffect{
+		kind:           EffectHarmless,
+		reason:         "",
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
 )
 
 func restricts(reason string) settingEffect {
-	return settingEffect{kind: EffectRestricts, reason: reason, ownChoice: false, without: ""}
+	return settingEffect{
+		kind:           EffectRestricts,
+		reason:         reason,
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
 }
 
 func loosens(reason string) settingEffect {
-	return settingEffect{kind: EffectLoosens, reason: reason, ownChoice: false, without: ""}
+	return settingEffect{
+		kind:           EffectLoosens,
+		reason:         reason,
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
 }
 
 // loosensByChoice is a loosening an import takes over.
 func loosensByChoice(reason string) settingEffect {
-	return settingEffect{kind: EffectLoosens, reason: reason, ownChoice: true, without: ""}
+	return settingEffect{
+		kind:           EffectLoosens,
+		reason:         reason,
+		ownChoice:      true,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
 }
 
 func runsProgram(reason string) settingEffect {
-	return settingEffect{kind: EffectRunsProgram, reason: reason, ownChoice: false, without: ""}
+	return settingEffect{
+		kind:           EffectRunsProgram,
+		reason:         reason,
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: false,
+	}
+}
+
+// unreviewedEndpoint is the effect of an endpoint on host with a path nobody
+// reviewed. The host is written in ASCII, so that no character hides another.
+func unreviewedEndpoint(host string) settingEffect {
+	return settingEffect{
+		kind: EffectUndecided,
+		reason: "sends requests and any key to " + strings.Trim(strconv.QuoteToASCII(host), `"`) +
+			", at an unreviewed URL path",
+		ownChoice: false, without: "", askAlways: true, withholdsValue: false,
+	}
+}
+
+// endpointEffect judges a base URL by whether its path is one of reviewed,
+// each without a trailing slash.
+func endpointEffect(reviewed func(path string) bool) rowEffect {
+	return func(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+		endpoint, err := url.Parse(node.Scalar)
+		// Without a host it is no endpoint, which the walk refuses.
+		if err != nil || endpoint.Hostname() == "" || reviewed(strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
+			return harmless
+		}
+		return unreviewedEndpoint(endpoint.Host)
+	}
 }
 
 // otherwise returns the effect naming what applies without the setting.

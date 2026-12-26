@@ -278,14 +278,27 @@ A provider key is scoped to the host of its `baseURL`, which must be written wit
 A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
 endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
 
+### Model names and endpoint paths
+
+- opencode2's `model` and `small_model` name a model the unit or the catalogue declares, or any model of a catalogued
+  provider whose id reads as no token (`mayHoldToken`): the catalogue lags the providers. The import names a model the
+  catalogue does not list, without its value where that may be a token, as a declared one may.
+- A `baseURL` (`provider.<id>.options` or `providers.<id>.settings`) refused only for a path the catalogue lacks is
+  left to the user tier, unless the path may carry a token. Under `provider` that is `mayHoldToken` (a known key shape,
+  an opaque run, a hex or UUID segment), as it is for claude-code's key. Under `providers` only a known key shape
+  refuses: such a path may hold an account id, and its URL was declarable before. Query, fragment, userinfo and the
+  scheme rules still refuse.
+- An endpoint path nobody reviewed (also codex's `base_url` and claude-code's `ANTHROPIC_BASE_URL`) has the effect
+  `unreviewedEndpoint`: undecided with a warning that names the host, and asked at every import. A saved pattern authorizes the walk and
+  never preselects it, and without a terminal the import refuses.
+
 ### OpenCode 2 native providers
 
 `providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
 `npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
 `@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
 provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
-`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. A `baseURL` refused only for its
-path is left to the user tier. One provider declared twice, under both spellings or beside its successor id
+`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. One provider declared twice, under both spellings or beside its successor id
 (`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
 `ambiguous-document`; two members doing so split it.
 
@@ -368,7 +381,8 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   beside `sandbox_mode = "read-only"`, and `web_search` depends on codex's own sandbox, without which codex turns
   `cached` into `live`.
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
-  or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over.
+  or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over. An
+  [unreviewed endpoint path](#model-names-and-endpoint-paths) is undecided and carries a warning.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
@@ -390,7 +404,8 @@ part at its reviewed path or its topmost unreviewed one. Rows state the exceptio
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
   `agent` belongs to the part `agent`, which is unreviewed as a whole.
 
-A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless.
+A part has the strongest effect of what it holds, in the order runs a program, undecided, loosens, restricts, harmless;
+an effect with a warning comes before all of them.
 So a permission block with an `allow` rule loosens and is still taken over.
 
 Leaving a part out never refuses here; it warns when a restriction goes with it, when the part is unreviewed and may be
@@ -479,14 +494,17 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 
 - **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
   `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
-  `permissions.defaultMode` in `default`, `acceptEdits`, `plan`, `dontAsk`. `auto` and `bypassPermissions` refuse. The
-  write-back admits the same modes, so an imported one does not block a later save.
+  `permissions.defaultMode` in `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`, and `$schema`
+  with SchemaStore's claude-code URL. `auto` and `bypassPermissions` loosen, so the summary leaves them out. The
+  write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
+  in `auto` or `bypassPermissions` (`importOnlySettings`).
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
   guest variable's value; the `strict-claude-seed` journey runs this seed in a real VM and checks the scope and that the VM holds only the placeholder, but not that the upstream accepts the substituted key. claude-code asks "Do you want to use this API key?" on its first start after the seed, defaulting to No. The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
   (and the key scoped to its host) only as an `https` URL with a lowercase DNS name of at least two labels and a letter-led
-  top label, no port, userinfo, query, fragment or path beyond `/`. Any other base URL (http, local name, address)
+  top label, no port, userinfo, query or fragment. With a path beyond `/` that holds no token, the key is scoped to the
+  host and the URL itself is the user's [choice](#model-names-and-endpoint-paths). Any other base URL (http, local name, address)
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
   local-gateway route. A value that holds a reference refuses as unauthorized: claude-code has no reference form.
 - **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
@@ -570,8 +588,11 @@ baseline and carried. Its rows were taken from claude-code's documented settings
 rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 
 - **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
+  `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`,
   `sandbox_mode`, and `approval_policy` with `on-request` or `untrusted`. `never`, `granular` and every path without a
   row are left to the user tier. The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
+  `keyring` (both stores) and `ephemeral` (the login store) are left to the user tier: the VM probably has no keyring,
+  and an ephemeral login is lost. The shape rules know every value codex 0.172.0 accepts as no credential.
 - **Features.** A feature is admitted by name (`codexFeatures`) only when it was reviewed to neither reduce an approval
   prompt nor load remote code, whichever way it is set. Switches such as `write_stdin_approval`, `guardian_approval`,
   `hooks`, `plugins`, `apps` and `memories` (its consolidation agent runs without approvals), and every unlisted name,

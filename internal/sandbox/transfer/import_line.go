@@ -89,7 +89,7 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 func (t *lineTexts) name(path []string) string {
 	segments := make([]string, 0, len(path))
 	for _, segment := range path {
-		if !PrintableName(segment) || t.hides(segment) {
+		if segment != keySchema && (!PrintableName(segment) || t.hides(segment)) {
 			t.unnamed++
 			segment = "entry " + strconv.Itoa(t.unnamed)
 		}
@@ -120,7 +120,7 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 		var text string
 		var whole bool
 		switch {
-		case t.isStored(setting.file, setting.part.paths[index]):
+		case setting.part.effect.withholdsValue || t.isStored(setting.file, setting.part.paths[index]):
 			continue
 		case setting.part.effect.kind == EffectRunsProgram:
 			text, whole = t.command(node)

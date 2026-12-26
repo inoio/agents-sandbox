@@ -205,13 +205,14 @@ func TestOpencode2BaseURLDomain(t *testing.T) {
 	}
 	for _, refused := range []string{
 		"https://user:pw@api.example.com/v1", "https://api.example.com/v1?key=x", "https://api.example.com/v1#x",
-		"https://api.example.com/custom/path", "http://api.example.com/v1", "not a url", "ftp://api.example.com/v1",
+		"http://api.example.com/v1", "not a url", "ftp://api.example.com/v1",
 		"https:///v1",
 	} {
 		requireRefused(t, ReasonValueOutsideDomain, baseURL(refused, true), refused)
 	}
 	requireAllowed(t, baseURL("http://models.lan/v1", false), "a keyless provider may use http")
-	requireRefused(t, ReasonValueOutsideDomain, baseURL("http://models.lan/custom", false))
+	require.Equal(t, unreviewed(), baseURL("https://api.example.com/custom/path", true))
+	require.Equal(t, unreviewed(), baseURL("http://models.lan/custom", false))
 	requireRefused(t, ReasonUnauthorizedReference, baseURL("{env:BASE}", false))
 }
 
@@ -1944,7 +1945,7 @@ func TestOpencode2OffersASecretForAReferenceOnlyWhenItsBaseURLIsAccepted(t *test
 		`"baseURL":"https://user:pw@remote.example.com/v1",`: false,
 		`"baseURL":"https://remote.example.com/v1?x=1",`:     false,
 		`"baseURL":"https://remote.example.com/v1#frag",`:    false,
-		`"baseURL":"https://remote.example.com/unknown/v2",`: false,
+		`"baseURL":"https://remote.example.com/unknown/v2",`: true,
 		`"baseURL":"https://remote.example.com/v1",`:         true,
 		``: true,
 	}

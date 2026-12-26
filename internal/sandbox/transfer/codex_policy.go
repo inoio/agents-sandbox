@@ -170,6 +170,8 @@ var codexRows = func() []policyRow {
 	providers := named(codexConfigUnit().ProviderKey)
 	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
 	return []policyRow{
+		row(pathRow(codexCredentialStoreDecision),
+			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).having(harmless),
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).having(harmless),
 		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).having(harmless),
@@ -210,7 +212,8 @@ var codexRows = func() []policyRow {
 		row(objectRow, providers).having(harmless),
 		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
-		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).having(harmless),
+		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
+			havingEffect(endpointEffect(usualCodexBasePath)),
 		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
 		// Either sends a credential the import does not scope: the user's OpenAI
 		// login, or the key outside an HTTPS request.
@@ -387,6 +390,23 @@ func codexEndpoint(node *configdecode.TransferValue) (*url.URL, bool) {
 	return endpoint, endpoint.Scheme == schemeHTTPS
 }
 
+// codexCredentialStoreDecision admits the stores that keep a login in the
+// sandbox. A keyring is probably missing there and an ephemeral login is lost,
+// so those are the user tier's.
+func codexCredentialStoreDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	switch {
+	case node.Kind != configdecode.TransferString ||
+		!slices.Contains(secretshape.CredentialStores(keyPath[0]), node.Scalar):
+		return refuseNonString(node)
+	case node.Scalar == "file" || node.Scalar == "auto":
+		return allow()
+	default:
+		return unreviewed()
+	}
+}
+
+func usualCodexBasePath(urlPath string) bool { return slices.Contains(codexBasePaths, urlPath) }
+
 // codexBaseURLDecision admits an endpoint with a usual API path; any other path
 // could hold a token, so it is the user tier's.
 func codexBaseURLDecision(node *configdecode.TransferValue) Decision {
@@ -394,7 +414,7 @@ func codexBaseURLDecision(node *configdecode.TransferValue) Decision {
 	if !ok {
 		return refuseNonString(node)
 	}
-	if !slices.Contains(codexBasePaths, strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
+	if !usualCodexBasePath(strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
 		return unreviewed()
 	}
 	return allow()
