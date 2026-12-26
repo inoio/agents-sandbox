@@ -398,7 +398,7 @@ func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
 
 	redirected := writeBackOfUnit(t, `{}`,
 		files(`{"providers":{"openai":{"settings":{"baseURL":"https://proxy.example"}}}}`))
-	other := writeBackOfUnit(t, `{}`, files(`{"providers":{"acme":{}}}`))
+	other := writeBackOfUnit(t, `{}`, files(`{"providers":{"acme":{},"":{}}}`))
 
 	require.Equal(t, [][]string{{"compaction", "auto"}}, redirected.Changes)
 	require.Equal(t, []string{"model"}, redirected.Dependent)
