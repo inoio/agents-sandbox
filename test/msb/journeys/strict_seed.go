@@ -27,9 +27,9 @@ const (
 	// secretOfferQuestion starts the seed's confirmation prompt for the
 	// secrets a host config references but nothing declares.
 	secretOfferQuestion = "references secrets that nothing declares"
-	// secretOfferClosing ends the prompt, so once it shows
-	// the whole prompt has arrived.
-	secretOfferClosing = "[y/N]"
+	// secretOfferText is the prompt's last sentence, so once it shows the whole
+	// prompt has arrived.
+	secretOfferText = "Declining stores nothing"
 	// secretOfferTimeout bounds the wait for that prompt, which follows the
 	// first-run choice and the seed's reading of the host config.
 	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a ceiling on the seed's wait, not a contract; no unit test can wait it out"
@@ -107,7 +107,7 @@ var strictSeedJourney = Journey{
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		And(StepAssertStrictSeedScope()),
-		And(StepAssertVMHoldsOnlyAPlaceholder()),
+		And(StepAssertVMHoldsOnlyAPlaceholderFor(strictSeedTokenEnvVar, strictSeedTokenValue)),
 		When(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
 	},
@@ -130,6 +130,10 @@ func StepSetHostEnv(name, value string) Step {
 // checks it names the variable, the host, and the one header, and never the
 // value.
 func StepAssertSecretOfferNamesNoValue() Step {
+	return stepAssertSecretOffer(strictSeedTokenEnvVar, strictSeedGitHubHost, strictSeedTokenValue)
+}
+
+func stepAssertSecretOffer(envVar, host, value string) Step {
 	return AsCheck(
 		Step{
 			Name: "the seed offers the secret by variable, host and header, never by value",
@@ -138,16 +142,17 @@ func StepAssertSecretOfferNamesNoValue() Step {
 				if err != nil {
 					return err
 				}
-				if err := ses.WaitForMarker(secretOfferClosing, scaled(secretOfferTimeout)); err != nil {
+				// Earlier questions end like this prompt, so its text is awaited.
+				if err := ses.WaitForMarker(secretOfferText, scaled(secretOfferTimeout)); err != nil {
 					return fmt.Errorf("the secret offer was not asked: %w", err)
 				}
 				prompt := driver.StripANSI(ses.Output())
-				want := strictSeedTokenEnvVar + " -> " + strictSeedGitHubHost + " (authorization header only)"
+				want := envVar + " -> " + host + " (authorization header only)"
 				if !strings.Contains(prompt, secretOfferQuestion) || !strings.Contains(prompt, want) {
 					return fmt.Errorf("the secret offer does not read %q:\n%s", want, ses.OutputTail())
 				}
-				if strings.Contains(prompt, strictSeedTokenValue) {
-					return errors.New("the secret offer shows the token value")
+				if strings.Contains(prompt, value) {
+					return errors.New("the secret offer shows the value")
 				}
 				return nil
 			},
@@ -285,23 +290,27 @@ func StepAssertStrictSeedScope() Step {
 	)
 }
 
-// StepAssertVMHoldsOnlyAPlaceholder asserts that inside the VM the variable
-// the reference names holds a value other than the token, from a shell beside
-// the running agent.
-func StepAssertVMHoldsOnlyAPlaceholder() Step {
-	return AsCheck(Step{Name: "the VM's variable holds a value other than the token", Run: func(c *Context) error {
-		command := "test -n \"$" + strictSeedTokenEnvVar + "\" && test \"$" + strictSeedTokenEnvVar +
-			"\" != '" + strictSeedTokenValue + "'"
-		code, ses, err := runInShellAside(c, command)
-		if err != nil {
-			return err
-		}
-		if code != 0 {
-			return fmt.Errorf("%s in the VM is empty or holds the token (exit %d): %s",
-				strictSeedTokenEnvVar, code, ses.OutputTail())
-		}
-		return nil
-	}})
+// StepAssertVMHoldsOnlyAPlaceholderFor asserts that inside the VM the variable
+// name holds a value other than value, from a shell beside the running agent.
+func StepAssertVMHoldsOnlyAPlaceholderFor(name, value string) Step {
+	return stepAssertVMHoldsOnlyAPlaceholderWithRunner(name, value, runInShellAside)
+}
+
+func stepAssertVMHoldsOnlyAPlaceholderWithRunner(name, value string, runShell worktreeShellRunner) Step {
+	return AsCheck(
+		Step{Name: "the VM's variable " + name + " holds a value other than the host's", Run: func(c *Context) error {
+			command := "test -n \"$" + name + "\" && test \"$" + name + "\" != '" + value + "'"
+			code, ses, err := runShell(c, command)
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return fmt.Errorf("%s in the VM is empty or holds the host's value (exit %d): %s",
+					name, code, ses.OutputTail())
+			}
+			return nil
+		}},
+	)
 }
 
 // assertScopeHoldsNoTokenValue walks the per-slug scope: no file but the secret

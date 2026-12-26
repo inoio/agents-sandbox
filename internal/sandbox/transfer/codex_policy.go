@@ -462,6 +462,24 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
 }
 
+// CodexKeyVariables are the host variables a codex config.toml names as a
+// provider's key (env_key), in any spelling, except those the sandbox owns.
+func CodexKeyVariables(content []byte) []string {
+	// A config that does not decode names none.
+	settings, _ := configdecode.Decode(configdecode.FormatTOML, content)
+	providers, _ := settings[codexConfigUnit().ProviderKey].(map[string]any)
+	var names []string
+	for _, provider := range providers {
+		entry, _ := provider.(map[string]any)
+		name, _ := entry[keyCodexEnvKey].(string)
+		if isEnvVarName(name) && !systemVariableName(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // codexEnvKeyDecision admits the name of a variable a declared secret fills for
 // the provider's host and codex's credential header.
 func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {

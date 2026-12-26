@@ -609,12 +609,14 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It
   refuses beside an `env_key`, without an accepted `base_url`, for a local host, for a port other than 443, when empty,
   and for a provider id whose derived name starts with a digit.
-- **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a declared
+- **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a user-scope
   secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
   `credential-conflict`; for another header the refusal names the one to cover. An undeclared name is `dependency-missing`; the refusal names variable, host and
-  `env.secret.yaml` when the name is upper-case words joined by `_`, and no secret is offered. A value that is no
-  variable name or looks like a key is refused unshown. For a local host every `env_key` refuses like a literal token,
-  declared or not: no secret is substituted there.
+  `env.secret.yaml` when the name is upper-case words joined by `_`, and only such a name gets the
+  [secret offer](secret-offer.md). A value that is no variable name or looks like a key is refused unshown. codex hooks
+  holding the trimmed host value of an `env_key` variable, in any spelling but a system name, are left out
+  (`transfer.CodexKeyVariables`). For a local host every `env_key` refuses like a literal token, declared or not: no
+  secret is substituted there.
 - **Dropped without a question.** `[projects]`, `[notice]` and `[tui.model_availability_nux]` are codex's records of its
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
   nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).

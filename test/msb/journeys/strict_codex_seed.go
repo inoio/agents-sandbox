@@ -43,6 +43,13 @@ const (
 	codexSeedServer  = "journeys-docs"
 	codexSeedProject = "/home/journeys/trusted"
 
+	// codexSeedGateway is a second provider of the host, not the selected one,
+	// whose env_key names a host variable no scope declares.
+	codexSeedGateway     = "journeys-gateway"
+	codexSeedGatewayHost = "llm.journeys.example"
+	codexSeedKeyVariable = "JOURNEYS_GATEWAY_KEY"
+	codexSeedKeyValue    = "journeys-gateway-key-0123456789"
+
 	// codexSeedRunnableHooks counts the hooks the user is asked about.
 	codexSeedRunnableHooks = 3
 
@@ -104,7 +111,13 @@ trust_level = "trusted"
 
 [mcp_servers.%s]
 command = "journeys-docs-server"
-`, codexSeedGuardCommand, codexSeedProject, codexSeedServer),
+
+[model_providers.%s]
+name = "Journeys gateway"
+base_url = "https://%s/v1"
+env_key = %q
+`, codexSeedGuardCommand, codexSeedProject, codexSeedServer,
+			codexSeedGateway, codexSeedGatewayHost, codexSeedKeyVariable),
 		".codex/hooks/" + codexSeedNoteScript:  codexSeedNote,
 		".codex/hooks/" + codexSeedGuardScript: codexSeedGuard,
 	}, nil
@@ -114,7 +127,10 @@ command = "journeys-docs-server"
 // and config (#1405) in a real VM: with experimental.strict-config-transfer on, "Learn from my host
 // setup" offers the hooks of the host's hooks.json and config.toml that can run
 // in the sandbox, and the user declines one. The scope gets the chosen hooks
-// with their scripts. The config.toml it gets holds the provider and lacks the
+// with their scripts. The env_key of a second provider names a host variable
+// nothing declares: the seed offers to create its secret for that provider's
+// host and codex's header, and the VM holds only a placeholder. The config.toml
+// the scope gets holds both providers and lacks the
 // hooks, the host's trusted projects and the MCP server the user leaves out.
 // codex asks to review the
 // hooks at its first start; trusted there, one leaves its file and the guard
@@ -133,6 +149,7 @@ var strictCodexSeedJourney = Journey{
 		And(StepEnableLearnMode()),
 		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedHostConfig(codexSeedHostConfig)),
+		And(StepSetHostEnv(codexSeedKeyVariable, codexSeedKeyValue)),
 		And(StepClearProjectFixture(codexSeedNoteFile)),
 		And(StepClearProjectFixture(codexSeedDeclinedFile)),
 		And(StepClearProjectFixture(codexSeedAllowedFile)),
@@ -143,10 +160,14 @@ var strictCodexSeedJourney = Journey{
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
 		Then(StepAssertCodexHookOffer()),
 		When(StepChooseHooksOneByOne(codexSeedRunnableHooks, codexSeedDeclinedCommand)),
+		Then(StepAssertCodexSecretOffer()),
+		When(StepAcceptSecretOffer()),
 		Then(StepAcceptImportSummary("Leave out:", "mcp_servers."+codexSeedServer, "runs a program")),
 		And(StepTrustCodexHooks()),
 		Then(StepWaitReady()),
 		And(StepAssertCodexSeedScope()),
+		And(StepAssertCodexKeySecret()),
+		And(StepAssertVMHoldsOnlyAPlaceholderFor(codexSeedKeyVariable, codexSeedKeyValue)),
 		When(StepScriptShellCommand("touch " + codexSeedAllowedFile + " && sed -i '1i " +
 			codexSeedSessionSetting + ` = "low"' ~/` + codexSeedConfigRelPath)),
 		And(StepSendPrompt(codexSeedAllowedPrompt)),
@@ -212,6 +233,30 @@ func codexHookOfferProblem(prompt string) error {
 		}
 	}
 	return nil
+}
+
+// StepAssertCodexSecretOffer waits for the seed's offer to create the secret
+// the gateway's env_key names.
+func StepAssertCodexSecretOffer() Step {
+	return stepAssertSecretOffer(codexSeedKeyVariable, codexSeedGatewayHost, codexSeedKeyValue)
+}
+
+// StepAssertCodexKeySecret asserts the secret of the gateway's env_key: the
+// host variable's value, sent only to the gateway in codex's header.
+func StepAssertCodexKeySecret() Step {
+	return AsCheck(Step{Name: "env.secret.yaml scopes the gateway's key to its host", Run: func(c *Context) error {
+		dir, err := journeyScopeDir(c)
+		if err != nil {
+			return err
+		}
+		return assertSecretScope(dir, scopeExpectation{
+			envVar:       codexSeedKeyVariable,
+			hosts:        []string{codexSeedGatewayHost},
+			headerFields: []string{"authorization"},
+			configKeys:   nil,
+			placeholder:  false,
+		})
+	}})
 }
 
 // StepAssertCodexConfigNotSaved asserts the session's end said its config
@@ -282,6 +327,9 @@ func codexSeedScopeProblem(dir string) error {
 	}
 	if _, found := settings["hooks"]; found || settings["model"] != stubProviderModel {
 		return fmt.Errorf("want the managed config with the model and without hooks:\n%s", config)
+	}
+	if !strings.Contains(string(config), codexSeedKeyVariable) || strings.Contains(string(config), codexSeedKeyValue) {
+		return fmt.Errorf("want the managed config naming %s without its value:\n%s", codexSeedKeyVariable, config)
 	}
 	for _, absent := range []string{codexSeedServer, codexSeedProject, codexSeedSessionSetting} {
 		if strings.Contains(string(config), absent) {

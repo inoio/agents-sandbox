@@ -61,8 +61,8 @@ as for opencode2.
 ## Credentials
 
 The VM's environment holds a placeholder, codex reads it through `env_key` and sends it as `Authorization: Bearer`,
-and the proxy substitutes it at the scoped host. That the request arrives upstream with the real key after an import is
-**unverified**; the journey must show it or say that it does not.
+and the proxy substitutes it at the scoped host. That codex sends the variable's value as that header is checked on 0.172.0; that
+the request arrives upstream with the real key after an import is **unverified**; the journey must show it or say that it does not.
 
 | Host config | Result |
 |---|---|
@@ -86,7 +86,7 @@ form, `TransferResult.Dependencies` must include accepted references (else an of
 | 1 | TOML transfer document: parse, encode, limits | done |
 | 2 | Done. Call the hook import from `SeedFromHost` for both seed paths; `installCodexHooks` runs only in `seedHeuristic` | hook import |
 | 3 | Done. Seed policy, state removal, `ConfigUnit`, docs, spec, journey; a config left empty installs and refuses nothing | 1, 2 |
-| 4 | Secret offer for `env_key` | 3 |
+| 4 | Done. Secret offer for `env_key` | 3 |
 | 5 | Done. No write-back with the switch on | 3; same release |
 | 6 | Record the other harnesses' answer | decision 5 |
 

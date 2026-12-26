@@ -406,7 +406,8 @@ declare that variable as an [env secret]({% link configuration/secrets.md %}) fo
 key from the variable, and the VM only sees its placeholder. Codex does not expand `${VAR}` in `config.toml`, so a
 literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
-from the provider id (`corp` becomes `CORP_API_KEY`). With
+from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
+[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
 [`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session stores the key
 but saves no `config.toml`, so set `env_key` in your own `config.toml`.
 

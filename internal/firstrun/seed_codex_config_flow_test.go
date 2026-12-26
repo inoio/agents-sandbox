@@ -144,11 +144,13 @@ func TestCodexSeedKeepsAnEnvKeyItsSecretCovers(t *testing.T) {
 			}
 			t.Setenv("CORP_KEY", "opaque-host-environment-value")
 
+			offered := false
 			_, err := host.seed(t, true, SeedOptions{CreateSecrets: func(SecretOffer) bool {
-				t.Error("offered to create a secret")
+				offered = true
 				return false
 			}})
 
+			require.Equal(t, test.secret == "", offered, "only an undeclared variable is offered")
 			if test.problem != "" {
 				require.ErrorContains(t, err, test.problem)
 				require.NoFileExists(t, host.managed("config.toml"))

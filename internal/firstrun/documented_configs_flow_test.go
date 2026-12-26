@@ -389,14 +389,17 @@ var documentedConfigs = []documentedConfig{
 			"model_providers.proxy.env_key: credential-unclassified",
 		},
 		asked: []string{
+			"create secret MISTRAL_API_KEY for api.mistral.ai",
 			"leave out model_provider",
-			"leave out model_providers.mistral",
 			"leave out model_providers.proxy",
 		},
 		takes: []string{
 			"model",
 			"model_providers.local_ollama.base_url",
 			"model_providers.local_ollama.name",
+			"model_providers.mistral.base_url",
+			"model_providers.mistral.env_key",
+			"model_providers.mistral.name",
 		},
 	},
 	{

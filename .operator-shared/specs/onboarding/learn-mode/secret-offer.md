@@ -1,12 +1,18 @@
 ---
-description: 'Contract for the strict seed''s offer to create the env secret a host config''s {env:NAME} reference lacks: what is offered, when the value is read, and what stays refused.'
-read_if: 'Changing SeedOptions.CreateSecrets/LookupEnv, transfer.MissingSecret, the secret-offer prompt, or how a refused {env:NAME} dependency-missing reference is satisfied.'
+description: 'Contract for the strict seed''s offer to create the env secret a host config''s {env:NAME} or codex env_key reference lacks: what is offered, when the value is read, and what stays refused.'
+read_if: 'Changing SeedOptions.CreateSecrets/LookupEnv, transfer.MissingSecret, the secret-offer prompt, or how a refused {env:NAME} or env_key dependency-missing reference is satisfied.'
 ---
 
-# Secret offer for `{env:NAME}` references
+# Secret offer for undeclared references
 
-The strict opencode2 seed refuses a reference nothing declares (`dependency-missing`). For `{env:NAME}` it can offer to
-create the declaration instead.
+The strict seed refuses a reference nothing declares (`dependency-missing`). For opencode2's `{env:NAME}` and codex's
+`env_key` it can offer to create the declaration instead.
+
+- **codex `env_key`.** The host is the provider's `base_url` host and the header `authorization`, the one codex sends
+  the key in. Only a name of upper-case words joined by `_` is offered: any other could be a pasted key. The managed
+  config keeps the name, and codex reads the placeholder from that variable. The rules below apply to it as to
+  `{env:NAME}`. codex's hooks are chosen before this offer, so a hook or script holding the host value of an
+  `env_key` variable is left out whether or not the secret is created.
 
 - **What is offered.** A seeded `{env:NAME}` reference (provider `apiKey`, or an MCP `Authorization`/`X-API-Key`-style
   header) that no scope declares, for an endpoint without an explicit port other than 443, yields a `transfer.MissingSecret`: the name, the host the reference's endpoint implies,
