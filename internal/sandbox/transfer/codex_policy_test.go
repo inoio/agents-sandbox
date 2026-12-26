@@ -394,22 +394,6 @@ func TestCodexEnvKeyOffersNoSecret(t *testing.T) {
 	}
 }
 
-// The names are variable names, sorted, each once, and hold no variable the sandbox owns: its
-// host value would withhold every hook that merely spells it.
-func TestCodexKeyVariables(t *testing.T) {
-	t.Parallel()
-	var config strings.Builder
-	for index, name := range []string{"F_KEY", "B_KEY", "E_KEY", "A_KEY", "D_KEY", "C_KEY", "A_KEY", "NODE_OPTIONS", "node_options", "b", "9b", "a-b"} {
-		fmt.Fprintf(&config, "[model_providers.p%d]\nenv_key = %q\n", index, name)
-	}
-	config.WriteString("[model_providers.q]\nenv_key = 1\n")
-
-	require.Equal(t, []string{"A_KEY", "B_KEY", "C_KEY", "D_KEY", "E_KEY", "F_KEY", "b"},
-		CodexKeyVariables([]byte(config.String())))
-	require.Empty(t, CodexKeyVariables([]byte("model_providers = 1")))
-	require.Empty(t, CodexKeyVariables([]byte("[")))
-}
-
 // The prompt prints host and name, so both are bounded, and a host holding
 // anything else than a name or address is no endpoint to store a secret for.
 func TestOfferableSecretBinding(t *testing.T) {

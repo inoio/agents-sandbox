@@ -798,3 +798,22 @@ func TestStrictSeedLeavesOutAClaudeCodeHookWhoseScriptTheProjectReplaces(t *test
 	require.Len(t, result.LeftOutHooks, 1)
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "hooks", "f.sh"))
 }
+
+func TestStrictSeedLeavesOutAHookWhoseScriptHoldsAReferencedValue(t *testing.T) {
+	// The status line is left out, so the unit imports with its hooks.
+	settings := `{"statusLine":{"type":"command","command":"x ${CORP_TOKEN}"},` + strings.TrimPrefix(scriptHooks, "{")
+	var offers []HookOffer
+
+	slugDir, _, err := claudeCodeStrictSeedIn(t, settings,
+		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\necho correct-horse-battery\n"},
+		SeedOptions{
+			SelectHooks:    recordOffers(&offers),
+			ChooseSettings: leaveOutSettings(new([]SummaryOffer), "statusLine"),
+			LookupEnv:      hostEnvironment(map[string]string{"CORP_TOKEN": "correct-horse-battery"}),
+		})
+
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+	require.Len(t, offers, 1)
+	require.Contains(t, offers[0].Blocked[0].Reason, "holds the value of CORP_TOKEN")
+}

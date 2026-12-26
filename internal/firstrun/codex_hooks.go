@@ -113,11 +113,15 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.outcome.Problems = append(choice.outcome.Problems, keptCodexHooks(present))
 		return choice
 	}
+	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
+		choice.outcome.Problems = append(choice.outcome.Problems, unscreenedCodexHooks(unreadable))
+		return choice
+	}
 	if opts.SelectHooks == nil {
 		choice.outcome.Declined = true
 		return choice
 	}
-	run.hookScripts.credentials = run.codexCredentials(hostHome)
+	run.hookScripts.credentials = codexCredentials(hostHome)
 	// A command or matcher is judged like a script.
 	review, _ := transfer.ReviewCodexHooks(sources.document, run.hookScripts.check)
 	review = review.Withholding(run.holdsCredential)
@@ -149,7 +153,9 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 // installCodexHooks writes the chosen hooks and their scripts to the managed
 // scope, unless the host's hooks changed since the question. It returns the
 // choice as it took effect.
-func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) codexHookChoice {
+func (run seedRun) installCodexHooks(
+	hostHome string, policy transfer.TransferPolicy, choice codexHookChoice,
+) codexHookChoice {
 	if len(choice.selected.chosen) == 0 {
 		return choice
 	}
@@ -163,8 +169,12 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 		return refused(keptCodexHooks(present))
 	}
 	document := readCodexHooks(hostHome).document
-	// The config may have named a new credential since the question.
-	run.hookScripts.credentials = run.codexCredentials(hostHome)
+	// The config may have named a new credential or variable since the question.
+	run.rescreen(hostHome, policy)
+	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
+		return refused(unscreenedCodexHooks(unreadable))
+	}
+	run.hookScripts.credentials = codexCredentials(hostHome)
 	review, _ := transfer.ReviewCodexHooks(document, run.hookScripts.check)
 	content, runnable := transfer.CodexHooksFile(document, run.hookScripts.check, choice.selection.kept)
 	// The file also holds what no prompt shows, such as a status message.
@@ -207,19 +217,12 @@ func (run seedRun) writeCodexHooks(scripts []string, target string, content []by
 	return nil, err
 }
 
-// codexCredentials are what no codex hook of the host may hold: the credentials
-// of its config, and the values of the variables its providers read a key from.
-func (run seedRun) codexCredentials(hostHome string) []string {
+// codexCredentials are the credentials of the host's codex config, which no
+// codex hook may hold.
+func codexCredentials(hostHome string) []string {
 	// A config that cannot be read names none.
 	content, _ := readback.ReadCappedFile(filepath.Join(hostHome, codexConfigPath), readback.MaxHashedBytes)
-	credentials := transfer.CodexCredentials(content)
-	for _, name := range transfer.CodexKeyVariables(content) {
-		// A shorter value is no credential and would match unrelated text.
-		if value := strings.TrimSpace(run.hostVariable(name)); len(value) >= minimumSecretLength {
-			credentials = append(credentials, value)
-		}
-	}
-	return credentials
+	return transfer.CodexCredentials(content)
 }
 
 func (run seedRun) holdsCredential(text string) bool {
@@ -263,6 +266,11 @@ func (run seedRun) presentCodexHooks() string {
 		}
 	}
 	return ""
+}
+
+func unscreenedCodexHooks(unreadableConfigs []string) string {
+	return fmt.Sprintf("left out the codex hooks: %s could not be read, so its secrets cannot be screened for",
+		strings.Join(unreadableConfigs, ", "))
 }
 
 func keptCodexHooks(path string) string {

@@ -135,7 +135,8 @@ is skipped and reported (the drop-in is the path for it). The copy admits whole 
 and 2 MiB. Free text is outside the structured credential walk, so a file is refused, never copied, when any line looks
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
 (`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
-skipped file, which names at most 10 paths per reason.
+skipped file, which names at most 10 paths per reason. A harness with a transfer policy also refuses a file holding a
+[screened value](learn-mode/config-transfer.md#screened-values) and names the variable beside it.
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 
