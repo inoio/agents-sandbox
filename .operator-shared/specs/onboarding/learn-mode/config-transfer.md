@@ -278,6 +278,21 @@ A provider key is scoped to the host of its `baseURL`, which must be written wit
 A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
 endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
 
+### OpenCode 2 native providers
+
+`providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
+`npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
+`@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
+provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
+`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. A `baseURL` refused only for its
+path is left to the user tier. One provider declared twice, under both spellings or beside its successor id
+(`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
+`ambiguous-document`; two members doing so split it.
+
+These rows serve the seed. The write-back treats the whole `providers` table as unreviewed: it saves no native setting
+and asks for none, since its consent, secret and baseline checks cover `provider.<id>` only. A model of a provider the
+table names is withheld, and removing a provisioned native path the policy compares refuses.
+
 ### Provider key headers
 
 A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-key`, `x-goog-api-key`

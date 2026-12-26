@@ -416,7 +416,7 @@ var documentedConfigs = []documentedConfig{
 		outcome: documentedRefused,
 		refused: []string{
 			"model: unauthorized-reference",
-			"providers.anthropic.settings.apiKey: excluded-path",
+			"providers.anthropic.settings.apiKey: dependency-missing",
 		},
 	},
 	{
@@ -440,10 +440,10 @@ var documentedConfigs = []documentedConfig{
 		source:  "https://opencode.ai/docs/providers",
 		outcome: documentedAsked,
 		refused: []string{
-			"providers: unsupported-path",
+			"providers.acme.env: dependency-missing",
 		},
 		asked: []string{
-			"declare providers.**",
+			"create secret ACME_API_KEY for llm.acme.example",
 		},
 		takes: []string{
 			"$schema",
@@ -530,10 +530,10 @@ var documentedConfigs = []documentedConfig{
 		source:  "https://opencode.ai/docs/providers",
 		outcome: documentedAsked,
 		refused: []string{
-			"providers: unsupported-path",
+			"providers.anthropic.settings.baseURL: unsupported-path",
 		},
 		asked: []string{
-			"declare providers.**",
+			"declare providers.anthropic.settings.baseURL",
 		},
 		takes: []string{
 			"$schema",

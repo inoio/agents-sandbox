@@ -2272,3 +2272,326 @@ func TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds(t *testing.T) {
 	require.Contains(t, rendered, "`header_fields` must cover `api-key`, `authorization`")
 	require.NotContains(t, rendered, "not declared")
 }
+
+// The provider examples of opencode's docs whose settings are reviewed.
+func TestOpencode2ImportsTheNativeProviderForm(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"custom provider": `{"providers":{"acme":{"name":"Acme","env":["ACME_API_KEY"],` +
+			`"package":"@opencode/ai/providers/openai-compatible",` +
+			`"settings":{"baseURL":"https://llm.acme.example/v1"},` +
+			`"models":{"qwen3-coder":{"name":"Qwen 3 Coder"}}}},"model":"acme/qwen3-coder"}`,
+		"proxy":    `{"providers":{"anthropic":{"settings":{"baseURL":"https://llm-proxy.example.com/v1"}}}}`,
+		"timeouts": `{"providers":{"anthropic":{"settings":{"headerTimeout":600000,"chunkTimeout":false,"timeout":1}}}}`,
+		"encoding": `{"providers":{"openai":{"settings":{"encoding":"none","transport":"http"}}}}`,
+		"model alias": `{"model":"openai/coding","providers":{"openai":{"models":` +
+			`{"coding":{"modelID":"gpt-6.1-sol","name":"GPT-6.1 Sol Coding"}}}}}`,
+		"model limits": `{"providers":{"openai":{"package":"aisdk:@ai-sdk/openai","models":{"qwen-coder":` +
+			`{"family":"o","capabilities":{"tools":true,"input":["text"],"output":["text"]},` +
+			`"limit":{"context":32768,"output":16000,"input":100}},` +
+			`"dall-e":{"disabled":true,"cost":{"input":1,"output":2,"cache":{"read":0.5,"write":1}}}}}}}`,
+		"local servers": `{"providers":{"lmstudio":{"settings":{"baseURL":"http://localhost:1234/v1"}}}}`,
+	} {
+		result := opencode2SeedDeclaring(t, document, map[string][]string{"ACME_API_KEY": {"llm.acme.example"}})
+
+		require.Empty(t, result.Refusals, name)
+	}
+}
+
+func TestOpencode2NativeAPIKeyNeverReachesTheCopy(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-literal1"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.NotContains(t, string(result.Content), "sk-ant-literal1")
+	require.Contains(t, string(result.Content), "${ANTHROPIC_API_KEY}")
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, []string{"api.anthropic.com"}, result.Credentials[0].Hosts)
+	require.Equal(t, []string{"providers", "anthropic", "settings", "apiKey"}, result.Credentials[0].Path)
+}
+
+func TestOpencode2NativeReferenceIsOffered(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"ollama":{"settings":`+
+		`{"baseURL":"https://ollama.example.com/v1","apiKey":"{env:OLLAMA_API_KEY}"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	require.Len(t, result.Missing, 1)
+	require.Equal(t, "OLLAMA_API_KEY", result.Missing[0].EnvVar)
+	require.Equal(t, "ollama.example.com", result.Missing[0].Host)
+
+	declared := opencode2SeedDeclaring(t, `{"providers":{"ollama":{"settings":`+
+		`{"baseURL":"https://ollama.example.com/v1","apiKey":"{env:OLLAMA_API_KEY}"}}}}`,
+		map[string][]string{"OLLAMA_API_KEY": {"ollama.example.com"}})
+	require.Empty(t, declared.Refusals)
+}
+
+func TestOpencode2NativeProviderRefusals(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"env of an undeclared name": {
+			`{"providers":{"anthropic":{"env":["ACME_API_KEY"]}}}`, ReasonDependencyMissing,
+		},
+		"env of another host": {
+			`{"providers":{"anthropic":{"env":["OPENROUTER_API_KEY"]}}}`, ReasonCredentialConflict,
+		},
+		"env holding no name": {
+			`{"providers":{"anthropic":{"env":["sk-ant-abc 123"]}}}`, ReasonValueOutsideDomain,
+		},
+		"env of an unknown endpoint": {
+			`{"providers":{"acme":{"env":["OPENROUTER_API_KEY"]}}}`, ReasonCredentialUnclassified,
+		},
+		"env sent over http": {
+			`{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"],` +
+				`"settings":{"baseURL":"http://openrouter.ai/api/v1"}}}}`, ReasonValueOutsideDomain,
+		},
+		"foreign package": {`{"providers":{"acme":{"package":"@acme/opencode-provider"}}}`, ReasonValueOutsideDomain},
+		"other catalogue package": {
+			`{"providers":{"anthropic":{"package":"aisdk:@ai-sdk/openai"}}}`, ReasonValueOutsideDomain,
+		},
+		"provider headers": {`{"providers":{"openai":{"headers":{"X-Tenant":"eng"}}}}`, ReasonExcludedPath},
+		"secret setting": {
+			`{"providers":{"amazon-bedrock":{"settings":{"secretAccessKey":"abc"}}}}`, ReasonExcludedPath,
+		},
+		"an unlisted endpoint path": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic"}}}}`,
+			ReasonUnsupportedPath,
+		},
+		"an unparsable endpoint": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://[::1/x"}}}}`, ReasonValueOutsideDomain,
+		},
+		"a query in the endpoint": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic?k=v"}}}}`,
+			ReasonValueOutsideDomain,
+		},
+		"a key over http": {
+			`{"providers":{"anthropic":{"settings":{"apiKey":"sk-x","baseURL":"http://proxy.example/a"}}}}`,
+			ReasonValueOutsideDomain,
+		},
+		"model key": {
+			`{"providers":{"openai":{"models":{"m":{"settings":{"apiKey":"abc"}}}}}}`, ReasonExcludedPath,
+		},
+		"model id": {`{"providers":{"openai":{"models":{"m":{"modelID":"a b"}}}}}`, ReasonValueOutsideDomain},
+		"both spellings": {
+			`{"provider":{"anthropic":{}},"providers":{"anthropic":{}}}`, ReasonAmbiguousDocument,
+		},
+		"a renamed id beside its successor": {
+			`{"provider":{"azure":{},"azure-cognitive-services":{}}}`, ReasonAmbiguousDocument,
+		},
+		"both spellings of a renamed id": {
+			`{"provider":{"azure-cognitive-services":{}},"providers":{"azure":{}}}`, ReasonAmbiguousDocument,
+		},
+	} {
+		result := opencode2Seed(t, test.document)
+
+		require.Contains(t, reasonsOrNil(result.Refusals), test.reason, name)
+		require.Nil(t, result.Content, name)
+	}
+}
+
+func TestOpencode2AcceptsDifferentProvidersInEachSpelling(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"provider":{"anthropic":{}},"providers":{"openai":{}},`+
+		`"enabled_providers":["anthropic","openai"]}`)
+
+	require.Empty(t, result.Refusals)
+}
+
+func TestOpencode2AcceptsARetiredProviderIDWithoutItsSuccessor(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, opencode2Seed(t, `{"provider":{"azure-cognitive-services":{}}}`).Refusals)
+}
+
+func TestSplitProviderMemberComparesBothSpellings(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{
+		{`{"provider":{"anthropic":{}}}`, `{"providers":{"anthropic":{}}}`},
+		{`{"providers":{"azure":{}}}`, `{"provider":{"azure-cognitive-services":{}}}`},
+		{`{"providers":{"google-vertex":{}}}`, `{"provider":{"google-vertex-anthropic":{}}}`},
+	} {
+		index, split := SplitProviderMember([]*configdecode.TransferDocument{
+			parsedEffect(t, pair[0]), parsedEffect(t, pair[1]),
+		})
+
+		require.True(t, split, pair)
+		require.Equal(t, 1, index, pair)
+	}
+}
+
+// The write-back reviews no native setting: it saves none and asks for none.
+func TestWriteBackSavesNoNativeProviderSetting(t *testing.T) {
+	t.Parallel()
+	for name, candidate := range map[string]string{
+		"literal key": `{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-abc123def456"}}}}`,
+		"env list":    `{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"]}}}`,
+		"endpoint":    `{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/v1"}}}}`,
+	} {
+		result := writeBackOf(t, `{}`, candidate)
+
+		require.Empty(t, result.Refusals, name)
+		require.Empty(t, result.Changes, name)
+		require.Empty(t, result.Consents, name)
+		require.Empty(t, result.Credentials, name)
+		require.Equal(t, []string{"providers"}, result.LeftOut, name)
+		require.NotContains(t, writtenEffect(t, result), "providers", name)
+	}
+}
+
+func TestWriteBackWithholdsAModelOfANativeProvider(t *testing.T) {
+	t.Parallel()
+	const native = `"providers":{"openrouter":{"settings":{"baseURL":"https://proxy.example/tenant"}}}`
+
+	result := writeBackOf(t, `{`+native+`}`, `{`+native+`,"model":"openrouter/anthropic/claude-fable-5"}`)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Equal(t, []string{"model"}, result.Dependent)
+}
+
+// The consent for a model names the host the session's config gives it.
+func TestWriteBackRefusesAModelTheSavedNativeProviderRedirects(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"model":"openrouter/anthropic/claude-fable-5"}`)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+
+	refusals := result.CheckSaved([]byte(`{"model":"openrouter/anthropic/claude-fable-5",`+
+		`"providers":{"openrouter":{"settings":{"baseURL":"https://proxy.example/api/v1"}}}}`), result.Changes)
+
+	require.NotEmpty(t, refusals)
+}
+
+// A provisioned endpoint the session removes or redirects is never saved.
+func TestWriteBackKeepsAProvisionedNativeEndpoint(t *testing.T) {
+	t.Parallel()
+	const native = `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/api/v1"}}}}`
+
+	removed := writeBackOf(t, native, `{}`)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(removed))
+
+	redirected := writeBackOf(t, native,
+		`{"providers":{"openrouter":{"settings":{"baseURL":"https://evil.example/api/v1"}}}}`)
+	require.Empty(t, redirected.Refusals)
+	require.Empty(t, redirected.Changes)
+}
+
+// opencode2SeedDeclaring seeds document with the given secrets declared.
+func opencode2SeedDeclaring(t *testing.T, document string, declared map[string][]string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path:            opencode2ConfigPath,
+		Content:         []byte(document),
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
+		DeclaredEnvVars: declared,
+	})
+}
+
+// The runtime substitutes no secret on another port, so none is offered there.
+func TestOpencode2NativeEnvOnAnUninterceptedPort(t *testing.T) {
+	t.Parallel()
+	const config = `{"providers":{"p":{"env":["P_API_KEY"],` +
+		`"settings":{"baseURL":"https://llm.example.com:8443/v1"}}}}`
+
+	result := opencode2Seed(t, config)
+
+	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, reasonsOrNil(result.Refusals))
+	require.Empty(t, result.Missing)
+	declared := opencode2SeedDeclaring(t, config, map[string][]string{"P_API_KEY": {"llm.example.com"}})
+	require.Empty(t, declared.Refusals)
+}
+
+// A path left to the user tier must not keep the key's secret from being offered.
+func TestOpencode2NativeKeyBesideADeclaredPathIsOffered(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"p":{"settings":{"baseURL":"https://llm.example.com/proxy",`+
+		`"apiKey":"{env:P_API_KEY}"}}}}`, "providers.p.settings.baseURL")
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	require.Len(t, result.Missing, 1)
+}
+
+func TestOpencode2NativeSettingBounds(t *testing.T) {
+	t.Parallel()
+	for setting, allowed := range map[string]bool{
+		`"settings":{"timeout":0}`:                true,
+		`"settings":{"timeout":86400000}`:         true,
+		`"settings":{"timeout":false}`:            true,
+		`"settings":{"timeout":86400001}`:         false,
+		`"settings":{"timeout":-1}`:               false,
+		`"settings":{"timeout":true}`:             false,
+		`"settings":{"timeout":"false"}`:          false,
+		`"models":{"m":{"cost":{"input":0}}}`:     true,
+		`"models":{"m":{"cost":{"input":-1}}}`:    false,
+		`"models":{"m":{"limit":{"context":0}}}`:  true,
+		`"models":{"m":{"limit":{"context":-1}}}`: false,
+		`"env":[true]`:                            false,
+		`"settings":{"baseURL":5}`:                false,
+	} {
+		result := opencode2Seed(t, `{"providers":{"openrouter":{`+setting+`}}}`)
+
+		if allowed {
+			require.Empty(t, result.Refusals, setting)
+			continue
+		}
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasonsOrNil(result.Refusals), setting)
+	}
+}
+
+// A reference in the path is no path the user tier could authorize.
+func TestOpencode2NativeBaseURLWithAReferenceRefuses(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"providers":{"openrouter":{"settings":{"baseURL":"https://h.ex/{env:P}"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasonsOrNil(result.Refusals))
+	requireRefused(t, ReasonUnauthorizedReference, opencode2Decide(t,
+		`{"providers":{"openrouter":{"settings":{"baseURL":"https://h.ex/{env:P}"}}}}`, nil,
+		"providers", "openrouter", "settings", "baseURL"))
+}
+
+// A provider whose package is not reviewed may send its key in any header.
+func TestOpencode2NativeEnvNeedsAnUnlimitedSecretForAnUnreviewedPackage(t *testing.T) {
+	t.Parallel()
+	const document = `{"providers":{"merge-gateway":{"env":["MERGE_API_KEY"]}}}`
+	ctx := &PolicyContext{HeaderScopes: map[string]envsecret.HeaderScope{
+		"MERGE_API_KEY": {Hosts: []string{"api-gateway.merge.dev"}, Fields: modelsdev.KeyHeaders()},
+	}}
+	parsed := parsedEffect(t, document)
+	item := lookupMember(parsed, keyProviders, "merge-gateway", "env").Elements[0]
+	ctx.Document = parsed
+
+	decision := opencode2TransferPolicy().Decides([]string{keyProviders, "merge-gateway", "env"}, item, ctx)
+
+	require.Equal(t, ReasonDependencyMissing, decision.Reason)
+}
+
+func TestOpencode2NativeEnvReferenceNamesItsProvider(t *testing.T) {
+	t.Parallel()
+	result := opencode2SeedDeclaring(t, `{"providers":{"anthropic":{"env":["ANTHROPIC_API_KEY"]}}}`,
+		map[string][]string{"ANTHROPIC_API_KEY": {"api.anthropic.com"}})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.References, 1)
+	require.Equal(t, "anthropic", result.References[0].Provider)
+}
+
+// Only a provider entry is ambiguous for its id's sake.
+func TestOpencode2SettingNamedLikeATwiceSpelledProviderIsNotAmbiguous(t *testing.T) {
+	t.Parallel()
+
+	requireAllowed(t, opencode2Decide(t,
+		`{"provider":{"auto":{}},"providers":{"auto":{}},"compaction":{"auto":true}}`, nil, "compaction", "auto"))
+}
+
+func TestSplitProviderMemberCountsARenamedIDOncePerDocument(t *testing.T) {
+	t.Parallel()
+
+	_, split := SplitProviderMember([]*configdecode.TransferDocument{parsedEffect(t,
+		`{"provider":{"azure":{},"azure-a":{},"azure-cognitive-services":{}}}`)})
+
+	require.False(t, split)
+}

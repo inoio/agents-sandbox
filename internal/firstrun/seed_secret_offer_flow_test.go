@@ -1228,6 +1228,32 @@ func TestSeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 	}
 }
 
+// TestSeedOffersTheSecretsOfNativeProviders: the providers.<id> form takes a
+// key from settings.apiKey or from its env list, and both are offered.
+func TestSeedOffersTheSecretsOfNativeProviders(t *testing.T) {
+	for reference, document := range map[string]string{
+		"settings.apiKey": `{"providers":{"p":{"settings":{"baseURL":"https://llm.example.com/v1",` +
+			`"apiKey":"{env:P_API_KEY}"}}}}`,
+		"env": `{"providers":{"p":{"env":["P_API_KEY"],"settings":{"baseURL":"https://llm.example.com/v1"}}}}`,
+	} {
+		var offers []SecretOffer
+		slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+			CreateSecrets: acceptSecretOffers(&offers),
+			LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		})
+
+		require.NoError(t, err, reference)
+		require.Len(t, offers, 1, reference)
+		specs, err := envsecret.DeclaredSecretSpecs(slugDir, "P_API_KEY")
+		require.NoError(t, err, reference)
+		require.Len(t, specs, 1, reference)
+		require.Equal(t, modelsdev.KeyHeaders(), specs[0].HeaderFields, reference)
+		installed, err := os.ReadFile(filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+		require.NoError(t, err, reference)
+		require.NotContains(t, string(installed), hostSecretValue, reference)
+	}
+}
+
 // TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey: a declaration from an
 // earlier import without header_fields covers the key and is not rewritten.
 func TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey(t *testing.T) {

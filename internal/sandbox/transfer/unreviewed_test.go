@@ -149,12 +149,12 @@ func TestWriteBackWithholdsAChangeThatDependsOnAnUnreviewedSetting(t *testing.T)
 			changes:   [][]string{{"model"}},
 		},
 		"a key and a model of a provider the native table redirects": {
-			baseline: `{"providers":{"openai":{"settings":{"baseURL":"https://other.example"}}}}`,
-			candidate: `{"providers":{"openai":{"settings":{"baseURL":"https://other.example"}}},` +
-				`"provider":{"openai":{"options":{"apiKey":"sk-abc123def456"}}},"model":"openai/gpt-4o",` +
+			baseline: `{"providers":{"openai":{"canonical":"other"}}}`,
+			candidate: `{"providers":{"openai":{"canonical":"other",` +
+				`"settings":{"apiKey":"sk-abc123def456"}}},"model":"openai/gpt-4o",` +
 				`"small_model":"anthropic/claude-fable-5"}`,
 			changes:   [][]string{{"small_model"}},
-			dependent: []string{"provider.openai.options.apiKey", "model"},
+			dependent: []string{"model"},
 		},
 		"a display name of a provider a nested table redirects": {
 			baseline:  `{}`,
@@ -402,7 +402,7 @@ func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
 	}
 
 	redirected := writeBackOfUnit(t, `{}`,
-		files(`{"providers":{"openai":{"settings":{"baseURL":"https://proxy.example"}}}}`))
+		files(`{"providers":{"openai":{"body":{}}}}`))
 	other := writeBackOfUnit(t, `{}`, files(`{"providers":{"acme":{},"":{}}}`))
 
 	require.Equal(t, [][]string{{"compaction", "auto"}}, redirected.Changes)
