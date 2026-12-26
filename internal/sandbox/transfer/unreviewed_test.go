@@ -381,10 +381,10 @@ func TestWriteBackNamesNoSettingAfterACredential(t *testing.T) {
 		})
 	}
 
-	refused := writeBackOf(t, `{}`, key+`,"mcp":{"servers":{"plainvalue42":{"oauth":true}}}}`)
+	refused := writeBackOf(t, `{}`, key+`,"permission":{"plainvalue42":"allow"}}`)
 
-	require.Len(t, refused.Refusals, 1)
-	require.Equal(t, []string{"mcp", "servers", "<key 1>", "oauth"}, refused.Refusals[0].Refusal.Location)
+	require.NotEmpty(t, refused.Refusals)
+	require.Equal(t, []string{"permission", "<key 2>"}, refused.Refusals[0].Refusal.Location)
 }
 
 func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
@@ -405,36 +405,6 @@ func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
 	require.Equal(t, [][]string{{"model"}, {"compaction", "auto"}}, other.Changes)
 	require.NotEmpty(t, redirected.CheckSaved([]byte(`{"model":"openai/gpt-4o"}`), [][]string{{"model"}}))
 	require.Empty(t, other.CheckSaved([]byte(`{"model":"openai/gpt-4o"}`), [][]string{{"model"}}))
-}
-
-func TestWriteBackRefusesAChangedUnreviewedSettingThatHoldsARefusedOne(t *testing.T) {
-	t.Parallel()
-	const oauth = `"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":true}}}`
-	const cookie = `"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example/mcp","headers":{"Cookie":"x"}}}}`
-	for name, tc := range map[string]struct {
-		added    string
-		location []string
-		reason   TransferReason
-	}{
-		"a member": {oauth, []string{"mcp", "servers", "context7", "oauth"}, ReasonValueOutsideDomain},
-		"a nested member": {
-			cookie, []string{"mcp", "servers", "jira", "headers", "Cookie"}, ReasonMCPHeaderUnsupported,
-		},
-		"a list element": {`"plugins":["other@1.2.3","./local.js"]`, []string{"plugins"}, ReasonValueOutsideDomain},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			added := writeBackOf(t, `{}`, `{`+tc.added+`,"snapshot":true}`)
-			unchanged := writeBackOf(t, `{`+tc.added+`}`, `{`+tc.added+`,"snapshot":true}`)
-
-			require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
-				Reason: tc.reason, Location: tc.location, Offset: -1,
-			}}}, added.Refusals)
-			require.Nil(t, added.Effect)
-			require.Empty(t, unchanged.Refusals)
-			require.Equal(t, [][]string{{"snapshot"}}, unchanged.Changes)
-		})
-	}
 }
 
 func TestClaudeWriteBackSavesASettingThatOnlySharesAServersName(t *testing.T) {

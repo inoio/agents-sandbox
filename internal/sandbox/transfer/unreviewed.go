@@ -131,44 +131,6 @@ func providerOf(policy WriteBackPolicy, document *configdecode.TransferDocument,
 	return targetedProvider(policy, document, change)
 }
 
-// refusedInLeftOut refuses each setting the policy refuses by name or value
-// inside an unreviewed one the session added or changed: leaving a setting out
-// does not excuse what is in it.
-func (c *writeBackComparison) refusedInLeftOut(req WriteBackRequest) []UnitRefusal {
-	context := &PolicyContext{
-		Direction: TransferWriteBack, Document: c.effect, DeclaredEnvVars: req.DeclaredEnvVars,
-		HeaderScopes: req.HeaderScopes, LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil,
-	}
-	var refusals []UnitRefusal
-	for _, path := range c.leftOut {
-		refusals = append(refusals, c.refusedBelow(path, lookupMember(c.effect, path...), context)...)
-	}
-	return refusals
-}
-
-func (c *writeBackComparison) refusedBelow(
-	keyPath []string, node *configdecode.TransferValue, context *PolicyContext,
-) []UnitRefusal {
-	var refusals []UnitRefusal
-	visit := func(childPath []string, child *configdecode.TransferValue) {
-		decision := c.policy.Decides(childPath, child, context)
-		if decision.Disposition != Refuse {
-			refusals = append(refusals, c.refusedBelow(childPath, child, context)...)
-			return
-		}
-		refusal := c.refusal(childPath)
-		refusal.Refusal.Reason, refusal.Refusal.Meaning = decision.Reason, decision.Meaning
-		refusals = append(refusals, refusal)
-	}
-	for _, member := range node.Members {
-		visit(append(slices.Clone(keyPath), member.Key), member.Value)
-	}
-	for _, element := range node.Elements {
-		visit(keyPath, element)
-	}
-	return refusals
-}
-
 // leftOutEntryNames are the ids of the entries, such as MCP servers, the session
 // added or changed inside an unreviewed setting.
 func (c *writeBackComparison) leftOutEntryNames() []string {

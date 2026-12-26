@@ -502,8 +502,7 @@ so every clone of it shares the same settings. It proposes:
 
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
-  one, a warning names it and the other settings are still saved, unless it holds a value the policy refuses, such as an
-  opencode2 MCP server with an `environment`: then nothing is saved. Settings that depend on it are not saved either: a change to a
+  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
   for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
   you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,

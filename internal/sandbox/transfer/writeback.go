@@ -175,9 +175,6 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		return refusedWriteBack(refusals)
 	}
 	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
-	if refusals := comparison.refusedInLeftOut(req); len(refusals) > 0 {
-		return refusedWriteBack(refusals)
-	}
 	result := WriteBackResult{
 		Effect: installed, Changes: changes,
 		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,

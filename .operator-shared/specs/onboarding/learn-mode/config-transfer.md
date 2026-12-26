@@ -123,10 +123,9 @@ structural and secrecy checks.
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
-  aside at its topmost path, so its content is never copied, and the managed file keeps its own. One whose value differs
-  from the baseline is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of
-  the unit shows as `<key N>`. A setting the policy refuses inside a changed one, such as `oauth: true` of an MCP server,
-  still refuses the unit; inside an unchanged one it does not. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
+  its own. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
+  secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses, such as
   `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
