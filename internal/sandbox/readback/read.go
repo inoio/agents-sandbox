@@ -646,7 +646,7 @@ func ClassifyConfigContent(
 	if !ok {
 		return nil, nil, fmt.Errorf("classify config %s: unsupported extension %q", path, filepath.Ext(path))
 	}
-	if _, err := configdecode.Decode(format, content); err != nil {
+	if _, err := configdecode.Decode(format, withoutByteOrderMark(path, content)); err != nil {
 		return nil, nil, fmt.Errorf("classify config %s: %w", path, err)
 	}
 	return withoutCredentialValues(InlineCredentialsIn(path, content)), nil, nil
@@ -675,7 +675,7 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if !ok {
 		return nil
 	}
-	document, err := configdecode.Decode(format, data)
+	document, err := configdecode.Decode(format, withoutByteOrderMark(source, data))
 	if err != nil {
 		return nil
 	}

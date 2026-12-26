@@ -1,6 +1,7 @@
 package readback
 
 import (
+	"bytes"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -20,25 +21,32 @@ type piFamilyFile struct {
 	// isReference reports whether a value names a secret held elsewhere rather
 	// than holding one, in the harness's own grammar.
 	isReference func(value string) bool
-	classify    func(piFamilyWalk, map[string]any)
+	// interpolation matches the references and escapes the harness expands
+	// inside a value; nil for a harness that reads a value whole.
+	interpolation *regexp.Regexp
+	classify      func(piFamilyWalk, map[string]any)
 }
 
 var piFamilyFiles = []piFamilyFile{
 	{
-		pathTails:   []string{"pi/agent/models.json", "pi/models.json"},
-		isReference: piIsReference,
-		classify:    piFamilyWalk.providers,
+		pathTails:     []string{"pi/agent/models.json", "pi/models.json"},
+		isReference:   piIsReference,
+		interpolation: piReferenceToken,
+		classify:      piFamilyWalk.providers,
 	},
 	{
-		pathTails:   []string{"pi/agent/mcp.json", "pi/mcp.json"},
-		isReference: piIsReference,
-		classify:    piFamilyWalk.mcpServers,
+		pathTails:     []string{"pi/agent/mcp.json", "pi/mcp.json"},
+		isReference:   piIsReference,
+		interpolation: piReferenceToken,
+		classify:      piFamilyWalk.mcpServers,
 	},
 	{
-		// omp reads a bare environment-variable name as a reference, pi does not.
-		pathTails:   []string{"omp/agent/models.yml", "oh-my-pi/models.yml"},
-		isReference: secretshape.IsReferenceValue,
-		classify:    piFamilyWalk.providers,
+		// omp reads a bare environment-variable name as a reference, pi does
+		// not, and omp expands nothing inside a value.
+		pathTails:     []string{"omp/agent/models.yml", "oh-my-pi/models.yml"},
+		isReference:   secretshape.IsReferenceValue,
+		interpolation: nil,
+		classify:      piFamilyWalk.providers,
 	},
 }
 
@@ -52,6 +60,15 @@ func piFamilyFileFor(path string) (piFamilyFile, bool) {
 		}
 	}
 	return piFamilyFile{}, false
+}
+
+// withoutByteOrderMark drops the UTF-8 byte order mark pi and oh-my-pi strip
+// from their provider and MCP files before reading them.
+func withoutByteOrderMark(path string, content []byte) []byte {
+	if _, ok := piFamilyFileFor(path); !ok {
+		return content
+	}
+	return bytes.TrimPrefix(content, []byte("\ufeff"))
 }
 
 // piReferenceToken matches pi's interpolation: the "$$" and "$!" escapes, which
@@ -112,15 +129,24 @@ type credentialSite struct {
 // add records the literal in value as a credential of site, if it holds one. A
 // literal mixed with references or escapes cannot be moved into a secret, so it
 // carries no env-var name: nothing is proposed for it, and a file copy holding
-// it is refused.
+// it is refused. So is a copy holding one of its fragments.
 func (w piFamilyWalk) add(site credentialSite, value string) {
 	literal := w.literalPart(value)
 	if literal == "" {
 		return
 	}
-	if piReferenceToken.MatchString(literal) {
+	if w.file.interpolation != nil && w.file.interpolation.MatchString(literal) {
 		site.envVar = ""
 	}
+	w.record(site, literal)
+	site.envVar, site.field = "", ""
+	for _, fragment := range w.fragments(site.provider, literal) {
+		w.record(site, fragment)
+	}
+}
+
+// record appends value as a credential of site.
+func (w piFamilyWalk) record(site credentialSite, value string) {
 	*w.found = append(*w.found, Credential{
 		Kind:     CredentialStatic,
 		Source:   w.source,
@@ -128,19 +154,74 @@ func (w piFamilyWalk) add(site credentialSite, value string) {
 		EnvVar:   site.envVar,
 		Field:    site.field,
 		Hosts:    site.hosts,
-		Value:    literal,
+		Value:    value,
 		Path:     site.path,
 	})
 }
 
+// fragments are the parts of literal that may be the secret by themselves, so a
+// copy that holds only such a part is refused too: what stands beside an
+// interpolation and the unescaped value, the value of a name=value pair, and
+// the token after a scheme that is not known.
+func (w piFamilyWalk) fragments(owner, literal string) []string {
+	var candidates []string
+	if token := w.file.interpolation; token != nil && token.MatchString(literal) {
+		for _, piece := range token.Split(literal, -1) {
+			candidates = append(candidates, strings.Trim(piece, fragmentSeparators))
+		}
+		if unescaped, ok := piUnescaped(literal); ok {
+			candidates = append(candidates, unescaped)
+		}
+	}
+	words := strings.Fields(literal)
+	// A second word without a digit is taken for prose, not for a token.
+	if len(words) == 2 && !strings.Contains(words[0], "=") && strings.ContainsAny(words[1], "0123456789") {
+		candidates = append(candidates, words[1])
+	}
+	for _, word := range words {
+		for pair := range strings.SplitSeq(word, ";") {
+			if _, assigned, ok := strings.Cut(pair, "="); ok {
+				candidates = append(candidates, assigned)
+			}
+		}
+	}
+	var fragments []string
+	for _, candidate := range candidates {
+		if candidate != literal && !slices.Contains(fragments, candidate) && looksSecret(owner, "", candidate) {
+			fragments = append(fragments, candidate)
+		}
+	}
+	return fragments
+}
+
+// fragmentSeparators join a literal to the reference beside it.
+const fragmentSeparators = " \t\r\n-_.:;,/="
+
+// piUnescaped returns what pi sends for a value whose only interpolation is
+// escapes, and false for one holding a reference.
+func piUnescaped(value string) (string, bool) {
+	holdsReference := false
+	unescaped := piReferenceToken.ReplaceAllStringFunc(value, func(token string) string {
+		if token == "$$" || token == "$!" {
+			return token[1:]
+		}
+		holdsReference = true
+		return token
+	})
+	return unescaped, !holdsReference
+}
+
 // literalPart is the part of value that would be a credential: the value
-// without an authorization scheme, and nothing for a reference.
+// without surrounding space and an authorization scheme, and nothing for a
+// reference.
 func (w piFamilyWalk) literalPart(value string) string {
+	value = strings.TrimSpace(value)
 	if w.file.isReference(value) {
 		return ""
 	}
-	if scheme, token, ok := strings.Cut(value, " "); ok && slices.Contains(authSchemes, strings.ToLower(scheme)) {
-		value = strings.TrimSpace(token)
+	words := strings.Fields(value)
+	if len(words) > 1 && slices.Contains(authSchemes, strings.ToLower(words[0])) {
+		value = strings.TrimSpace(strings.TrimPrefix(value, words[0]))
 		if w.file.isReference(value) {
 			return ""
 		}
@@ -265,10 +346,26 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 
 		oauth := secretshape.StringKeyedEntries(server["oauth"])
 		if secret, ok := oauth["clientSecret"].(string); ok {
-			w.add(credentialSite{
-				provider: provider, envVar: envVarSegment(owner) + "_CLIENT_SECRET", field: "", hosts: hosts,
-				path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"),
-			}, secret)
+			w.add(clientSecretSite(provider, owner, oauth, hosts, path), secret)
 		}
 	}
+}
+
+// clientSecretSite is where a server's OAuth client secret sits. pi sends it to
+// the authorization server, so only a named metadata URL scopes a proposal;
+// without one the site has no env-var name and the secret only refuses copies.
+func clientSecretSite(
+	provider, owner string,
+	oauth map[string]any,
+	serverHosts, path []string,
+) credentialSite {
+	site := credentialSite{
+		provider: provider, envVar: "", field: "", hosts: serverHosts,
+		path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"),
+	}
+	metadataURL, _ := oauth["authServerMetadataUrl"].(string)
+	if host := endpointHost(metadataURL); host != "" {
+		site.envVar, site.hosts = envVarSegment(owner)+"_CLIENT_SECRET", []string{host}
+	}
+	return site
 }

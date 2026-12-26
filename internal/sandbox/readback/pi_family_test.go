@@ -74,7 +74,7 @@ func TestPiMCPCredentialsAreScopedToTheServer(t *testing.T) {
 
 	require.ElementsMatch(t, []classified{
 		{"MCP_REMOTE_X_SESSION", "x-session", harmlessHeaderToken, host},
-		{"MCP_REMOTE_CLIENT_SECRET", "", "client-secret-12345", host},
+		{"", "", "client-secret-12345", host},
 		{"GREETING", "", harmlessHeaderToken, nil},
 	}, classify(".pi/agent/mcp.json", document))
 }
@@ -84,14 +84,32 @@ func TestPiValueGrammar(t *testing.T) {
 		value string
 		want  []classified
 	}{
-		"bare name is a literal":    {"ACME_KEY", []classified{{"ACME_API_KEY", "", "ACME_KEY", nil}}},
-		"dollar name":               {"$ACME_KEY", nil},
-		"braced name":               {"${ACME_KEY}", nil},
-		"scheme and reference":      {"Bearer $ACME_KEY", nil},
-		"two references":            {"${ACME_USER}${ACME_KEY}", nil},
-		"command":                   {"!op read op://vault/acme", nil},
-		"literal beside reference":  {"abcdef123456-$SUFFIX", []classified{{"", "", "abcdef123456-$SUFFIX", nil}}},
-		"escaped dollar":            {"$$abcdef123456", []classified{{"", "", "$$abcdef123456", nil}}},
+		"bare name is a literal": {"ACME_KEY", []classified{{"ACME_API_KEY", "", "ACME_KEY", nil}}},
+		"dollar name":            {"$ACME_KEY", nil},
+		"braced name":            {"${ACME_KEY}", nil},
+		"scheme and reference":   {"Bearer $ACME_KEY", nil},
+		"two references":         {"${ACME_USER}${ACME_KEY}", nil},
+		"command":                {"!op read op://vault/acme", nil},
+		"literal beside reference": {"abcdef123456-$SUFFIX", []classified{
+			{"", "", "abcdef123456-$SUFFIX", nil},
+			{"", "", "abcdef123456", nil},
+		}},
+		"reference before a literal": {"${PREFIX}-abcdef123456", []classified{
+			{"", "", "${PREFIX}-abcdef123456", nil},
+			{"", "", "abcdef123456", nil},
+		}},
+		"escaped dollar": {"$$abcdef123456", []classified{
+			{"", "", "$$abcdef123456", nil},
+			{"", "", "abcdef123456", nil},
+			{"", "", "$abcdef123456", nil},
+		}},
+		"escape inside a literal": {"abc$$defghij", []classified{
+			{"", "", "abc$$defghij", nil},
+			{"", "", "abc$defghij", nil},
+		}},
+		"surrounding whitespace": {
+			`  abcdef123456\n`, []classified{{"ACME_API_KEY", "", "abcdef123456", nil}},
+		},
 		"dummy named like provider": {"acme", nil},
 		"short dummy":               {"ollama", nil},
 		"one under the length":      {"abcdefg", nil},
@@ -130,6 +148,24 @@ func TestPiHeaderNamesDecideWhatIsACredential(t *testing.T) {
 			"Authorization",
 			"Basic dXNlcjpwYXNzd29yZA==",
 			[]classified{{"ACME_AUTHORIZATION", "authorization", "dXNlcjpwYXNzd29yZA==", nil}},
+		},
+		"scheme before a tab": {
+			"Authorization", `Bearer\ttab-token-123456`,
+			[]classified{{"ACME_AUTHORIZATION", "authorization", "tab-token-123456", nil}},
+		},
+		"unknown scheme": {
+			"Authorization", "Bot bot-token-123456",
+			[]classified{
+				{"ACME_AUTHORIZATION", "authorization", "Bot bot-token-123456", nil},
+				{"", "", "bot-token-123456", nil},
+			},
+		},
+		"assignments": {
+			"Cookie", "theme=dark; sid=session-id-123456",
+			[]classified{
+				{"ACME_COOKIE", "cookie", "theme=dark; sid=session-id-123456", nil},
+				{"", "", "session-id-123456", nil},
+			},
 		},
 		"name that is no header": {"X Bad", harmlessHeaderToken, []classified{{"", "", harmlessHeaderToken, nil}}},
 		"command":                {"X-Key", "!print-key", nil},
@@ -228,4 +264,36 @@ func TestPiLoginStoreKeyFollowsPisGrammar(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, readBack.Exposed, 1)
 	require.Equal(t, "bare", readBack.Exposed[0].Provider)
+}
+
+func TestPiFilesWithAByteOrderMarkAreClassified(t *testing.T) {
+	document := "\ufeff" + `{"providers": {"acme": {"apiKey": "` + harmlessHeaderToken + `"}}}`
+
+	require.Len(t, classify(".pi/agent/models.json", document), 1)
+	static, _, err := ClassifyConfigContent(".pi/agent/models.json", []byte(document), "pi")
+	require.NoError(t, err)
+	require.Len(t, static, 1)
+}
+
+func TestPiClientSecretIsScopedToTheAuthorizationServer(t *testing.T) {
+	document := `{"mcpServers": {
+  "named": {"url": "https://mcp.example.com", "oauth": {
+    "clientSecret": "client-secret-12345",
+    "authServerMetadataUrl": "https://auth.example.com/.well-known/oauth-authorization-server"}},
+  "unusable": {"url": "https://mcp.example.com", "oauth": {
+    "clientSecret": "other-secret-12345", "authServerMetadataUrl": "not a url"}}
+}}`
+
+	require.Equal(t, []classified{
+		{"MCP_NAMED_CLIENT_SECRET", "", "client-secret-12345", []string{"auth.example.com"}},
+		{"", "", "other-secret-12345", []string{"mcp.example.com"}},
+	}, classify(".pi/agent/mcp.json", document))
+}
+
+func TestOhMyPiReadsADollarAsPartOfTheValue(t *testing.T) {
+	document := "providers:\n  acme:\n    apiKey: literal-$SUFFIX-123456\n"
+
+	require.Equal(t, []classified{
+		{"ACME_API_KEY", "", "literal-$SUFFIX-123456", nil},
+	}, classify(".omp/agent/models.yml", document))
 }
