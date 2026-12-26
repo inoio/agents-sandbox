@@ -136,7 +136,7 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 |---------|-------|
 | CLI wiring root (`buildRootCmd`, `buildRunCmd`/`buildShellCmd`; the group builders composing children across the role subsets: `buildImageCmd`/`buildVolumeCmd`/`buildConfigCmd`, while `buildSandboxCmd` fans out to full-UI `buildRunCmd`/`buildShellCmd`) | `termio.UI` |
 | `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings, `buildUpgradeCmd`, `buildConfigProvisionCmd`, and `upgrade.Upgrade` | `termio.Logger` |
-| confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` and `declareUnreviewedPaths` | `termio.Confirmer` |
+| confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` | `termio.Confirmer` |
 | removal and confirmation flows reporting outcomes: `volume.RemoveVolumes`/`rememberHomeAction`/`confirmLoggerUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
 | select-only prompt choices (`reconfig.PromptA`/`PromptB`, `reconfig.SelectUI`; `learnapply.askApply`'s select-only role) | `Select`-only |
 | interactive apply/approval prompts (`learnapply.ApplyUI`: `IsInteractive` + `Select` + `Acknowledge`; `projecttrust.Approve`'s `approvalUI`: `IsInteractive` + `Select`) | `IsInteractive` + `Select` (+ `Acknowledge` for apply) |
