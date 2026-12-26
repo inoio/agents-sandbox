@@ -563,5 +563,5 @@ func TestARemovedEntryIsReadByItsTable(t *testing.T) {
 	})
 	require.Nil(t, refusal)
 
-	require.Equal(t, []string{"abcdefgh"}, []string(credentialsAt(document, [][]string{{"env", "JIRA_PAT"}})))
+	require.Equal(t, []string{"abcdefgh"}, credentialsAt(document, [][]string{{"env", "JIRA_PAT"}}))
 }
