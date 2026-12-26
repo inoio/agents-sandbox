@@ -292,6 +292,7 @@ func TestReviewImportAuthorizesWhatIsNeededBesideARefusedSetting(t *testing.T) {
 	require.NotNil(t, namedSetting(t, result, "mcpServers.bad").Refusal)
 	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}},
 		namedSetting(t, result, "mcpServers.ok").Consent)
+	require.Empty(t, namedSetting(t, result, "mcpServers.bad").Consent)
 }
 
 func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {
@@ -299,14 +300,16 @@ func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {
 	texts := &lineTexts{}
 
 	for content, want := range map[string]string{
-		`["echo", "a b"]`:                   `echo "a b"`,
-		`["echo", "\"a", "b\""]`:            `echo "\"a" "b\""`,
-		`["echo", "'a", "b\\c"]`:            `echo "'a" "b\\c"`,
-		`["a b"]`:                           `"a b"`,
-		`{"command": ["a b"]}`:              `"a b"`,
-		`{"command": "a b", "args": []}`:    `a b`,
-		`{"command": "sh -c 'x'"}`:          `sh -c 'x'`,
-		`{"command": "a b", "args": ["c"]}`: `"a b" c`,
+		`["echo", "a b"]`:                          `echo "a b"`,
+		`["echo", "\"a", "b\""]`:                   `echo "\"a" "b\""`,
+		`["echo", "'a", "b\\c"]`:                   `echo "'a" "b\\c"`,
+		`["a b"]`:                                  `"a b"`,
+		`{"command": ["a b"]}`:                     `"a b"`,
+		`{"command": "a b", "args": []}`:           `a b`,
+		`{"command": "sh -c 'x'"}`:                 `sh -c 'x'`,
+		`{"command": "a b", "args": ["c"]}`:        `"a b" c`,
+		`{"command": ["a b"], "args": []}`:         `"a b"`,
+		`{"command": "a b", "headersHelper": "c"}`: `"a b" c`,
 	} {
 		text, whole := texts.command(parsedValue(t, content))
 		require.True(t, whole, content)
@@ -321,4 +324,12 @@ func TestReviewImportGivesTheLineTheSettingStartsOn(t *testing.T) {
 
 	require.Equal(t, 2, namedSetting(t, result, "model").Line)
 	require.Equal(t, 5, namedSetting(t, result, "env.FOO").Line)
+}
+
+func TestReviewImportHidesNothingForAnEmptyStoredValue(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"env": {"ANTHROPIC_API_KEY": ""}, "model": "opus"}`))
+
+	require.Equal(t, "opus", namedSetting(t, result, "model").Shown)
 }

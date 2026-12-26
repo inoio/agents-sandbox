@@ -173,7 +173,7 @@ func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
 		if scalar.Kind == configdecode.TransferObject || scalar.Kind == configdecode.TransferArray {
 			return "", false
 		}
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="the joined text is checked again; this one covers a secret shape that joining would hide"
+		// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="the joined text is checked again; this one covers a secret shape that joining would hide"
 		if !t.showable(scalar.Scalar) {
 			return "", false
 		}
@@ -193,7 +193,7 @@ func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
 	if node.Kind == configdecode.TransferObject {
 		for _, name := range append(slices.Clone(mcpServerCommands), "args") {
 			if member := lookupChild(node, name); member != nil {
-				argv = argv || member.Kind == configdecode.TransferArray && len(member.Elements) > 0
+				argv = argv || len(member.Elements) > 0
 				words = append(words, wordsOf(member)...)
 			}
 		}
@@ -256,11 +256,7 @@ func (t *lineTexts) value(setting unitSetting, names []string) string {
 		if len(setting.part.nodes) > 1 {
 			text.WriteString(names[index] + " = ")
 		}
-		if t.isStored(setting.file, setting.part.paths[index]) {
-			text.WriteString(hiddenValue)
-		} else {
-			t.write(&text, setting.file, setting.part.paths[index], node)
-		}
+		t.write(&text, node)
 		texts = append(texts, text.String())
 	}
 	value := strings.Join(texts, "\n")
@@ -270,7 +266,7 @@ func (t *lineTexts) value(setting unitSetting, names []string) string {
 	return value
 }
 
-func (t *lineTexts) write(text *strings.Builder, file string, path []string, node *configdecode.TransferValue) {
+func (t *lineTexts) write(text *strings.Builder, node *configdecode.TransferValue) {
 	switch node.Kind {
 	case configdecode.TransferObject:
 		text.WriteByte('{')
@@ -280,12 +276,7 @@ func (t *lineTexts) write(text *strings.Builder, file string, path []string, nod
 			}
 			t.writeString(text, member.Key)
 			text.WriteString(": ")
-			memberPath := append(slices.Clone(path), member.Key)
-			if t.isStored(file, memberPath) {
-				text.WriteString(hiddenValue)
-				continue
-			}
-			t.write(text, file, memberPath, member.Value)
+			t.write(text, member.Value)
 		}
 		text.WriteByte('}')
 	case configdecode.TransferArray:
@@ -294,7 +285,7 @@ func (t *lineTexts) write(text *strings.Builder, file string, path []string, nod
 			if index > 0 {
 				text.WriteString(", ")
 			}
-			t.write(text, file, path, element)
+			t.write(text, element)
 		}
 		text.WriteByte(']')
 	case configdecode.TransferString:
