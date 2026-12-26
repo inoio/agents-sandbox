@@ -4,6 +4,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -184,16 +185,25 @@ func strongestEffect(effects []settingEffect) settingEffect {
 // is no server, whose empty name matches nothing. A harmless setting names no
 // server.
 func (p settingPart) mentionedBy(parts []settingPart) []settingPart {
+	words := wordVariants([]string{p.mcpServer})
 	var mentioning []settingPart
 	for _, other := range parts {
-		if other.mcpServer != p.mcpServer && other.effect.kind != effectHarmless &&
-			slices.ContainsFunc(other.nodes, func(node *configdecode.TransferValue) bool {
-				return referencesAny(node, []string{p.mcpServer})
-			}) {
+		if other.mcpServer != p.mcpServer && other.effect.kind != effectHarmless && other.holds(words) {
 			mentioning = append(mentioning, other)
 		}
 	}
 	return mentioning
+}
+
+// holds reports whether one of words stands in the part's values or, unless the
+// part is a server and its key that server's name, in its own key.
+func (p settingPart) holds(words []*regexp.Regexp) bool {
+	namedByKey := p.mcpServer == "" && slices.ContainsFunc(p.paths, func(path []string) bool {
+		return holdsWord(path[len(path)-1], words)
+	})
+	return namedByKey || slices.ContainsFunc(p.nodes, func(node *configdecode.TransferValue) bool {
+		return referencesWords(node, words)
+	})
 }
 
 // mcpServerCommands are the members of an MCP server's entry that name a

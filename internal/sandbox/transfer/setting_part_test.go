@@ -305,6 +305,13 @@ func TestPartsThatMentionAnMCPServerAreNamed(t *testing.T) {
 		"codex unreviewed setting": {
 			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"}},"foo":["jira"]}`, []string{"foo"},
 		},
+		"a key below a divided table": {
+			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"}},"features":{"jira_search":false}}`,
+			[]string{"features.jira_search"},
+		},
+		"another server whose name holds it": {
+			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"},"jira-cloud":{"url":"u"}}}`, []string{},
+		},
 		"its own entry and a harmless setting": {
 			codexPolicyName, `{"mcp_servers":{"jira":{"command":"jira"}},"model":"jira"}`, []string{},
 		},
