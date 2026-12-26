@@ -42,6 +42,30 @@ func SafeEntryName(name string) bool {
 		!mixedCaseWithDigit.MatchString(name)
 }
 
+// PrintableName reports whether a refusal location may print name: a plain name
+// without a run that reads as a token.
+func PrintableName(name string) bool {
+	return SafeEntryName(name) && !holdsOpaqueRun(name)
+}
+
+// holdsOpaqueRun reports whether name holds a long run without a separator that
+// is no camelCase wording: it has a digit, one case only, or words too short to
+// be words, as hex and random tokens do.
+func holdsOpaqueRun(name string) bool {
+	return slices.ContainsFunc(longRun.FindAllString(name, -1), func(run string) bool {
+		return strings.ContainsAny(run, "0123456789") || run == strings.ToLower(run) || run == strings.ToUpper(run) ||
+			len(run) < shortestMeanWord*len(camelWord.FindAllString(run, -1))
+	})
+}
+
+// shortestMeanWord is the mean word length below which camelCase is noise.
+const shortestMeanWord = 3
+
+var (
+	longRun   = regexp.MustCompile(`[A-Za-z0-9]{16,}`)
+	camelWord = regexp.MustCompile(`[A-Z]+[a-z]*|[a-z]+`)
+)
+
 // mixedCaseWithDigit matches a name holding an upper-case letter and a digit,
 // the shape of a mixed-case token rather than a server or setting name.
 var mixedCaseWithDigit = regexp.MustCompile(`[A-Z].*[0-9]|[0-9].*[A-Z]`)

@@ -188,7 +188,7 @@ func removedRefusals(before, after []transfer.TransferRefusal) []transfer.Transf
 func entryLocation(path []string, unnamed *int) []string {
 	location := make([]string, 0, len(path))
 	for _, segment := range path {
-		if transfer.SafeEntryName(segment) {
+		if transfer.PrintableName(segment) {
 			location = append(location, segment)
 			continue
 		}

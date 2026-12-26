@@ -540,6 +540,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
+	// Before anything is removed: a key may spell a value the walk never sees.
+	credentials := documentCredentials(append(slices.Clone(req.UnitDocuments), document)...)
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
@@ -591,7 +593,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}
 	visitor := transferVisitor{
 		policy:      policy,
-		credentials: credentialsAt(document, memberPaths(document.Root)),
+		credentials: credentials,
 		patterns:    keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction:           req.Direction,
@@ -704,7 +706,7 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			shown := named || shownSegment(v.policy, childDecoded) || v.showsKeyName(member.Key)
+			shown := named || v.showsKeyName(childDecoded)
 			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
@@ -719,21 +721,18 @@ func (v *transferVisitor) visitContainer(
 	}
 }
 
-// showsKeyName reports whether a location may print a member name the policy
-// does not name: a plain name that holds none of the document's credentials.
-func (v *transferVisitor) showsKeyName(name string) bool {
-	return SafeEntryName(name) && !slices.ContainsFunc(v.credentials, func(credential string) bool {
-		return strings.Contains(name, credential)
-	})
+// showsKeyName reports whether a location may print the member name ending
+// keyPath, which the policy does not name statically: a name the policy shows or
+// a plain one, without a token run and holding none of the credentials.
+func (v *transferVisitor) showsKeyName(keyPath []string) bool {
+	name := keyPath[len(keyPath)-1]
+	return (shownSegment(v.policy, keyPath) && !holdsOpaqueRun(name) || PrintableName(name)) &&
+		!holdsAny(name, v.credentials)
 }
 
-// memberPaths returns the path of every member of an object.
-func memberPaths(node *configdecode.TransferValue) [][]string {
-	paths := make([][]string, 0, len(node.Members))
-	for _, member := range node.Members {
-		paths = append(paths, []string{member.Key})
-	}
-	return paths
+// holdsAny reports whether name contains one of values.
+func holdsAny(name string, values []string) bool {
+	return slices.ContainsFunc(values, func(value string) bool { return strings.Contains(name, value) })
 }
 
 // renderSegment returns a segment as a refusal location shows it: the member

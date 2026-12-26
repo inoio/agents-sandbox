@@ -90,8 +90,8 @@ var reasonFixes = map[TransferReason]string{
 	ReasonCredentialUnclassified: fixCredential,
 	ReasonMCPHeaderUnsupported:   "remove or correct the header",
 	ReasonCredentialEndpointPort: "use an endpoint on port 443, or remove the credential",
-	ReasonCredentialConflict: "make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree " +
-		"with this use",
+	ReasonCredentialConflict: "keep one credential per provider and per secret name, and make that secret's " +
+		"`host` and `header_fields` in `env.secret.yaml` cover its use",
 	ReasonDependencyMissing:     "declare the secret in `env.secret.yaml`",
 	ReasonUnauthorizedReference: "remove the reference, or move the value into a secret (`env.secret.yaml`)",
 	ReasonUnsupportedPath: "remove it, or set it in your user config's `" + userDirPlaceholder +
@@ -99,8 +99,10 @@ var reasonFixes = map[TransferReason]string{
 	ReasonValueOutsideDomain:     "change or remove the value",
 	ReasonOmittedEntryReferenced: "remove the setting that refers to it, or keep the entry",
 	ReasonOmittedEntryChanged:    "leave the config unchanged while the import asks",
-	ReasonWriteBackChanged:       "undo that change, or set it in your user config's `" + userDirPlaceholder + "/` directory",
-	ReasonBaselineMissing:        "start the agent with learn mode to record a baseline",
+	ReasonWriteBackChanged: "undo that change, or make it yourself: set a new value in the project's " +
+		"`.agents-sandbox/" + userDirPlaceholder + "/` directory, or delete a removed setting from the " +
+		"agents-sandbox config that sets it",
+	ReasonBaselineMissing: "start the agent with learn mode to record a baseline",
 }
 
 // userConfigDir is the name of the agent's directory in the user config.

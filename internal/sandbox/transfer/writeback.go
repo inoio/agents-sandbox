@@ -511,7 +511,7 @@ func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
 		if c.policy.StaticSegment(keyPath[:index+1]) ||
-			(shownSegment(c.policy, keyPath[:index+1]) || SafeEntryName(segment)) &&
+			(shownSegment(c.policy, keyPath[:index+1]) && !holdsOpaqueRun(segment) || PrintableName(segment)) &&
 				!c.walked.holdsCredential(segment) {
 			location = append(location, segment)
 			continue

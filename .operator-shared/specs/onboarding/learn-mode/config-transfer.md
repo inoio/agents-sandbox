@@ -796,8 +796,9 @@ configs; auditing/remediation of those is explicit and must not silently delete 
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
 conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A key segment the policy
-does not name is shown only when it is a plain name (`transfer.SafeEntryName`) holding none of the file's credentials
-(for a write-back, the unit's); any other renders as `<key N>`. Every refusal names a next step, with the agent's
+does not name statically is shown only when the policy shows it or it is a plain name (`transfer.PrintableName`), it
+holds no run that reads as a token, and it holds no value of the unit that may be a credential, including one in a
+removed or set-aside setting; any other renders as `<key N>`. Every refusal names a next step, with the agent's
 user-config directory as the launcher reads it. Name the offending entry by its config-relative
 path with control characters escaped; do not drop the location or dump its contents, since an unidentifiable
 refusal is unusable. Report a primary refusal and a bounded list of any additional distinct refused paths.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -349,10 +350,7 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 			"Use an endpoint on port 443, or remove the credential.",
 			"use an endpoint on port 443, or remove the credential",
 		},
-		ReasonCredentialConflict: {
-			"Make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree with this use, then import again.",
-			"make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree with this use",
-		},
+		ReasonCredentialConflict: {"Keep one credential per provider and per secret name", "keep one credential per"},
 		ReasonDependencyMissing: {
 			"Declare the secret in `env.secret.yaml`, then import again.", "declare the secret in `env.secret.yaml`",
 		},
@@ -369,8 +367,9 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 			"leave the config unchanged while the import asks",
 		},
 		ReasonWriteBackChanged: {
-			"Undo that change, or set it in " + userDir + ".",
-			"undo that change, or set it in " + userDir,
+			"set a new value in the project's `.agents-sandbox/claude/` directory",
+			"undo that change, or make it yourself: set a new value in the project's `.agents-sandbox/claude/` " +
+				"directory, or delete a removed setting from the agents-sandbox config that sets it",
 		},
 		ReasonBaselineMissing: {
 			"Start the agent with learn mode to record a baseline, then import again.",
@@ -436,4 +435,72 @@ func TestRenderNamesTheDirectoryOfAnUnregisteredAgentByItsName(t *testing.T) {
 	text := Render("f.json", "unregistered", TransferSeed, []TransferRefusal{refusal(ReasonUnsupportedFile)})
 
 	require.Contains(t, text, "`unregistered/` directory")
+}
+
+func TestRefusalLocationsHideNamesHoldingAnOpaqueRun(t *testing.T) {
+	t.Parallel()
+	for name, shown := range map[string]bool{
+		"skipDangerousModePermissionPrompt": true,
+		"enableAllProjectMcpServers":        true,
+		"maxMCPOutputTokens":                true,
+		"a_long_but_separated_setting_name": true,
+		"deadbeefcafebabe":                  false,
+		"xkqzjvwmpfhtrbnd":                  false,
+		"XKQZJVWMPFHTRBND":                  false,
+		"kJhGfDsAqWeRtYuIoP":                false,
+		"tok-9f86d081884c7d659a2f":          false,
+	} {
+		require.Equal(t, shown, PrintableName(name), name)
+	}
+
+	result := seedFixture(t, `{"deadbeefcafebabe":1}`)
+
+	require.Equal(t, []string{"<key 1>"}, locations(result.Refusals))
+}
+
+func TestRefusalLocationsHideAPolicyShownNameHoldingAnOpaqueRun(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"mcp":{"servers":{"deadbeefcafebabe":{"type":"remote",`+
+		`"url":"https://mcp.example.com/m","headers":{"Cookie":"session-AAAAAAAAAAAAAAAA"}}}}}`, "mcp.**")
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	written := comparison.refusal([]string{"mcp", "servers", "deadbeefcafebabe"})
+
+	require.NotEmpty(t, result.Refusals)
+	require.NotContains(t, strings.Join(locations(result.Refusals), " "), "deadbeef")
+	require.Equal(t, []string{"mcp", "servers", "<key 1>"}, written.Refusal.Location)
+}
+
+// A key that spells a credential of a setting the walk never classifies, or
+// drops, or finds in another member, is not printed.
+func TestRefusalLocationsHideAKeyEqualToAnyCredentialOfTheUnit(t *testing.T) {
+	t.Parallel()
+	const password = "correcthorse"
+	removed := Transfer(TransferRequest{
+		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: nil, Omit: []OmitEntry{{Path: []string{"first"}, Fingerprint: ""}},
+		Content: []byte(`{"first":{"password":"` + password + `"},"` + password + `":1}`),
+	})
+	other, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"password":"`+password+`"}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	elsewhere := Transfer(TransferRequest{
+		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: nil, UnitDocuments: []*configdecode.TransferDocument{other},
+		Content: []byte(`{"` + password + `":1}`),
+	})
+
+	for _, result := range []TransferResult{removed, elsewhere} {
+		require.NotEmpty(t, result.Refusals)
+		require.NotContains(t, strings.Join(locations(result.Refusals), " "), password)
+	}
+}
+
+func TestWriteBackHidesAKeyEqualToACredentialOfASetAsideSetting(t *testing.T) {
+	t.Parallel()
+
+	result := writeBackOf(t, `{}`, `{"unreviewed":{"password":"correcthorse"},"correcthorse":true}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []string{"unreviewed", "<key 1>"}, result.LeftOut)
 }

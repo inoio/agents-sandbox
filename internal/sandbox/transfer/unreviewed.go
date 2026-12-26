@@ -215,7 +215,7 @@ func (unit walkedUnit) displayNames(paths [][]string) []string {
 	for _, path := range paths {
 		segments := slices.Clone(path)
 		for index, segment := range path {
-			if !SafeEntryName(segment) || unit.holdsCredential(segment) {
+			if !PrintableName(segment) || unit.holdsCredential(segment) {
 				unnamed++
 				segments[index] = "<key " + strconv.Itoa(unnamed) + ">"
 			}
@@ -226,9 +226,14 @@ func (unit walkedUnit) displayNames(paths [][]string) []string {
 }
 
 // holdsCredential reports whether name contains a literal the unit's walk
-// classified as a credential.
+// classified as a credential, or any value of the unit that may be one.
 func (unit walkedUnit) holdsCredential(name string) bool {
-	return slices.ContainsFunc(unit.credentials, func(credential readback.Credential) bool {
-		return strings.Contains(name, credential.Value)
-	})
+	var documents []*configdecode.TransferDocument
+	for _, member := range unit.walk.Documents() {
+		documents = append(documents, member.Document)
+	}
+	return holdsAny(name, documentCredentials(documents...)) ||
+		slices.ContainsFunc(unit.credentials, func(credential readback.Credential) bool {
+			return strings.Contains(name, credential.Value)
+		})
 }
