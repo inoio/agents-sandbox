@@ -162,6 +162,8 @@ var catalogueBasePaths = sync.OnceValue(func() map[string]bool {
 	return paths
 })
 
+func cataloguedBasePath(urlPath string) bool { return catalogueBasePaths()[urlPath] }
+
 // opencode2Policy is the reviewed transfer policy for opencode2.
 type opencode2Policy struct {
 	catalogue *modelsdev.Catalogue
@@ -412,7 +414,7 @@ func (p opencode2Policy) baseURLAllowed(
 	endpoint, err := url.Parse(node.Scalar)
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" ||
 		endpoint.ForceQuery || strings.Contains(node.Scalar, "#") ||
-		!catalogueBasePaths()[strings.TrimSuffix(endpoint.EscapedPath(), "/")] {
+		!cataloguedBasePath(strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	switch endpoint.Scheme {
@@ -426,9 +428,11 @@ func (p opencode2Policy) baseURLAllowed(
 	return refuse(ReasonValueOutsideDomain)
 }
 
-// nativeBaseURLAllowed is baseURLAllowed for providers.<id>.settings.baseURL,
-// except that a URL refused for its path alone is left to the user tier.
-func (p opencode2Policy) nativeBaseURLAllowed(
+// pathedBaseURLAllowed is baseURLAllowed, except that a URL refused for its path
+// alone is left to the user tier. A path under providers may hold an account id
+// its owner declares, so only a known key shape refuses there; under provider
+// any path that may carry a token does.
+func (p opencode2Policy) pathedBaseURLAllowed(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	decision := p.baseURLAllowed(keyPath, node, ctx)
@@ -436,14 +440,12 @@ func (p opencode2Policy) nativeBaseURLAllowed(
 	if decision.Disposition != Refuse || holdsReference(node.Scalar) {
 		return decision
 	}
-	endpoint, err := url.Parse(node.Scalar)
-	if err != nil {
-		return decision
+	carriesToken := mayHoldToken
+	if keyPath[0] == keyProviders {
+		carriesToken = secretshape.LooksLikeSecretValue
 	}
-	endpoint.Path, endpoint.RawPath = "", ""
 	bare := *node
-	bare.Scalar = endpoint.String()
-	// A fragment or query survives in bare, so those still refuse.
+	bare.Scalar = withoutPath(node.Scalar, carriesToken)
 	if p.baseURLAllowed(keyPath, &bare, ctx).Disposition == Refuse {
 		return decision
 	}
@@ -455,11 +457,7 @@ func (p opencode2Policy) nativeBaseURLAllowed(
 // A missing baseURL takes the catalogue default and is not refused.
 func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
 	baseURL := providerOption(ctx.Document, keyPath[1], keyBaseURL)
-	allowed := p.baseURLAllowed
-	if keyPath[0] == keyProviders {
-		allowed = p.nativeBaseURLAllowed
-	}
-	return baseURL != nil && allowed(keyPath, baseURL, ctx).Disposition == Refuse
+	return baseURL != nil && p.pathedBaseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
 }
 
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
@@ -598,7 +596,8 @@ func hostsForProvider(
 }
 
 // modelReferenceOK admits "<provider>/<model>", split at the first "/", whose
-// provider and model the unit or the catalogue declares.
+// provider and model the unit or the catalogue declares, or whose provider the
+// catalogue declares and whose model reads as no token.
 func (p opencode2Policy) modelReferenceOK(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
@@ -614,7 +613,24 @@ func (p opencode2Policy) modelReferenceOK(
 		unitDeclares(ctx, keyProviders, provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
 		return allow()
 	}
+	// A catalogued provider may have released the model after the catalogue.
+	if _, catalogued := p.catalogue.ProviderFor(provider); catalogued && !mayHoldToken(model) {
+		return allow()
+	}
 	return refuse(ReasonValueOutsideDomain)
+}
+
+// modelEffect names a model the catalogue does not know, so that an import
+// shows which one it takes over.
+func modelEffect(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+	provider, model, _ := strings.Cut(node.Scalar, "/")
+	if modelsdev.Pin().HasModel(provider, model) {
+		return harmless
+	}
+	return settingEffect{
+		kind: EffectHarmless, reason: "a model the built-in catalogue does not list",
+		ownChoice: false, without: "", askAlways: false, withholdsValue: mayHoldToken(model),
+	}
 }
 
 func (p opencode2Policy) providerListDecision(

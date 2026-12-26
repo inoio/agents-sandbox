@@ -1,6 +1,7 @@
 package secretshape
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -246,4 +247,30 @@ func TestLooksLikeSecretShapedKeyMatchesAnApiKeyThatSegmentsApart(t *testing.T) 
 	}
 	require.True(t, EntryLeaksValue("apiKeY", "hunter2hunter"))
 	require.True(t, EntryLeaksValue("a-p-i-k-e-y", "hunter2hunter"))
+}
+
+func TestCredentialStoreSelectionIsNoLeak(t *testing.T) {
+	t.Parallel()
+	for key, stores := range map[string][]string{
+		CredentialStoreKey:    {"file", "keyring", "auto", "ephemeral"},
+		MCPCredentialStoreKey: {"auto", "file", "keyring"},
+	} {
+		for _, store := range stores {
+			if !slices.Contains(CredentialStores(key), store) {
+				t.Errorf("CredentialStores(%q) lacks %q", key, store)
+			}
+			if EntryLeaksValue(key, store) {
+				t.Errorf("EntryLeaksValue(%q, %q) = true", key, store)
+			}
+		}
+	}
+	for key, value := range map[string]any{
+		CredentialStoreKey:    "hunter2hunter2",
+		MCPCredentialStoreKey: "ephemeral",
+		"credentials_store":   "file",
+	} {
+		if !EntryLeaksValue(key, value) {
+			t.Errorf("EntryLeaksValue(%q, %v) = false", key, value)
+		}
+	}
 }

@@ -448,11 +448,33 @@ func (c *writeBackComparison) integrity() []UnitRefusal {
 			namedRemoval = true
 		}
 	}
+	refusals = append(refusals, c.importOnlyChanges()...)
 	present := map[string]bool{}
 	c.indexPaths(nil, c.effect.Root, present)
 	if c.baseline.lacksFixed(present) || (!namedRemoval && lacksHeld(c.held, present)) {
 		// A removed path has no name left to render.
 		refusals = append(refusals, UnitRefusal{File: c.file, Refusal: FileRefusal(ReasonWriteBackChanged)})
+	}
+	return refusals
+}
+
+// importOnlyPolicy is the optional policy role naming the settings of a document
+// that only an import's choice may bring in: a session cannot set them.
+type importOnlyPolicy interface {
+	importOnlySettings(document *configdecode.TransferDocument) [][]string
+}
+
+// importOnlyChanges refuses such a setting where the baseline lacks its value.
+func (c *writeBackComparison) importOnlyChanges() []UnitRefusal {
+	policy, ok := c.policy.(importOnlyPolicy)
+	if !ok {
+		return nil
+	}
+	var refusals []UnitRefusal
+	for _, path := range policy.importOnlySettings(c.effect) {
+		if comparison, _ := c.baseline.Compare(path, lookupMember(c.effect, path...)); comparison != NodeEqual {
+			refusals = append(refusals, c.refusal(path))
+		}
 	}
 	return refusals
 }

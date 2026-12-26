@@ -19,6 +19,35 @@ var secretShapedKeyMarkers = []string{
 // number under it is not a secret.
 const tokenCountMarker = "TOKEN"
 
+// CredentialStoreKey and MCPCredentialStoreKey are codex's settings for where
+// it keeps its login and its MCP logins. Their names say credentials, but each
+// value of CredentialStores only selects a store.
+//
+//nolint:gosec // G101: setting names, not credentials
+const (
+	CredentialStoreKey    = "cli_auth_credentials_store"
+	MCPCredentialStoreKey = "mcp_oauth_credentials_store"
+)
+
+// CredentialStores are the values codex accepts under key, none for any other.
+func CredentialStores(key string) []string {
+	switch key {
+	case CredentialStoreKey:
+		return []string{"file", "keyring", "auto", "ephemeral"}
+	case MCPCredentialStoreKey:
+		return []string{"auto", "file", "keyring"}
+	default:
+		return nil
+	}
+}
+
+// selectsCredentialStore reports whether the entry only says where a credential
+// is kept.
+func selectsCredentialStore(key string, value any) bool {
+	text, _ := value.(string)
+	return slices.Contains(CredentialStores(key), text)
+}
+
 // leafSecretKeyMarkers mark a key as secret only when it holds a string
 // directly: "auth", "cookie" or "session" also name tables of settings (Qwen
 // Code's security.auth.selectedType), whose values are not credentials.
@@ -164,6 +193,9 @@ func DecodedHoldsUndeclaredSecretValue(node any) bool {
 // secret-shaped key holding one, an env table holding an entry not known to be
 // configuration, or a secret-shaped value anywhere below it.
 func EntryLeaksValue(key string, child any) bool {
+	if selectsCredentialStore(key, child) {
+		return false
+	}
 	if IsSecretTable(key, child) {
 		// An env or header table's entries are judged by its own rule alone.
 		return TableLeaksValue(key, child)

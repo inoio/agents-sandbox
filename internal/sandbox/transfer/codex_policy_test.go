@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 const codexConfigPath = ".codex/config.toml"
@@ -578,4 +579,16 @@ model_providers.corp.usage_url = "https://x.example/u"
 		"<key 1>", "instructions", "mcp_servers.docs", "model_providers.corp.usage_url",
 		"model_providers.corp.wire_api", "tui.notifications",
 	}, locations)
+}
+
+func TestCodexCredentialStoreDecisionAdmitsOnlyKnownStores(t *testing.T) {
+	t.Parallel()
+	for name, node := range map[string]*configdecode.TransferValue{
+		"unknown store": {Kind: configdecode.TransferString, Scalar: "bogus"},
+		"not a string":  {Kind: configdecode.TransferBool, Scalar: "file"},
+	} {
+		decision := codexCredentialStoreDecision([]string{secretshape.MCPCredentialStoreKey}, node, nil)
+
+		require.Equal(t, Refuse, decision.Disposition, name)
+	}
 }

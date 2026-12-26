@@ -92,7 +92,7 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 				joint = len(parts)
 				parts = append(parts, part)
 			default:
-				// Joint rows are all harmless, so the first one's effect holds.
+				parts[joint].effect = strongestEffect([]settingEffect{parts[joint].effect, part.effect})
 				parts[joint].paths = append(parts[joint].paths, part.paths...)
 				parts[joint].nodes = append(parts[joint].nodes, part.nodes...)
 			}
@@ -145,7 +145,7 @@ func (t rowTable) partAt(
 	case part.leftOut != "":
 	case slices.ContainsFunc(effects, func(effect settingEffect) bool { return effect.kind == EffectRestricts }):
 		part.leftOut = restrictionMissing
-	case part.effect.kind == EffectUndecided:
+	case part.effect.kind == EffectUndecided && !part.effect.askAlways:
 		part.leftOut = restrictionMaybeMissing
 	}
 	return part
@@ -172,10 +172,16 @@ var effectStrength = []EffectKind{
 	EffectRunsProgram, EffectUndecided, EffectLoosens, EffectRestricts, EffectHarmless,
 }
 
+// strongestEffect returns the effect that decides about a part; a warning the
+// user has to read wins over every other.
 func strongestEffect(effects []settingEffect) settingEffect {
-	return slices.MinFunc(effects, func(first, second settingEffect) int {
-		return slices.Index(effectStrength, first.kind) - slices.Index(effectStrength, second.kind)
-	})
+	for _, effect := range effects {
+		if effect.askAlways {
+			return effect
+		}
+	}
+	rank := func(effect settingEffect) int { return slices.Index(effectStrength, effect.kind) }
+	return slices.MinFunc(effects, func(first, second settingEffect) int { return rank(first) - rank(second) })
 }
 
 // mentionedBy returns the parts, of any file of the unit, that refer to the MCP

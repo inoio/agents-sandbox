@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -120,18 +121,18 @@ Take over:
        harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
 
 Leave out:
-    8  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
-       permissions.defaultMode  line 9                                    cannot be taken over: a value is outside `+
-		`what the transfer policy admits; without it: auto mode, or asking where auto mode is not available
+    8  permissions.defaultMode  bypassPermissions                         the agent hardly ever asks; without `+
+		`it: auto mode, or asking where auto mode is not available
+    9  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
        apiKeyHelper             line 12                                   cannot be taken over: it holds a credential
 
 You decide:
-    9  spinnerTips              true or false, line 14                    not reviewed
-   10  fooPolicy                a table with 1 entry, line 15             not reviewed
+   10  spinnerTips              true or false, line 14                    not reviewed
+   11  fooPolicy                a table with 1 entry, line 15             not reviewed
 
 Taking over a setting that is `+"`not reviewed`"+` also saves its name to learn.safe-key-patterns for this repository.
 
-  a) Accept (default) - as listed; 9, 10 asked next
+  a) Accept (default) - as listed; 10, 11 asked next
   c) Change - enter the numbers to switch
   v) Show values - unreviewed ones may contain a password or token
   n) Import nothing - leave the config on your host`, ui.questions[0])
@@ -482,4 +483,68 @@ func TestImportSummaryKeepsASwitchedSettingWhenItsAdviceChanges(t *testing.T) {
 	answer := chooseImportSettings(ui, offer)
 
 	require.Equal(t, []string{"sandbox_mode", "web_search"}, namesOf(offer, answer.LeftOut))
+}
+
+func TestImportSummaryWarnsAboutAnUnreviewedEndpointPath(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+	offer := claudeOffer(t, `{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-gateway-0123456789abcdefghij",`+
+		`"ANTHROPIC_BASE_URL":"https://llm.example.com/gateway"}}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Empty(t, answer.LeftOut)
+	require.Contains(t, ui.questions[0], "a) Accept (default) - as listed; 1 asked next")
+	require.Contains(
+		t,
+		ui.questions[1],
+		"Warning: it sends requests and any key to llm.example.com, at an unreviewed URL path.",
+	)
+	require.Equal(t, []string{
+		"first-run setup: taking over env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_BASE_URL: " +
+			"sends requests and any key to llm.example.com, at an unreviewed URL path, not reviewed",
+	}, ui.WarnCalls)
+}
+
+func TestImportSummaryRepeatsAnEndpointWarningOfASavedPattern(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+	policy, ok := transfer.PolicyFor("claude-code")
+	require.True(t, ok)
+	pattern, err := keypattern.Compile("env.ANTHROPIC_BASE_URL")
+	require.NoError(t, err)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed,
+		Files: []transfer.UnitFile{{
+			Path:    "/home/u/.claude/settings.json",
+			Content: []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com/gateway"}}`),
+		}},
+		Shared: transfer.TransferRequest{
+			Direction: transfer.TransferSeed, UserPatterns: []keypattern.Pattern{pattern},
+		},
+	}
+
+	chooseImportSettings(ui, firstrun.SummaryOffer{
+		Agent: "claude-code", HostPaths: []string{"/home/u/.claude/settings.json"}, Hidden: nil,
+		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+	})
+
+	require.Equal(t, []string{
+		"first-run setup: taking over env.ANTHROPIC_BASE_URL: " +
+			"sends requests and any key to llm.example.com, at an unreviewed URL path",
+	}, ui.WarnCalls)
+}
+
+func TestOnlyASettingWithNothingToSayShowsAsItsNameAlone(t *testing.T) {
+	t.Parallel()
+	require.True(t, collapses(transfer.ImportSetting{Effect: transfer.EffectHarmless}))
+
+	for name, setting := range map[string]transfer.ImportSetting{
+		"undecided":    {Effect: transfer.EffectUndecided},
+		"with reason":  {Effect: transfer.EffectHarmless, Reason: "a model the catalogue does not list"},
+		"with secret":  {Effect: transfer.EffectHarmless, Secrets: []transfer.HeaderSecret{{}}},
+		"with consent": {Effect: transfer.EffectHarmless, Consent: []transfer.DeclarablePath{{}}},
+	} {
+		require.False(t, collapses(setting), name)
+	}
 }

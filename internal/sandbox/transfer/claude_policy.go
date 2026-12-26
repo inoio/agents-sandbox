@@ -41,6 +41,10 @@ const (
 	claudeDefaultMode       = "default"
 	claudeStrictDefaultMode = "plan"
 	claudeDontAskMode       = "dontAsk"
+	claudeAutoMode          = "auto"
+	claudeBypassMode        = "bypassPermissions"
+	claudeSettingsSchema    = "https://json.schemastore.org/claude-code-settings.json"
+	keySchema               = "$schema"
 	maxPermissionRuneCount  = 200
 	maxClaudeCleanupDays    = 3650
 	claudeAPIKeyHeader      = "x-api-key"
@@ -52,9 +56,11 @@ var (
 	// permission rule has no reason to carry.
 	claudeSecretRun = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
 	claudeThemeName = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
-	// claudeDefaultModes are the permission modes a seed may carry:
-	// auto and bypassPermissions are left out.
-	claudeDefaultModes = []string{claudeDefaultMode, "acceptEdits", claudeStrictDefaultMode, claudeDontAskMode}
+	// claudeDefaultModes are the permission modes a config may carry.
+	claudeDefaultModes = []string{
+		claudeDefaultMode, "acceptEdits", claudeStrictDefaultMode, claudeDontAskMode,
+		claudeAutoMode, claudeBypassMode,
+	}
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
 	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
@@ -134,6 +140,7 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
+	row(inSetRow([]string{claudeSettingsSchema}), named(keySchema)).having(harmless),
 	row(valueRow(modelNameDecision), named("model")).having(harmless),
 	row(matchingRow(claudeThemeName), named("theme")).having(harmless),
 	row(boolRow, named("includeCoAuthoredBy", "verbose")).having(harmless),
@@ -162,7 +169,7 @@ var claudeCodeRows = []policyRow{
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().having(harmless).asJointPart(),
+		comparingExactly().havingEffect(endpointEffect(rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
@@ -182,10 +189,23 @@ var claudeDefaultModeEffects = func() map[string]settingEffect {
 		claudeStrictDefaultMode: restricts("the agent plans before it changes anything").otherwise(without),
 		claudeDontAskMode:       restricts("whatever would ask is denied").otherwise(without),
 		"acceptEdits":           loosensByChoice("the agent edits files without asking").otherwise(without),
-		"auto":                  loosens("the agent hardly ever asks").otherwise(without),
-		"bypassPermissions":     loosens("the agent hardly ever asks").otherwise(without),
+		claudeAutoMode:          loosens("the agent hardly ever asks").otherwise(without),
+		claudeBypassMode:        loosens("the agent hardly ever asks").otherwise(without),
 	}
 }()
+
+// importOnlySettings names the permission modes that only the choice of an
+// import brings in.
+func (claudeCodePolicy) importOnlySettings(document *configdecode.TransferDocument) [][]string {
+	keyPath := []string{keyPermissions, keyDefaultMode}
+	mode := lookupMember(document, keyPath...)
+	if mode == nil || mode.Scalar != claudeAutoMode && mode.Scalar != claudeBypassMode {
+		return nil
+	}
+	return [][]string{keyPath}
+}
+
+func rootBasePath(urlPath string) bool { return urlPath == "" }
 
 // claudeAllowRuleConsent is the consent a rule added to the allow list needs.
 func claudeAllowRuleConsent(
@@ -340,7 +360,11 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 	if baseURL == nil {
 		return claudeCodeAPIHost, true
 	}
-	return claudeEndpointHostOf(baseURL)
+	// A path does not move the key to another host; the walk leaves the URL
+	// itself to the user.
+	bare := *baseURL
+	bare.Scalar = withoutPath(baseURL.Scalar, mayHoldToken)
+	return claudeEndpointHostOf(&bare)
 }
 
 // OmittableEntries names the entries a seed may leave out so the rest of the

@@ -69,7 +69,7 @@ var opencode2Rows = func() []policyRow {
 	model := []segment{provider, anyKey, named(keyModels), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
 	rows := []policyRow{
-		rowAndBelow(inSetRow(opencode2SchemaURLs), named("$schema")).having(harmless),
+		rowAndBelow(inSetRow(opencode2SchemaURLs), named(keySchema)).having(harmless),
 
 		row(objectRow, provider).having(harmless),
 		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent).having(harmless).
@@ -77,7 +77,8 @@ var opencode2Rows = func() []policyRow {
 		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).having(harmless),
 		row(objectRow, options...).having(harmless),
-		row(opencode2Policy.baseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().having(harmless),
+		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
+			havingEffect(endpointEffect(cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
 			comparingExactly().consenting(apiKeyConsent).having(harmless),
 		row(boolRow, under(options, named("setCacheKey"))...).having(harmless),
@@ -108,7 +109,7 @@ var opencode2Rows = func() []policyRow {
 			opencode2Policy.modelReferenceOK,
 			named(keyModel, keySmallModel),
 		).consenting(modelConsent).
-			having(harmless),
+			havingEffect(modelEffect),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
 			comparingBelow(CompareExact).having(restricts("limits the providers").otherwise("no provider is excluded")),
 		row(objectRow, named(keyWebsearch)).having(harmless),
@@ -258,8 +259,8 @@ func opencode2NativeProviderRows() []policyRow {
 		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
-		row(opencode2Policy.nativeBaseURLAllowed, under(settings, named(keyBaseURL))...).
-			comparingExactly().having(harmless),
+		row(opencode2Policy.pathedBaseURLAllowed, under(settings, named(keyBaseURL))...).
+			comparingExactly().havingEffect(endpointEffect(cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
 			comparingExactly().having(harmless),
 		row(

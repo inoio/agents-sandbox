@@ -196,8 +196,6 @@ func TestClaudeCodePolicyKeepsToTheReviewedValues(t *testing.T) {
 		"a model with a space":         {`{"model":"my model"}`, ReasonValueOutsideDomain},
 		"a model that is not a string": {`{"model":3}`, ReasonValueOutsideDomain},
 		"a theme with uppercase":       {`{"theme":"Dark"}`, ReasonValueOutsideDomain},
-		"bypassing permissions":        {`{"permissions":{"defaultMode":"bypassPermissions"}}`, ReasonValueOutsideDomain},
-		"the auto mode":                {`{"permissions":{"defaultMode":"auto"}}`, ReasonValueOutsideDomain},
 		"a rule that is not a string":  {`{"permissions":{"allow":[1]}}`, ReasonValueOutsideDomain},
 		"an unprintable rule":          {`{"permissions":{"allow":["a\u0007b"]}}`, ReasonValueOutsideDomain},
 		"a negative cleanup period":    {`{"cleanupPeriodDays":-1}`, ReasonValueOutsideDomain},
@@ -298,11 +296,10 @@ func TestClaudeCodePolicyKeepsModelIdsAndShortRules(t *testing.T) {
 func TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects(t *testing.T) {
 	t.Parallel()
 	for name, baseURL := range map[string]string{
-		"localhost":     `"https://localhost"`,
-		"userinfo":      `"https://user:pw@api.anthropic.com"`,
-		"an empty url":  `""`,
-		"not a string":  `3`,
-		"a longer path": `"https://api.anthropic.com/v1"`,
+		"localhost":    `"https://localhost"`,
+		"userinfo":     `"https://user:pw@api.anthropic.com"`,
+		"an empty url": `""`,
+		"not a string": `3`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -327,11 +324,10 @@ func TestClaudeCodePolicyRefusesAKeyAUserAuthorizedBaseURLRedirects(t *testing.T
 func TestClaudeCodePolicyRefusesAKeyBoundForAnotherEndpoint(t *testing.T) {
 	t.Parallel()
 	for name, baseURL := range map[string]string{
-		"an address":    `"https://10.0.0.5"`,
-		"userinfo":      `"https://user:pw@api.anthropic.com"`,
-		"not a string":  `3`,
-		"plain http":    `"http://api.anthropic.com"`,
-		"a longer path": `"https://api.anthropic.com/v1"`,
+		"an address":   `"https://10.0.0.5"`,
+		"userinfo":     `"https://user:pw@api.anthropic.com"`,
+		"not a string": `3`,
+		"plain http":   `"http://api.anthropic.com"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

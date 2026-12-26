@@ -67,18 +67,28 @@ as skipped. Any other `opencode*` file is reported and not copied.
 A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
 `package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
 to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
-other `settings` keys (such as `resourceName` or `region`), and a `baseURL` with an unlisted path are unreviewed: you
-decide about them in the [import summary](#choosing-what-to-import), and a credential in them is still refused.
+and other `settings` keys (such as `resourceName` or `region`) are unreviewed: you decide about them in the
+[import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
 there.
 
+In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
+provider. A `baseURL` with a path the list does not have sends your requests and key somewhere nobody reviewed: it is
+never preselected, the question shows a warning, and it is asked at every import, also after you have taken it over
+once. The warning names the host. Under `provider`, a path that may hold a token (a known key shape, a long id or a
+UUID) stays refused. Under `providers`, only a known key shape does, so an account id in a gateway path can be taken
+over. A model the built-in list does not have is shown with its name; one that reads like a token is refused.
+
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
-`cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
-`default`, `acceptEdits`, `plan` and `dontAsk`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+`cleanupPeriodDays`, `$schema` with the SchemaStore address, the `permissions` rule lists (`allow`, `ask`, `deny`) and
+the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontAsk`. `auto` and `bypassPermissions` are
+listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
-`https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A
+`https` URL (a lowercase DNS name, no port, userinfo or query). A base URL with a path, such as a gateway's, is asked
+about with a warning, like an opencode2 `baseURL`. Any other base URL, or a path that may hold a token, leaves the key
+refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` is left out.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
 [import summary](#choosing-what-to-import). The reviewed rows come from claude-code's documented settings and were not
@@ -99,17 +109,17 @@ Take over:
        harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
 
 Leave out:
-    8  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
-       permissions.defaultMode  line 9                                    cannot be taken over: a value is outside what the transfer policy admits; without it: auto mode, or asking where auto mode is not available
+    8  permissions.defaultMode  bypassPermissions                         the agent hardly ever asks; without it: auto mode, or asking where auto mode is not available
+    9  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
        apiKeyHelper             line 12                                   cannot be taken over: it holds a credential
 
 You decide:
-    9  spinnerTips              true or false, line 14                    not reviewed
-   10  fooPolicy                a table with 1 entry, line 15             not reviewed
+   10  spinnerTips              true or false, line 14                    not reviewed
+   11  fooPolicy                a table with 1 entry, line 15             not reviewed
 
 Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
 
-  a) Accept (default) - as listed; 9, 10 asked next
+  a) Accept (default) - as listed; 10, 11 asked next
   c) Change - enter the numbers to switch
   v) Show values - unreviewed ones may contain a password or token
   n) Import nothing - leave the config on your host
@@ -125,7 +135,7 @@ Taking over a setting that is `not reviewed` also saves its name to learn.safe-k
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
   it, and the summary says so before you accept.
 - Before the import writes, it repeats each choice that loosens the agent, runs a program, takes an unreviewed setting or
-  drops a restriction.
+  endpoint path, or drops a restriction.
 - Line numbers are shown for JSON files; codex's `config.toml` gets none.
 - The answer holds for the files as they were shown. If one changed while the summary was open, nothing is imported.
 - A summary too long to read, over 200 lines or 16 KiB, refuses the import and names the file.
@@ -225,8 +235,9 @@ This applies to codex when `experimental.strict-config-transfer` is `true`. The 
 then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
 
 - Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
-  `approval_policy` with `on-request` or `untrusted`, the theme and a few display switches, and `model_providers`
-  entries. Comments are not copied.
+  `approval_policy` with `on-request` or `untrusted`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
+  a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
+  probably has no keyring, and an ephemeral login is lost. Comments are not copied.
 - Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
   `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
   `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and

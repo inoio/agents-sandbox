@@ -14,8 +14,7 @@ decisions below.
 - A save can take a changed endpoint of a provider that has a key, and an import a command whose script is not copied:
   only when the user actively chooses it, with a warning, never preselected or part of "accept".
 - `bypassPermissions`, claude-code `auto` and codex `never` are left out by default. The VM protects the host, not the
-  workspace, the secrets the agent may use or the hosts it may reach. claude-code's accepted values include neither
-  `bypassPermissions` nor `auto` today.
+  workspace, the secrets the agent may use or the hosts it may reach.
 - The user decides about every setting. Recommendations are preselected.
 - A setting agents-sandbox does not know can be saved from a session: with a warning, never preselected, never part of
   "accept".
@@ -120,9 +119,7 @@ Where leaving a part out can have the opposite effect, the user can still do it,
   that provider. The dialog names both and returns to the summary.
 - Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it
   ([import summary](../specs/onboarding/learn-mode/config-transfer.md#import-summary)).
-- `bypassPermissions`, `auto` and codex `never` are outside the accepted values today. Leaving them out comes with the
-  summary. codex `never` can be taken over with the consent for an unreviewed setting; claude-code's two need the wider
-  value list of #1448 and have no number until then.
+- codex `never` is outside the accepted values and is taken over with the consent for an unreviewed setting.
 - Removal happens in **all** files of the unit before any reference is resolved. Otherwise a `model` could be accepted
   against a provider just removed from another file.
 - The answers hold for the files seen. If one changes or a new one appears before the lock, the import refuses.
@@ -316,7 +313,9 @@ out before. Everything is escaped; logs, warnings and refusals still carry no va
 taking over, else it is refused and names the settings. A save writes nothing.
 
 **Declared patterns** in `learn.safe-key-patterns` keep working, and taking over an unreviewed setting on import still
-saves one, until the save no longer needs it (step 6).
+saves one, until the save no longer needs it (step 6). One exception: a base URL with an unreviewed path is asked at
+every import and never preselected, since a pattern names the setting's path, not its value, and so cannot tell the URL
+that was approved from another.
 
 ## Security of saving agent-writable content
 
@@ -373,8 +372,7 @@ Each PR that changes behaviour brings its journey.
 | 10 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
 
 #1452 (fixtures) comes first. Step 2a needs steps 1a and 1b, 2b-1 needs 2a, and 2b-2 needs 2b-1. Step 6 needs 2b-2, 4 and 5, and steps 7 and 8 build on it; the codex
-part of 8 needs 7. Step 9 needs 3, 6 and 7. #1448 shrinks to values that need a wider accepted range, `bypassPermissions`
-and `auto` among them, and #1449 to the refusals that remain.
+part of 8 needs 7. Step 9 needs 3, 6 and 7. #1448 is done; #1449 shrinks to the refusals that remain.
 
 Not planned: a full-screen selection, choosing single rules on import, editing values in the dialog, a stored
 profile of choices, hooks and plugins inside the import summary, and selection for harnesses without a policy.
