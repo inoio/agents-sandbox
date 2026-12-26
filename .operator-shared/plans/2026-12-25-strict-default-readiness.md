@@ -50,15 +50,17 @@ Then release, announce the switch, and collect refusals from real use.
    (probed). This is the main risk for existing users. Needs a safety review.
 2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
    (probed), and no journey asserts the save.
-3. #1459, the save selection with unknown settings, then codex's write-back, then providers with their key, then
-   settings that run a program. Needs #1450 and #1451, the program part also item 4. Every part needs a safety review.
-4. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
+3. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
    the default change, since the harness rule is taken over in any case.
+4. #1459, the save selection with unknown settings, then codex's write-back, then providers with their key, then
+   settings that run a program. Needs #1450 and #1451, the program part also item 3. Every part needs a safety review.
 5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
 6. #1455, the learn journeys with the switch on, after #1450, #1451 and #1459. The codex ones assert a saved provider
    config, so they need its write-back.
 7. #1453, policies re-reviewed close to the flip.
 8. #1456, docs and stale specs, with the flip.
+9. #1423, the raw host copy: with `provision-host-config: true` a host file that agents-sandbox supplies nothing over
+   reaches the VM past the policy. It is only warned about today.
 
 The flip itself is then small: default on, a deprecation entry per
 [deprecation policy](../specs/conventions/deprecation-policy.md), a breaking-change fragment. The changelog also says
@@ -69,13 +71,9 @@ changes.
 The specs promise a per-run `harness-unsupported` message that no production caller emits. With the heuristic kept for
 those harnesses, the specs drop the promise.
 
-## Open decisions
-
-The open questions of the selection are in [its design](2026-12-26-per-setting-selection.md#open-questions).
-
 ## Also worth doing
 
 Not required for either release: #1461, a policy for pi, which keeps the heuristic until then; #1349 parts 1 and 3 (more
-frequent under the strict seed), the reporting of what was written from #790, the "login needed" hint from #1352. #1436
-covers the second point of #1423, the other two are open; #1431 (only the default copy is left) and #1408 (the import
-already asks per plugin) can be closed or narrowed.
+frequent under the strict seed), the reporting of what was written from #790, the "login needed" hint from #1352, the
+third point of #1423 (a session offers settings of other scopes for saving). #1431 (only the default copy is left) and
+#1408 (the import already asks per plugin) can be closed or narrowed.

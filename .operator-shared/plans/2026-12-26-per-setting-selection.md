@@ -158,7 +158,7 @@ Save:
 Not saved unless you choose it:
    3  approval_policy          "on-request"  (was "untrusted")   the agent then asks less often
    4  features.hooks           true or false, line 8             agents-sandbox does not know this setting
-   5  notify                   ["notify-send", "codex done"]     runs a program
+   5  notify                   ["terminal-notifier"]             runs a program
    6  model_providers.acme     api.acme.com -> llm.example.net   your key would go to the new host
 
 Not saved from here:
@@ -178,14 +178,14 @@ sandbox of this repository. It may run a program or weaken a check.
 
 Save `notify`? The agent wrote it. This command would run in every later sandbox of this repository, without
 asking again:
-  ["notify-send", "codex done"]
-`notify-send` is not in the image.
+  ["terminal-notifier"]
+`terminal-notifier` is not in the image.
   s) Save   n) Do not save
 ```
 
 | Group | Settings |
 |---|---|
-| Save (preselected) | Reviewed and harmless; an added restriction (`ask`, `deny`) |
+| Save (preselected) | Reviewed and harmless; an added restriction (`deny`, and `ask` outside ordered blocks) |
 | Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a permission mode that asks less often; a removed `ask` or `deny` rule; a setting agents-sandbox does not know; whatever runs a program; a new provider with its key; a changed endpoint of an existing one |
 | Not saved from here, with the reason per line | A credential helper; a recognised secret as a plain value, other than a provider's key; a command that cannot be shown whole |
 
@@ -199,6 +199,10 @@ asking again:
 - A declined proposal is remembered as a whole, as today. Remembering single settings would also silence a value that
   returns in another context, such as with a different provider.
 - **Until step 9** programs are "not saved from here", and **until step 8** a changed endpoint and a new codex provider.
+  Each policy names the paths it knows to run a program, with or without a reviewed row (codex's `notify`, for
+  example), and steps 6 to 8 refuse them before the unknown-setting consent.
+- **From step 6** a provider's secret is stored only if the provider it comes from is saved by the same choice, or the
+  managed config already holds it with that endpoint and reference.
 - **Until step 8**, if an opencode2 session added a provider with a key, today's question about the whole proposal
   stays. Reviewed remote MCP servers and plugins keep that consent afterwards too. Saving a provider waits because
   secrets are saved today independently of the choice about their provider, and codex's rewrite of the token setting
@@ -214,7 +218,7 @@ The command may call a file, and where that file lives limits what saving it ach
 
 | Script | What a save does |
 |---|---|
-| In the harness's hooks directory in the sandbox home | It is read with the config, shown on request, and copied to the managed `hooks/` as the import does. A managed script with other content is never overwritten; the hook then cannot be chosen |
+| In the harness's hooks directory in the sandbox home | It is read once, with the config, and passes the hook import's checks before it is shown: resolved inside that directory, size-bounded, text, no recognised secret. The checked bytes are the ones shown on request and copied to the managed `hooks/`. A script that fails, or a managed script with other content, leaves the hook not choosable, and nothing is overwritten |
 | Elsewhere in the sandbox home | **Cannot be carried**: the file exists only in this sandbox's home volume. The command can still be saved, and the warning says that other sandboxes of the repository may lack the file, so a guarding hook would not guard there |
 | In `/workspace` | Nothing to copy. The warning says that the file can change after the save: consent covers the command, not the content |
 
@@ -233,6 +237,8 @@ Each `policyRow` gets an effect next to its decision, comparison and consent, so
 | Runs a program | leave out | off by default |
 | Undecided (zero value) | ask | off by default |
 
+- In opencode2's ordered blocks the last match wins, so an added `ask` can override a `deny`. On save a changed block
+  is preselected only if the change is added `deny` rules.
 - A row nobody classified, and a path without a row, get no recommendation. A test requires an explicit effect on every
   row that admits a value.
 - The effect judges the change **including what applies without the setting**. Without `sandbox_mode`, codex gets the
@@ -255,7 +261,7 @@ The first version takes network rules over like any other restriction. For a lis
 `run --learn`, which proposes a lock from the hosts actually used: the profile `none` with only the listed hosts would
 also cut off the model, the login and package downloads.
 
-Translating **blocked** hosts to `network.egress-deny` is decided, but is a step of its own (L):
+Translating **blocked** hosts to `network.egress-deny` is decided, but is a step of its own ([step 10](#steps)):
 
 - The run options, network policy included, are built before the setup menu opens, and the policy takes effect when the
   VM is created. Writing the key in the menu would leave the importing run without the block.
@@ -273,7 +279,9 @@ Today `WriteBack` returns no result once a setting refuses, so "leave this one o
 
 1. Start from the managed files as they are now. Unreviewed settings in them stay where they are and are never copied
    from the sandbox (#1450).
-2. Add the chosen changes from the bytes the analysis read. The sandbox home is not read again.
+2. Add the chosen changes from the bytes the analysis read. The sandbox home is not read again. A chosen removal
+   deletes the key, which today's patch does not do; if another snippet or a default still sets it, the line names what
+   applies instead.
 3. Validate the result as a whole: references, the model's provider, both spellings, ordered groups. An unreviewed part
    that stays or was chosen is exempt only from "is it reviewed", and only at its own place. If a reviewed change
    refers to an unreviewed part that was not chosen, that change is not saved.
@@ -285,6 +293,9 @@ baseline holds digests. If anything would be left out there, the save refuses an
 **Secrets belong to their provider.** Today the secrets found in the config are separate findings that "Save all" can
 store, also when their provider is not saved. Once providers can be chosen, value, host, header and reference form come
 from the same bytes as the provider line and are saved only with it. Other secret findings keep their own question.
+All writes of a provider and its secret are checked before the first one: a shadowed declaration, or a name another
+provider uses for another host or header, makes the provider not choosable. If a write fails, the earlier ones are
+restored.
 
 **What the dialog shows.** The policy supplies the text for each line: the value for a reviewed setting within its
 accepted values, a command in full, the hosts of a changed endpoint, otherwise name, type and line. On request it shows
