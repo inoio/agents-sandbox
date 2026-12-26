@@ -35,8 +35,8 @@ type SeedOptions struct {
 	// ImportNodeHooks is told the selected hooks that need node, which the
 	// default image lacks, and reports whether to import them. nil imports them.
 	ImportNodeHooks func(hooks []transfer.Hook) bool
-	// CreateSecrets offers to create the secrets the config's {env:NAME}
-	// references lack, each filled from the host environment variable of that
+	// CreateSecrets offers to create the secrets the config's references
+	// ({env:NAME}, codex's env_key) lack, each filled from the host environment variable of that
 	// name, and reports whether the user accepted. nil is non-interactive: no
 	// secret is created.
 	CreateSecrets func(SecretOffer) bool
@@ -207,7 +207,8 @@ func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]stri
 // acceptEveryLaterOffer answers the plugin and settings offers the way a user
 // who accepts all of them would, and makes no secret offer.
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
-	// No policy offers both secrets and hooks, so a dry run selects none.
+	// Hooks imported apart from the config (codex) are chosen before the dry
+	// run, and no policy whose hooks travel in the config offers secrets.
 	opts.CreateSecrets, opts.SelectHooks = nil, nil
 	if opts.SelectPlugin != nil {
 		opts.SelectPlugin = leaveOutPlugin

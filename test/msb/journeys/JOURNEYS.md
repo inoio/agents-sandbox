@@ -196,7 +196,7 @@ Scenario: strict-config-seed
   # check
   And the per-slug scope holds the servers, the reference and the scoped secret
   # check
-  And the VM's variable holds a value other than the token
+  And the VM's variable JOURNEYS_GITHUB_PAT holds a value other than the host's
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
 ```
@@ -344,6 +344,7 @@ Scenario: strict-codex-seed
   And the experimental learn gate is on
   And the strict config transfer is on
   And the host holds the harness's own config
+  And the host environment sets JOURNEYS_GATEWAY_KEY
   And the project holds no journeys-codex-hook.txt left by a previous run
   And the project holds no journeys-codex-declined.txt left by a previous run
   And the project holds no journeys-codex-allowed.txt left by a previous run
@@ -356,11 +357,18 @@ Scenario: strict-codex-seed
   Then the seed offers the hooks of both codex files
   When the user imports all hooks but one, asked one by one
   # check
+  Then the seed offers the secret by variable, host and header, never by value
+  When the user lets the seed create the secret
+  # check
   Then the user accepts the import summary, which names Leave out:, mcp_servers.journeys-docs, runs a program
   And codex asks to review the hooks, and the user trusts them
   Then the harness TUI comes up
   # check
   And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
+  # check
+  And env.secret.yaml scopes the gateway's key to its host
+  # check
+  And the VM's variable JOURNEYS_GATEWAY_KEY holds a value other than the host's
   When the stub answers the next turn by running "touch journeys-codex-allowed.txt && sed -i '1i model_verbosity = \"low\"' ~/.codex/config.toml"
   And the user sends the prompt "journeys codex allowed command turn"
   # check

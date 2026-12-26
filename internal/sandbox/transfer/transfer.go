@@ -431,7 +431,7 @@ type TransferResult struct {
 	storedValues []string
 }
 
-// MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
+// MissingSecret is a secret a reference needs and nothing declares:
 // the env-var name, the host it would be sent to, the headers it would be
 // limited to (empty for any), and the path of the reference.
 type MissingSecret struct {
@@ -914,13 +914,15 @@ func (v *transferVisitor) setsAside(
 	return true
 }
 
-// recordMissing records the secret that would satisfy the refusal just made: a
-// bare variable name only names it there, any other reference lets the seed offer
-// to create it.
+// recordMissing records the secret that would satisfy the refusal just made, so
+// the seed can offer to create it. A bare variable name is named in the refusal
+// too, also when no secret may be offered for it.
 func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []string) {
 	if binding.Form == ReferenceVariable {
 		v.walk.refusals[len(v.walk.refusals)-1].Lacks = &binding
-		return
+		if !offerableSecretBinding(v.context.Direction, binding) {
+			return
+		}
 	}
 	v.walk.missing = append(v.walk.missing, MissingSecret{
 		EnvVar: binding.EnvVar, Host: binding.Host, HeaderFields: binding.HeaderFields(),

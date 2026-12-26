@@ -1274,10 +1274,6 @@ func envVarSegment(text string) string {
 	}, text)
 }
 
-// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
-// reference also names the secret that would satisfy it, so the seed can offer
-// to create it; a ${NAME} reference needs the literal placeholder declared by
-// hand, and a write-back never creates a secret.
 // The DNS and environment-name limits: a longer host or variable name is no
 // real endpoint or variable, and the offer's prompt prints both.
 const (
@@ -1285,15 +1281,25 @@ const (
 	maximumSecretNameLength = 255
 )
 
+// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
+// reference also names the secret that would satisfy it, so the seed can offer
+// to create it; a ${NAME} reference needs the literal placeholder declared by
+// hand. A bare variable name is offered by codex's own policy.
 func missingSecret(ctx *PolicyContext, binding CredentialBinding) Decision {
-	// A pattern or local host takes no substituted secret: never offered.
-	if binding.Form != ReferenceEnv || ctx.Direction != TransferSeed ||
-		!secretHostName.MatchString(binding.Host) || localEndpointHost(binding.Host) ||
-		ambiguousHostSpelling(binding.Host) || systemVariableName(binding.EnvVar) ||
-		len(binding.Host) > maximumSecretHostLength || len(binding.EnvVar) > maximumSecretNameLength {
+	if binding.Form != ReferenceEnv || !offerableSecretBinding(ctx.Direction, binding) {
 		return refuse(ReasonDependencyMissing)
 	}
 	return Decision{Disposition: Refuse, Reason: ReasonDependencyMissing, Binding: &binding, ChildrenDecided: false}
+}
+
+// offerableSecretBinding reports whether the seed may offer to create the
+// secret binding lacks. A write-back never creates one, and a pattern or local
+// host takes no substituted secret.
+func offerableSecretBinding(direction Direction, binding CredentialBinding) bool {
+	return direction == TransferSeed && secretHostName.MatchString(binding.Host) &&
+		!localEndpointHost(binding.Host) && !ambiguousHostSpelling(binding.Host) &&
+		!systemVariableName(binding.EnvVar) && len(binding.Host) <= maximumSecretHostLength &&
+		len(binding.EnvVar) <= maximumSecretNameLength
 }
 
 // systemVariableNames are the variables the sandbox and its tools own: a secret
@@ -1347,6 +1353,7 @@ var systemVariableNames = []string{
 	"DISABLE_AUTOUPDATER",
 	"GROK_DISABLE_AUTOUPDATER",
 	"HERMES_HOME",
+	"CODEX_HOME",
 	"KIMI_CODE_NO_AUTO_UPDATE",
 	"VIBE_ENABLE_UPDATE_CHECKS",
 	"VIBE_ENABLE_SYSTEM_TRUST_STORE",

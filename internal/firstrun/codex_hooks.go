@@ -117,7 +117,7 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.outcome.Declined = true
 		return choice
 	}
-	run.hookScripts.credentials = codexCredentials(hostHome)
+	run.hookScripts.credentials = run.codexCredentials(hostHome)
 	// A command or matcher is judged like a script.
 	review, _ := transfer.ReviewCodexHooks(sources.document, run.hookScripts.check)
 	review = review.Withholding(run.holdsCredential)
@@ -164,7 +164,7 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 	}
 	document := readCodexHooks(hostHome).document
 	// The config may have named a new credential since the question.
-	run.hookScripts.credentials = codexCredentials(hostHome)
+	run.hookScripts.credentials = run.codexCredentials(hostHome)
 	review, _ := transfer.ReviewCodexHooks(document, run.hookScripts.check)
 	content, runnable := transfer.CodexHooksFile(document, run.hookScripts.check, choice.selection.kept)
 	// The file also holds what no prompt shows, such as a status message.
@@ -207,11 +207,19 @@ func (run seedRun) writeCodexHooks(scripts []string, target string, content []by
 	return nil, err
 }
 
-// codexCredentials are what no codex hook of the host may hold.
-func codexCredentials(hostHome string) []string {
+// codexCredentials are what no codex hook of the host may hold: the credentials
+// of its config, and the values of the variables its providers read a key from.
+func (run seedRun) codexCredentials(hostHome string) []string {
 	// A config that cannot be read names none.
 	content, _ := readback.ReadCappedFile(filepath.Join(hostHome, codexConfigPath), readback.MaxHashedBytes)
-	return transfer.CodexCredentials(content)
+	credentials := transfer.CodexCredentials(content)
+	for _, name := range transfer.CodexKeyVariables(content) {
+		// A shorter value is no credential and would match unrelated text.
+		if value := strings.TrimSpace(run.hostVariable(name)); len(value) >= minimumSecretLength {
+			credentials = append(credentials, value)
+		}
+	}
+	return credentials
 }
 
 func (run seedRun) holdsCredential(text string) bool {

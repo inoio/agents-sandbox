@@ -310,7 +310,14 @@ func TestCodexEnvKeyNeedsADeclarationForItsHostAndHeader(t *testing.T) {
 
 		result := Transfer(request)
 
-		require.Empty(t, result.Missing, "%s: no secret is offered", name)
+		if test.reason == ReasonDependencyMissing {
+			require.Equal(t, []MissingSecret{{
+				EnvVar: "CORP_KEY", Host: host, HeaderFields: []string{"authorization"},
+				Path: []string{"model_providers", "corp", "env_key"},
+			}}, result.Missing, name)
+		} else {
+			require.Empty(t, result.Missing, "%s: no secret is offered", name)
+		}
 		if test.reason != "" {
 			require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
 			require.Equal(t, test.reason == ReasonDependencyMissing, result.Refusals[0].Lacks != nil, name)
@@ -371,6 +378,57 @@ func TestCodexEnvKeyRefusalNamesTheVariableUnlessItMayBeAKey(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonCredentialEndpointPort}, reasons(codexSeed(t,
 		"[model_providers.corp]\nbase_url = \"https://llm.corp.example:8443/v1\"\nenv_key = \"CORP_KEY\"\n").Refusals),
 		"a declared secret would not reach this port")
+}
+
+// A name the sandbox owns, or one that may be a key, is never turned into a
+// secret, and neither is one for an endpoint the runtime substitutes nothing on.
+func TestCodexEnvKeyOffersNoSecret(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]string{
+		"a system variable":     corpProvider(`env_key = "NODE_OPTIONS"`),
+		"no upper-case words":   corpProvider(`env_key = "corpkey"`),
+		"a host of one label":   "[model_providers.corp]\nbase_url = \"https://localhost/v1\"\nenv_key = \"CORP_KEY\"\n",
+		"an unintercepted port": "[model_providers.corp]\nbase_url = \"https://a.example:8443\"\nenv_key = \"CORP_KEY\"\n",
+	} {
+		require.Empty(t, codexSeed(t, config).Missing, name)
+	}
+}
+
+// The names are variable names, sorted, each once, and hold no variable the sandbox owns: its
+// host value would withhold every hook that merely spells it.
+func TestCodexKeyVariables(t *testing.T) {
+	t.Parallel()
+	var config strings.Builder
+	for index, name := range []string{"F_KEY", "B_KEY", "E_KEY", "A_KEY", "D_KEY", "C_KEY", "A_KEY", "NODE_OPTIONS", "node_options", "b", "9b", "a-b"} {
+		fmt.Fprintf(&config, "[model_providers.p%d]\nenv_key = %q\n", index, name)
+	}
+	config.WriteString("[model_providers.q]\nenv_key = 1\n")
+
+	require.Equal(t, []string{"A_KEY", "B_KEY", "C_KEY", "D_KEY", "E_KEY", "F_KEY", "b"},
+		CodexKeyVariables([]byte(config.String())))
+	require.Empty(t, CodexKeyVariables([]byte("model_providers = 1")))
+	require.Empty(t, CodexKeyVariables([]byte("[")))
+}
+
+// The prompt prints host and name, so both are bounded, and a host holding
+// anything else than a name or address is no endpoint to store a secret for.
+func TestOfferableSecretBinding(t *testing.T) {
+	t.Parallel()
+	offerable := func(host, name string) bool {
+		return offerableSecretBinding(TransferSeed, CredentialBinding{Host: host, EnvVar: name})
+	}
+	longest := strings.Repeat("a.", (maximumSecretHostLength-3)/2) + "com"
+	require.Len(t, longest, maximumSecretHostLength)
+	name := strings.Repeat("A", maximumSecretNameLength)
+
+	require.True(t, offerable(longest, name))
+	require.False(t, offerable("a"+longest, name))
+	require.False(t, offerable(longest, name+"A"))
+	require.False(t, offerable("*.corp.example", "CORP_KEY"))
+	require.False(t, offerable("corp_llm.example", "CORP_KEY"))
+	require.False(t, offerable(longest, "CODEX_HOME"))
+	require.True(t, offerable(longest, "CODEX_API_KEY"))
+	require.False(t, offerableSecretBinding(TransferWriteBack, CredentialBinding{Host: longest, EnvVar: name}))
 }
 
 func TestCodexPolicyRefusesARedirectedLoginEvenWhenTheUserDeclaresProfiles(t *testing.T) {

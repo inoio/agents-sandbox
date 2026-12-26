@@ -532,8 +532,8 @@ func needHints(needs []hookcheck.Needs) []string {
 }
 
 // createReferencedSecrets asks, in one confirmation prompt, whether to create
-// each secret the host config references by {env:NAME} from the host variable
-// of that name. The prompt names the variable, the host, and the header limit,
+// each secret the host config references, by {env:NAME} or a codex provider's
+// env_key, from the host variable of that name. The prompt names the variable, the host, and the header limit,
 // never a value.
 func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bool {
 	lines := []string{offer.Agent + "'s host config references secrets that nothing declares:"}

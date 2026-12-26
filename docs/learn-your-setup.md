@@ -258,9 +258,18 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 - A provider on your own machine (`localhost`, a loopback address or `host.microsandbox.internal`) cannot have a key:
   the sandbox substitutes no secret there, so `experimental_bearer_token` and `env_key` refuse the file, even with a
   declared secret. Remove the key from the provider to import it.
-- An `env_key` is kept when `env.secret.yaml` declares that variable for the provider's host, with no `header_fields` or
-  a list that includes `authorization`. If the variable is not declared, the import refuses the file and names the
-  variable and the host. Declare the secret, then import again with `--setup`.
+- An `env_key` is kept when an `env.secret.yaml` in your user config declares that variable for the provider's host,
+  with no `header_fields` or a list that includes `authorization`. A declaration in the project's
+  `.agents-sandbox/env.secret.yaml` does not count.
+- If nothing declares the variable and it is set on your host, an interactive import offers to create the secret from
+  it. The prompt names the variable and the provider's host, never the value. The secret goes into the
+  `env.secret.yaml` your user config keeps for this project, is sent only to that host in the `authorization` header,
+  and the sandbox sees a placeholder. The name must be upper-case words joined by `_`, such as `CORP_API_KEY`, and the
+  provider must use port 443.
+- Without that secret (you decline, there is no terminal, or the variable is unset) the provider is not copied: leave it
+  out in the [import summary](#choosing-what-to-import), or the import refuses the file and names the variable and the
+  host. Declare the secret in your user config, then import again with `--setup`.
+- A hook that holds the value of a variable an `env_key` names is not imported.
 - A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
