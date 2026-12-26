@@ -554,3 +554,14 @@ func TestReviewImportNamesAMissingSecretOnItsOwnSettingOnly(t *testing.T) {
 	require.NotNil(t, result.Settings[2].Refusal, "a refusal no secret clears stays")
 	require.Empty(t, result.Settings[2].Missing)
 }
+
+// A part such as env.JIRA_PAT is removed on its own, without its table.
+func TestARemovedEntryIsReadByItsTable(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{
+		Path: unitJSON, Content: []byte(`{"env":{"JIRA_PAT":"abcdefgh"}}`),
+	})
+	require.Nil(t, refusal)
+
+	require.Equal(t, []string{"abcdefgh"}, []string(credentialsAt(document, [][]string{{"env", "JIRA_PAT"}})))
+}
