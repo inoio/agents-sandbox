@@ -352,3 +352,77 @@ func TestParseNumbers(t *testing.T) {
 		require.False(t, ok, text)
 	}
 }
+
+// opencode2Offer is the offer for host files of one opencode2 unit, given as
+// path and content pairs.
+func opencode2Offer(t *testing.T, pathsAndContents ...string) firstrun.SummaryOffer {
+	t.Helper()
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed, Files: nil,
+		Shared: transfer.TransferRequest{Direction: transfer.TransferSeed},
+	}
+	var paths []string
+	for index := 0; index < len(pathsAndContents); index += 2 {
+		paths = append(paths, pathsAndContents[index])
+		request.Files = append(request.Files, transfer.UnitFile{
+			Path: pathsAndContents[index], Content: []byte(pathsAndContents[index+1]),
+		})
+	}
+	return firstrun.SummaryOffer{
+		Agent: "opencode2", HostPaths: paths, Hidden: nil,
+		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+	}
+}
+
+func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.json", `{"model":"anthropic/claude-sonnet-4-5"}`,
+		"/home/u/.config/opencode/opencode.jsonc", `{"username":"u"}`))
+
+	require.Contains(t, ui.questions[0], "in opencode.json")
+	require.Contains(t, ui.questions[0], "in opencode.jsonc")
+}
+
+func TestImportSummaryNamesWhatStillMentionsALeftOutServer(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, opencode2Offer(t, "/home/u/.config/opencode/opencode.json",
+		`{"mcp":{"jira":{"type":"local","command":["jira-mcp"]}},"username":"jira"}`))
+
+	require.Contains(t, ui.questions[0], "mentions it and keeps the mention")
+}
+
+func TestImportSummarySaysWhatAppliesWithoutASetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, claudeOffer(t, `{"permissions":{"defaultMode":"plan"}}`))
+
+	require.Contains(t, ui.questions[0], "without it: ")
+}
+
+func TestImportSummarySaysWhenNothingCanBeImportedAsChosen(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "l", "n")
+
+	answer := chooseImportSettings(ui, claudeOffer(t,
+		`{"permissions":{"allow":["Bash(echo q7Rk2mZp9xLt4vBn)"]},"fooPolicy":{"apiKey":"q7Rk2mZp9xLt4vBn"}}`))
+
+	require.True(t, answer.ImportNothing)
+	require.Contains(t, ui.questions[len(ui.questions)-1], "As chosen, nothing can be imported: ")
+}
+
+func TestImportSummaryNamesASettingThatFailsForNoSingleLeftOutOne(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(claudeOffer(t, `{"model":"opus"}`))
+	setting := summary.review.Settings[0]
+	setting.Invalid = &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+
+	require.Equal(t, "`model` is left out too: "+setting.Invalid.Explanation()+".", summary.dependsNote(setting))
+}
