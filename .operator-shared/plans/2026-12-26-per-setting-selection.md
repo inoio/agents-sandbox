@@ -114,6 +114,8 @@ Where leaving a part out can have the opposite effect, the user can still do it,
 | A plugin list with a disabling `-name` entry | A plugin switched off here can be on again |
 | A part another setting mentions, such as an MCP server in a `jira_*` pattern | Names both; the mention stays |
 
+- The parts do not mark what the walk refuses in any case (`env.ANTHROPIC_CUSTOM_HEADERS`, `apiKeyHelper`, a provider's
+  `headers` inside its part). Step 2 must list these without a number, with the reason.
 - A setting that needs a part to be valid goes with it: a `model` or `model_provider` of a provider cannot stay without
   that provider. The dialog names both and returns to the summary.
 - Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it

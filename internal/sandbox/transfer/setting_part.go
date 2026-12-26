@@ -146,7 +146,7 @@ func (t rowTable) partAt(
 	case part.leftOut != "":
 	case slices.ContainsFunc(effects, func(effect settingEffect) bool { return effect.kind == effectRestricts }):
 		part.leftOut = restrictionMissing
-	case part.effect.kind == effectUndecided && !decisive.part.whole:
+	case part.effect.kind == effectUndecided:
 		part.leftOut = restrictionMaybeMissing
 	}
 	return part

@@ -239,9 +239,15 @@ func TestLeavingAPartOutWarnsWhatIsThenMissing(t *testing.T) {
 		},
 		"program":         {claudeCodePolicyName, `{"statusLine":{"command":"x"}}`, ""},
 		"unknown setting": {claudeCodePolicyName, `{"fooPolicy":true}`, restrictionMaybeMissing},
-		"MCP server":      {claudeCodePolicyName, `{"mcpServers":{"a":{"url":"u"}}}`, ""},
+		"remote MCP server": {
+			claudeCodePolicyName, `{"mcpServers":{"a":{"url":"u"}}}`, restrictionMaybeMissing,
+		},
+		"local MCP server": {claudeCodePolicyName, `{"mcpServers":{"a":{"command":"x"}}}`, ""},
+		"reviewed provider": {
+			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, "",
+		},
 		"provider with an unreviewed option": {
-			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, "",
+			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, restrictionMaybeMissing,
 		},
 		"block with allow and deny": {
 			opencode2PolicyName, `{"permission":{"edit":"deny","bash":"allow"}}`, restrictionMissing,
