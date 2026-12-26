@@ -206,7 +206,7 @@ var codexRows = func() []policyRow {
 			}, undecided),
 
 		row(objectRow, providers).having(harmless),
-		row(pathRow(codexProviderDecision), providers, id).having(harmless),
+		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
 		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).having(harmless),
 		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
@@ -223,6 +223,7 @@ var codexRows = func() []policyRow {
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
 
 		row(objectRow, named(keyCodexMCP)).having(harmless),
+		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
 		rowAndBelow(nil, named(keyCodexMCP), id),
 		rowAndBelow(nil, named("notify")).having(runsProgram("runs a program")),
 		rowAndBelow(nil, named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),

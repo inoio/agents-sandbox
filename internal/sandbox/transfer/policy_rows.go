@@ -92,6 +92,8 @@ type policyRow struct {
 	// effect says what a value at the path changes for the user; nil for a row
 	// nobody classified, which gets no recommendation.
 	effect rowEffect
+	// part says how an import divides what the row matches.
+	part partRule
 }
 
 // comparingExactly returns the row with an exact write-back comparison of its
@@ -145,6 +147,7 @@ func row(decide rowDecision, path ...segment) policyRow {
 		compareBelow: false,
 		consent:      nil,
 		effect:       nil,
+		part:         dividedByRows,
 	}
 }
 
@@ -157,6 +160,7 @@ func rowAndBelow(decide rowDecision, path ...segment) policyRow {
 		compareBelow: false,
 		consent:      nil,
 		effect:       nil,
+		part:         dividedByRows,
 	}
 }
 

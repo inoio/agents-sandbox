@@ -98,9 +98,9 @@ alone:
 
 | Part | Note |
 |---|---|
-| A provider with its endpoint and key | One number: a key without its base URL would be scoped to the default host. Left out, the key is not stored |
+| A provider with its endpoint, key and unreviewed options | One number: a key without its base URL would be scoped to the default host. Left out, the key is not stored |
 | claude-code `allow`, `ask` and `deny` lists | One number each |
-| opencode2's ordered permission blocks (`permissions`, `permission` and those per agent) | One number per block, since the order decides |
+| opencode2's ordered permission blocks (`permissions`, `permission`) | One number per block, since the order decides. Blocks per agent go with `agent`, which is unreviewed as a whole |
 | An MCP server | One number each |
 | An unreviewed setting | The topmost unreviewed path; taking it over needs the consent of today's declare offer |
 | Any other setting | Its reviewed path |
@@ -116,7 +116,8 @@ Where leaving a part out can have the opposite effect, the user can still do it,
 
 - A setting that needs a part to be valid goes with it: a `model` or `model_provider` of a provider cannot stay without
   that provider. The dialog names both and returns to the summary.
-- Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it.
+- Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it
+  (step 2; the parts do not carry the default yet).
 - `bypassPermissions`, `auto` and codex `never` are outside the accepted values today. Leaving them out comes with the
   summary. codex `never` can be taken over with the consent for an unreviewed setting; claude-code's two need the wider
   value list of #1448 and have no number until then.
@@ -245,9 +246,10 @@ Each `policyRow` gets an effect next to its decision, comparison and consent, so
   launcher's `danger-full-access`; without `defaultMode`, claude-code gets the harness's default, often `auto`
   ([permission modes](https://code.claude.com/docs/en/permission-modes)). So `default`, `plan` and `dontAsk` restrict,
   and codex `never` restricts only beside `sandbox_mode = "read-only"`.
-- An effect can depend on other settings (codex `never` and `web_search` on `sandbox_mode`, an opencode2 `ask` on a
-  `deny`), so it holds only while those survive the selection. Step 2 judges each line against what would be written,
-  across the whole unit, and recomputes after every switch: with `sandbox_mode = "read-only"` left out, `never` loosens.
+- An effect can depend on other settings (codex `never` and `web_search` on `sandbox_mode`, an opencode2 permission block
+  on a block in another file of the unit), so it holds only while those survive the selection. Step 2 judges each line
+  against what would be written, across the whole unit, and recomputes after every switch: with
+  `sandbox_mode = "read-only"` left out, `never` loosens.
 - Every effect except harmless has a short reason. One function shared by all policies derives the recommendation.
 - Rows are checked against the pinned harness release before they get an effect.
 
@@ -354,7 +356,7 @@ Each PR that changes behaviour brings its journey.
 | # | Content | Size | Issue | Before |
 |---|---|---|---|---|
 | 1a | Done. Effects on the import rows, checked against the pinned releases (claude-code: its documentation); `dontAsk` accepted on import ([contract](../specs/onboarding/learn-mode/config-transfer.md#effect-of-a-setting)) | M | #1458 | opt-in |
-| 1b | Parts and the warnings for leaving one out, including the effect of an MCP server by whether its entry runs a program, and of an ordered permission block as a whole | M | #1458 | opt-in |
+| 1b | Done. Parts and the warnings for leaving one out, including the effect of an MCP server by whether its entry runs a program, and of an ordered permission block as a whole ([contract](../specs/onboarding/learn-mode/config-transfer.md#parts-of-a-config)) | M | #1458 | opt-in |
 | 2 | Import summary for the omission and declare questions; removal across the whole unit; import journey | L | #1458 | opt-in |
 | 3 | Import of programs: status line and Dockerfile offer | M | #1458 | default |
 | 4 | claude-code rows for what it writes itself | S | #1451 | default |
