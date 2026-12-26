@@ -380,9 +380,25 @@ So a permission block with an `allow` rule loosens and is still taken over.
 
 Leaving a part out never refuses here; it warns when a restriction goes with it, when the part is unreviewed and may be
 one, and when an opencode2 `formatter` table or plugin list switches something off that another config can switch on.
-`mentionedBy` names the parts that hold an omitted MCP server's name, over all files of the unit. It skips harmless
-settings, so a model of the same name is not reported. Whether what remains is valid, such as a `model` of a provider
-left out, is the walk's to decide.
+Which parts mention an MCP server, over all files of the unit, is what the omission check says about each part
+(`ReferencesOmittedEntry`); a server of the same name in another file does not count. Whether what remains is valid,
+such as a `model` of a provider left out, is the walk's to decide.
+
+### Import review
+
+`ReviewImport` (`import_review.go`) is what the import summary (#1458) shows for one choice of settings to leave out.
+Nothing in production reads it yet.
+
+- A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
+  refused entry inside a part, such as a provider's `headers`, refuses the whole part.
+- A file that does not parse, an ambiguous spelling, a setting split across files and a refusal no part accounts for
+  refuse the unit, whatever is left out.
+- A setting that stays but refuses without the left-out ones names those it cannot stay without.
+- Effect, advice and warning are judged on the file without the other left-out parts.
+- The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
+  any reference is resolved. A remaining setting may mention a left-out server, unlike with
+  [entry omission](entry-omission.md). A literal credential of a left-out part that still stands in a copied setting
+  refuses the unit.
 
 ### claude-code `settings.json`
 

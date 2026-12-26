@@ -1,10 +1,9 @@
-//deadcode:ignore reason="the import summary (#1458, step 2) reads the parts; until then only tests do"
+//deadcode:ignore reason="the import summary dialog (#1458) reads the review; until then only tests do"
 package transfer
 
 // gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
 import (
-	"regexp"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -180,30 +179,50 @@ func strongestEffect(effects []settingEffect) settingEffect {
 	})
 }
 
-// mentionedBy returns the parts, of any file of the unit, that hold the name of
-// the MCP server p configures and stay when p is left out; none for a part that
-// is no server, whose empty name matches nothing. A harmless setting names no
-// server.
-func (p settingPart) mentionedBy(parts []settingPart) []settingPart {
-	words := wordVariants([]string{p.mcpServer})
-	var mentioning []settingPart
-	for _, other := range parts {
-		if other.mcpServer != p.mcpServer && other.effect.kind != effectHarmless && other.holds(words) {
-			mentioning = append(mentioning, other)
+// mentionedBy returns the parts, of any file of the unit, that refer to the MCP
+// server p configures and stay when p is left out; none for a part that is no
+// server. What refers to a server is what the omission check says
+// (ReferencesOmittedEntry).
+func (p settingPart) mentionedBy(policy TransferPolicy, parts []settingPart) []int {
+	var mentioning []int
+	if p.mcpServer == "" {
+		return mentioning
+	}
+	for index, other := range parts {
+		if other.mcpServer != p.mcpServer && ReferencesOmittedEntry(policy, other.document(), p.paths) {
+			mentioning = append(mentioning, index)
 		}
 	}
 	return mentioning
 }
 
-// holds reports whether one of words stands in the part's values or, unless the
-// part is a server and its key that server's name, in its own key.
-func (p settingPart) holds(words []*regexp.Regexp) bool {
-	namedByKey := p.mcpServer == "" && slices.ContainsFunc(p.paths, func(path []string) bool {
-		return holdsWord(path[len(path)-1], words)
-	})
-	return namedByKey || slices.ContainsFunc(p.nodes, func(node *configdecode.TransferValue) bool {
-		return referencesWords(node, words)
-	})
+// document holds the part and the tables above it, nothing else.
+func (p settingPart) document() *configdecode.TransferDocument {
+	root := objectValue()
+	for index, path := range p.paths {
+		table := root
+		for _, key := range path[:len(path)-1] {
+			child := lookupChild(table, key)
+			if child == nil {
+				child = objectValue()
+				table.Members = append(table.Members, memberOf(key, child))
+			}
+			table = child
+		}
+		table.Members = append(table.Members, memberOf(path[len(path)-1], p.nodes[index]))
+	}
+	//exhaustruct:ignore // the check reads the tree only
+	return &configdecode.TransferDocument{Root: root}
+}
+
+func objectValue() *configdecode.TransferValue {
+	//exhaustruct:ignore // an empty table holds nothing else
+	return &configdecode.TransferValue{Kind: configdecode.TransferObject}
+}
+
+func memberOf(key string, value *configdecode.TransferValue) configdecode.TransferMember {
+	//exhaustruct:ignore // the check reads no offset
+	return configdecode.TransferMember{Key: key, Value: value}
 }
 
 // mcpServerCommands are the members of an MCP server's entry that name a

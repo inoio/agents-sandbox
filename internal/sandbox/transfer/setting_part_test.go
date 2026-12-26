@@ -125,90 +125,90 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 		policy    string
 		content   string
 		effect    effectKind
-		recommend importAdvice
+		recommend ImportAdvice
 	}{
 		"reviewed provider": {
 			opencode2PolicyName, `{"provider":{"acme":{"options":{"baseURL":"u","apiKey":"k"}}}}`,
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"provider with an unreviewed option": {
 			opencode2PolicyName, `{"provider":{"acme":{"options":{"foo":1,"baseURL":"u"}}}}`,
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 		"codex provider": {
-			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, effectHarmless, adviseTakeOver,
+			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, effectHarmless, AdviseTakeOver,
 		},
 		"codex provider with an unreviewed option": {
-			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, effectUndecided, adviseNothing,
+			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, effectUndecided, AdviseNothing,
 		},
 		"permission block that only restricts": {
-			opencode2PolicyName, `{"permission":{"*":"deny","bash":{"git *":"ask"}}}`, effectRestricts, adviseTakeOver,
+			opencode2PolicyName, `{"permission":{"*":"deny","bash":{"git *":"ask"}}}`, effectRestricts, AdviseTakeOver,
 		},
 		"permission block with an allow rule": {
 			opencode2PolicyName, `{"permission":{"bash":{"*":"deny","git *":"allow"},"edit":"deny"}}`,
-			effectLoosens, adviseTakeOver,
+			effectLoosens, AdviseTakeOver,
 		},
 		"permission list that only restricts": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"deny"},` +
 				`{"action":"shell","resource":"ls","effect":"ask"}]}`,
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"permission list with an allow rule": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"allow"},` +
 				`{"action":"shell","resource":"rm *","effect":"deny"}]}`,
-			effectLoosens, adviseTakeOver,
+			effectLoosens, AdviseTakeOver,
 		},
 		"permission list with an unknown effect": {
 			opencode2PolicyName, `{"permissions":[{"action":"shell","resource":"*","effect":"someday"},` +
 				`{"action":"shell","resource":"*","effect":"allow"}]}`,
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
-		"empty permission block": {opencode2PolicyName, `{"permission":{}}`, effectHarmless, adviseTakeOver},
+		"empty permission block": {opencode2PolicyName, `{"permission":{}}`, effectHarmless, AdviseTakeOver},
 		"claude key and base URL": {
 			claudeCodePolicyName, `{"env":{"ANTHROPIC_API_KEY":"x","ANTHROPIC_BASE_URL":"u"}}`,
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 
 		"claude local server": {
-			claudeCodePolicyName, `{"mcpServers":{"a":{"command":"npx","args":["x"]}}}`, effectRunsProgram, adviseLeaveOut,
+			claudeCodePolicyName, `{"mcpServers":{"a":{"command":"npx","args":["x"]}}}`, effectRunsProgram, AdviseLeaveOut,
 		},
 		"claude remote server": {
-			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u"}}}`, effectUndecided, adviseNothing,
+			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u"}}}`, effectUndecided, AdviseNothing,
 		},
 		"claude remote server with a header command": {
 			claudeCodePolicyName, `{"mcpServers":{"a":{"type":"http","url":"u","headersHelper":"x"}}}`,
-			effectRunsProgram, adviseLeaveOut,
+			effectRunsProgram, AdviseLeaveOut,
 		},
 		"codex local server": {
-			codexPolicyName, `{"mcp_servers":{"a":{"command":"npx"}}}`, effectRunsProgram, adviseLeaveOut,
+			codexPolicyName, `{"mcp_servers":{"a":{"command":"npx"}}}`, effectRunsProgram, AdviseLeaveOut,
 		},
 		"codex remote server": {
 			codexPolicyName, `{"mcp_servers":{"a":{"url":"u","tools":{"command":{"approval_mode":"auto"}}}}}`,
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 		"codex remote server with a header command": {
 			codexPolicyName, `{"mcp_servers":{"a":{"url":"u","http_headers_helper":"x"}}}`,
-			effectRunsProgram, adviseLeaveOut,
+			effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 local server": {
-			opencode2PolicyName, `{"mcp":{"a":{"type":"local","command":["npx"]}}}`, effectRunsProgram, adviseLeaveOut,
+			opencode2PolicyName, `{"mcp":{"a":{"type":"local","command":["npx"]}}}`, effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 local server, native spelling": {
 			opencode2PolicyName, `{"mcp":{"servers":{"a":{"type":"local","command":["npx"]}}}}`,
-			effectRunsProgram, adviseLeaveOut,
+			effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 remote server": {
-			opencode2PolicyName, `{"mcp":{"a":{"type":"remote","url":"u"}}}`, effectUndecided, adviseNothing,
+			opencode2PolicyName, `{"mcp":{"a":{"type":"remote","url":"u"}}}`, effectUndecided, AdviseNothing,
 		},
 		"opencode2 local server under a reviewed name": {
 			opencode2PolicyName, `{"mcp":{"context7":{"type":"local","command":["npx"]}}}`,
-			effectRunsProgram, adviseLeaveOut,
+			effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 reviewed server": {
-			opencode2PolicyName, `{"mcp":{"context7":` + context7 + `}}`, effectHarmless, adviseTakeOver,
+			opencode2PolicyName, `{"mcp":{"context7":` + context7 + `}}`, effectHarmless, AdviseTakeOver,
 		},
 		"opencode2 reviewed server with a token": {
-			opencode2PolicyName, `{"mcp":{"servers":{"github":` + github + `}}}`, effectHarmless, adviseTakeOver,
+			opencode2PolicyName, `{"mcp":{"servers":{"github":` + github + `}}}`, effectHarmless, AdviseTakeOver,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -277,6 +277,16 @@ func TestLeavingAPartOutWarnsWhatIsThenMissing(t *testing.T) {
 	}
 }
 
+// mentions names the parts that mention the server parts[0] configures.
+func mentions(policy string, parts []settingPart) []string {
+	found, _ := PolicyFor(policy)
+	var mentioning []settingPart
+	for _, index := range parts[0].mentionedBy(found, parts) {
+		mentioning = append(mentioning, parts[index])
+	}
+	return partNames(mentioning)
+}
+
 func TestPartsThatMentionAnMCPServerAreNamed(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -309,10 +319,21 @@ func TestPartsThatMentionAnMCPServerAreNamed(t *testing.T) {
 			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"}},"features":{"jira_search":false}}`,
 			[]string{"features.jira_search"},
 		},
-		"another server whose name holds it": {
+		"another codex server whose name holds it": {
 			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"},"jira-cloud":{"url":"u"}}}`, []string{},
 		},
-		"its own entry and a harmless setting": {
+		"another server whose name holds it": {
+			claudeCodePolicyName, `{"mcpServers":{"jira":{"url":"u"},"jira-cloud":{"url":"u"}}}`,
+			[]string{"mcpServers.jira-cloud"},
+		},
+		"a reviewed codex provider id in an undecided part": {
+			codexPolicyName, `{"mcp_servers":{"jira":{"url":"u"}},"model_providers":{"jira-cloud":{"foo":1}}}`,
+			[]string{},
+		},
+		"a harmless setting the omission check reads": {
+			claudeCodePolicyName, `{"mcpServers":{"jira":{"url":"u"}},"model":"jira"}`, []string{"model"},
+		},
+		"its own entry and a reviewed codex setting": {
 			codexPolicyName, `{"mcp_servers":{"jira":{"command":"jira"}},"model":"jira"}`, []string{},
 		},
 		"a part that is no server": {
@@ -323,7 +344,7 @@ func TestPartsThatMentionAnMCPServerAreNamed(t *testing.T) {
 			t.Parallel()
 			parts := settingParts(t, test.policy, test.content)
 
-			require.Equal(t, test.mentions, partNames(parts[0].mentionedBy(parts)))
+			require.Equal(t, test.mentions, mentions(test.policy, parts))
 		})
 	}
 }
@@ -335,5 +356,5 @@ func TestMentionsAreFoundAcrossTheFilesOfAUnit(t *testing.T) {
 	first := settingParts(t, opencode2PolicyName, `{"mcp":{"jira":{"command":["jira"]}}}`)
 	second := settingParts(t, opencode2PolicyName, `{"mcp":{"jira":{"cwd":"/jira"}},"permission":{"jira_*":"ask"}}`)
 
-	require.Equal(t, []string{"permission"}, partNames(first[0].mentionedBy(append(first, second...))))
+	require.Equal(t, []string{"permission"}, mentions(opencode2PolicyName, append(first, second...)))
 }

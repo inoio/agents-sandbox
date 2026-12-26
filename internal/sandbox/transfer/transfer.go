@@ -295,6 +295,11 @@ type TransferRequest struct {
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
 	OmitPaths [][]string
+	// LeftOut are the paths of the settings the user switched off in this file
+	// (ReviewImport): they are removed before the walk, with the tables that
+	// empties. A remaining setting may mention them.
+	//exhaustruct:optional
+	LeftOut [][]string
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
 	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
 	// the walk. A table that changed since, or a kept handler that can no longer
@@ -317,6 +322,10 @@ type TransferRequest struct {
 	// the whole file in view.
 	//exhaustruct:optional
 	SetAsideUnreviewed bool
+	// authorizeAll walks as if the user had authorized every unreviewed
+	// setting, which leaves what the walk refuses in any case.
+	//exhaustruct:optional
+	authorizeAll bool
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -341,6 +350,10 @@ type TransferRefusal struct {
 	// when the name can be shown.
 	//exhaustruct:optional
 	Lacks *CredentialBinding
+	// path is the decoded path of the refused setting, nil for a refusal of the
+	// whole file.
+	//exhaustruct:optional
+	path []string
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -405,6 +418,9 @@ type TransferResult struct {
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
+	// leftOutCredentials are the literal credentials of a file that settings
+	// were left out of (TransferRequest.LeftOut), which Residue looks for too.
+	leftOutCredentials []string
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
@@ -487,6 +503,7 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Credentials = credentials
+	result.leftOutCredentials = leftOutCredentials(policy, automatic, req)
 	result.References = walk.references
 	// Encode fails only for a tree no parser produces, and the walk parsed this
 	// one.
@@ -502,6 +519,20 @@ func Transfer(req TransferRequest) TransferResult {
 	slices.Sort(result.Dependencies)
 	result.Dependencies = slices.Compact(result.Dependencies)
 	return result
+}
+
+// leftOutCredentials are the literal credentials of the whole file, when
+// settings are left out of it: a left-out one is replaced nowhere.
+func leftOutCredentials(policy TransferPolicy, automatic bool, req TransferRequest) []string {
+	var values []string
+	if len(req.LeftOut) == 0 {
+		return values
+	}
+	req.LeftOut, req.authorizeAll = nil, true
+	for _, static := range walkTransfer(policy, automatic, req).statics {
+		values = append(values, static.value)
+	}
+	return values
 }
 
 // walkTransfer parses the file and walks it in document order, collecting
@@ -525,6 +556,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
+	removeSettings(document, req.LeftOut)
 	// A table left out as a whole needs no pruning.
 	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
 		return slices.Equal(path, []string{keyHooks})
@@ -575,7 +607,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		},
 		walk:               &walk,
 		unnamed:            0,
-		assumeAuthorized:   false,
+		assumeAuthorized:   req.authorizeAll,
+		at:                 nil,
 		setAsideUnreviewed: req.SetAsideUnreviewed,
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
@@ -636,6 +669,8 @@ type transferVisitor struct {
 	assumeAuthorized bool
 	// setAsideUnreviewed is TransferRequest.SetAsideUnreviewed.
 	setAsideUnreviewed bool
+	// at is the decoded path of the node being decided.
+	at []string
 }
 
 // segmentShower is the optional policy role that lets a refusal location print
@@ -732,6 +767,7 @@ func shapeKey(name memberName, tier bool) string {
 
 // visit decides one node and walks into an admitted container.
 func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.TransferValue, name memberName) {
+	v.at = decoded
 	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
 	var decision Decision
 	if container {
@@ -920,7 +956,7 @@ func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool 
 
 func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
-		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
+		Reason: reason, Location: slices.Clone(rendered), Offset: offset, path: slices.Clone(v.at),
 	})
 }
 
