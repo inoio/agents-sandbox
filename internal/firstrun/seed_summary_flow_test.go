@@ -163,6 +163,28 @@ func TestSeedInstallsNothingUnshownWhenAManagedCopyDisappearsBeforeTheLock(t *te
 	require.False(t, ok)
 }
 
+func TestSeedDoesNotInstallBesideAManagedCopyThatAppearedAfterTheSummary(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var dir string
+
+	_, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"formatter":true}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(paths configpaths.ConfigPaths, _ string) {
+			dir = filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				writeHostFile(t, dir, "opencode.jsonc", `{}`)
+				return acquire(slug, name, onWait)
+			}
+		})
+
+	require.ErrorContains(t, err, "already exists")
+	require.Len(t, offers, 1)
+}
+
 func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
 	var offers []SummaryOffer
 

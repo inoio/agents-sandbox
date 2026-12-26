@@ -573,6 +573,21 @@ func TestANameValueRecordIsACredential(t *testing.T) {
 	}
 }
 
+func TestOnlyTheValueOfASecretNamedRecordCounts(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(`{"records":[` +
+		`{"name":"LOG_LEVEL","value":"verbose-output"},` +
+		`{"name":"API_KEY","note":"unrelated-note","value":{"a":"first-value","b":"second-value",` +
+		`"c":["third-value","fourth-value"]}}]}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"records"}})
+
+	require.Subset(t, found, []string{"first-value", "second-value", "third-value", "fourth-value"})
+	require.NotContains(t, found, "verbose-output")
+	require.NotContains(t, found, "unrelated-note")
+}
+
 // A part such as env.JIRA_PAT is removed on its own, without its table.
 func TestARemovedEntryIsReadByItsTable(t *testing.T) {
 	t.Parallel()
@@ -761,6 +776,22 @@ func TestReviewImportKeepsALooseningThatASavedPatternCoversLeftOut(t *testing.T)
 	require.Equal(t, AdviseLeaveOut, namedSetting(t, loosening, "approval_policy").Advice)
 }
 
+func TestReviewImportRecommendsOnlyTheUndecidedSettingASavedPatternCovers(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("foo")
+	require.NoError(t, err)
+	shared := seedShared()
+	shared.UserPatterns = []keypattern.Pattern{saved}
+
+	result := ReviewImport(UnitWalkRequest{
+		Policy: codexTransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+		Files: codexConfigFile("foo = true\n[otel]\nlog_user_prompt = false\n"),
+	}, nil)
+
+	require.Equal(t, AdviseTakeOver, namedSetting(t, result, "foo").Advice)
+	require.Equal(t, AdviseNothing, namedSetting(t, result, "otel").Advice)
+}
+
 func TestReviewImportAuthorizesEachServerNotTheTableAboveThem(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
@@ -802,6 +833,20 @@ func TestConsentForAMemberDoesNotAdmitItsEmptyTable(t *testing.T) {
 	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}}, seed.Declarable)
 	require.Empty(t, writeBack.Refusals)
 	require.Nil(t, lookupMember(writeBack.Installed, "mcpServers"))
+}
+
+func TestConsentForTheOnlyMemberKeepsItsTable(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("mcpServers.docs.**")
+	require.NoError(t, err)
+
+	result := Transfer(TransferRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Path: ".claude/settings.json",
+		Content: []byte(`{"mcpServers":{"docs":{"command":"npx"}}}`), UserPatterns: []keypattern.Pattern{saved},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.NotNil(t, lookupMember(result.Installed, "mcpServers", "docs"))
 }
 
 func TestWalkKeepsATableWithConsentForOneOfItsMembers(t *testing.T) {
