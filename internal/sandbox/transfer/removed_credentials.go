@@ -26,7 +26,7 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 			}
 			before := len(found)
 			found.collect(table, path[len(path)-1], node)
-			if len(path) == 1 && slices.Contains(claudeOmittableTopLevel, path[0]) {
+			if slices.Contains(claudeOmittableTopLevel, strings.Join(path, ".")) {
 				found = append(found[:before], slices.DeleteFunc(found[before:], isProgramPath)...)
 			}
 		}

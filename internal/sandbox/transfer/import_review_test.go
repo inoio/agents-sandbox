@@ -575,6 +575,7 @@ func TestARemovedPairValueDoesNotStayInAnotherSetting(t *testing.T) {
 		"a quoted value":     `session=\"opaque-value-1\"`,
 		"comma-separated":    "Digest user=x,response=opaque-value-1,qop=auth",
 		"query-like entries": "a=1&session=opaque-value-1&b=2",
+		"space-separated":    "Digest user=x response=opaque-value-1 qop=auth",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -632,6 +633,25 @@ func TestACredentialHelpersLiteralStillCounts(t *testing.T) {
 			require.True(t, slices.ContainsFunc(found, func(value string) bool {
 				return strings.HasSuffix(value, "opaque-value-1")
 			}), "%q", found)
+		})
+	}
+}
+
+// Only a helper's value is read as a command, and a token in a path stays one.
+func TestAPathThatMayBeACredentialStillCounts(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ key, value string }{
+		"under another secret's name": {"apiKey", "/opt/tools/print-key"},
+		"holding a token":             {"apiKeyHelper", "/opt/tools/ghp_abcdefghij0123456789"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, refusal := parseUnitDocument(UnitFile{
+				Path: unitJSON, Content: []byte(`{"` + test.key + `":"` + test.value + `"}`),
+			})
+			require.Nil(t, refusal)
+
+			require.Contains(t, credentialsAt(document, [][]string{{test.key}}), test.value)
 		})
 	}
 }
