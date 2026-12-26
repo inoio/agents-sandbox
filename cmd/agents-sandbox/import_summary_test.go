@@ -304,6 +304,16 @@ func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
 	require.True(t, slices.Equal([]int{0}, answer.LeftOut))
 }
 
+func TestImportSummarySaysWhatALeftOutFormatterTableLoses(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+
+	chooseImportSettings(ui, summaryOffer(t, "opencode2", "/h/opencode.jsonc",
+		`{"formatter":{"x":{"command":["x"],"environment":{"A":"b"}}}}`))
+
+	require.Contains(t, ui.questions[0], "; your formatters do not run in the sandbox")
+}
+
 func TestImportSummaryRefusesWhatIsTooLongToRead(t *testing.T) {
 	t.Parallel()
 	var settings []string

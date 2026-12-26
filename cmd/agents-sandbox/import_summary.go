@@ -358,6 +358,9 @@ func fixedReason(setting transfer.ImportSetting) string {
 	} else {
 		reason = "cannot be taken over: needs the secret " + setting.Missing[0].EnvVar + ", which is not declared"
 	}
+	if slices.Equal(setting.Paths[0], []string{"formatter"}) {
+		reason += "; your formatters do not run in the sandbox"
+	}
 	if setting.Default != "" {
 		reason += "; without it: " + setting.Default
 	}

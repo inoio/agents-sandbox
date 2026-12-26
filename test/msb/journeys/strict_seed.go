@@ -34,10 +34,9 @@ const (
 	// first-run choice and the seed's reading of the host config.
 	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a ceiling on the seed's wait, not a contract; no unit test can wait it out"
 	secretOfferTimeout = 2 * time.Minute
-	// omissionQuestion ends the omission prompt, and
-	// formatterLossNotice is the line that says what the sandbox then lacks.
-	omissionQuestion    = "are not copied. [y/N]"
-	formatterLossNotice = "Your formatters do not run in the sandbox"
+	// importSummaryClosing is the last choice of the import summary, so once it
+	// shows the whole summary has arrived.
+	importSummaryClosing = "leave the config on your host"
 	// pluginQuestion starts the question about the host config's plugin,
 	// pluginQuestionClosing ends it, and pluginLossNotice says what leaving
 	// the plugin out loses.
@@ -73,9 +72,9 @@ func strictSeedHostConfig(*Context) (map[string]string, error) {
 // first-run choice "Learn from my host setup" imports a host config that holds
 // the reviewed Context7 and GitHub servers. The GitHub token is an {env:NAME}
 // reference no scope declares, so the seed offers to create the secret from the
-// host variable. It then asks about the plugin and offers to leave out the
-// formatter table (#1406); after the user creates the secret and leaves both
-// out, the managed config lacks them and keeps the
+// host variable. It then asks about the plugin and shows the import summary,
+// which leaves out the formatter table (#1406, #1458); after the user creates
+// the secret, leaves the plugin out and accepts the summary, the managed config lacks them and keeps the
 // reference, the secret is scoped to the GitHub host and the Authorization
 // header, and neither the managed config nor the VM sees the token value.
 var strictSeedJourney = Journey{
@@ -97,8 +96,14 @@ var strictSeedJourney = Journey{
 		When(StepAcceptSecretOffer()),
 		Then(StepAssertPluginQuestion()),
 		When(StepLeaveOutThePlugin()),
-		Then(StepAssertOmissionOffer("the formatter table", formatterLossNotice)),
-		When(StepAcceptOmission("the formatter table")),
+		Then(
+			StepAcceptImportSummary(
+				"mcp.servers.context7",
+				"mcp.servers.github",
+				"Leave out:",
+				"your formatters do not run in the sandbox",
+			),
+		),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		And(StepAssertStrictSeedScope()),
@@ -194,35 +199,38 @@ func StepLeaveOutThePlugin() Step {
 	}}
 }
 
-// StepAssertOmissionOffer waits for the offer to import without entry and checks
-// that it shows want.
-func StepAssertOmissionOffer(entry, want string) Step {
-	return AsCheck(Step{
-		Name: "the seed offers to leave out " + entry + " (\"" + want + "\")",
-		Run: func(c *Context) error {
-			ses, err := session(c)
-			if err != nil {
-				return err
-			}
-			if err := ses.WaitForMarker(omissionQuestion, scaled(secretOfferTimeout)); err != nil {
-				return fmt.Errorf("the omission offer was not asked: %w", err)
-			}
-			if !strings.Contains(driver.StripANSI(ses.Output()), want) {
-				return fmt.Errorf("the omission offer does not say %q:\n%s", want, ses.OutputTail())
-			}
-			return nil
-		},
-	})
-}
-
-// StepAcceptOmission answers the omission prompt with yes.
-func StepAcceptOmission(entry string) Step {
-	return Step{Name: "the user imports the rest without " + entry, Run: func(c *Context) error {
-		if _, err := session(c); err != nil {
+// StepAcceptImportSummary waits for the seed's import summary, checks that it
+// shows every want and none of the journey's secrets, and accepts it as listed.
+func StepAcceptImportSummary(wants ...string) Step {
+	name := "the user accepts the import summary, which names " + strings.Join(wants, ", ")
+	return AsCheck(Step{Name: name, Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
 			return err
 		}
-		return writeLine(c, "y")
-	}}
+		if err := ses.WaitForMarker(importSummaryClosing, scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("the import summary was not asked: %w", err)
+		}
+		if err := importSummaryProblem(driver.StripANSI(ses.Output()), wants); err != nil {
+			return fmt.Errorf("%w:\n%s", err, ses.OutputTail())
+		}
+		return writeLine(c, "")
+	}})
+}
+
+// importSummaryProblem reports what the import summary gets wrong.
+func importSummaryProblem(prompt string, wants []string) error {
+	for _, want := range wants {
+		if !strings.Contains(prompt, want) {
+			return fmt.Errorf("the import summary does not say %q", want)
+		}
+	}
+	for _, secret := range []string{strictSeedTokenValue, claudeSeedKeyValue} {
+		if strings.Contains(prompt, secret) {
+			return errors.New("the import summary shows a secret value")
+		}
+	}
+	return nil
 }
 
 // StepAssertStrictSeedScope asserts the per-slug scope: the managed config

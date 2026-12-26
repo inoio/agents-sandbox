@@ -190,8 +190,7 @@ Scenario: strict-config-seed
   Then the seed asks about the plugin and says what leaving it out loses
   When the user leaves the plugin out
   # check
-  Then the seed offers to leave out the formatter table ("Your formatters do not run in the sandbox")
-  When the user imports the rest without the formatter table
+  Then the user accepts the import summary, which names mcp.servers.context7, mcp.servers.github, Leave out:, your formatters do not run in the sandbox
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   # check
@@ -230,6 +229,8 @@ Scenario: strict-claude-seed
   # check
   Then the seed offers to add node to the image
   When the user adds node to the image
+  # check
+  Then the user accepts the import summary, which names model, ANTHROPIC_API_KEY, stored as a secret for api.anthropic.com
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -313,6 +314,8 @@ Scenario: strict-claude-subscription-seed
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the user accepts the import summary, which names model
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   # check
@@ -353,8 +356,7 @@ Scenario: strict-codex-seed
   Then the seed offers the hooks of both codex files
   When the user imports all hooks but one, asked one by one
   # check
-  Then the seed offers to leave out the MCP server ("mcp_servers.journeys-docs")
-  When the user imports the rest without the MCP server
+  Then the user accepts the import summary, which names Leave out:, mcp_servers.journeys-docs, runs a program
   And codex asks to review the hooks, and the user trusts them
   Then the harness TUI comes up
   # check
