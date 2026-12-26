@@ -333,3 +333,15 @@ func TestReviewImportHidesNothingForAnEmptyStoredValue(t *testing.T) {
 
 	require.Equal(t, "opus", namedSetting(t, result, "model").Shown)
 }
+
+func TestLineTextsHideNothingForAnEmptyStoredValue(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only what the hiding reads
+	member := WalkedMember{Copied: true, Result: TransferResult{storedValues: []string{"", "tiny"}}}
+	unit := &importUnit{}
+
+	texts := unit.lineTexts(UnitWalk{Members: []WalkedMember{member}})
+
+	require.False(t, texts.hides("plain"))
+	require.True(t, texts.hides("tiny"))
+}
