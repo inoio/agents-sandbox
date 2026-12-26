@@ -40,7 +40,7 @@ var uc1Scope = ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields:
 // choice turns learn mode on for the session through Outcome.Apply.
 var uc1Journey = Journey{
 	Name:      "uc1-learn-by-using",
-	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("uc1")),

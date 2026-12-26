@@ -30,7 +30,9 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   intro does not take the keyboard on a fresh home and hide the stub's reply. Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
   with the text kept; `Drive.StartupBusyMarker` makes the prompt step press Enter again while the notice
   shows and no turn arrived, ending on a turn at the stub or a screen quiet for a few scaled rechecks. Its MCP
-  OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.
+  OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`. In learn journeys the seedable
+  host config is `settings.json` (with `radiusIntroShown`); its key stays in `models.json`, which the read-back reads
+  but neither seed nor write-back copies.
 - **oh-my-pi:** pi's adapter with `models.yml`, plus a snippet that turns off the setup wizard, forked titles,
   and predictions (they would take numbered replies); `smol` on the stub's small model; its status line as the
   readiness marker. In learn journeys its wizard is turned off by a `home:`-provisioned overlay the run loads with a
