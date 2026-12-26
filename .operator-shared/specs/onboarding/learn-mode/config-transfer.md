@@ -414,8 +414,10 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   bytes.
 - The values taking it over stores as secrets, and the unreviewed paths it authorizes.
 
-A value that becomes a secret, has a credential shape, or holds a possible credential of any setting of the unit, left out
-or not, is never in a line or in the value on request.
+A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
+the unit, left out or not, is never in a name, a line or the value on request. A command's arguments are quoted so that
+different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
+otherwise hide what stands beside them.
 
 ### Removed credentials
 

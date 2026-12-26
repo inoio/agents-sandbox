@@ -94,7 +94,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		return ImportReview{Refusals: []UnitRefusal{{File: "", Refusal: FileRefusal(ReasonHarnessUnsupported)}}}
 	}
 	req.LeftOut = nil
-	declarable := declarablePaths(WalkUnit(req))
+	unauthorized := req
 	req.Shared.authorizeAll = true
 	walk := WalkUnit(req)
 	//exhaustruct:ignore // the request's policy is a reviewed one, which has a table
@@ -106,11 +106,10 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	if len(refusals) > 0 {
 		return ImportReview{Settings: nil, LeftOutPaths: nil, Refusals: refusals}
 	}
-	consent := unit.consent(declarable, refused)
-	gone := map[int]bool{}
-	for _, index := range leftOut {
-		gone[index] = true
-	}
+	// A refused setting keeps the walk from naming what stands beside it.
+	unauthorized.LeftOut = unit.paths(indexSet(slices.Collect(maps.Keys(refused))))
+	consent := unit.consent(declarablePaths(WalkUnit(unauthorized)), refused)
+	gone := indexSet(leftOut)
 	for index := range refused {
 		gone[index] = true
 	}
@@ -150,6 +149,14 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		review.Settings[index] = line
 	}
 	return review
+}
+
+func indexSet(indexes []int) map[int]bool {
+	set := map[int]bool{}
+	for _, index := range indexes {
+		set[index] = true
+	}
+	return set
 }
 
 // declarablePaths are the unreviewed paths of each file.

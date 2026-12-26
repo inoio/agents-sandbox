@@ -261,3 +261,64 @@ func TestReviewImportAuthorizesNothingInsideARefusedProvider(t *testing.T) {
 	require.NotNil(t, result.Settings[0].Refusal)
 	require.Empty(t, result.Settings[0].Consent)
 }
+
+func TestReviewImportHidesAShortStoredSecretWhereverItStands(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"env": {"ANTHROPIC_API_KEY": "tiny"}, "apiKeyHelper": "x", "note": "tiny", "tiny": 1}`), 0)
+
+	note := namedSetting(t, result, "note")
+	require.Equal(t, hiddenValue, note.Value)
+	for _, setting := range result.Settings {
+		require.NotContains(t, setting.Name+setting.Shown+setting.Value, "tiny")
+	}
+}
+
+func TestReviewImportHidesSecretsInNamesAndNumbers(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"apiKeyHelper": "echo password=12345678", "12345678": 12345678}`))
+
+	setting := result.Settings[1]
+	require.Equal(t, "entry 1", setting.Name)
+	require.Equal(t, hiddenValue, setting.Value)
+}
+
+func TestReviewImportAuthorizesWhatIsNeededBesideARefusedSetting(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"mcpServers": {"ok": {"command": "npx"}, "bad": {"apiKey": "sample-secret"}}}`))
+
+	require.NotNil(t, namedSetting(t, result, "mcpServers.bad").Refusal)
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}},
+		namedSetting(t, result, "mcpServers.ok").Consent)
+}
+
+func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	for content, want := range map[string]string{
+		`["echo", "a b"]`:                   `echo "a b"`,
+		`["echo", "\"a", "b\""]`:            `echo "\"a" "b\""`,
+		`["echo", "'a", "b\\c"]`:            `echo "'a" "b\\c"`,
+		`["a b"]`:                           `"a b"`,
+		`{"command": ["a b"]}`:              `"a b"`,
+		`{"command": "a b", "args": []}`:    `a b`,
+		`{"command": "sh -c 'x'"}`:          `sh -c 'x'`,
+		`{"command": "a b", "args": ["c"]}`: `"a b" c`,
+	} {
+		text, whole := texts.command(parsedValue(t, content))
+		require.True(t, whole, content)
+		require.Equal(t, want, text, content)
+	}
+}
+
+func TestReviewImportGivesTheLineTheSettingStartsOn(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		"\ufeff{\n  \"model\":\n    \"opus\",\n  \"env\": {\n    \"FOO\":\n\n \"1\"\n  }\n}"))
+
+	require.Equal(t, 2, namedSetting(t, result, "model").Line)
+	require.Equal(t, 5, namedSetting(t, result, "env.FOO").Line)
+}

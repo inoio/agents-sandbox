@@ -424,6 +424,8 @@ type TransferResult struct {
 	// stored are the literal credentials the walk classified, also of a walk
 	// that refuses and so replaces none.
 	stored []HeaderSecret
+	// storedValues are those credentials themselves, of any length.
+	storedValues []string
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
@@ -498,6 +500,7 @@ func Transfer(req TransferRequest) TransferResult {
 		SetAside:     walk.setAside,
 	}
 	for _, static := range walk.statics {
+		result.storedValues = append(result.storedValues, static.value)
 		// A literal bound to no secret refuses and stores nothing.
 		if len(static.binding.Hosts) > 0 {
 			result.stored = append(result.stored, HeaderSecret{Path: static.path, Host: static.binding.Hosts[0]})

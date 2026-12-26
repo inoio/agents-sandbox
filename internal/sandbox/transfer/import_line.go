@@ -56,6 +56,9 @@ func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
 	}
 	for _, member := range walk.Copied() {
 		texts.stored[member.File.Path] = member.Result.stored
+		// An empty value would hide every text.
+		texts.secrets = append(texts.secrets, slices.DeleteFunc(
+			slices.Clone(member.Result.storedValues), func(value string) bool { return value == "" })...)
 	}
 	return texts
 }
@@ -86,7 +89,7 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 func (t *lineTexts) name(path []string) string {
 	segments := make([]string, 0, len(path))
 	for _, segment := range path {
-		if !SafeEntryName(segment) {
+		if !SafeEntryName(segment) || t.hides(segment) {
 			t.unnamed++
 			segment = "entry " + strconv.Itoa(t.unnamed)
 		}
@@ -101,7 +104,12 @@ func (t *lineTexts) line(setting unitSetting) int {
 	if setting.document.Format == configdecode.FormatTOML {
 		return 0
 	}
-	return 1 + bytes.Count(t.files[setting.file][:setting.part.nodes[0].Offset], []byte("\n"))
+	path := setting.part.paths[0]
+	table := lookupMember(setting.document, path[:len(path)-1]...)
+	index := slices.IndexFunc(table.Members, func(member configdecode.TransferMember) bool {
+		return member.Key == path[len(path)-1]
+	})
+	return 1 + bytes.Count(t.files[setting.file][:table.Members[index].KeyOffset], []byte("\n"))
 }
 
 // shown is the value on the setting's line: a command whole, a reviewed value,
@@ -180,9 +188,12 @@ func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
 // shown whole.
 func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
 	var words []*configdecode.TransferValue
+	// A lone string is a command line; the elements of a list are arguments.
+	argv := node.Kind == configdecode.TransferArray
 	if node.Kind == configdecode.TransferObject {
 		for _, name := range append(slices.Clone(mcpServerCommands), "args") {
 			if member := lookupChild(node, name); member != nil {
+				argv = argv || member.Kind == configdecode.TransferArray && len(member.Elements) > 0
 				words = append(words, wordsOf(member)...)
 			}
 		}
@@ -195,8 +206,7 @@ func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
 			return "", false
 		}
 		text := word.Scalar
-		// A command that stands alone is a command line already.
-		if len(words) > 1 && (text == "" || strings.ContainsRune(text, ' ')) {
+		if (argv || len(words) > 1) && (text == "" || strings.ContainsAny(text, ` "'\`)) {
 			text = strconv.Quote(text)
 		}
 		texts = append(texts, text)
@@ -290,6 +300,10 @@ func (t *lineTexts) write(text *strings.Builder, file string, path []string, nod
 	case configdecode.TransferString:
 		t.writeString(text, node.Scalar)
 	case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+		if t.hides(node.Scalar) {
+			text.WriteString(hiddenValue)
+			return
+		}
 		text.WriteString(node.Scalar)
 	}
 }
