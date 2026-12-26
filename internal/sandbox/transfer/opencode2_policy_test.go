@@ -2400,6 +2400,12 @@ func TestOpencode2AcceptsDifferentProvidersInEachSpelling(t *testing.T) {
 	require.Empty(t, result.Refusals)
 }
 
+func TestOpencode2AcceptsARetiredProviderIDWithoutItsSuccessor(t *testing.T) {
+	t.Parallel()
+
+	require.Empty(t, opencode2Seed(t, `{"provider":{"azure-cognitive-services":{}}}`).Refusals)
+}
+
 func TestSplitProviderMemberComparesBothSpellings(t *testing.T) {
 	t.Parallel()
 	for _, pair := range [][2]string{
