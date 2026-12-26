@@ -1646,6 +1646,19 @@ func TestStrictWriteBackNamesTheClaudeCodePermissionsASessionWidened(t *testing.
 	require.Empty(t, ui.WarnCalls)
 }
 
+func TestStrictWriteBackSaysWhatClaudeCodesDontAskModeDoes(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"permissions":{"defaultMode":"plan"}}`, `{"permissions":{"defaultMode":"dontAsk"}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"permissions":{"defaultMode":"dontAsk"}}`, claudeManagedContent(t, findings))
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary, "the default permission mode dontAsk "+
+		"(the agent denies what it would ask for and runs what your allow rules permit)")
+	require.Empty(t, ui.WarnCalls)
+}
+
 func TestStrictWriteBackRefusesAClaudeCodeSessionThatDroppedARestriction(t *testing.T) {
 	facts, ui := claudeStrictFacts(
 		t,

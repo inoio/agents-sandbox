@@ -110,7 +110,7 @@ var (
 
 var (
 	opencode2SchemaURLs = []string{"https://opencode.ai/config.json", "https://v2.opencode.ai/config.json"}
-	opencode2Effects    = []string{"allow", "ask", "deny"}
+	opencode2Effects    = []string{"allow", claudePermissionAsk, claudePermissionDeny}
 	// opencode2Actions are the permission actions observed in v2.2.5, minus
 	// mcp.use, plugin.use, and integration.connect, which may belong to the
 	// separate policies vocabulary.

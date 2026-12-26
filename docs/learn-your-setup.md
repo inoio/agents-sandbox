@@ -67,7 +67,7 @@ as skipped. Any other `opencode*` file is reported and not copied.
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
-`default`, `acceptEdits` and `plan`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+`default`, `acceptEdits`, `plan` and `dontAsk`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
 `https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A
@@ -494,9 +494,9 @@ so every clone of it shares the same settings. It proposes:
 
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
-  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` and a
-  `permissions.defaultMode` other than `plan` widen what the agent does without asking, so one question names each of them
-  and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
+  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
+  of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
   session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
 
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,

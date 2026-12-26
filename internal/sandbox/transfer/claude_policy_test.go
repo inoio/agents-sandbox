@@ -177,6 +177,16 @@ func TestClaudeCodePolicyAdmitsPlainSettings(t *testing.T) {
 	require.Empty(t, result.Credentials)
 }
 
+func TestClaudeCodePolicyAdmitsTheModesThatRestrict(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "plan", "dontAsk"} {
+		result := claudeSeed(t, `{"permissions":{"defaultMode":"`+mode+`"}}`)
+
+		require.Empty(t, result.Refusals, mode)
+		require.JSONEq(t, `{"permissions":{"defaultMode":"`+mode+`"}}`, string(result.Content))
+	}
+}
+
 func TestClaudeCodePolicyKeepsToTheReviewedValues(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -187,6 +197,7 @@ func TestClaudeCodePolicyKeepsToTheReviewedValues(t *testing.T) {
 		"a model that is not a string": {`{"model":3}`, ReasonValueOutsideDomain},
 		"a theme with uppercase":       {`{"theme":"Dark"}`, ReasonValueOutsideDomain},
 		"bypassing permissions":        {`{"permissions":{"defaultMode":"bypassPermissions"}}`, ReasonValueOutsideDomain},
+		"the auto mode":                {`{"permissions":{"defaultMode":"auto"}}`, ReasonValueOutsideDomain},
 		"a rule that is not a string":  {`{"permissions":{"allow":[1]}}`, ReasonValueOutsideDomain},
 		"an unprintable rule":          {`{"permissions":{"allow":["a\u0007b"]}}`, ReasonValueOutsideDomain},
 		"a negative cleanup period":    {`{"cleanupPeriodDays":-1}`, ReasonValueOutsideDomain},
