@@ -133,7 +133,7 @@ func leafMarkerName(name string) bool {
 // /home/dev/.ssh/id_ed25519") names where a credential lives, not the value.
 func literalCredential(value string) bool {
 	trimmed := strings.Trim(strings.TrimSpace(value), "\"'\\")
-	if trimmed == "" || strings.HasPrefix(trimmed, "-") || isFilesystemPath(trimmed) {
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") || IsFilesystemPath(trimmed) {
 		return false
 	}
 	return !isPlaceholderReference(trimmed)
@@ -323,7 +323,7 @@ func envEntryIsSafe(key, value string) bool {
 	if LooksLikeSecretValue(value) {
 		return false
 	}
-	if strings.TrimSpace(value) == "" || isFilesystemPath(value) || onlyPlaceholdersCarrySecrets(value) {
+	if strings.TrimSpace(value) == "" || IsFilesystemPath(value) || onlyPlaceholdersCarrySecrets(value) {
 		return true
 	}
 	if IsNonSecretScalar(value) && !NamesAStoredSecret(key) {
@@ -410,9 +410,9 @@ func IsSecretTable(key string, value any) bool {
 		StringKeyedEntries(value) != nil
 }
 
-// isFilesystemPath reports whether value is an absolute or home-relative path:
+// IsFilesystemPath reports whether value is an absolute or home-relative path:
 // configuration (a key file's location), never the key itself.
-func isFilesystemPath(value string) bool {
+func IsFilesystemPath(value string) bool {
 	trimmed := strings.TrimSpace(value)
 	if !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "~/") {
 		return false

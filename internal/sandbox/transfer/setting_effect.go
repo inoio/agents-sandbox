@@ -22,14 +22,14 @@ const (
 	effectRunsProgram
 )
 
-// importAdvice is what an import suggests for a setting.
-type importAdvice int
+// ImportAdvice is what an import suggests for a setting.
+type ImportAdvice int
 
 const (
-	// adviseNothing leaves the choice to the user.
-	adviseNothing importAdvice = iota
-	adviseTakeOver
-	adviseLeaveOut
+	// AdviseNothing leaves the choice to the user.
+	AdviseNothing ImportAdvice = iota
+	AdviseTakeOver
+	AdviseLeaveOut
 )
 
 // settingEffect is the reviewed effect of one setting.
@@ -67,21 +67,22 @@ func runsProgram(reason string) settingEffect {
 // recommendation is what an import suggests for a setting with this effect, the
 // same for every policy.
 //
-//deadcode:ignore reason="the import summary (#1458, step 2) shows it; until then only tests call it"
-func (e settingEffect) recommendation() importAdvice {
+//deadcode:ignore reason="the import summary dialog (#1458) shows it; until then only tests call it"
+func (e settingEffect) recommendation() ImportAdvice {
 	switch e.kind {
 	case effectHarmless, effectRestricts:
-		return adviseTakeOver
+		return AdviseTakeOver
 	case effectLoosens:
 		if e.ownChoice {
-			return adviseTakeOver
+			return AdviseTakeOver
 		}
-		return adviseLeaveOut
+		return AdviseLeaveOut
 	case effectRunsProgram:
-		return adviseLeaveOut
+		return AdviseLeaveOut
 	case effectUndecided:
 	}
-	return adviseNothing
+	// gomutants:disable-next-line RETURN_ZERO reason="AdviseNothing is the zero ImportAdvice"
+	return AdviseNothing
 }
 
 // rowEffect is the effect of the value a row matched in document.
@@ -114,7 +115,7 @@ func (r policyRow) havingEffect(effect rowEffect) policyRow {
 // effectOf is the effect of the first row that matches keyPath; a path no row
 // matches, or whose row states none, is undecided.
 //
-//deadcode:ignore reason="the import summary (#1458, step 2) shows it; until then only tests call it"
+//deadcode:ignore reason="the import summary dialog (#1458) shows it; until then only tests call it"
 func (t rowTable) effectOf(
 	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {

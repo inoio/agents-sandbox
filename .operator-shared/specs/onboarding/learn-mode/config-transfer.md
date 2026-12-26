@@ -380,9 +380,37 @@ So a permission block with an `allow` rule loosens and is still taken over.
 
 Leaving a part out never refuses here; it warns when a restriction goes with it, when the part is unreviewed and may be
 one, and when an opencode2 `formatter` table or plugin list switches something off that another config can switch on.
-`mentionedBy` names the parts that hold an omitted MCP server's name, over all files of the unit. It skips harmless
-settings, so a model of the same name is not reported. Whether what remains is valid, such as a `model` of a provider
-left out, is the walk's to decide.
+Which parts mention an MCP server, over all files of the unit, is what the omission check says about each part
+(`ReferencesOmittedEntry`); a server of the same name in another file does not count. Whether what remains is valid,
+such as a `model` of a provider left out, is the walk's to decide.
+
+### Import review
+
+`ReviewImport` (`import_review.go`) is what the import summary (#1458) shows for one choice of settings to leave out.
+Nothing in production reads it yet.
+
+- A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
+  refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
+  offer to store does not count: the setting names it instead.
+- A file that does not parse, an ambiguous spelling, a setting split across files, a refusal no part accounts for and a
+  removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
+  once every member passes, so a member still waiting for a secret is checked by the import's own walk.
+- A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
+  alone it refuses, since a list can need several.
+- Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
+  authorize is not recommended for taking over; the user decides.
+- A mention of a left-out server is named only for settings that stay.
+- The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
+  any reference is resolved. A remaining setting may mention a left-out server, unlike with
+  [entry omission](entry-omission.md).
+
+### Removed credentials
+
+What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
+possible credential of it stands in a copied setting. It reads the removed values by key and shape
+(`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
+a credential shape, the argument of a secret-named flag, and any entry of an env, header or query table its rule does not
+clear. Values below 8 characters never count, since they stand in any config.
 
 ### claude-code `settings.json`
 

@@ -28,6 +28,8 @@ One unsupported entry refuses the whole transfer unit. In an interactive seed th
   server id counts only in values no policy row decides (those of the user tier, other servers included, but not their
   ids), since a reviewed setting or a provider id refers to no server. An empty id is
   never omittable. Each offered entry shows the reason of the refusals its own omission clears; an entry whose omission only leaves a reference refusing is not offered. The result reports omissions only when the import installed something. An omission names one host file's entry; a same-named server in another file is not dropped with it.
+- **Credentials of an omitted entry.** A possible credential of it that stands in a copied setting refuses the unit
+  ([removed credentials](config-transfer.md#removed-credentials)).
 - **Prompt.** `SeedOptions.OmitEntries` (interactive only) lists each entry by location and reason, never a value; an id shows
   only when it fits the server-name grammar and does not read as a secret. Declining or a non-interactive run refuses as
   before.

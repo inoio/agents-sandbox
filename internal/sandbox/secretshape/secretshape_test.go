@@ -286,8 +286,8 @@ func TestIsFilesystemPath(t *testing.T) {
 		"/home/dev/x": true, "~/a/b": true, "~/a": false, "/a": false, "./a/b": false, "a/b/c": false,
 		"/x8Kd/93jf+zz==": false, "/home/dev/my file": false,
 	} {
-		if got := isFilesystemPath(value); got != want {
-			t.Errorf("isFilesystemPath(%q) = %v, want %v", value, got, want)
+		if got := IsFilesystemPath(value); got != want {
+			t.Errorf("IsFilesystemPath(%q) = %v, want %v", value, got, want)
 		}
 	}
 }

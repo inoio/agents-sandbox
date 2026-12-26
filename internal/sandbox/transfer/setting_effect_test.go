@@ -121,145 +121,145 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 		content   string
 		keyPath   []string
 		effect    effectKind
-		recommend importAdvice
+		recommend ImportAdvice
 	}{
 		"claude model": {
-			claudeCodePolicyName, `{"model":"opus"}`, []string{"model"}, effectHarmless, adviseTakeOver,
+			claudeCodePolicyName, `{"model":"opus"}`, []string{"model"}, effectHarmless, AdviseTakeOver,
 		},
 		"claude allow rules": {
 			claudeCodePolicyName, `{"permissions":{"allow":["Bash(ls)"]}}`,
 			[]string{"permissions", "allow"},
-			effectLoosens, adviseTakeOver,
+			effectLoosens, AdviseTakeOver,
 		},
 		"claude ask rules": {
 			claudeCodePolicyName, `{"permissions":{"ask":["Bash(ls)"]}}`,
 			[]string{"permissions", "ask"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"claude deny rules": {
 			claudeCodePolicyName, `{"permissions":{"deny":["Bash(ls)"]}}`,
 			[]string{"permissions", "deny"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"claude credential": {
 			claudeCodePolicyName, `{"env":{"ANTHROPIC_API_KEY":"x"}}`,
 			[]string{"env", "ANTHROPIC_API_KEY"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"claude status line": {
 			claudeCodePolicyName, `{"statusLine":{"type":"command"}}`,
 			[]string{"statusLine"},
-			effectRunsProgram, adviseLeaveOut,
+			effectRunsProgram, AdviseLeaveOut,
 		},
 		"claude hooks": {
-			claudeCodePolicyName, `{"hooks":{}}`, []string{"hooks"}, effectRunsProgram, adviseLeaveOut,
+			claudeCodePolicyName, `{"hooks":{}}`, []string{"hooks"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"claude MCP server": {
 			claudeCodePolicyName, `{"mcpServers":{"docs":{}}}`,
 			[]string{"mcpServers", "docs"},
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 		"claude unknown setting": {
-			claudeCodePolicyName, `{"fooPolicy":{}}`, []string{"fooPolicy"}, effectUndecided, adviseNothing,
+			claudeCodePolicyName, `{"fooPolicy":{}}`, []string{"fooPolicy"}, effectUndecided, AdviseNothing,
 		},
 		"claude credential helper": {
-			claudeCodePolicyName, `{"apiKeyHelper":"x"}`, []string{"apiKeyHelper"}, effectUndecided, adviseNothing,
+			claudeCodePolicyName, `{"apiKeyHelper":"x"}`, []string{"apiKeyHelper"}, effectUndecided, AdviseNothing,
 		},
 		"codex notify": {
-			codexPolicyName, `{"notify":["x"]}`, []string{"notify"}, effectRunsProgram, adviseLeaveOut,
+			codexPolicyName, `{"notify":["x"]}`, []string{"notify"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"codex plugins": {
-			codexPolicyName, `{"plugins":{}}`, []string{"plugins"}, effectRunsProgram, adviseLeaveOut,
+			codexPolicyName, `{"plugins":{}}`, []string{"plugins"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"codex marketplaces": {
-			codexPolicyName, `{"marketplaces":{}}`, []string{"marketplaces"}, effectRunsProgram, adviseLeaveOut,
+			codexPolicyName, `{"marketplaces":{}}`, []string{"marketplaces"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"codex telemetry": {
-			codexPolicyName, `{"otel":{}}`, []string{"otel"}, effectUndecided, adviseNothing,
+			codexPolicyName, `{"otel":{}}`, []string{"otel"}, effectUndecided, AdviseNothing,
 		},
 		"codex granular approvals": {
 			codexPolicyName, `{"approval_policy":{"granular":{}}}`,
 			[]string{"approval_policy"},
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 		"codex unknown web search mode": {
-			codexPolicyName, `{"web_search":"someday"}`, []string{"web_search"}, effectUndecided, adviseNothing,
+			codexPolicyName, `{"web_search":"someday"}`, []string{"web_search"}, effectUndecided, AdviseNothing,
 		},
 		"codex unknown sandbox mode": {
-			codexPolicyName, `{"sandbox_mode":"someday"}`, []string{"sandbox_mode"}, effectUndecided, adviseNothing,
+			codexPolicyName, `{"sandbox_mode":"someday"}`, []string{"sandbox_mode"}, effectUndecided, AdviseNothing,
 		},
 		"codex without its shell tool": {
 			codexPolicyName, `{"features":{"shell_tool":false}}`,
 			[]string{"features", "shell_tool"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"codex with its shell tool": {
 			codexPolicyName, `{"features":{"shell_tool":true}}`,
 			[]string{"features", "shell_tool"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"codex other feature": {
 			codexPolicyName, `{"features":{"goals":false}}`,
 			[]string{"features", "goals"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"codex unknown feature": {
 			codexPolicyName, `{"features":{"hooks":true}}`,
 			[]string{"features", "hooks"},
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 		"opencode2 formatters on": {
-			opencode2PolicyName, `{"formatter":true}`, []string{"formatter"}, effectRunsProgram, adviseLeaveOut,
+			opencode2PolicyName, `{"formatter":true}`, []string{"formatter"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 formatters off": {
-			opencode2PolicyName, `{"formatter":false}`, []string{"formatter"}, effectRestricts, adviseTakeOver,
+			opencode2PolicyName, `{"formatter":false}`, []string{"formatter"}, effectRestricts, AdviseTakeOver,
 		},
 		"opencode2 formatter table": {
-			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, effectUndecided, adviseNothing,
+			opencode2PolicyName, `{"formatter":{"x":{}}}`, []string{"formatter"}, effectUndecided, AdviseNothing,
 		},
 		"opencode2 language servers": {
-			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, effectHarmless, adviseTakeOver,
+			opencode2PolicyName, `{"lsp":true}`, []string{"lsp"}, effectHarmless, AdviseTakeOver,
 		},
 		"opencode2 language server table": {
-			opencode2PolicyName, `{"lsp":{"x":{}}}`, []string{"lsp"}, effectUndecided, adviseNothing,
+			opencode2PolicyName, `{"lsp":{"x":{}}}`, []string{"lsp"}, effectUndecided, AdviseNothing,
 		},
 		"opencode2 plugin": {
-			opencode2PolicyName, `{"plugin":["x"]}`, []string{"plugin"}, effectRunsProgram, adviseLeaveOut,
+			opencode2PolicyName, `{"plugin":["x"]}`, []string{"plugin"}, effectRunsProgram, AdviseLeaveOut,
 		},
 		"opencode2 plan agent": {
 			opencode2PolicyName, `{"default_agent":"plan"}`,
 			[]string{"default_agent"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"opencode2 build agent": {
 			opencode2PolicyName, `{"default_agent":"build"}`,
 			[]string{"default_agent"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"opencode2 web search off": {
 			opencode2PolicyName, `{"websearch":{"provider":false}}`,
 			[]string{"websearch", "provider"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"opencode2 web search provider": {
 			opencode2PolicyName, `{"websearch":{"provider":"random"}}`,
 			[]string{"websearch", "provider"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"opencode2 provider list": {
 			opencode2PolicyName, `{"enabled_providers":["openai"]}`,
 			[]string{"enabled_providers"},
-			effectRestricts, adviseTakeOver,
+			effectRestricts, AdviseTakeOver,
 		},
 		"opencode2 action with rules per resource": {
 			opencode2PolicyName, `{"permission":{"bash":{"*":"ask"}}}`,
 			[]string{"permission", "bash"},
-			effectHarmless, adviseTakeOver,
+			effectHarmless, AdviseTakeOver,
 		},
 		"opencode2 permissions of an agent": {
 			opencode2PolicyName, `{"agent":{"build":{"permission":{}}}}`,
 			[]string{"agent", "build", "permission"},
-			effectUndecided, adviseNothing,
+			effectUndecided, AdviseNothing,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -278,15 +278,15 @@ func TestClaudeCodePermissionModesStateTheirEffect(t *testing.T) {
 	t.Parallel()
 	expected := map[string]struct {
 		effect    effectKind
-		recommend importAdvice
+		recommend ImportAdvice
 	}{
-		"default":           {effectRestricts, adviseTakeOver},
-		"plan":              {effectRestricts, adviseTakeOver},
-		"dontAsk":           {effectRestricts, adviseTakeOver},
-		"acceptEdits":       {effectLoosens, adviseTakeOver},
-		"auto":              {effectLoosens, adviseLeaveOut},
-		"bypassPermissions": {effectLoosens, adviseLeaveOut},
-		"someday":           {effectUndecided, adviseNothing},
+		"default":           {effectRestricts, AdviseTakeOver},
+		"plan":              {effectRestricts, AdviseTakeOver},
+		"dontAsk":           {effectRestricts, AdviseTakeOver},
+		"acceptEdits":       {effectLoosens, AdviseTakeOver},
+		"auto":              {effectLoosens, AdviseLeaveOut},
+		"bypassPermissions": {effectLoosens, AdviseLeaveOut},
+		"someday":           {effectUndecided, AdviseNothing},
 	}
 	for mode, want := range expected {
 		got := settingEffectAt(
@@ -319,7 +319,7 @@ func TestOpencode2PermissionEffectsStateTheirEffect(t *testing.T) {
 			got := table.effectOf(keyPath, node, empty)
 
 			require.Equal(t, expected[value], got.kind, "%s %s", keyPath, value)
-			require.Equal(t, adviseTakeOver, got.recommendation(), "your own rules are taken over")
+			require.Equal(t, AdviseTakeOver, got.recommendation(), "your own rules are taken over")
 			require.NotEmpty(t, got.reason)
 		}
 	}
@@ -402,7 +402,7 @@ func TestCodexEffectsFollowItsSandboxMode(t *testing.T) {
 				require.Equal(t, want, got.kind, sandbox)
 				require.Equal(t, want != effectHarmless, got.reason != "", sandbox)
 				if want == effectLoosens {
-					require.Equal(t, adviseLeaveOut, got.recommendation(), sandbox)
+					require.Equal(t, AdviseLeaveOut, got.recommendation(), sandbox)
 				}
 			}
 		})
@@ -417,7 +417,7 @@ func TestCodexSandboxModesRestrictUnlessTheyMatchTheLaunchersDefault(t *testing.
 		got := settingEffectAt(t, codexPolicyName, `{"sandbox_mode":"`+mode+`"}`, "sandbox_mode")
 
 		require.Equal(t, want, got.kind, mode)
-		require.Equal(t, adviseTakeOver, got.recommendation(), mode)
+		require.Equal(t, AdviseTakeOver, got.recommendation(), mode)
 	}
 }
 

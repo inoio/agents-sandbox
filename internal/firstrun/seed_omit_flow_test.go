@@ -611,3 +611,18 @@ func TestSeedOffersTheFormatterOmissionBesideTextMentioningAFormatter(t *testing
 	require.Len(t, offers, 1)
 	require.Equal(t, [][]string{{"formatter"}}, result.OmittedEntries)
 }
+
+// An omitted server's header value is no secret anywhere, so a setting that
+// holds it too may not be copied.
+func TestSeedRefusesWhenAnOmittedEntrysCredentialStaysInASetting(t *testing.T) {
+	var offers []OmitOffer
+	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
+		`"headers":{"Cookie":"opaque-value-1"}}}},"command":{"run":{"template":"opaque-value-1"}}}`
+
+	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+		Patterns: omitTestPatterns(t, userAuthorizedMCP, "command.**"), OmitEntries: acceptOmissions(&offers),
+	})
+
+	require.ErrorContains(t, err, "it holds a credential")
+	require.Len(t, offers, 1)
+}

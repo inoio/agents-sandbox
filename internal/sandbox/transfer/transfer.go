@@ -295,6 +295,11 @@ type TransferRequest struct {
 	// unit, so a setting in this file that refers to one refuses it too.
 	//exhaustruct:optional
 	OmitPaths [][]string
+	// LeftOut are the paths of the settings the user switched off in this file
+	// (ReviewImport): they are removed before the walk, with the tables that
+	// empties. A remaining setting may mention them.
+	//exhaustruct:optional
+	LeftOut [][]string
 	// PruneHooks, when set, is the fingerprint of the hooks table the user
 	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
 	// the walk. A table that changed since, or a kept handler that can no longer
@@ -317,6 +322,10 @@ type TransferRequest struct {
 	// the whole file in view.
 	//exhaustruct:optional
 	SetAsideUnreviewed bool
+	// authorizeAll walks as if the user had authorized every unreviewed
+	// setting, which leaves what the walk refuses in any case.
+	//exhaustruct:optional
+	authorizeAll bool
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -341,6 +350,10 @@ type TransferRefusal struct {
 	// when the name can be shown.
 	//exhaustruct:optional
 	Lacks *CredentialBinding
+	// path is the decoded path of the refused setting, nil for a refusal of the
+	// whole file.
+	//exhaustruct:optional
+	path []string
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -405,6 +418,9 @@ type TransferResult struct {
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
+	// removedCredentials are the values that may be credentials of the settings
+	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
+	removedCredentials []string
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
@@ -434,12 +450,14 @@ type staticLocation struct {
 
 // transferWalk is what the walk collected.
 type transferWalk struct {
-	document   *configdecode.TransferDocument
-	automatic  bool
-	refusals   []TransferRefusal
-	statics    []staticLocation
-	references []CredentialReference
-	approved   [][]string
+	// removedCredentials is TransferResult.removedCredentials.
+	removedCredentials []string
+	document           *configdecode.TransferDocument
+	automatic          bool
+	refusals           []TransferRefusal
+	statics            []staticLocation
+	references         []CredentialReference
+	approved           [][]string
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
@@ -487,6 +505,7 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Credentials = credentials
+	result.removedCredentials = walk.removedCredentials
 	result.References = walk.references
 	// Encode fails only for a tree no parser produces, and the walk parsed this
 	// one.
@@ -523,6 +542,11 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
+	removedPaths := slices.Clone(req.LeftOut)
+	for _, entry := range req.Omit {
+		removedPaths = append(removedPaths, entry.Path)
+	}
+	walk.removedCredentials = credentialsAt(document, removedPaths)
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
 	// A table left out as a whole needs no pruning.
@@ -539,6 +563,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 			changed = true
 		}
 	}
+	// After the pruning, whose fingerprints are of the whole file.
+	removeSettings(document, req.LeftOut)
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
@@ -575,7 +601,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		},
 		walk:               &walk,
 		unnamed:            0,
-		assumeAuthorized:   false,
+		assumeAuthorized:   req.authorizeAll,
+		at:                 nil,
 		setAsideUnreviewed: req.SetAsideUnreviewed,
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
@@ -636,6 +663,8 @@ type transferVisitor struct {
 	assumeAuthorized bool
 	// setAsideUnreviewed is TransferRequest.SetAsideUnreviewed.
 	setAsideUnreviewed bool
+	// at is the decoded path of the node being decided.
+	at []string
 }
 
 // segmentShower is the optional policy role that lets a refusal location print
@@ -732,6 +761,7 @@ func shapeKey(name memberName, tier bool) string {
 
 // visit decides one node and walks into an admitted container.
 func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.TransferValue, name memberName) {
+	v.at = decoded
 	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
 	var decision Decision
 	if container {
@@ -920,7 +950,7 @@ func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool 
 
 func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
-		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
+		Reason: reason, Location: slices.Clone(rendered), Offset: offset, path: slices.Clone(v.at),
 	})
 }
 

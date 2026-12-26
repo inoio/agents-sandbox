@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"path"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -20,6 +21,11 @@ type UnitWalkRequest struct {
 	// Adjust, when set, adjusts the request of the member at index in Files, such as the entries the
 	// seed leaves out of that file.
 	Adjust func(index int, request *TransferRequest)
+	// LeftOut are the settings the user switched off, per file path
+	// (ImportReview.LeftOutPaths). They leave every file before any member's
+	// reference is resolved.
+	//exhaustruct:optional
+	LeftOut map[string][][]string
 }
 
 // WalkedMember is one member's outcome, at its index in the request's Files.
@@ -64,6 +70,9 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 			// A member that does not parse refuses on its own walk and
 			// declares nothing for the others.
 			documents[index], _ = parseUnitDocument(file)
+			if documents[index] != nil {
+				removeSettings(documents[index], req.LeftOut[file.Path])
+			}
 		}
 	}
 	var walk UnitWalk
@@ -78,6 +87,7 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 		request.Path, request.Content = file.Path, file.Content
 		request.Policy, request.Direction = req.Policy, req.Direction
 		request.UnitDocuments = documentsBesides(documents, index)
+		request.LeftOut = req.LeftOut[file.Path]
 		if req.Adjust != nil {
 			req.Adjust(index, &request)
 		}
@@ -184,15 +194,19 @@ func (walk UnitWalk) Installed() []UnitDocument {
 	return documents
 }
 
-// Residue refuses the unit when a literal one member's walk replaced still
-// appears in another member's installed document: each walk checks only its
-// own. The check reads decoded values, so an escaped character does not hide
+// Residue refuses the unit when a literal one member's walk replaced, or what
+// may be a credential of a setting it removed, still appears in a member's
+// installed document: each walk checks only what it replaced itself. The check reads decoded values, so an escaped character does not hide
 // the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
 	for _, source := range walk.Copied() {
+		values := slices.Clone(source.Result.removedCredentials)
 		for _, credential := range source.Result.Credentials {
+			values = append(values, credential.Value)
+		}
+		for _, value := range values {
 			for _, member := range walk.Copied() {
-				if DocumentContains(member.Result.Installed, credential.Value) {
+				if DocumentContains(member.Result.Installed, value) {
 					return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
 				}
 			}
