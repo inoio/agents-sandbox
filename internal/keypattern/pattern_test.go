@@ -134,4 +134,5 @@ func TestSetKnowsWhatPatternsLieBelowAPath(t *testing.T) {
 	require.False(t, set.Below([]string{"mcp", "srv"}))
 	require.False(t, set.Below([]string{"theme"}))
 	require.False(t, set.Below([]string{"other"}))
+	require.False(t, set.Below(nil), "consent for a member never names the document itself")
 }

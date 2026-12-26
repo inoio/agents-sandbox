@@ -56,12 +56,8 @@ func (run seedRun) offerMissingSecrets(
 		file := run.transferMember(policy, members, member, patterns, declared)
 		missing = append(missing, file.result.Missing...)
 	}
-	offerable := run.offerableSecrets(missing, declared)
+	offerable := run.installableWith(policy, members, run.offerableSecrets(missing, declared), opts)
 	if len(offerable) == 0 {
-		return nil
-	}
-	offerable, installable := run.installableWith(policy, members, offerable, opts)
-	if !installable || len(offerable) == 0 {
 		return nil
 	}
 	if !opts.CreateSecrets(SecretOffer{Agent: run.agentName, Secrets: offerable}) {
@@ -71,21 +67,22 @@ func (run seedRun) offerMissingSecrets(
 }
 
 // installableWith dry-runs the install with offerable created. It returns the
-// offered secrets the unit still references, and false when the unit would be
+// offered secrets the unit still references, none when the unit would be
 // refused.
 // A secret is offered only then, so a user never consents to one a later
 // refusal makes useless, and a refusal rule added to the install is honoured
 // here by construction.
 func (run seedRun) installableWith(
 	policy transfer.TransferPolicy, members []seedCandidate, offerable []transfer.MissingSecret, opts SeedOptions,
-) ([]transfer.MissingSecret, bool) {
+) []transfer.MissingSecret {
 	// Each pass either settles or drops at least one secret, so the loop ends.
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="a pass over no secret returns none, as skipping it does"
 	for len(offerable) > 0 {
 		var decl declarations
 		decl.created = offerable
 		admitted, ok := run.dryRunInstall(policy, members, decl, opts)
 		if !ok {
-			return nil, false
+			return nil
 		}
 		referenced := slices.DeleteFunc(slices.Clone(offerable), func(secret transfer.MissingSecret) bool {
 			return !slices.ContainsFunc(admitted, func(file admittedTransfer) bool {
@@ -93,12 +90,12 @@ func (run seedRun) installableWith(
 			})
 		})
 		if len(referenced) == len(offerable) {
-			return offerable, true
+			return offerable
 		}
 		// A left-out setting left a secret unreferenced: judge the unit on the rest.
 		offerable = referenced
 	}
-	return nil, false
+	return nil
 }
 
 // offerableSecrets keeps one entry per secret name whose host variable is set

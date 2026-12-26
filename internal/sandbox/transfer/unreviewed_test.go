@@ -432,3 +432,17 @@ func TestSetsOrTargetsProvider(t *testing.T) {
 	require.True(t, result.SetsOrTargetsProvider([]string{"provider", "openai", "name"}))
 	require.False(t, result.SetsOrTargetsProvider([]string{"compaction", "auto"}))
 }
+
+func TestLeftOutEntryNamesAreThoseOfTheLeftOutEntries(t *testing.T) {
+	t.Parallel()
+	const content = `{"mcp":{"servers":{"kept":{"type":"local"},"odd":{"type":"local"}}}}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), len(content))
+	require.NoError(t, err)
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	comparison := &writeBackComparison{
+		policy: policy, effect: document, leftOut: [][]string{{"mcp", "servers", "odd"}},
+	}
+
+	require.Equal(t, []string{"odd"}, comparison.leftOutEntryNames())
+}

@@ -173,6 +173,7 @@ func authorized(advice ImportAdvice, consent []DeclarablePath) ImportAdvice {
 	case len(consent) == 0 && advice == AdviseNothing:
 		return AdviseTakeOver
 	case len(consent) > 0 && advice == AdviseTakeOver:
+		// gomutants:disable-next-line RETURN_ZERO reason="AdviseNothing is the zero ImportAdvice"
 		return AdviseNothing
 	default:
 		return advice
@@ -231,12 +232,12 @@ func (s unitSetting) needed(declarable []DeclarablePath) []DeclarablePath {
 			}
 			if len(path.Path) >= len(own) {
 				needed = append(needed, path)
-				continue
+			} else {
+				kind := lookupMember(s.document, own...).Kind
+				needed = append(needed, DeclarablePath{
+					Path: own, Container: kind == configdecode.TransferObject || kind == configdecode.TransferArray,
+				})
 			}
-			kind := lookupMember(s.document, own...).Kind
-			needed = append(needed, DeclarablePath{
-				Path: own, Container: kind == configdecode.TransferObject || kind == configdecode.TransferArray,
-			})
 		}
 	}
 	return needed

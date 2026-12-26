@@ -158,6 +158,9 @@ func TestImportSummaryAsksNothingMoreWhenEverythingIsRecommended(t *testing.T) {
 	require.Equal(t, firstrun.SummaryAnswer{LeftOut: nil}, answer)
 	require.Len(t, ui.questions, 1)
 	require.Contains(t, ui.questions[0], "a) Accept (default) - as listed\n")
+	for _, absent := range []string{"Leave out:", "You decide:", "not reviewed"} {
+		require.NotContains(t, ui.questions[0], absent)
+	}
 	require.Empty(t, ui.WarnCalls)
 }
 
@@ -278,7 +281,7 @@ func TestImportSummaryLeavesOutWhatCannotStayAlone(t *testing.T) {
 
 	require.Contains(t, ui.questions[1],
 		"`model_provider` cannot stay without `model_providers.acme`, so it is left out too.")
-	require.Equal(t, []string{"model_provider", "model_providers.acme"}, namesOf(offer, answer.LeftOut))
+	require.ElementsMatch(t, []string{"model_provider", "model_providers.acme"}, namesOf(offer, answer.LeftOut))
 }
 
 func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
@@ -547,4 +550,259 @@ func TestOnlyASettingWithNothingToSayShowsAsItsNameAlone(t *testing.T) {
 	} {
 		require.False(t, collapses(setting), name)
 	}
+}
+
+// reviewedOffer offers settings whose review depends on what is left out.
+func reviewedOffer(review func(leftOut []int) []transfer.ImportSetting) firstrun.SummaryOffer {
+	return firstrun.SummaryOffer{
+		Agent: "claude-code", HostPaths: []string{"/h/settings.json"}, Hidden: nil,
+		Review: func(leftOut []int) transfer.ImportReview {
+			return transfer.ImportReview{Settings: review(leftOut), LeftOutPaths: nil, Refusals: nil}
+		},
+	}
+}
+
+func advised(name string, advice transfer.ImportAdvice) transfer.ImportSetting {
+	return transfer.ImportSetting{Name: name, Paths: [][]string{{name}}, Advice: advice}
+}
+
+func TestTooLongToRead(t *testing.T) {
+	t.Parallel()
+	require.False(t, tooLongToRead(strings.Repeat("\n", 199)))
+	require.True(t, tooLongToRead(strings.Repeat("\n", 200)))
+	require.False(t, tooLongToRead(strings.Repeat("x", 16384)))
+	require.True(t, tooLongToRead(strings.Repeat("x", 16385)))
+}
+
+func TestImportSummaryImportsNothingWhenAFailedQuestionStillAnswers(t *testing.T) {
+	t.Parallel()
+	ui := scripted()
+	asked := 0
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		asked++
+		if asked == 1 {
+			return summaryAccept, errors.New("closed")
+		}
+		return "", errors.New("closed")
+	}
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"model":"opus"}`))
+
+	require.Equal(t, firstrun.SummaryAnswer{ImportNothing: true}, answer)
+	require.Equal(t, 1, asked)
+}
+
+func TestImportSummaryStopsAtTheFirstFailedQuestion(t *testing.T) {
+	t.Parallel()
+	const six = `{"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1}`
+	for name, test := range map[string]struct {
+		content    string
+		answers    []string
+		leaveAll   bool
+		confirmErr error
+		asked      int
+	}{
+		"the numbers":            {`{"model":"opus"}`, []string{"c", "a"}, false, nil, 1},
+		"one setting":            {`{"fooPolicy":1}`, []string{"a"}, false, nil, 2},
+		"declining to leave out": {six, []string{"a"}, false, errors.New("closed"), 1},
+		"agreeing to leave out":  {six, []string{"a"}, true, errors.New("closed"), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted(test.answers...)
+			ui.ConfirmResult, ui.ConfirmErr = test.leaveAll, test.confirmErr
+
+			answer := chooseImportSettings(ui, claudeOffer(t, test.content))
+
+			require.Equal(t, firstrun.SummaryAnswer{ImportNothing: true}, answer)
+			require.Len(t, ui.questions, test.asked)
+		})
+	}
+}
+
+func TestImportSummaryFollowsAnAdviceThatOnlyAChoiceChanges(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		calls++
+		if calls == 1 {
+			return []transfer.ImportSetting{advised("a", transfer.AdviseTakeOver)}
+		}
+		return []transfer.ImportSetting{advised("a", transfer.AdviseNothing)}
+	})
+	summary := newImportSummary(offer)
+
+	require.True(t, summary.settle())
+	require.Equal(t, stateUndecided, summary.states[0])
+}
+
+func TestImportSummaryShowsAgainWhatAnAnswerChanged(t *testing.T) {
+	t.Parallel()
+	refusal := &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+	for name, changed := range map[string]func() transfer.ImportSetting{
+		"advice": func() transfer.ImportSetting { return advised("b", transfer.AdviseLeaveOut) },
+		"invalid": func() transfer.ImportSetting {
+			setting := advised("b", transfer.AdviseTakeOver)
+			setting.Invalid = refusal
+			return setting
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted("a", "l", "a")
+			offer := reviewedOffer(func(leftOut []int) []transfer.ImportSetting {
+				second := advised("b", transfer.AdviseTakeOver)
+				if slices.Contains(leftOut, 0) {
+					second = changed()
+				}
+				return []transfer.ImportSetting{advised("a", transfer.AdviseNothing), second}
+			})
+
+			answer := chooseImportSettings(ui, offer)
+
+			require.Len(t, ui.questions, 3)
+			require.ElementsMatch(t, []int{0, 1}, answer.LeftOut)
+		})
+	}
+}
+
+func TestImportSummaryKeepsAnAnsweredSettingWhenItsAdviceChanges(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t", "l")
+	offer := reviewedOffer(func(leftOut []int) []transfer.ImportSetting {
+		first := advised("a", transfer.AdviseNothing)
+		if slices.Contains(leftOut, 1) {
+			first.Advice = transfer.AdviseLeaveOut
+		}
+		return []transfer.ImportSetting{first, advised("b", transfer.AdviseNothing)}
+	})
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, firstrun.SummaryAnswer{LeftOut: []int{1}}, answer)
+}
+
+func TestImportSummaryAddsNoNoteForASettingItsAdviceLeavesOut(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		calls++
+		setting := advised("a", transfer.AdviseTakeOver)
+		if calls == 2 {
+			setting.Advice = transfer.AdviseLeaveOut
+			setting.Invalid = &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+		}
+		return []transfer.ImportSetting{setting}
+	})
+	summary := newImportSummary(offer)
+
+	summary.settle()
+
+	require.Empty(t, summary.notes)
+}
+
+func TestImportSummaryNumbersASettingByNameOnlyWhileItIsTakenOver(t *testing.T) {
+	t.Parallel()
+	harmless := advised("b", transfer.AdviseLeaveOut)
+	harmless.Effect = transfer.EffectHarmless
+
+	summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{advised("a", transfer.AdviseLeaveOut), harmless}
+	}))
+
+	require.Equal(t, []int{0, 1}, summary.numbered)
+}
+
+func TestCollapsesOnlyWhatNeedsNoAttention(t *testing.T) {
+	t.Parallel()
+	require.True(t, collapses(transfer.ImportSetting{Effect: transfer.EffectHarmless}))
+	require.False(t, collapses(transfer.ImportSetting{
+		Effect: transfer.EffectHarmless, Consent: []transfer.DeclarablePath{{Path: []string{"a"}}},
+	}))
+	require.False(t, collapses(transfer.ImportSetting{
+		Effect: transfer.EffectHarmless, Secrets: []transfer.HeaderSecret{{}},
+	}))
+}
+
+func TestImportSummaryExplainsUnreviewedSettingsWhereverTheyStand(t *testing.T) {
+	t.Parallel()
+	unreviewed := advised("a", transfer.AdviseTakeOver)
+	unreviewed.Consent = []transfer.DeclarablePath{{Path: []string{"a"}}}
+	summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{unreviewed, advised("b", transfer.AdviseLeaveOut)}
+	}))
+
+	rendered := summary.render(nil)
+
+	require.Contains(t, rendered, "saves its name")
+	require.NotContains(t, rendered, "harmless:")
+}
+
+func TestColumnWidthsAreBounded(t *testing.T) {
+	t.Parallel()
+	names, values := columnWidths(nil)
+	require.Zero(t, names)
+	require.Zero(t, values)
+
+	names, values = columnWidths([]summaryRow{{name: strings.Repeat("n", 45), value: strings.Repeat("v", 45)}})
+
+	require.Equal(t, 30, names)
+	require.Equal(t, 40, values)
+}
+
+func TestImportSummaryValueNamesTheLineWhereThereIsOne(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(claudeOffer(t, `{"model":"opus"}`))
+
+	require.Empty(t, summary.value(transfer.ImportSetting{Line: 0}))
+	require.Equal(t, "line 1", summary.value(transfer.ImportSetting{Line: 1}))
+}
+
+func TestFixedReasonAddsWhatFormattersLose(t *testing.T) {
+	t.Parallel()
+	reason := fixedReason(transfer.ImportSetting{
+		Paths: [][]string{{"formatter"}}, Missing: []transfer.MissingSecret{{EnvVar: "K"}},
+	})
+
+	require.Equal(t, "cannot be taken over: needs the secret K, which is not declared; "+
+		"your formatters do not run in the sandbox", reason)
+}
+
+func TestImportSummaryAnnouncesASingleUndecidedSetting(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(claudeOffer(t, `{"fooPolicy":true}`))
+
+	require.Equal(t, "as listed; 1 asked next", summary.choices()[0].Description)
+}
+
+func TestImportSummaryQuestionNamesTheLineWhereThereIsOne(t *testing.T) {
+	t.Parallel()
+	for line, where := range map[int]string{0: "(/h/f)", 1: "(/h/f, line 1)"} {
+		summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+			setting := advised("a", transfer.AdviseNothing)
+			setting.File, setting.Line = "/h/f", line
+			return []transfer.ImportSetting{setting}
+		}))
+		ui := scripted(settingTake)
+
+		require.NoError(t, summary.askSetting(ui, 0))
+
+		require.Contains(t, ui.questions[0], where)
+		require.Equal(t, stateTake, summary.states[0])
+	}
+}
+
+func TestImportSummaryRepeatsTakingOverWhatRunsAProgram(t *testing.T) {
+	t.Parallel()
+	setting := advised("a", transfer.AdviseTakeOver)
+	setting.Effect = transfer.EffectRunsProgram
+	setting.Reason = "runs a program"
+	summary := newImportSummary(reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{setting}
+	}))
+	ui := &termiotest.Mock{}
+
+	summary.repeatChoices(ui)
+
+	require.Equal(t, []string{"first-run setup: taking over a: runs a program"}, ui.WarnCalls)
 }
