@@ -358,10 +358,6 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 			"Remove it, or move the value into a secret", "remove the reference, or move the value into a secret",
 		},
 		ReasonValueOutsideDomain: {"Change or remove the value, then import again.", "change or remove the value"},
-		ReasonOmittedEntryReferenced: {
-			"Remove the setting that refers to it, or keep the entry, then import again.",
-			"remove the setting that refers to it, or keep the entry",
-		},
 		ReasonOmittedEntryChanged: {
 			"Leave the config unchanged while the import asks, then import again.",
 			"leave the config unchanged while the import asks",
@@ -485,7 +481,7 @@ func TestRefusalLocationsHideAKeyEqualToAnyCredentialOfTheUnit(t *testing.T) {
 	const password = "correcthorse"
 	removed := Transfer(TransferRequest{
 		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
-		DeclaredEnvVars: nil, Omit: []OmitEntry{{Path: []string{"first"}, Fingerprint: ""}},
+		DeclaredEnvVars: nil, LeftOut: [][]string{{"first"}},
 		Content: []byte(`{"first":{"password":"` + password + `"},"` + password + `":1}`),
 	})
 	other, err := configdecode.ParseTransfer(configdecode.FormatJSON,

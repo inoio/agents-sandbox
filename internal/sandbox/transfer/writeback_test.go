@@ -60,6 +60,18 @@ func effectAt(t *testing.T, result WriteBackResult, keyPath ...string) string {
 	return strings.TrimSpace(string(encoded))
 }
 
+// Consent for one MCP server does not cover another, whose removal must not
+// leave the tables that held only it.
+func TestWriteBackLeavesNoTableEmptiedByAnUnreviewedServer(t *testing.T) {
+	t.Parallel()
+
+	result := writeBackOf(t, `{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"]}}}}`,
+		"mcp.servers.docs.**")
+
+	require.Empty(t, result.Refusals)
+	require.JSONEq(t, `{}`, writtenEffect(t, result))
+}
+
 // writtenEffect is the whole effect a write-back may write, empty when refused.
 func writtenEffect(t *testing.T, result WriteBackResult) string {
 	t.Helper()

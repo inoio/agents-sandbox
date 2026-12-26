@@ -301,43 +301,26 @@ func TestTransferPrunesTheReviewedHooksOnly(t *testing.T) {
 	reviewed := EntryFingerprint(hooksDocument(t, content), []string{"hooks"})
 	allowHooks, err := keypattern.Compile("hooks.**")
 	require.NoError(t, err)
-	transfer := func(fingerprint string, kept []int, omit []OmitEntry) TransferResult {
+	transfer := func(fingerprint string, kept []int) TransferResult {
 		return Transfer(TransferRequest{
 			Path: "settings.json", Content: []byte(content), Policy: claudeCodePolicy{},
 			Direction: TransferSeed, UserPatterns: []keypattern.Pattern{allowHooks},
-			PruneHooks: fingerprint, KeptHooks: kept, Omit: omit,
+			PruneHooks: fingerprint, KeptHooks: kept,
 		})
 	}
 
-	pruned := transfer(reviewed, []int{0}, nil)
+	pruned := transfer(reviewed, []int{0})
 	require.Empty(t, pruned.Refusals)
 	require.Contains(t, string(pruned.Content), "echo done")
 	require.NotContains(t, string(pruned.Content), "say done")
 
 	for name, changed := range map[string]TransferResult{
-		"another table":                transfer("another table", []int{0}, nil),
-		"a kept handler that runs not": transfer(reviewed, []int{0, 1}, nil),
+		"another table":                transfer("another table", []int{0}),
+		"a kept handler that runs not": transfer(reviewed, []int{0, 1}),
 	} {
 		require.Len(t, changed.Refusals, 1, name)
 		require.Equal(t, ReasonOmittedEntryChanged, changed.Refusals[0].Reason, name)
 	}
-
-	const other = `{"statusLine":{},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`
-	leftOut := func(fingerprint string) TransferResult {
-		return Transfer(TransferRequest{
-			Path: "settings.json", Content: []byte(other), Policy: claudeCodePolicy{}, Direction: TransferSeed,
-			PruneHooks: EntryFingerprint(hooksDocument(t, other), []string{"hooks"}),
-			Omit:       []OmitEntry{{Path: []string{"statusLine"}, Fingerprint: fingerprint}},
-		})
-	}
-	kept := leftOut(EntryFingerprint(hooksDocument(t, other), []string{"statusLine"}))
-	require.Empty(t, kept.Refusals, "another left-out entry does not stop the pruning")
-	require.NotContains(t, string(kept.Content), "say done")
-	require.Equal(t, ReasonOmittedEntryChanged, leftOut("stale").Refusals[0].Reason)
-
-	omitted := transfer(reviewed, []int{0}, []OmitEntry{{Path: []string{"hooks"}, Fingerprint: reviewed}})
-	require.Empty(t, omitted.Refusals, "a table left out as a whole needs no pruning")
-	require.NotContains(t, string(omitted.Content), "hooks")
 }
 
 // What the prompt lists as left out must be what pruning removes, whatever the

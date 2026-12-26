@@ -78,7 +78,7 @@ var entryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 // ReasonMeaning is the one-line meaning of a refusal reason.
 func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason] }
 
-// referenceScoper is the optional policy role that narrows where an omitted
+// referenceScoper is the optional policy role that narrows where a left-out
 // entry's name can be a reference: the settings the policy does not review.
 type referenceScoper interface {
 	referringSettings(document *configdecode.TransferDocument) *configdecode.TransferValue
@@ -95,8 +95,7 @@ func RemoveUntransferred(policy TransferPolicy, document *configdecode.TransferD
 	dropper.DropState(document)
 	for _, path := range OmittableEntries(policy, document) {
 		if len(path) == 1 {
-			// Without a fingerprint nothing counts as changed.
-			omitEntries(document, []OmitEntry{{Path: path, Fingerprint: ""}})
+			removeMember(document, path)
 		}
 	}
 }
@@ -125,10 +124,9 @@ func settingsBesideState(policy TransferPolicy, format configdecode.Format, cont
 }
 
 // ReferencesOmittedEntry reports whether document refers to one of the entries
-// at the omitted paths, which the seed leaves out: a key or string value holds
-// the entry's name as a whole word, in a setting policy does not review itself
-// where it says which those are. A top-level setting has no name to refer to,
-// so only the same setting in document counts for it.
+// at the omitted paths, such as an MCP server left out: a key or string value
+// holds the entry's name as a whole word, in a setting policy does not review
+// itself where it says which those are.
 func ReferencesOmittedEntry(
 	policy TransferPolicy, document *configdecode.TransferDocument, omitted [][]string,
 ) bool {
@@ -137,24 +135,13 @@ func ReferencesOmittedEntry(
 	}
 	var names []string
 	for _, path := range omitted {
-		if len(path) > 1 {
-			names = append(names, path[len(path)-1])
-		} else if lookupMember(document, path...) != nil {
-			return true
-		}
+		names = append(names, path[len(path)-1])
 	}
 	referring := document.Root
 	if scoper, ok := policy.(referenceScoper); ok {
 		referring = scoper.referringSettings(document)
 	}
 	return referencesAny(referring, names)
-}
-
-// OmitEntry names a whole entry to leave out and the fingerprint its value had
-// when the user was asked; an empty fingerprint matches any value.
-type OmitEntry struct {
-	Path        []string
-	Fingerprint string
 }
 
 // EntryFingerprint returns a digest of the value at path in document, or "" when
@@ -194,38 +181,18 @@ func writeFramed(out hash.Hash, text string) {
 	_, _ = out.Write([]byte(strconv.Itoa(len(text)) + ":" + text))
 }
 
-// omitEntries removes the member each entry names from document and returns the
-// paths it removed. changed reports an entry whose value no longer matches its
-// fingerprint: nothing is removed for it. An entry that names no member is
-// ignored.
-func omitEntries(document *configdecode.TransferDocument, entries []OmitEntry) ([][]string, bool) {
-	var removed [][]string
-	changed := false
-	for _, entry := range entries {
-		parent := document.Root
-		for _, segment := range entry.Path[:len(entry.Path)-1] {
-			if parent = lookupChildValue(parent, segment); parent == nil {
-				break
-			}
-		}
-		if parent == nil {
-			continue
-		}
-		last := entry.Path[len(entry.Path)-1]
-		child := lookupChildValue(parent, last)
-		if child == nil {
-			continue
-		}
-		if entry.Fingerprint != "" && EntryFingerprint(document, entry.Path) != entry.Fingerprint {
-			changed = true
-			continue
-		}
-		parent.Members = slices.DeleteFunc(parent.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == last
-		})
-		removed = append(removed, entry.Path)
+// removeMember removes the member at path from document and reports whether it
+// was there.
+func removeMember(document *configdecode.TransferDocument, path []string) bool {
+	parent := lookupMember(document, path[:len(path)-1]...)
+	if parent == nil {
+		return false
 	}
-	return removed, changed
+	before := len(parent.Members)
+	parent.Members = slices.DeleteFunc(parent.Members, func(member configdecode.TransferMember) bool {
+		return member.Key == path[len(path)-1]
+	})
+	return len(parent.Members) < before
 }
 
 // removeSettings removes the member at each path, and every table above it that
@@ -233,8 +200,7 @@ func omitEntries(document *configdecode.TransferDocument, entries []OmitEntry) (
 func removeSettings(document *configdecode.TransferDocument, paths [][]string) {
 	for _, path := range paths {
 		for depth := len(path); depth > 0; depth-- {
-			// Without a fingerprint nothing counts as changed.
-			omitEntries(document, []OmitEntry{{Path: path[:depth], Fingerprint: ""}})
+			removeMember(document, path[:depth])
 			if table := lookupMember(document, path[:depth-1]...); table == nil || len(table.Members) > 0 {
 				break
 			}

@@ -379,9 +379,6 @@ func TestCodexEffectsFollowItsSandboxMode(t *testing.T) {
 		// one effect per sandbox mode of the document
 		unset, fullAccess, workspaceWrite, readOnly EffectKind
 	}{
-		"untrusted": {
-			"approval_policy", "untrusted", EffectRestricts, EffectRestricts, EffectRestricts, EffectRestricts,
-		},
 		"on-request": {
 			"approval_policy", "on-request", EffectHarmless, EffectHarmless, EffectHarmless, EffectHarmless,
 		},

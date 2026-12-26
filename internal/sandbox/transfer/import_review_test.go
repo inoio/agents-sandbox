@@ -357,16 +357,11 @@ func TestLeavingOutKeepsTheRestOfATable(t *testing.T) {
 // so no copy of that value may stay anywhere else.
 func TestARemovedCredentialDoesNotStayInAnotherSetting(t *testing.T) {
 	t.Parallel()
-	// Omitting the only server leaves its empty table, which needs consent.
-	emptyServers, err := keypattern.Compile("mcpServers.**")
-	require.NoError(t, err)
-	shared := seedShared()
-	shared.UserPatterns = []keypattern.Pattern{emptyServers}
 	for name, test := range map[string]struct {
 		policy  TransferPolicy
 		path    string
 		content string
-		omit    []string
+		leftOut []string
 	}{
 		"a key for an endpoint the walk cannot scope": {
 			claudeCodeTransferPolicy(), ".claude/settings.json",
@@ -374,7 +369,7 @@ func TestARemovedCredentialDoesNotStayInAnotherSetting(t *testing.T) {
 				`"model":"opaque-value-1"}`,
 			[]string{"env"},
 		},
-		"a header token of an omitted MCP server": {
+		"a header token of a left-out MCP server": {
 			claudeCodeTransferPolicy(), ".claude/settings.json",
 			`{"mcpServers":{"jira":{"type":"http","url":"https://jira.example.com",` +
 				`"headers":{"Authorization":"Bearer opaque-value-1"}}},"model":"opaque-value-1"}`,
@@ -399,26 +394,18 @@ func TestARemovedCredentialDoesNotStayInAnotherSetting(t *testing.T) {
 			[]string{"mcpServers", "jira"},
 		},
 	} {
-		for way, request := range map[string]func(*TransferRequest){
-			"left out": func(request *TransferRequest) { request.LeftOut = [][]string{test.omit} },
-			"omitted": func(request *TransferRequest) {
-				request.Omit = []OmitEntry{{Path: test.omit, Fingerprint: ""}}
-			},
-		} {
-			t.Run(name+", "+way, func(t *testing.T) {
-				t.Parallel()
-				walk := WalkUnit(UnitWalkRequest{
-					Policy: test.policy, Direction: TransferSeed,
-					Files:  []UnitFile{{Path: test.path, Content: []byte(test.content)}},
-					Shared: shared,
-					Adjust: func(_ int, member *TransferRequest) { request(member) },
-				})
-				require.True(t, walk.Members[0].Copied)
-				require.Empty(t, walk.Members[0].Result.Refusals)
-
-				require.NotNil(t, walk.Residue())
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			walk := WalkUnit(UnitWalkRequest{
+				Policy: test.policy, Direction: TransferSeed,
+				Files:  []UnitFile{{Path: test.path, Content: []byte(test.content)}},
+				Shared: seedShared(), LeftOut: map[string][][]string{test.path: {test.leftOut}},
 			})
-		}
+			require.True(t, walk.Members[0].Copied)
+			require.Empty(t, walk.Members[0].Result.Refusals)
+
+			require.NotNil(t, walk.Residue())
+		})
 	}
 }
 
@@ -587,6 +574,25 @@ func TestOnlyTheValueOfASecretNamedRecordCounts(t *testing.T) {
 	require.Subset(t, found, []string{"first-value", "second-value", "third-value", "fourth-value"})
 	require.NotContains(t, found, "verbose-output")
 	require.NotContains(t, found, "unrelated-note")
+}
+
+// A reference in a secret-named record names a variable and holds no secret, so
+// another setting may use it.
+func TestAReferenceInASecretNamedListIsNoCredential(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"records":[{"name":"API_KEY","value":["literal-value","{env:ACME_KEY}","${OTHER_KEY}",` +
+			`"${FALLBACK_KEY:-fallback-value}","{env:ACME_KEY} literal-tail","{file:~/.keys/acme}","{file:acmekey}"]}]}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"records"}})
+
+	require.Subset(t, found, []string{
+		"literal-value", "${FALLBACK_KEY:-fallback-value}", "{env:ACME_KEY} literal-tail", "{file:~/.keys/acme}",
+		"{file:acmekey}",
+	})
+	require.NotContains(t, found, "{env:ACME_KEY}")
+	require.NotContains(t, found, "${OTHER_KEY}")
 }
 
 // A part such as env.JIRA_PAT is removed on its own, without its table.

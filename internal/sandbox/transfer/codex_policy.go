@@ -74,11 +74,7 @@ var (
 	}
 
 	// codexState is what codex records in its config about its own use.
-	codexState = []OmitEntry{
-		{Path: []string{"projects"}, Fingerprint: ""},
-		{Path: []string{"notice"}, Fingerprint: ""},
-		{Path: []string{keyCodexTUI, "model_availability_nux"}, Fingerprint: ""},
-	}
+	codexState = [][]string{{"projects"}, {"notice"}, {keyCodexTUI, "model_availability_nux"}}
 	// codexOmittableTopLevel are the top-level entries that run a command, load
 	// code or send telemetry; the user tier may authorize them, and the seed may
 	// leave them out.
@@ -137,12 +133,16 @@ func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, c
 // DropState removes codex's own state and its hooks, which are imported on
 // their own, and returns the removed state.
 func (codexPolicy) DropState(document *configdecode.TransferDocument) [][]string {
-	omitEntries(document, []OmitEntry{{Path: []string{keyHooks}, Fingerprint: ""}})
-	// Without a fingerprint nothing counts as changed.
-	dropped, _ := omitEntries(document, codexState)
+	removeMember(document, []string{keyHooks})
+	var dropped [][]string
+	for _, path := range codexState {
+		if removeMember(document, path) {
+			dropped = append(dropped, path)
+		}
+	}
 	if tui := lookupMember(document, keyCodexTUI); tui != nil && len(tui.Members) == 0 &&
 		tui.Kind == configdecode.TransferObject {
-		omitEntries(document, []OmitEntry{{Path: []string{keyCodexTUI}, Fingerprint: ""}})
+		removeMember(document, []string{keyCodexTUI})
 	}
 	return dropped
 }
@@ -202,7 +202,7 @@ var codexRows = func() []policyRow {
 			}, harmless),
 		row(switchRow, named("features"), named(codexFeatures...)).having(harmless),
 		// "never" asks for nothing, so the user has to declare it.
-		row(reviewedScalarRow(configdecode.TransferString, "on-request", "untrusted"), named("approval_policy")).
+		row(valueRow(codexApprovalDecision), named("approval_policy")).
 			havingEffect(codexApprovalEffect),
 		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
 			havingByValue(map[string]settingEffect{
@@ -243,6 +243,24 @@ var codexRows = func() []policyRow {
 	}
 }()
 
+// codexApprovalDecision admits codex's default policy and leaves any other to
+// the user tier, except the retired `untrusted`, which codex does not start
+// with.
+func codexApprovalDecision(node *configdecode.TransferValue) Decision {
+	switch {
+	case node.Kind != configdecode.TransferString:
+		return unreviewed()
+	case node.Scalar == "on-request":
+		return allow()
+	case node.Scalar == "untrusted":
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = "codex no longer accepts `untrusted` and does not start with it"
+		return decision
+	default:
+		return unreviewed()
+	}
+}
+
 // What codex does without a setting of the user's, in the sandbox: its sandbox
 // is off by the launcher's system config, and the workspace it trusts asks on
 // request.
@@ -269,8 +287,6 @@ var codexApprovalEffect rowEffect = func(
 	switch node.Scalar {
 	case "on-request":
 		return harmless
-	case "untrusted":
-		return restricts("the agent asks before a command no rule allows").otherwise(codexApprovalDefault)
 	case "never":
 		if codexSandboxMode(document) == codexReadOnly {
 			return restricts("the agent cannot ask to leave its read-only sandbox").otherwise(codexApprovalDefault)

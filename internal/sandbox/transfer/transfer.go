@@ -39,9 +39,7 @@ const (
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"
 	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
-	// ReasonOmittedEntryReferenced marks a setting that refers to an entry the seed leaves out.
-	ReasonOmittedEntryReferenced TransferReason = "omitted-entry-referenced"
-	// ReasonOmittedEntryChanged marks an entry that changed after the user chose to leave it out.
+	// ReasonOmittedEntryChanged marks an entry that changed after the user was asked about it.
 	ReasonOmittedEntryChanged TransferReason = "omitted-entry-changed"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
@@ -286,15 +284,6 @@ type TransferRequest struct {
 	// UnitDocuments are the parsed documents of the other files the harness
 	// merges with this one: a name one of them declares resolves here too.
 	UnitDocuments []*configdecode.TransferDocument
-	// Omit lists the decoded paths of whole entries (from OmittableEntries) the
-	// seed leaves out: they are removed before the walk, and a remaining
-	// setting that refers to one refuses the file.
-	//exhaustruct:optional
-	Omit []OmitEntry
-	// OmitPaths are the paths of every entry the seed leaves out of the whole
-	// unit, so a setting in this file that refers to one refuses it too.
-	//exhaustruct:optional
-	OmitPaths [][]string
 	// LeftOut are the paths of the settings the user switched off in this file
 	// (ReviewImport): they are removed before the walk, with the tables that
 	// empties. A remaining setting may mention them.
@@ -409,8 +398,6 @@ type TransferResult struct {
 	// order; the seed may offer to create them.
 	Missing  []MissingSecret
 	Approved [][]string
-	// Omitted holds the decoded path of each entry the walk left out.
-	Omitted [][]string
 	// DroppedState holds the path of each piece of the harness's own state the
 	// walk removed.
 	DroppedState [][]string
@@ -470,7 +457,6 @@ type transferWalk struct {
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
 	missing      []MissingSecret
-	omitted      [][]string
 	droppedState [][]string
 	setAside     [][]string
 	// keys are the member names the walk visited, in document order.
@@ -505,7 +491,6 @@ func Transfer(req TransferRequest) TransferResult {
 		Declarable: walk.declarable,
 		Missing:    walk.missing,
 		Automatic:  walk.automatic,
-		Omitted:    walk.omitted,
 
 		DroppedState: walk.droppedState,
 		SetAside:     walk.setAside,
@@ -521,7 +506,7 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Original = cloneTransferDocument(walk.document)
-	removeMembers(walk.document, walk.setAside)
+	removeSettings(walk.document, walk.setAside)
 	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
 	if !replaced {
 		result.Refusals = []TransferRefusal{refusal}
@@ -566,18 +551,10 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
-	removedPaths := slices.Clone(req.LeftOut)
-	for _, entry := range req.Omit {
-		removedPaths = append(removedPaths, entry.Path)
-	}
-	walk.removedCredentials = credentialsAt(document, removedPaths)
-	removed, changed := omitEntries(document, req.Omit)
-	walk.omitted = removed
-	// A table left out as a whole needs no pruning.
-	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
-		return slices.Equal(path, []string{keyHooks})
-	}) {
-		changed = changed || EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
+	walk.removedCredentials = credentialsAt(document, req.LeftOut)
+	changed := false
+	if req.PruneHooks != "" {
+		changed = EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
 			!pruneHooks(document, req.HookScripts, req.KeptHooks)
 	}
 	if selection := req.PrunePlugins; selection.Fingerprint != "" {
@@ -592,12 +569,6 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
-		}
-		return walk
-	}
-	if ReferencesOmittedEntry(policy, document, slices.Concat(req.OmitPaths, removed)) {
-		walk.refusals = []TransferRefusal{
-			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}
 		return walk
 	}

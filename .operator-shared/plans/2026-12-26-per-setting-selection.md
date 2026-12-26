@@ -156,7 +156,7 @@ Save:
    2  model_reasoning_effort   "high"
 
 Not saved unless you choose it:
-   3  approval_policy          "on-request"  (was "untrusted")   the agent then asks less often
+   3  approval_policy          "never"  (was "on-request")       the agent then never asks
    4  features.hooks           true or false, line 8             agents-sandbox does not know this setting
    5  notify                   ["terminal-notifier"]             runs a program
    6  model_providers.acme     api.acme.com -> llm.example.net   your key would go to the new host

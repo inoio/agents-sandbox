@@ -86,15 +86,24 @@ func (v *removedValues) collect(table, key string, node *configdecode.TransferVa
 	}
 }
 
-// addScalars adds every scalar at or below node.
+// addScalars adds every scalar at or below node that is no variable reference.
 func (v *removedValues) addScalars(node *configdecode.TransferValue) {
-	v.add(node.Scalar)
+	if !isVariableReference(node.Scalar) {
+		v.add(node.Scalar)
+	}
 	for _, member := range node.Members {
 		v.addScalars(member.Value)
 	}
 	for _, element := range node.Elements {
 		v.addScalars(element)
 	}
+}
+
+// isVariableReference reports whether value is only a ${NAME} or {env:NAME}
+// reference. One with a fallback or with text around it may hold a secret.
+func isVariableReference(value string) bool {
+	form, name, _ := referenceName(value)
+	return (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name)
 }
 
 func (v *removedValues) add(value string) {

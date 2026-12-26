@@ -1,6 +1,6 @@
 ---
-description: 'Contract for leaving parts of a host config out of the strict seed: the plugin questions, and the walk''s omission of whole entries.'
-read_if: 'Changing SeedOptions.SelectPlugin, transfer.ReviewPlugins/OmittableEntries/TransferRequest.Omit, or how a plugin or entry is left out of an import.'
+description: 'Contract for leaving parts of a host config out of the strict seed: the plugin questions, and which whole entries a policy names.'
+read_if: 'Changing SeedOptions.SelectPlugin, transfer.ReviewPlugins/OmittableEntries, or how a plugin or entry is left out of an import.'
 ---
 
 # Leaving out entries from an import
@@ -8,9 +8,8 @@ read_if: 'Changing SeedOptions.SelectPlugin, transfer.ReviewPlugins/OmittableEnt
 The user chooses what to leave out in the [import summary](config-transfer.md#import-summary) and, for plugins, one by
 one (below).
 
-`transfer.OmittableEntries` still names the whole entries that `RemoveUntransferred` and the hook fingerprint use. The
-walk's `TransferRequest.Omit` and `OmitPaths`, with the reason `omitted-entry-referenced`, have no production caller
-since the summary replaced the omission offer.
+`transfer.OmittableEntries` still names the whole entries that `RemoveUntransferred` and the write-back's left-out
+server names use.
 
 ## Plugins, one by one
 

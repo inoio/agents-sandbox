@@ -65,13 +65,13 @@ func TestCodexSeedHostConfigImportsWithoutItsServer(t *testing.T) {
 	result := transfer.Transfer(transfer.TransferRequest{
 		Path: codexSeedConfigRelPath, Policy: policy,
 		Content: []byte(strings.ReplaceAll(files[codexSeedConfigRelPath], stub.Addr(), "http://127.0.0.1:1")),
-		Omit:    []transfer.OmitEntry{{Path: []string{"mcp_servers", codexSeedServer}}},
+		LeftOut: [][]string{{"mcp_servers", codexSeedServer}},
 		// The journey creates it from the offer.
 		DeclaredEnvVars: map[string][]string{codexSeedKeyVariable: {codexSeedGatewayHost}},
 	})
-	if len(result.Refusals) > 0 || len(result.Omitted) != 1 || len(result.DroppedState) != 1 {
-		t.Errorf("refusals = %+v, omitted = %v, dropped = %v",
-			result.Refusals, result.Omitted, result.DroppedState)
+	if len(result.Refusals) > 0 || len(result.DroppedState) != 1 {
+		t.Errorf("refusals = %+v, dropped = %v",
+			result.Refusals, result.DroppedState)
 	}
 }
 

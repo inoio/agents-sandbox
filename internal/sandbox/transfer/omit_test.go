@@ -74,27 +74,23 @@ func TestToolSpellingKeepsOnlyLowercaseLettersDigitsAndUnderscore(t *testing.T) 
 	require.Equal(t, "_", toolSpelling("\u00e9"))
 }
 
-func TestOmitEntriesWalksNestedPathsAndStopsAtAMissingSegment(t *testing.T) {
+func TestRemoveMemberWalksNestedPathsAndStopsAtAMissingSegment(t *testing.T) {
 	t.Parallel()
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
 		[]byte(`{"a":{"b":{"c":{},"d":{}}}}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 
-	removed, changed := omitEntries(document, []OmitEntry{
-		{Path: []string{"a", "x", "y", "z"}},
-		{Path: []string{"x", "y", "z"}},
-		{Path: []string{"a", "b", "missing"}},
-		{Path: []string{"a", "b", "c"}},
-	})
+	for _, path := range [][]string{{"a", "x", "y", "z"}, {"x", "y", "z"}, {"a", "b", "missing"}} {
+		require.False(t, removeMember(document, path), path)
+	}
+	require.True(t, removeMember(document, []string{"a", "b", "c"}))
 
-	require.False(t, changed)
-	require.Equal(t, [][]string{{"a", "b", "c"}}, removed)
 	remaining := lookupChildValue(lookupChildValue(document.Root, "a"), "b")
 	require.Len(t, remaining.Members, 1)
 	require.Equal(t, "d", remaining.Members[0].Key)
 }
 
-func TestOmitEntriesRemovesAnEntryOnlyWhileItsFingerprintMatches(t *testing.T) {
+func TestEntryFingerprintChangesWithTheValue(t *testing.T) {
 	t.Parallel()
 	parse := func(content string) *configdecode.TransferDocument {
 		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
@@ -104,19 +100,14 @@ func TestOmitEntriesRemovesAnEntryOnlyWhileItsFingerprintMatches(t *testing.T) {
 	asked := EntryFingerprint(parse(`{"s":{"a":{"u":"x","k":[1,"2"]}}}`), []string{"s", "a"})
 	require.NotEmpty(t, asked)
 
-	for content, wantRemoved := range map[string]bool{
+	for content, same := range map[string]bool{
 		`{"s":{"a":{"u":"x","k":[1,"2"]}}}`:       true,
 		`{"s":{"a":{"u":"y","k":[1,"2"]}}}`:       false,
 		`{"s":{"a":{"u":"x","k":[1,"3"]}}}`:       false,
 		`{"s":{"a":{"u":"x","k":[1,"2"],"n":1}}}`: false,
 		`{"s":{"a":"x"}}`:                         false,
 	} {
-		document := parse(content)
-
-		removed, changed := omitEntries(document, []OmitEntry{{Path: []string{"s", "a"}, Fingerprint: asked}})
-
-		require.Equal(t, wantRemoved, len(removed) == 1, content)
-		require.Equal(t, !wantRemoved, changed, content)
+		require.Equal(t, same, EntryFingerprint(parse(content), []string{"s", "a"}) == asked, content)
 	}
 	require.Empty(t, EntryFingerprint(parse(`{"s":{}}`), []string{"s", "a"}))
 	require.Empty(t, EntryFingerprint(nil, []string{"s"}))
@@ -142,49 +133,6 @@ func TestReferencesOmittedEntryReadsAParsedDocument(t *testing.T) {
 		ReferencesOmittedEntry(nil, nil, [][]string{{"mcp", "jira"}}),
 		"an unparsed member refers to nothing",
 	)
-}
-
-func TestTransferRefusesAnOmittedEntryThatChangedSinceTheOffer(t *testing.T) {
-	t.Parallel()
-	original, err := configdecode.ParseTransfer(
-		configdecode.FormatJSON,
-		[]byte(
-			`{"mcp":{"servers":{"jira":{"type":"remote","url":"https://a.example.com/m"}}}}`,
-		),
-		readback.MaxHashedBytes,
-	)
-	require.NoError(t, err)
-	asked := EntryFingerprint(original, []string{"mcp", "servers", "jira"})
-	request := func(content, fingerprint string) TransferResult {
-		return Transfer(TransferRequest{
-			Path: opencode2ConfigPath, Content: []byte(content), Policy: opencode2TransferPolicy(),
-			Direction: TransferSeed, UserPatterns: patterns(t, "mcp.**"), DeclaredEnvVars: map[string][]string{},
-			Omit: []OmitEntry{{Path: []string{"mcp", "servers", "jira"}, Fingerprint: fingerprint}},
-		})
-	}
-
-	same := request(`{"mcp":{"servers":{"jira":{"type":"remote","url":"https://a.example.com/m"}}}}`, asked)
-	changed := request(`{"mcp":{"servers":{"jira":{"type":"remote","url":"https://b.example.com/m"}}}}`, asked)
-
-	require.Empty(t, same.Refusals)
-	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, same.Omitted)
-	require.Equal(t, []TransferReason{ReasonOmittedEntryChanged}, reasons(changed.Refusals))
-	require.Empty(t, changed.Omitted)
-}
-
-func TestOmitEntriesKeepsGoingPastAChangedEntry(t *testing.T) {
-	t.Parallel()
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"a":{"x":1},"b":{"y":2}}`), readback.MaxHashedBytes)
-	require.NoError(t, err)
-	matching := EntryFingerprint(document, []string{"b"})
-
-	removed, changed := omitEntries(document, []OmitEntry{
-		{Path: []string{"a"}, Fingerprint: "stale"}, {Path: []string{"b"}, Fingerprint: matching},
-	})
-
-	require.True(t, changed)
-	require.Equal(t, [][]string{{"b"}}, removed)
 }
 
 func TestEntryFingerprintTellsNestedStructuresApart(t *testing.T) {
@@ -275,12 +223,12 @@ func TestOpencode2OmittableEntriesAreTheWholeMCPServers(t *testing.T) {
 	require.Empty(t, OmittableEntries(policy, nil))
 }
 
-func opencode2SeedOmitting(t *testing.T, document string, omit [][]string, userPatterns ...string) TransferResult {
+func opencode2SeedLeavingOut(t *testing.T, document string, leftOut [][]string, userPatterns ...string) TransferResult {
 	t.Helper()
 	return Transfer(TransferRequest{
 		Path: opencode2ConfigPath, Content: []byte(document), Policy: opencode2TransferPolicy(),
 		Direction: TransferSeed, UserPatterns: patterns(t, userPatterns...),
-		DeclaredEnvVars: map[string][]string{}, Omit: omitEntriesOf(omit),
+		DeclaredEnvVars: map[string][]string{}, LeftOut: leftOut,
 	})
 }
 
@@ -292,7 +240,7 @@ func TestOpencode2OmittingAnUnsupportedServerLetsTheRestImport(t *testing.T) {
 	t.Parallel()
 
 	refused := opencode2Seed(t, documentWithAnUnsupportedServer, "mcp.**")
-	omitted := opencode2SeedOmitting(t, documentWithAnUnsupportedServer,
+	omitted := opencode2SeedLeavingOut(t, documentWithAnUnsupportedServer,
 		[][]string{{"mcp", "servers", "bad"}}, "mcp.**")
 
 	require.NotEmpty(t, refused.Refusals)
@@ -303,46 +251,28 @@ func TestOpencode2OmittingAnUnsupportedServerLetsTheRestImport(t *testing.T) {
 	require.NotContains(t, string(omitted.Content), "plain.example.com")
 }
 
-func TestOpencode2OmittingAServerRefusesWhileASettingStillRefersToIt(t *testing.T) {
+func TestOpencode2ASettingStillRefersToALeftOutServer(t *testing.T) {
 	t.Parallel()
 	for _, reference := range []string{
 		`"permission":{"bad_*":"deny"}`, `"permission":{"bash":{"bad":"allow"}}`, `"default_agent":"bad"`,
 		`"command":{"run":{"template":"use the bad server"}}`,
 	} {
-		document := `{"mcp":{"servers":{"bad":{"type":"remote","url":"http://plain.example.com/m"}}},` + reference + `}`
-
-		result := opencode2SeedOmitting(t, document, [][]string{{"mcp", "servers", "bad"}}, "mcp.**", "command.**")
-
-		require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(result.Refusals), reference)
-		require.Empty(t, result.Content, reference)
+		require.True(t, opencode2RefersToServer(t, `{`+reference+`}`, "bad"), reference)
 	}
 }
 
-func TestOpencode2OmittingAServerIgnoresNamesThatMerelyContainIt(t *testing.T) {
-	t.Parallel()
-	document := `{"share":"manual","mcp":{"servers":{"git":{"type":"remote","url":"http://plain.example.com/m"}}},` +
-		`"command":{"run":{"template":"digital tools, forgit and git2"}}}`
-
-	result := opencode2SeedOmitting(t, document, [][]string{{"mcp", "servers", "git"}}, "mcp.**", "command.**")
-
-	require.Empty(t, result.Refusals, "digital, forgit and git2 hold git only inside a word")
+func opencode2RefersToServer(t *testing.T, content, name string) bool {
+	t.Helper()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	return ReferencesOmittedEntry(opencode2TransferPolicy(), document, [][]string{{"mcp", "servers", name}})
 }
 
-func TestOmitEntriesRemovesOnlyTheNamedMembers(t *testing.T) {
+func TestOpencode2NamesThatMerelyContainAServerDoNotReferToIt(t *testing.T) {
 	t.Parallel()
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"a":{"b":{},"c":{}},"d":1}`), readback.MaxHashedBytes)
-	require.NoError(t, err)
-
-	removed, changed := omitEntries(
-		document,
-		omitEntriesOf([][]string{{"a", "b"}, {"a", "missing"}, {"x", "y"}, {"d"}}),
-	)
-
-	require.False(t, changed)
-	require.Equal(t, [][]string{{"a", "b"}, {"d"}}, removed)
-	require.Len(t, document.Root.Members, 1)
-	require.Len(t, document.Root.Members[0].Value.Members, 1)
+	require.False(t,
+		opencode2RefersToServer(t, `{"command":{"run":{"template":"digital tools, forgit and git2"}}}`, "git"),
+		"digital, forgit and git2 hold git only inside a word")
 }
 
 func TestOpencode2OmittingNeverPanicsOnAnEmptyServerId(t *testing.T) {
@@ -355,7 +285,7 @@ func TestOpencode2OmittingNeverPanicsOnAnEmptyServerId(t *testing.T) {
 	require.Empty(t, OmittableEntries(opencode2TransferPolicy(), parsed), "an empty id is never omittable")
 	require.NotPanics(t, func() {
 		kept := opencode2Seed(t, document, "mcp.**")
-		removed := opencode2SeedOmitting(t, document, [][]string{{"mcp", "servers", ""}}, "mcp.**")
+		removed := opencode2SeedLeavingOut(t, document, [][]string{{"mcp", "servers", ""}}, "mcp.**")
 
 		require.NotEmpty(t, kept.Refusals, "the empty-id server refuses without the omission")
 		require.Empty(t, removed.Refusals)
@@ -363,59 +293,22 @@ func TestOpencode2OmittingNeverPanicsOnAnEmptyServerId(t *testing.T) {
 	})
 }
 
-func TestOpencode2OmittedNameReferencesAreFoundInAnyShapeAndCase(t *testing.T) {
+func TestOpencode2LeftOutNameReferencesAreFoundInAnyShapeAndCase(t *testing.T) {
 	t.Parallel()
-	server := `{"mcp":{"servers":{"my.server":{"type":"remote","url":"https://x.example.com/m",` +
-		`"headers":{"Cookie":"x"}}}},`
 	for _, reference := range []string{
-		`"command":{"run":{"template":"call MY_SERVER_search now"}}}`,
-		`"command":{"run":{"template":"use My.Server"}}}`,
-		`"command":{"run":{"template":["a",["my_server"]]}}}`,
-		`"command":{"my-server_x":{"template":"t"}}}`,
+		`{"command":{"run":{"template":"call MY_SERVER_search now"}}}`,
+		`{"command":{"run":{"template":"use My.Server"}}}`,
+		`{"command":{"run":{"template":["a",["my_server"]]}}}`,
+		`{"command":{"my-server_x":{"template":"t"}}}`,
 	} {
-		result := opencode2SeedOmitting(t, server+reference, [][]string{{"mcp", "servers", "my.server"}},
-			"mcp.**", "command.**")
-
-		require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(result.Refusals), reference)
+		require.True(t, opencode2RefersToServer(t, reference, "my.server"), reference)
 	}
 }
 
-func TestOpencode2OmittedNameIsFoundWhenRepeatedOrOverlapping(t *testing.T) {
+func TestOpencode2LeftOutNameIsFoundWhenRepeatedOrOverlapping(t *testing.T) {
 	t.Parallel()
-	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://x.example.com/m","headers":{"Cookie":"x"}}}},` +
-		`"command":{"run":{"template":"jirajira and jira_x"}}}`
-
-	result := opencode2SeedOmitting(t, document, [][]string{{"mcp", "servers", "jira"}}, "mcp.**", "command.**")
-
-	require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(result.Refusals),
+	require.True(t, opencode2RefersToServer(t, `{"command":{"run":{"template":"jirajira and jira_x"}}}`, "jira"),
 		"jira_x is a reference even after the non-matching jirajira")
-}
-
-func TestTransferRefusesAReferenceToAnEntryTheUnitLeavesOutInAnotherFile(t *testing.T) {
-	t.Parallel()
-	result := Transfer(TransferRequest{
-		Path: opencode2ConfigPath, Content: []byte(`{"command":{"run":{"template":"ask jira_search"}}}`),
-		Policy: opencode2TransferPolicy(), Direction: TransferSeed, UserPatterns: patterns(t, "command.**"),
-		DeclaredEnvVars: map[string][]string{}, OmitPaths: [][]string{{"mcp", "jira"}},
-	})
-
-	require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(result.Refusals))
-}
-
-func omitEntriesOf(paths [][]string) []OmitEntry {
-	entries := make([]OmitEntry, 0, len(paths))
-	for _, path := range paths {
-		entries = append(entries, OmitEntry{Path: path})
-	}
-	return entries
-}
-
-func TestOpencode2RecordsTheEntriesTheWalkLeftOut(t *testing.T) {
-	t.Parallel()
-	result := opencode2SeedOmitting(t, documentWithAnUnsupportedServer,
-		[][]string{{"mcp", "servers", "bad"}, {"mcp", "servers", "missing"}}, "mcp.**")
-
-	require.Equal(t, [][]string{{"mcp", "servers", "bad"}}, result.Omitted)
 }
 
 func TestOpencode2OmittableEntriesKeepLegacyServersAfterTheServersTable(t *testing.T) {
@@ -431,15 +324,13 @@ func TestOpencode2OmittableEntriesKeepLegacyServersAfterTheServersTable(t *testi
 	)
 }
 
-func TestOmittedEntryReasonsRankWithOtherValueRefusals(t *testing.T) {
+func TestAChangedEntryRanksWithOtherValueRefusals(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, refusalRank[ReasonValueOutsideDomain], refusalRank[ReasonOmittedEntryReferenced])
 	require.Equal(t, refusalRank[ReasonValueOutsideDomain], refusalRank[ReasonOmittedEntryChanged])
-	for _, reason := range []TransferReason{ReasonOmittedEntryReferenced, ReasonOmittedEntryChanged} {
-		require.NotEmpty(t, ReasonMeaning(reason), reason)
-		text := Render("opencode.jsonc", "opencode2", TransferSeed, []TransferRefusal{FileRefusal(reason)})
-		require.NotEmpty(t, text, reason)
-	}
+	require.NotEmpty(t, ReasonMeaning(ReasonOmittedEntryChanged))
+	text := Render("opencode.jsonc", "opencode2", TransferSeed,
+		[]TransferRefusal{FileRefusal(ReasonOmittedEntryChanged)})
+	require.NotEmpty(t, text)
 }
 
 // Without a formatter table opencode2 runs no formatter, so leaving it out only
@@ -464,29 +355,6 @@ func TestOpencode2OmittableEntriesOfferAFormatterTableThatDisablesNothing(t *tes
 		require.NoError(t, err)
 		require.Equal(t, want, OmittableEntries(opencode2TransferPolicy(), document), content)
 	}
-}
-
-// A top-level setting is a config key, not a name another setting refers to, so
-// only the same key in another member counts as a reference to the one left out.
-func TestReferencesOmittedEntryCountsOnlyTheSameKeyForATopLevelSetting(t *testing.T) {
-	t.Parallel()
-	for content, want := range map[string]bool{
-		`{"plugins":["opencode-formatter"]}`:                        false,
-		`{"command":{"formatter":{"template":"run formatter"}}}`:    false,
-		`{"formatter":true}`:                                        true,
-		`{"formatter":{"mine":{"command":["x"]}},"share":"manual"}`: true,
-		`{"permissions":{"deny":["Edit(.claude/hooks/**)"]}}`:       false,
-		`{"hooks":{}}`: true,
-	} {
-		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
-		require.NoError(t, err)
-		require.Equal(t, want, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"hooks"}}), content)
-	}
-	document, err := configdecode.ParseTransfer(
-		configdecode.FormatJSON, []byte(`{"command":{"x":{"template":"formatter_run"}}}`), readback.MaxHashedBytes)
-	require.NoError(t, err)
-	require.True(t, ReferencesOmittedEntry(nil, document, [][]string{{"formatter"}, {"mcp", "servers", "formatter"}}),
-		"a server of that name is still a name")
 }
 
 func TestRemoveUntransferredLeavesAPolicyThatDropsNoStateAlone(t *testing.T) {
