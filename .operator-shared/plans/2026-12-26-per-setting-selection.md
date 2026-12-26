@@ -119,7 +119,7 @@ Where leaving a part out can have the opposite effect, the user can still do it,
 - A setting that needs a part to be valid goes with it: a `model` or `model_provider` of a provider cannot stay without
   that provider. The dialog names both and returns to the summary.
 - Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it
-  (step 2b; the parts do not carry the default yet).
+  (step 2b-2; the parts do not carry the default yet).
 - `bypassPermissions`, `auto` and codex `never` are outside the accepted values today. Leaving them out comes with the
   summary. codex `never` can be taken over with the consent for an unreviewed setting; claude-code's two need the wider
   value list of #1448 and have no number until then.
@@ -361,7 +361,8 @@ Each PR that changes behaviour brings its journey.
 | 1a | Done. Effects on the import rows, checked against the pinned releases (claude-code: its documentation); `dontAsk` accepted on import ([contract](../specs/onboarding/learn-mode/config-transfer.md#effect-of-a-setting)) | M | #1458 | opt-in |
 | 1b | Done. Parts and the warnings for leaving one out, including the effect of an MCP server by whether its entry runs a program, and of an ordered permission block as a whole ([contract](../specs/onboarding/learn-mode/config-transfer.md#parts-of-a-config)) | M | #1458 | opt-in |
 | 2a | Done. What the summary lists for one choice, and removal across the whole unit, without the dialog ([contract](../specs/onboarding/learn-mode/config-transfer.md#import-review)) | M | #1458 | opt-in |
-| 2b | Import summary for the omission and declare questions, with the credential lines, the values on request, the defaults that apply without a setting and the check that the files did not change; import journey | L | #1458 | opt-in |
+| 2b-1 | Done. What each line of the summary shows: name, line, value, value on request, stored secrets and authorized paths ([contract](../specs/onboarding/learn-mode/config-transfer.md#import-review)) | S | #1458 | opt-in |
+| 2b-2 | Import summary dialog for the omission and declare questions, with the defaults that apply without a setting and the check that the files did not change; import journey | L | #1458 | opt-in |
 | 3 | Import of programs: status line and Dockerfile offer | M | #1458 | default |
 | 4 | claude-code rows for what it writes itself | S | #1451 | default |
 | 5 | Done with #1450: unreviewed settings left out, dependent changes withheld, result validated. Left for step 6: chosen changes and removals, which need the dialog, and refusals that still stop the whole save (a changed compared or user-declared setting, a credential helper) | L, safety review | #1450 | default |
@@ -371,7 +372,7 @@ Each PR that changes behaviour brings its journey.
 | 9 | Saving programs: hooks, `notify`, status line, MCP commands; scripts, codex `hooks.json`, Dockerfile offer; journey | L, safety review | #1459 | default |
 | 10 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
 
-#1452 (fixtures) comes first. Step 2a needs steps 1a and 1b, and 2b needs 2a. Step 6 needs 2b, 4 and 5, and steps 7 and 8 build on it; the codex
+#1452 (fixtures) comes first. Step 2a needs steps 1a and 1b, 2b-1 needs 2a, and 2b-2 needs 2b-1. Step 6 needs 2b-2, 4 and 5, and steps 7 and 8 build on it; the codex
 part of 8 needs 7. Step 9 needs 3, 6 and 7. #1448 shrinks to values that need a wider accepted range, `bypassPermissions`
 and `auto` among them, and #1449 to the refusals that remain.
 
