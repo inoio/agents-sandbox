@@ -335,8 +335,6 @@ func TestCheckSavedReadsTheDeclarationsBesideTheProposedSecrets(t *testing.T) {
 		"${BETA_API_KEY}",
 	)
 	content := `{"provider":{` + strings.Join([]string{reference, unlimited, limited, second}, ",") + `}}`
-	policy, ok := WriteBackPolicyFor("opencode2")
-	require.True(t, ok)
 	saved := [][]string{{"provider", "acme"}, {"provider", "beta"}, {"provider", "vercel"}}
 	for name, request := range map[string]WriteBackRequest{
 		"an unlimited declaration": {DeclaredEnvVars: map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}},
@@ -346,6 +344,8 @@ func TestCheckSavedReadsTheDeclarationsBesideTheProposedSecrets(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			policy, ok := WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
 			request.Policy = policy
 			request.Files = []UnitFile{{Path: unitJSONC, Content: []byte(literals.Replace(content))}}
 			request.LiteralPlaceholders = map[string]bool{"OPENROUTER_API_KEY": true}
