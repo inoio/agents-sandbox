@@ -209,7 +209,7 @@ func removeMembers(document *configdecode.TransferDocument, paths [][]string) {
 // displayNames renders each path for a message. A segment is agent-writable, so
 // it shows only when it is a plain name that neither reads as a secret nor holds
 // one of the unit's credentials; any other is numbered.
-func (unit walkedUnit) displayNames(paths [][]string) []string {
+func (unit *walkedUnit) displayNames(paths [][]string) []string {
 	var names []string
 	unnamed := 0
 	for _, path := range paths {
@@ -227,12 +227,16 @@ func (unit walkedUnit) displayNames(paths [][]string) []string {
 
 // holdsCredential reports whether name contains a literal the unit's walk
 // classified as a credential, or any value of the unit that may be one.
-func (unit walkedUnit) holdsCredential(name string) bool {
-	var documents []*configdecode.TransferDocument
-	for _, member := range unit.walk.Documents() {
-		documents = append(documents, member.Document)
+func (unit *walkedUnit) holdsCredential(name string) bool {
+	if unit.documentValues == nil {
+		var documents []*configdecode.TransferDocument
+		for _, member := range unit.walk.Documents() {
+			documents = append(documents, member.Document)
+		}
+		// Not nil once collected, even when no value qualifies.
+		unit.documentValues = append([]string{}, documentCredentials(documents...)...)
 	}
-	return holdsAny(name, documentCredentials(documents...)) ||
+	return holdsAny(name, unit.documentValues) ||
 		slices.ContainsFunc(unit.credentials, func(credential readback.Credential) bool {
 			return strings.Contains(name, credential.Value)
 		})

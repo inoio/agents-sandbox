@@ -205,6 +205,9 @@ type walkedUnit struct {
 	approved    [][]string
 	// unreviewed are the topmost paths of the unreviewed settings.
 	unreviewed [][]string
+	// documentValues are every value of the unit that may be a credential,
+	// collected when a name is first printed.
+	documentValues []string
 }
 
 type walkedMember struct {
@@ -224,7 +227,15 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			PruneHooks: "", KeptHooks: nil, HookScripts: nil, SetAsideUnreviewed: true,
 		},
 	})
-	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil, unreviewed: nil}
+	unit := walkedUnit{
+		walk:           walk,
+		members:        nil,
+		credentials:    nil,
+		references:     nil,
+		approved:       nil,
+		unreviewed:     nil,
+		documentValues: nil,
+	}
 	var refusals []UnitRefusal
 	for _, member := range walk.Members {
 		refusals = append(refusals, member.Refusals()...)

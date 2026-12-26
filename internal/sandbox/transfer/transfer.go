@@ -354,6 +354,9 @@ type TransferRefusal struct {
 	// whole file.
 	//exhaustruct:optional
 	path []string
+	// keys are the walked keys Location is rendered from, until it is.
+	//exhaustruct:optional
+	keys []int
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -465,6 +468,14 @@ type transferWalk struct {
 	omitted      [][]string
 	droppedState [][]string
 	setAside     [][]string
+	// keys are the member names the walk visited, in document order.
+	keys []walkedKey
+}
+
+// walkedKey is one visited member name, kept until a refusal location needs it.
+type walkedKey struct {
+	path  []string
+	named bool
 }
 
 // stateDropper is the optional policy role that removes what a harness keeps in
@@ -540,8 +551,6 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
-	// Before anything is removed: a key may spell a value the walk never sees.
-	credentials := documentCredentials(append(slices.Clone(req.UnitDocuments), document)...)
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
@@ -592,9 +601,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	visitor := transferVisitor{
-		policy:      policy,
-		credentials: credentials,
-		patterns:    keypattern.NewSet(req.UserPatterns),
+		policy:   policy,
+		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction:           req.Direction,
 			Document:            document,
@@ -604,14 +612,43 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 			UnitDocuments:       req.UnitDocuments,
 		},
 		walk:               &walk,
-		unnamed:            0,
 		assumeAuthorized:   req.authorizeAll,
 		at:                 nil,
 		setAsideUnreviewed: req.SetAsideUnreviewed,
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
 	visitor.visitContainer(nil, nil, document.Root, memberName{key: "", named: true, offset: -1, own: false})
+	walk.renderLocations(policy, req)
 	return walk
+}
+
+// renderLocations names every refusal's location. It does nothing without a
+// refusal, so that a clean walk collects no credentials.
+func (w *transferWalk) renderLocations(policy TransferPolicy, req TransferRequest) {
+	if len(w.refusals) == 0 {
+		return
+	}
+	// Parsed afresh: a key may spell a value the walk removed from its document.
+	format, _ := configdecode.FormatFor(path.Base(req.Path))
+	original, _ := configdecode.ParseTransfer(format, req.Content, readback.MaxHashedBytes)
+	credentials := documentCredentials(append(slices.Clone(req.UnitDocuments), original)...)
+	shown := make([]string, len(w.keys))
+	// unnamed numbers the keys a location hides, per document, in order.
+	unnamed := 0
+	for index, key := range w.keys {
+		if key.named || showsKeyName(policy, key.path, credentials) {
+			shown[index] = key.path[len(key.path)-1]
+			continue
+		}
+		unnamed++
+		shown[index] = "<key " + strconv.Itoa(unnamed) + ">"
+	}
+	for index, refusal := range w.refusals {
+		for _, key := range refusal.keys {
+			w.refusals[index].Location = append(w.refusals[index].Location, shown[key])
+		}
+		w.refusals[index].keys = nil
+	}
 }
 
 // parseRefusal maps a parse error to its refusal.
@@ -660,10 +697,6 @@ type transferVisitor struct {
 	patterns keypattern.Set
 	context  *PolicyContext
 	walk     *transferWalk
-	// unnamed numbers the keys a location hides, per document, in order.
-	unnamed int
-	// credentials are the values a shown key name must not hold.
-	credentials []string
 	// assumeAuthorized treats every path as user-authorized: a trial walk
 	// below an offered container sets it to see what accepting the offer leaves.
 	assumeAuthorized bool
@@ -697,7 +730,7 @@ type memberName struct {
 
 // visitContainer walks a container's members or elements.
 func (v *transferVisitor) visitContainer(
-	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName,
 ) {
 	// Only a container reaches the walk.
 	//exhaustive:ignore
@@ -706,8 +739,8 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			shown := named || v.showsKeyName(childDecoded)
-			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
+			childRendered := append(slices.Clone(rendered), len(v.walk.keys))
+			v.walk.keys = append(v.walk.keys, walkedKey{path: childDecoded, named: named})
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
 		}
@@ -724,10 +757,10 @@ func (v *transferVisitor) visitContainer(
 // showsKeyName reports whether a location may print the member name ending
 // keyPath, which the policy does not name statically: a name the policy shows or
 // a plain one, without a token run and holding none of the credentials.
-func (v *transferVisitor) showsKeyName(keyPath []string) bool {
+func showsKeyName(policy TransferPolicy, keyPath, credentials []string) bool {
 	name := keyPath[len(keyPath)-1]
-	return (shownSegment(v.policy, keyPath) && !holdsOpaqueRun(name) || PrintableName(name)) &&
-		!holdsAny(name, v.credentials)
+	return (shownSegment(policy, keyPath) && !holdsOpaqueRun(name) || PrintableName(name)) &&
+		!holdsAny(name, credentials)
 }
 
 // holdsAny reports whether name contains one of values.
@@ -735,22 +768,12 @@ func holdsAny(name string, values []string) bool {
 	return slices.ContainsFunc(values, func(value string) bool { return strings.Contains(name, value) })
 }
 
-// renderSegment returns a segment as a refusal location shows it: the member
-// name when it may be shown, else the next "<key N>".
-func (v *transferVisitor) renderSegment(name string, named bool) string {
-	if named {
-		return name
-	}
-	v.unnamed++
-	return "<key " + strconv.Itoa(v.unnamed) + ">"
-}
-
 // refusesMemberKey records a refusal for a member name no policy names when it
 // carries a reference or a secret-shaped value, or, on a path the user tier
 // admits, when it names a stored secret. A dynamic key under a reviewed path
 // (a provider id, a permission pattern) is the policy's to judge by name, so
 // a deny rule for "*secret*" is not refused for its wording.
-func (v *transferVisitor) refusesMemberKey(name memberName, rendered []string, tier bool) bool {
+func (v *transferVisitor) refusesMemberKey(name memberName, rendered []int, tier bool) bool {
 	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL,BRANCH_IF reason="no reviewed opencode2 row names a key that holds a reference or a secret, and an element re-check refuses nothing its member did not (see visitContainer)"
 	if name.named || !name.own {
 		return false
@@ -780,7 +803,7 @@ func shapeKey(name memberName, tier bool) string {
 }
 
 // visit decides one node and walks into an admitted container.
-func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.TransferValue, name memberName) {
+func (v *transferVisitor) visit(decoded []string, rendered []int, node *configdecode.TransferValue, name memberName) {
 	v.at = decoded
 	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
 	var decision Decision
@@ -882,10 +905,10 @@ func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []str
 // accepted and, when any of them would still refuse, records those refusals in
 // place of the offer and reports true. A leaf has no members to refuse.
 func (v *transferVisitor) descendantsRefuse(
-	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName,
 ) bool {
 	//exhaustruct:ignore // a trial walk only collects refusals
-	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic}
+	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic, keys: v.walk.keys}
 	trialVisitor := *v
 	trialVisitor.walk = &trial
 	trialVisitor.assumeAuthorized = true
@@ -895,14 +918,14 @@ func (v *transferVisitor) descendantsRefuse(
 	}
 	v.walk.refusals = append(v.walk.refusals, trial.refusals...)
 	v.walk.missing = append(v.walk.missing, trial.missing...)
-	v.unnamed = trialVisitor.unnamed
+	v.walk.keys = trial.keys
 	return true
 }
 
 // admitsShape applies the shape rules to a node under key, refusing it when
 // they find a credential.
 func (v *transferVisitor) admitsShape(
-	rendered []string, node *configdecode.TransferValue, container bool, key string,
+	rendered []int, node *configdecode.TransferValue, container bool, key string,
 ) bool {
 	if container {
 		return v.admitsContainer(rendered, node, key)
@@ -931,7 +954,7 @@ func approvedKey(decoded []string) string {
 }
 
 // admitsLeaf applies the reference and shape rules to an admitted value leaf.
-func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.TransferValue, key string) bool {
+func (v *transferVisitor) admitsLeaf(rendered []int, node *configdecode.TransferValue, key string) bool {
 	switch {
 	case holdsReference(node.Scalar):
 		v.refuse(ReasonUnauthorizedReference, rendered, node.Offset)
@@ -947,7 +970,7 @@ func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.Trans
 // command's flag and its credential argument, a name/value record whose name
 // marks its value as a secret, or an env, header, or query table under key
 // holding an entry its table rule does not clear.
-func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.TransferValue, key string) bool {
+func (v *transferVisitor) admitsContainer(rendered []int, node *configdecode.TransferValue, key string) bool {
 	converted := transferToAny(node)
 	elements, _ := converted.([]any)
 	record, _ := converted.(map[string]any)
@@ -968,9 +991,9 @@ func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool 
 	return v.patterns.Match(decoded, container)
 }
 
-func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
+func (v *transferVisitor) refuse(reason TransferReason, rendered []int, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
-		Reason: reason, Location: slices.Clone(rendered), Offset: offset, path: slices.Clone(v.at),
+		Reason: reason, Location: nil, Offset: offset, keys: slices.Clone(rendered), path: slices.Clone(v.at),
 	})
 }
 
