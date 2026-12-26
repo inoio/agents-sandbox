@@ -49,8 +49,17 @@ type WriteBackResult struct {
 	// credential path, as the walk accepted them.
 	References []CredentialReference
 	Refusals   []UnitRefusal
+	// Unreviewed are the paths of the session's unreviewed settings, changed or
+	// not. Effect never holds them.
+	Unreviewed [][]string
+	// LeftOut names, for display, each unreviewed setting the session added or
+	// changed, and Dependent each change withheld from Changes because its
+	// meaning depends on an unreviewed setting.
+	LeftOut, Dependent []string
 	// consentPaths are the consents by the path each admits.
 	consentPaths []consentAt
+	// request is what the result was derived from.
+	request WriteBackRequest
 }
 
 // ConsentsFor returns each consent whose admitted path holds a change or lies
@@ -137,10 +146,11 @@ func pathWithin(keyPath, prefix []string) bool {
 }
 
 // WriteBack walks the session's unit through the strict boundary, merges it,
-// and compares the effect with the baseline. A path the policy compares, or
-// one the user tier authorized, must equal the baseline: an addition, change,
-// removal, or reordering refuses unless the policy admits the addition with
-// consent.
+// and compares the effect with the baseline. An unreviewed setting is never
+// written: it is left out of the effect, and named when the session changed it.
+// A path the policy compares, or one the user tier authorized, must equal the
+// baseline: an addition, change, removal, or reordering refuses unless the policy
+// admits the addition with consent.
 func WriteBack(req WriteBackRequest) WriteBackResult {
 	walked, refusals := walkUnit(req)
 	if len(refusals) > 0 {
@@ -158,16 +168,19 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	comparison := writeBackComparison{
 		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
 		file: walked.lastFile(), userPatterns: req.UserPatterns, held: req.Held, unnamed: 0, consents: nil,
+		leftOut: nil,
 	}
 	comparison.collectConsents(nil, original.Root, installed)
 	if refusals := comparison.integrity(); len(refusals) > 0 {
 		return refusedWriteBack(refusals)
 	}
+	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
 	result := WriteBackResult{
-		Effect: installed, Changes: comparison.changes(nil, original.Root),
+		Effect: installed, Changes: changes,
 		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
-		consentPaths: comparison.consents,
+		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
+		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
 	}
 	for _, consent := range comparison.consents {
 		if !slices.Contains(result.Consents, consent.consent) {
@@ -179,16 +192,8 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 
 // refusedWriteBack is a write-back that changes nothing.
 func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
-	return WriteBackResult{
-		Effect:          nil,
-		Changes:         nil,
-		RemovesSettings: false,
-		Consents:        nil,
-		Credentials:     nil,
-		References:      nil,
-		Refusals:        refusals,
-		consentPaths:    nil,
-	}
+	//exhaustruct:ignore // a refused write-back has nothing but its refusals
+	return WriteBackResult{Refusals: refusals}
 }
 
 // walkedUnit is a unit whose copied members passed the strict boundary.
@@ -198,6 +203,8 @@ type walkedUnit struct {
 	credentials []readback.Credential
 	references  []CredentialReference
 	approved    [][]string
+	// unreviewed are the topmost paths of the unreviewed settings.
+	unreviewed [][]string
 }
 
 type walkedMember struct {
@@ -214,10 +221,10 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			Path: "", Content: nil, Policy: nil, Direction: TransferWriteBack, UserPatterns: req.UserPatterns,
 			DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil, Omit: nil, OmitPaths: nil,
-			PruneHooks: "", KeptHooks: nil, HookScripts: nil,
+			PruneHooks: "", KeptHooks: nil, HookScripts: nil, SetAsideUnreviewed: true,
 		},
 	})
-	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil}
+	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil, unreviewed: nil}
 	var refusals []UnitRefusal
 	for _, member := range walk.Members {
 		refusals = append(refusals, member.Refusals()...)
@@ -227,6 +234,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		unit.credentials = append(unit.credentials, member.Result.Credentials...)
 		unit.references = append(unit.references, member.Result.References...)
 		unit.approved = append(unit.approved, member.Result.Approved...)
+		unit.unreviewed = append(unit.unreviewed, member.Result.SetAside...)
 	}
 	if refusal := SplitRefusal(req.Policy, walk.Documents()); refusal != nil {
 		refusals = append(refusals, *refusal)
@@ -266,6 +274,8 @@ type writeBackComparison struct {
 	// unnamed numbers the keys a refusal location cannot name.
 	unnamed  int
 	consents []consentAt
+	// leftOut are the paths of the unreviewed settings the session changed.
+	leftOut [][]string
 }
 
 // consentAt is a consent and the path it admits, including its descendants.
@@ -437,11 +447,16 @@ func (c *writeBackComparison) integrity() []UnitRefusal {
 }
 
 // comparedPaths compares each path the policy compares as a whole and
-// descends only through paths it does not compare.
+// descends only through paths it does not compare, and through a changed one
+// that holds an unreviewed setting: that setting is left out of the write, so it
+// refuses nothing, while every other change in the group still does.
 func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode.TransferValue) []UnitRefusal {
 	var refusals []UnitRefusal
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
+		if holdsPath(c.walked.unreviewed, memberPath) {
+			continue
+		}
 		switch mode := c.policy.Compare(memberPath); mode {
 		case CompareNone, CompareElements, CompareHeld:
 			if member.Value.Kind == configdecode.TransferObject {
@@ -458,6 +473,10 @@ func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode
 		comparison, _ := c.baseline.Compare(memberPath, member.Value)
 		if comparison == NodeChanged && !c.consentedIntegration(memberPath) ||
 			comparison == NodeAbsent && !c.consented(memberPath) {
+			if holdsPathBelow(c.walked.unreviewed, memberPath) {
+				refusals = append(refusals, c.comparedPaths(memberPath, member.Value)...)
+				continue
+			}
 			refusals = append(refusals, c.refusal(memberPath))
 		}
 	}
@@ -491,7 +510,8 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
-		if c.policy.StaticSegment(keyPath[:index+1]) || shownSegment(c.policy, keyPath[:index+1]) {
+		if c.policy.StaticSegment(keyPath[:index+1]) ||
+			shownSegment(c.policy, keyPath[:index+1]) && !c.walked.holdsCredential(segment) {
 			location = append(location, segment)
 			continue
 		}
@@ -505,13 +525,18 @@ func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 }
 
 // changes lists the leaves the session added or changed; an object is
-// descended, every other value is one leaf.
+// descended, every other value is one leaf. A changed unreviewed setting is
+// recorded in leftOut instead.
 func (c *writeBackComparison) changes(keyPath []string, node *configdecode.TransferValue) [][]string {
 	var changed [][]string
 	for _, member := range node.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
 		comparison, _ := c.baseline.Compare(memberPath, member.Value)
 		if comparison == NodeEqual {
+			continue
+		}
+		if holdsPath(c.walked.unreviewed, memberPath) {
+			c.leftOut = append(c.leftOut, memberPath)
 			continue
 		}
 		// Only an object has members.
