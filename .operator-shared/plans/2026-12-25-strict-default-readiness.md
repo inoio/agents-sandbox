@@ -24,7 +24,8 @@ Policies exist for opencode2, claude-code and codex. Catalogue and policy rows d
   #1441.
 - `experimental.strict-config-transfer: false` keeps working with a warning for one minor release; then the heuristic is
   removed for harnesses that have a policy.
-- `bypassPermissions`, `auto` and `dontAsk` are offered in the import dialog with their effect named.
+- `bypassPermissions` and `auto` are offered in the import dialog with their effect named. `dontAsk` denies whatever
+  would prompt, so it restricts and is taken over.
 - The user chooses per setting what an import takes over, with recommendations accepted in one step (#1458). One
   unreviewed value no longer loses the whole import.
 - codex saves a session's config through the strict transfer, with the same selection as the other harnesses (#1459).
@@ -49,8 +50,10 @@ Then release, announce the switch, and collect refusals from real use.
    (probed). This is the main risk for existing users. Needs a safety review.
 2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
    (probed), and no journey asserts the save.
-3. #1459, the save selection, then codex's write-back. Needs #1450; the codex part needs a safety review.
-4. The rest of #1458: hooks in the summary, blocked hosts as `egress-deny` entries.
+3. #1459, the save selection, then codex's write-back, then providers with their key. Needs #1450; the codex and
+   provider parts need a safety review.
+4. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
+   the default change, since the harness rule is kept until then.
 5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
 6. #1455, the learn journeys with the switch on, after #1450, #1451 and #1459. The codex ones assert a saved provider
    config, so they need its write-back.
