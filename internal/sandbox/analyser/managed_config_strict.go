@@ -946,7 +946,9 @@ func describeConsents(consents []transfer.Consent) string {
 		case transfer.ConsentPermission:
 			what = "the permission rule " + consent.Integration + " (the agent may use it without asking)"
 		case transfer.ConsentPermissionMode:
-			what = "the default permission mode " + consent.Integration + " (the agent edits files without asking)"
+			what = "the default permission mode " + consent.Integration + " (" + permissionModeMeaning(
+				consent.Integration,
+			) + ")"
 		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {
@@ -959,6 +961,14 @@ func describeConsents(consents []transfer.Consent) string {
 		described = append(described, what)
 	}
 	return strings.Join(described, ", ")
+}
+
+// permissionModeMeaning says what the agent does without asking in a mode.
+func permissionModeMeaning(mode string) string {
+	if mode == "dontAsk" {
+		return "the agent denies what it would ask for and runs what your allow rules permit"
+	}
+	return "the agent edits files without asking"
 }
 
 // fileExists reports whether path names an existing file system entry.

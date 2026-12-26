@@ -77,9 +77,10 @@ type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.Tra
 // policyRow is one reviewed path of a policy. A row decides the path its
 // segments spell; a deeper row also decides every path below it. A nil decision
 // leaves the path unreviewed while naming its segments. The row also carries the
-// write-back rules for its path, so authorization, comparison, and consent are
+// write-back rules for its path, so authorization, comparison, consent, and effect are
 // one definition: compare holds the path (and, for compareBelow, everything
-// below it) at the baseline's value, and consent names what an addition at the path needs.
+// below it) at the baseline's value, consent names what an addition at the path
+// needs, and effect says what the setting does for the user who chooses.
 type policyRow struct {
 	path    []segment
 	deeper  bool
@@ -88,6 +89,9 @@ type policyRow struct {
 	// compareBelow extends compare to every path below the row's.
 	compareBelow bool
 	consent      rowConsent
+	// effect says what a value at the path changes for the user; nil for a row
+	// nobody classified, which gets no recommendation.
+	effect rowEffect
 }
 
 // comparingExactly returns the row with an exact write-back comparison of its
@@ -133,11 +137,27 @@ func (r policyRow) spells(keyPath []string) bool {
 }
 
 func row(decide rowDecision, path ...segment) policyRow {
-	return policyRow{path: path, deeper: false, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+	return policyRow{
+		path:         path,
+		deeper:       false,
+		decide:       decide,
+		compare:      CompareNone,
+		compareBelow: false,
+		consent:      nil,
+		effect:       nil,
+	}
 }
 
 func rowAndBelow(decide rowDecision, path ...segment) policyRow {
-	return policyRow{path: path, deeper: true, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+	return policyRow{
+		path:         path,
+		deeper:       true,
+		decide:       decide,
+		compare:      CompareNone,
+		compareBelow: false,
+		consent:      nil,
+		effect:       nil,
+	}
 }
 
 // Decisions that read only the value.

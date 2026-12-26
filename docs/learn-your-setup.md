@@ -67,7 +67,7 @@ as skipped. Any other `opencode*` file is reported and not copied.
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
-`default`, `acceptEdits` and `plan`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+`default`, `acceptEdits`, `plan` and `dontAsk`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
 `https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A

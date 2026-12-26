@@ -40,6 +40,7 @@ const (
 	claudePermissionDeny    = "deny"
 	claudeDefaultMode       = "default"
 	claudeStrictDefaultMode = "plan"
+	claudeDontAskMode       = "dontAsk"
 	maxPermissionRuneCount  = 200
 	maxClaudeCleanupDays    = 3650
 	claudeAPIKeyHeader      = "x-api-key"
@@ -52,8 +53,8 @@ var (
 	claudeSecretRun = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
 	claudeThemeName = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
 	// claudeDefaultModes are the permission modes a seed may carry:
-	// bypassPermissions is left to the user tier.
-	claudeDefaultModes = []string{"default", "acceptEdits", "plan"}
+	// auto and bypassPermissions are left out.
+	claudeDefaultModes = []string{claudeDefaultMode, "acceptEdits", claudeStrictDefaultMode, claudeDontAskMode}
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
 	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
@@ -133,34 +134,51 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
-	row(valueRow(modelNameDecision), named("model")),
-	row(matchingRow(claudeThemeName), named("theme")),
-	row(boolRow, named("includeCoAuthoredBy", "verbose")),
-	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")),
+	row(valueRow(modelNameDecision), named("model")).having(harmless),
+	row(matchingRow(claudeThemeName), named("theme")).having(harmless),
+	row(boolRow, named("includeCoAuthoredBy", "verbose")).having(harmless),
+	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")).having(harmless),
 
-	row(objectRow, named("permissions")),
+	row(objectRow, named("permissions")).having(harmless),
 	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).
-		comparing(CompareHeld).consenting(claudeDefaultModeConsent),
+		comparing(CompareHeld).consenting(claudeDefaultModeConsent).havingByValue(claudeDefaultModeEffects, undecided),
 	// A rule the session adds to allow widens what the agent may do without
 	// asking, so it needs consent; a rule added to ask or deny only narrows it,
 	// and the baseline's rules there must stay.
 	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissionAllow)).
-		comparing(CompareElements).consenting(claudeAllowRuleConsent),
+		comparing(CompareElements).consenting(claudeAllowRuleConsent).
+		having(loosensByChoice("the agent does this without asking")),
 	rowAndBelow(
 		pathRow(claudePermissionRuleDecision),
 		named("permissions"),
 		named(claudePermissionAsk, claudePermissionDeny),
 	).
-		comparing(CompareAppend),
+		comparing(CompareAppend).having(restricts("restricts the agent")),
 
-	row(valueRow(claudeEnvTableDecision), named(keyEnv)),
-	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).comparingExactly(),
-	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).comparingExactly(),
-	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).comparingExactly(),
+	row(valueRow(claudeEnvTableDecision), named(keyEnv)).having(harmless),
+	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).
+		comparingExactly().having(harmless),
+	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
+		comparingExactly().having(harmless),
+	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
+		comparingExactly().having(harmless),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
-	rowAndBelow(nil, named(slices.Concat(claudeUnreviewedTopLevel, []string{claudeMCPServers})...)),
+	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
+	// Whether a server runs a program depends on its entry, so it has no effect.
+	rowAndBelow(nil, named(claudeMCPServers)),
+}
+
+// claudeDefaultModeEffects judges a mode against claude-code's own default,
+// which is auto in a terminal (since v2.1.283).
+var claudeDefaultModeEffects = map[string]settingEffect{
+	claudeDefaultMode:       restricts("the agent asks before it edits files or runs commands"),
+	claudeStrictDefaultMode: restricts("the agent plans before it changes anything"),
+	claudeDontAskMode:       restricts("whatever would ask is denied"),
+	"acceptEdits":           loosensByChoice("the agent edits files without asking"),
+	"auto":                  loosens("the agent hardly ever asks"),
+	"bypassPermissions":     loosens("the agent hardly ever asks"),
 }
 
 // claudeAllowRuleConsent is the consent a rule added to the allow list needs.
