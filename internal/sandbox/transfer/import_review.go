@@ -162,6 +162,7 @@ func (u *importUnit) divide(walk UnitWalk) (map[int]*TransferRefusal, []UnitRefu
 func (u *importUnit) recordMissing(file string, missing []MissingSecret) {
 	for _, secret := range missing {
 		for index, setting := range u.settings {
+			// gomutants:disable-next-line EXPRESSION_REMOVE reason="two files declaring one provider refuse the unit, which drops what is recorded"
 			if setting.file == file && overlaps(secret.Path, setting.part.paths) {
 				if u.missing == nil {
 					u.missing = map[int][]MissingSecret{}
@@ -276,14 +277,12 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 }
 
 // needs are the settings in gone that the setting at index cannot stay without:
-// those whose return clears its refusal, and those it is refused without even
-// if every other stays, since a list can need several.
+// those without which alone it is refused. Each is tried alone because a list
+// can need several.
 func (u *importUnit) needs(index int, gone map[int]bool) []int {
 	var needs []int
 	for _, other := range slices.Sorted(maps.Keys(gone)) {
-		restored, _ := u.refusedWithout(allBut(gone, other))
-		alone, _ := u.refusedWithout(map[int]bool{other: true})
-		if restored[index] == nil || alone[index] != nil {
+		if refused, _ := u.refusedWithout(map[int]bool{other: true}); refused[index] != nil {
 			needs = append(needs, other)
 		}
 	}

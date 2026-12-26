@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,6 +53,7 @@ func TestReviewImportListsEverySettingWithItsAdvice(t *testing.T) {
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
 		`{"model":"opus","permissions":{"deny":["a"],"defaultMode":"bypassPermissions"},"fooPolicy":true}`))
 
+	require.Empty(t, result.Refusals)
 	require.Empty(t, result.Refusals)
 	require.Len(t, result.Settings, 4)
 	model := namedSetting(t, result, "model")
@@ -510,4 +512,45 @@ func TestLeavingOutThePluginListKeepsItsFingerprint(t *testing.T) {
 
 	require.Empty(t, result.Refusals)
 	require.JSONEq(t, `{"share":"manual"}`, string(result.Content))
+}
+
+func TestOnlyRemovedValuesThatReadAsCredentialsCount(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		removed, copied string
+		path            []string
+		counts          bool
+	}{
+		"eight characters":    {`{"apiKey":"abcdefgh"}`, "abcdefgh", []string{"foo"}, true},
+		"seven characters":    {`{"apiKey":"abcdefg"}`, "abcdefg", []string{"foo"}, false},
+		"a number":            {`{"apiPin":123456789}`, "123456789", []string{"foo"}, true},
+		"a table in a list":   {`{"list":[{"apiKey":"abcdefgh"}]}`, "abcdefgh", []string{"foo"}, true},
+		"an entry of a table": {`{"env":{"JIRA_PAT":"abcdefgh"}}`, "abcdefgh", []string{"foo", "env", "JIRA_PAT"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, refusal := parseUnitDocument(UnitFile{
+				Path: unitJSON, Content: []byte(`{"foo":` + test.removed + `}`),
+			})
+			require.Nil(t, refusal)
+
+			found := credentialsAt(document, [][]string{test.path})
+
+			require.Equal(t, test.counts, slices.Contains(found, test.copied), "%q", found)
+		})
+	}
+}
+
+func TestReviewImportNamesAMissingSecretOnItsOwnSettingOnly(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSON, Content: []byte(
+		`{"provider":{"p":{"options":{"apiKey":"{env:P_API_KEY}","baseURL":"https://api.example.com/v1"}},` +
+			`"q":{"name":"Q"},"r":{"options":{"headers":{"x":"y"}}}}}`)}})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Settings, 3)
+	require.Len(t, result.Settings[0].Missing, 1)
+	require.Empty(t, result.Settings[1].Missing)
+	require.NotNil(t, result.Settings[2].Refusal, "a refusal no secret clears stays")
+	require.Empty(t, result.Settings[2].Missing)
 }

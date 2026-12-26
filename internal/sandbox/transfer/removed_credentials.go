@@ -47,6 +47,7 @@ func (v *removedValues) collect(table, key string, node *configdecode.TransferVa
 	if mayBeCredential(table, key, node) {
 		v.add(node.Scalar)
 		// A header value may lead with its scheme ("Bearer …").
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="a single word is the value itself, so adding it again changes nothing"
 		if words := strings.Fields(node.Scalar); len(words) > 1 {
 			v.add(words[len(words)-1])
 		}
@@ -54,17 +55,14 @@ func (v *removedValues) collect(table, key string, node *configdecode.TransferVa
 }
 
 func (v *removedValues) add(value string) {
-	if len(value) >= minSecretLength && !holdsReference(value) {
+	if len(value) >= minSecretLength {
 		*v = append(*v, value)
 	}
 }
 
-// mayBeCredential reports whether the string or number under key, in the table
-// of that name, reads as a credential.
+// mayBeCredential reports whether the scalar under key, in the table of that
+// name, reads as a credential.
 func mayBeCredential(table, key string, node *configdecode.TransferValue) bool {
-	if node.Kind != configdecode.TransferString && node.Kind != configdecode.TransferNumber {
-		return false
-	}
 	return secretshape.EntryLeaksValue(key, node.Scalar) ||
 		secretshape.TableLeaksValue(table, map[string]any{key: node.Scalar})
 }

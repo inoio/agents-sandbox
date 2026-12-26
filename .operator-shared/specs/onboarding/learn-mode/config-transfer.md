@@ -395,8 +395,8 @@ Nothing in production reads it yet.
 - A file that does not parse, an ambiguous spelling, a setting split across files, a refusal no part accounts for and a
   removed credential that stands in a copied setting refuse the unit. The last is checked for the selection, and only
   once every member passes, so a member still waiting for a secret is checked by the import's own walk.
-- A setting that stays but refuses without the left-out ones names those it cannot stay without: each whose return
-  clears the refusal, and each without which alone it refuses, since a list can need several.
+- A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
+  alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
   authorize is not recommended for taking over; the user decides.
 - A mention of a left-out server is named only for settings that stay.
