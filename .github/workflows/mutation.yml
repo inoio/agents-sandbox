@@ -155,7 +155,7 @@ jobs:
                    end' mutation-report.json
             echo
             if [ "$survivor_total" -gt 0 ]; then
-              echo "Survivors need human triage: strengthen the test, delete the redundant construct, or record a reason."
+              echo "Please handle these before merging: kill each with a test, delete the redundant construct, or suppress an equivalent mutant with a reasoned \`gomutants:disable\` directive. This does not block the merge."
               echo
             fi
           } > /tmp/mutation-comment.md
