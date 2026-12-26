@@ -1,5 +1,5 @@
 ---
-description: 'Design for choosing per setting what the strict import and the after-run save take over (#1458, #1459): open questions, dialogs, classification, security, PR steps.'
+description: 'Design for choosing per setting what the strict import and the after-run save take over (#1458, #1459): decisions, dialogs, classification, security, PR steps.'
 read_if: 'Working on #1458, #1459 or #1450; adding a classification to a `policyRow`; replacing the omission or declare offer; offering a Dockerfile addition for an imported program; a codex write-back policy.'
 ---
 
@@ -7,16 +7,12 @@ read_if: 'Working on #1458, #1459 or #1450; adding a classification to a `policy
 
 Covers the import of a host config (#1458) and the save after a session (#1459). Statements marked **unverified** were
 not checked against the harness. The text and both example dialogs show the state after step 9 and assume the
-recommended answers to the open questions.
-
-## Open questions
-
-**1. Can a session save a changed endpoint of a provider that has a key?** It sends your key to the new host.
-*Recommendation: offer it in step 8 like a new provider, off by default, with old and new host named.* Until then a
-changed endpoint is not saved.
+decisions below.
 
 ## Decisions
 
+- A save can take a changed endpoint of a provider that has a key, and an import a command whose script is not copied:
+  only when the user actively chooses it, with a warning, never preselected or part of "accept".
 - `bypassPermissions`, claude-code `auto` and codex `never` are left out by default. The VM protects the host, not the
   workspace, the secrets the agent may use or the hosts it may reach. claude-code's accepted values include neither
   `bypassPermissions` nor `auto` today.
@@ -141,8 +137,8 @@ If the user takes one over and the image lacks the program, the import offers to
 - The launcher knows install lines only for programs in a reviewed table; today that is Node. For another program it
   names what is missing, as for hook scripts.
 - A program is not enough if the setting calls a host script such as `~/bin/status.sh`. Scripts are copied only from the
-  directories the hook import reads. For any other the line says "its script is not copied", and the setting cannot be
-  taken over.
+  directories the hook import reads. For any other the line says "its script is not copied". The setting is left out
+  unless the user switches it on, and the warning says that the command fails in the sandbox if the file is missing.
 
 The save makes the same offer for a program the user chose to save.
 
@@ -190,7 +186,7 @@ asking again:
 | Group | Settings |
 |---|---|
 | Save (preselected) | Reviewed and harmless; an added restriction (`ask`, `deny`) |
-| Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a permission mode that asks less often; a removed `ask` or `deny` rule; a setting agents-sandbox does not know; whatever runs a program; a new provider with its key; a changed endpoint of an existing one ([open question 1](#open-questions)) |
+| Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a permission mode that asks less often; a removed `ask` or `deny` rule; a setting agents-sandbox does not know; whatever runs a program; a new provider with its key; a changed endpoint of an existing one |
 | Not saved from here, with the reason per line | A credential helper; a recognised secret as a plain value, other than a provider's key; a command that cannot be shown whole |
 
 - "Not saved from here" always says how to keep the setting by hand.
@@ -316,7 +312,7 @@ that prepares the config and waits for Enter.
 | Use a hook or an MCP command to run code | Never preselected or part of "accept"; a second question shows the whole command and says where it will run. The user can still save it |
 | Use a plugin to run code | Exact plugin versions keep today's consent and checks |
 | Change a script after its command was saved | Managed scripts are copied from the bytes shown; a script in `/workspace` can change, which the warning says |
-| Redirect an existing key to another host | Not saved until step 8; then off by default, with old and new host named ([open question 1](#open-questions)) |
+| Redirect an existing key to another host | Not saved until step 8; then off by default, with old and new host named |
 | Combine two harmless answers | The resulting config is validated as a whole, not each answer |
 | Remove a `deny` rule | Off by default, with a warning |
 | Change the file while the dialog is open | The content was read before; baseline and destination are checked again at commit |
