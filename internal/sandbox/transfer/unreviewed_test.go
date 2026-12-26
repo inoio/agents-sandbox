@@ -266,13 +266,25 @@ func TestCheckSavedReadsTheOtherMembersOfTheUnit(t *testing.T) {
 	)
 }
 
-func TestCheckSavedAdmitsAProposedSecretLimitedToAHeader(t *testing.T) {
+func TestCheckSavedCountsAProposedSecretAsDeclaredForItsHeaders(t *testing.T) {
 	t.Parallel()
-	const provider = `{"provider":{"acme":{"options":{"baseURL":"https://llm.acme.dev","apiKey":"KEY"}}}}`
-	result := writeBackOf(t, `{}`, strings.Replace(provider, "KEY", "sk-abc123def456", 1))
-	require.Empty(t, result.Refusals)
-	require.NotEmpty(t, result.Credentials[0].HeaderFields)
+	for name, tc := range map[string]struct {
+		id      string
+		envVar  string
+		limited bool
+	}{
+		"a key limited to headers": {id: "acme", envVar: "ACME_API_KEY", limited: true},
+		"an unlimited key":         {id: "vercel", envVar: "VERCEL_API_KEY", limited: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			provider := `{"provider":{"` + tc.id + `":{"options":{"baseURL":"https://llm.acme.dev","apiKey":"KEY"}}}}`
+			result := writeBackOf(t, `{}`, strings.Replace(provider, "KEY", "sk-abc123def456", 1))
+			require.Empty(t, result.Refusals)
+			require.Equal(t, tc.limited, len(result.Credentials[0].HeaderFields) > 0)
 
-	require.Empty(t, result.CheckSaved(
-		[]byte(strings.Replace(provider, "KEY", "${ACME_API_KEY}", 1)), [][]string{{"provider", "acme"}}))
+			require.Empty(t, result.CheckSaved(
+				[]byte(strings.Replace(provider, "KEY", "${"+tc.envVar+"}", 1)), [][]string{{"provider", tc.id}}))
+		})
+	}
 }
