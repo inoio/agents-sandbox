@@ -26,6 +26,9 @@ type ImportSetting struct {
 	// Refusal is why the walk refuses the setting in any case, so that it is
 	// left out whatever the user chooses.
 	Refusal *TransferRefusal
+	// Missing are the secrets the setting needs and the import can offer to
+	// store.
+	Missing []MissingSecret
 	// Invalid is why a setting that stays does not work with what is left out,
 	// and Needs indexes the left-out settings it cannot stay without.
 	Invalid *TransferRefusal
@@ -63,6 +66,8 @@ type importUnit struct {
 	request  UnitWalkRequest
 	table    rowTable
 	settings []unitSetting
+	// missing are the offerable secrets, per setting index.
+	missing map[int][]MissingSecret
 }
 
 // ReviewImport lists the settings of a unit for the choice to leave out those
@@ -95,6 +100,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		gone[index] = true
 	}
 	invalid, refusals := unit.refusedWithout(gone)
+	consented := approvedPaths(walk)
 	review := ImportReview{
 		Settings:     make([]ImportSetting, len(unit.settings)),
 		LeftOutPaths: unit.paths(gone),
@@ -106,11 +112,18 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	}
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
+		advice := judged.effect.recommendation()
+		// What the user has to authorize is theirs to decide.
+		if advice == AdviseTakeOver && slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+			return overlaps(path, setting.part.paths)
+		}) {
+			advice = AdviseNothing
+		}
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths,
-			Advice: judged.effect.recommendation(), Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
-			MentionedBy: setting.part.mentionedBy(req.Policy, parts),
-			Refusal:     refused[index], Invalid: nil, Needs: nil,
+			Advice: advice, Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
+			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
+			Refusal:     refused[index], Missing: unit.missing[index], Invalid: nil, Needs: nil,
 		}
 		if refusal := invalid[index]; refusal != nil {
 			line.Invalid, line.Needs = refusal, unit.needs(index, gone)
@@ -136,13 +149,50 @@ func (u *importUnit) divide(walk UnitWalk) (map[int]*TransferRefusal, []UnitRefu
 				u.settings = append(u.settings, unitSetting{file: member.File.Path, document: document, part: part})
 			}
 		}
-		attributed, rest := u.attribute(member.File.Path, member.Result.Refusals)
+		u.recordMissing(member.File.Path, member.Result.Missing)
+		attributed, rest := u.attribute(member.File.Path, unofferable(member.Result))
 		maps.Copy(refused, attributed)
 		for _, refusal := range rest {
 			refusals = append(refusals, UnitRefusal{File: member.File.Path, Refusal: refusal})
 		}
 	}
 	return refused, refusals
+}
+
+func (u *importUnit) recordMissing(file string, missing []MissingSecret) {
+	for _, secret := range missing {
+		for index, setting := range u.settings {
+			if setting.file == file && overlaps(secret.Path, setting.part.paths) {
+				if u.missing == nil {
+					u.missing = map[int][]MissingSecret{}
+				}
+				u.missing[index] = append(u.missing[index], secret)
+			}
+		}
+	}
+}
+
+// unofferable are a walk's refusals that storing a secret would not clear.
+func unofferable(result TransferResult) []TransferRefusal {
+	return slices.DeleteFunc(slices.Clone(result.Refusals), func(refusal TransferRefusal) bool {
+		return slices.ContainsFunc(result.Missing, func(secret MissingSecret) bool {
+			return slices.Equal(secret.Path, refusal.path)
+		})
+	})
+}
+
+// approvedPaths are the paths of each file that need the user's authorization.
+func approvedPaths(walk UnitWalk) map[string][][]string {
+	approved := map[string][][]string{}
+	for _, member := range walk.Copied() {
+		approved[member.File.Path] = member.Result.Approved
+	}
+	return approved
+}
+
+// staying are the settings of indexes that are not in gone.
+func staying(indexes []int, gone map[int]bool) []int {
+	return slices.DeleteFunc(indexes, func(index int) bool { return gone[index] })
 }
 
 // attribute assigns each refusal of one file to the settings of that file at,
@@ -211,22 +261,29 @@ func (u *importUnit) refusedWithout(gone map[int]bool) (map[int]*TransferRefusal
 	req.LeftOut = u.paths(gone)
 	refused := map[int]*TransferRefusal{}
 	var refusals []UnitRefusal
-	for _, member := range WalkUnit(req).Copied() {
-		attributed, rest := u.attribute(member.File.Path, member.Result.Refusals)
+	walk := WalkUnit(req)
+	for _, member := range walk.Copied() {
+		attributed, rest := u.attribute(member.File.Path, unofferable(member.Result))
 		maps.Copy(refused, attributed)
 		for _, refusal := range rest {
 			refusals = append(refusals, UnitRefusal{File: member.File.Path, Refusal: refusal})
 		}
 	}
+	if residue := walk.Residue(); residue != nil {
+		refusals = append(refusals, *residue)
+	}
 	return refused, refusals
 }
 
 // needs are the settings in gone that the setting at index cannot stay without:
-// those whose return clears its refusal.
+// those whose return clears its refusal, and those it is refused without even
+// if every other stays, since a list can need several.
 func (u *importUnit) needs(index int, gone map[int]bool) []int {
 	var needs []int
 	for _, other := range slices.Sorted(maps.Keys(gone)) {
-		if refused, _ := u.refusedWithout(allBut(gone, other)); refused[index] == nil {
+		restored, _ := u.refusedWithout(allBut(gone, other))
+		alone, _ := u.refusedWithout(map[int]bool{other: true})
+		if restored[index] == nil || alone[index] != nil {
 			needs = append(needs, other)
 		}
 	}

@@ -194,13 +194,13 @@ func (walk UnitWalk) Installed() []UnitDocument {
 	return documents
 }
 
-// Residue refuses the unit when a literal one member's walk replaced, or one of
-// a setting it left out, still appears in another member's installed document: each walk checks only its
-// own. The check reads decoded values, so an escaped character does not hide
+// Residue refuses the unit when a literal one member's walk replaced, or what
+// may be a credential of a setting it removed, still appears in a member's
+// installed document: each walk checks only what it replaced itself. The check reads decoded values, so an escaped character does not hide
 // the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
 	for _, source := range walk.Copied() {
-		values := slices.Clone(source.Result.leftOutCredentials)
+		values := slices.Clone(source.Result.removedCredentials)
 		for _, credential := range source.Result.Credentials {
 			values = append(values, credential.Value)
 		}

@@ -209,7 +209,8 @@ func TestReviewImportJudgesEffectsWithoutWhatIsLeftOut(t *testing.T) {
 	t.Parallel()
 	files := codexConfigFile("sandbox_mode = \"read-only\"\napproval_policy = \"never\"\n")
 	complete := review(t, codexTransferPolicy(), files)
-	require.Equal(t, AdviseTakeOver, namedSetting(t, complete, "approval_policy").Advice)
+	// never needs the user's authorization, so it is theirs to decide.
+	require.Equal(t, AdviseNothing, namedSetting(t, complete, "approval_policy").Advice)
 
 	result := review(t, codexTransferPolicy(), files, settingNamed(t, complete, "sandbox_mode"))
 
@@ -347,4 +348,166 @@ func TestLeavingOutKeepsTheRestOfATable(t *testing.T) {
 
 	require.Empty(t, result.Refusals)
 	require.JSONEq(t, `{"compaction":{"prune":true},"share":"manual"}`, string(result.Content))
+}
+
+// A setting that is left out may hold its credential where the walk refuses it,
+// so no copy of that value may stay anywhere else.
+func TestARemovedCredentialDoesNotStayInAnotherSetting(t *testing.T) {
+	t.Parallel()
+	// Omitting the only server leaves its empty table, which needs consent.
+	emptyServers, err := keypattern.Compile("mcpServers.**")
+	require.NoError(t, err)
+	shared := seedShared()
+	shared.UserPatterns = []keypattern.Pattern{emptyServers}
+	for name, test := range map[string]struct {
+		policy  TransferPolicy
+		path    string
+		content string
+		omit    []string
+	}{
+		"a key for an endpoint the walk cannot scope": {
+			claudeCodeTransferPolicy(), ".claude/settings.json",
+			`{"env":{"ANTHROPIC_BASE_URL":"http://localhost:8080","ANTHROPIC_API_KEY":"opaque-value-1"},` +
+				`"model":"opaque-value-1"}`,
+			[]string{"env"},
+		},
+		"a header token of an omitted MCP server": {
+			claudeCodeTransferPolicy(), ".claude/settings.json",
+			`{"mcpServers":{"jira":{"type":"http","url":"https://jira.example.com",` +
+				`"headers":{"Authorization":"Bearer opaque-value-1"}}},"model":"opaque-value-1"}`,
+			[]string{"mcpServers", "jira"},
+		},
+		"a header that names no secret": {
+			claudeCodeTransferPolicy(), ".claude/settings.json",
+			`{"mcpServers":{"jira":{"url":"u","headers":{"X-Tenant":"opaque-value-1"}}},` +
+				`"model":"opaque-value-1"}`,
+			[]string{"mcpServers", "jira"},
+		},
+		"an environment variable that names no secret": {
+			claudeCodeTransferPolicy(), ".claude/settings.json",
+			`{"mcpServers":{"jira":{"command":"x","env":{"JIRA_PAT":"opaque-value-1"}}},` +
+				`"model":"opaque-value-1"}`,
+			[]string{"mcpServers", "jira"},
+		},
+		"the value of a command flag": {
+			claudeCodeTransferPolicy(), ".claude/settings.json",
+			`{"mcpServers":{"jira":{"command":"x","args":["--token","opaque-value-1"]}},` +
+				`"model":"opaque-value-1"}`,
+			[]string{"mcpServers", "jira"},
+		},
+	} {
+		for way, request := range map[string]func(*TransferRequest){
+			"left out": func(request *TransferRequest) { request.LeftOut = [][]string{test.omit} },
+			"omitted": func(request *TransferRequest) {
+				request.Omit = []OmitEntry{{Path: test.omit, Fingerprint: ""}}
+			},
+		} {
+			t.Run(name+", "+way, func(t *testing.T) {
+				t.Parallel()
+				walk := WalkUnit(UnitWalkRequest{
+					Policy: test.policy, Direction: TransferSeed,
+					Files:  []UnitFile{{Path: test.path, Content: []byte(test.content)}},
+					Shared: shared,
+					Adjust: func(_ int, member *TransferRequest) { request(member) },
+				})
+				require.True(t, walk.Members[0].Copied)
+				require.Empty(t, walk.Members[0].Result.Refusals)
+
+				require.NotNil(t, walk.Residue())
+			})
+		}
+	}
+}
+
+// What a removed setting holds besides credentials may well stand elsewhere.
+func TestARemovedSettingsOtherValuesMayStay(t *testing.T) {
+	t.Parallel()
+	walk := WalkUnit(UnitWalkRequest{
+		Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Shared: seedShared(), Adjust: nil,
+		Files: []UnitFile{{Path: ".claude/settings.json", Content: []byte(
+			`{"mcpServers":{"jira":{"type":"streamable-http","args":["--verbose","claude-opus"],` +
+				`"env":{"CLAUDE_MODE":"claude-opus"},"headers":{"Cookie":"claude"}}},"model":"claude-opus"}`)}},
+		LeftOut: map[string][][]string{".claude/settings.json": {{"mcpServers", "jira"}}},
+	})
+
+	require.True(t, walk.Members[0].Copied)
+	require.Empty(t, walk.Members[0].Result.Refusals)
+	require.Nil(t, walk.Residue())
+}
+
+func TestReviewImportChecksTheSelectionAcrossFiles(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{
+		{Path: unitJSON, Content: []byte(
+			`{"provider":{"acme":{"options":{"apiKey":"opaque-value-1","baseURL":"https://llm.example.com"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"note":"opaque-value-1"}`)},
+	}
+	complete := review(t, opencode2TransferPolicy(), files)
+
+	result := review(t, opencode2TransferPolicy(), files, settingNamed(t, complete, "provider.acme"))
+
+	require.Len(t, result.Refusals, 1)
+	require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+}
+
+func TestReviewImportLeavesWhatNeedsConsentUndecided(t *testing.T) {
+	t.Parallel()
+	result := review(t, codexTransferPolicy(), codexConfigFile(
+		"[model_providers.acme]\nname = \"OpenAI\"\nbase_url = \"https://llm.example.com\"\n"))
+
+	require.Equal(t, AdviseNothing, namedSetting(t, result, "model_providers.acme").Advice)
+}
+
+func TestReviewImportDoesNotRefuseForASecretTheImportCanOffer(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{{Path: unitJSON, Content: []byte(
+		`{"provider":{"p":{"options":{"apiKey":"{env:P_API_KEY}","baseURL":"https://api.example.com/v1"}}}}`)}})
+
+	require.Empty(t, result.Refusals)
+	provider := namedSetting(t, result, "provider.p")
+	require.Nil(t, provider.Refusal)
+	require.Nil(t, provider.Invalid)
+	require.Len(t, provider.Missing, 1)
+	require.Equal(t, "P_API_KEY", provider.Missing[0].EnvVar)
+	require.Empty(t, result.LeftOutPaths)
+}
+
+func TestReviewImportNeedsEverySettingOfAList(t *testing.T) {
+	t.Parallel()
+	files := []UnitFile{{Path: unitJSON, Content: []byte(
+		`{"provider":{"acme":{},"beta":{}},"enabled_providers":["acme","beta"]}`)}}
+	complete := review(t, opencode2TransferPolicy(), files)
+	acme := settingNamed(t, complete, "provider.acme")
+	beta := settingNamed(t, complete, "provider.beta")
+
+	result := review(t, opencode2TransferPolicy(), files, acme, beta)
+
+	require.Equal(t, []int{acme, beta}, namedSetting(t, result, "enabled_providers").Needs)
+}
+
+func TestReviewImportNamesOnlyMentionsThatStay(t *testing.T) {
+	t.Parallel()
+	files := claudeSettings(`{"mcpServers":{"jira":{"url":"u"}},"permissions":{"allow":["mcp__jira__get"]}}`)
+	complete := review(t, claudeCodeTransferPolicy(), files)
+
+	result := review(t, claudeCodeTransferPolicy(), files,
+		settingNamed(t, complete, "mcpServers.jira"), settingNamed(t, complete, "permissions.allow"))
+
+	require.Empty(t, namedSetting(t, result, "mcpServers.jira").MentionedBy)
+}
+
+func TestLeavingOutThePluginListKeepsItsFingerprint(t *testing.T) {
+	t.Parallel()
+	content := []byte(`{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"share":"manual"}`)
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: content})
+	require.Nil(t, refusal)
+
+	result := Transfer(TransferRequest{
+		Path: unitJSON, Policy: opencode2TransferPolicy(), DeclaredEnvVars: map[string][]string{}, Content: content,
+		LeftOut:      [][]string{{"plugins"}},
+		PrunePlugins: PluginSelection{Fingerprint: pluginFingerprint(document), Left: nil},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.JSONEq(t, `{"share":"manual"}`, string(result.Content))
 }

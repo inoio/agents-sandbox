@@ -418,9 +418,9 @@ type TransferResult struct {
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
-	// leftOutCredentials are the literal credentials of a file that settings
-	// were left out of (TransferRequest.LeftOut), which Residue looks for too.
-	leftOutCredentials []string
+	// removedCredentials are the values that may be credentials of the settings
+	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
+	removedCredentials []string
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
@@ -450,12 +450,14 @@ type staticLocation struct {
 
 // transferWalk is what the walk collected.
 type transferWalk struct {
-	document   *configdecode.TransferDocument
-	automatic  bool
-	refusals   []TransferRefusal
-	statics    []staticLocation
-	references []CredentialReference
-	approved   [][]string
+	// removedCredentials is TransferResult.removedCredentials.
+	removedCredentials []string
+	document           *configdecode.TransferDocument
+	automatic          bool
+	refusals           []TransferRefusal
+	statics            []staticLocation
+	references         []CredentialReference
+	approved           [][]string
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
@@ -503,7 +505,7 @@ func Transfer(req TransferRequest) TransferResult {
 		return result
 	}
 	result.Credentials = credentials
-	result.leftOutCredentials = leftOutCredentials(policy, automatic, req)
+	result.removedCredentials = walk.removedCredentials
 	result.References = walk.references
 	// Encode fails only for a tree no parser produces, and the walk parsed this
 	// one.
@@ -519,21 +521,6 @@ func Transfer(req TransferRequest) TransferResult {
 	slices.Sort(result.Dependencies)
 	result.Dependencies = slices.Compact(result.Dependencies)
 	return result
-}
-
-// leftOutCredentials are the literal credentials of the whole file, when
-// settings are left out of it: a left-out one is replaced nowhere.
-func leftOutCredentials(policy TransferPolicy, automatic bool, req TransferRequest) []string {
-	// gomutants:disable-next-line BRANCH_IF,INTEGER_DECREMENT reason="without left-out settings a second walk finds only what the first replaced"
-	if len(req.LeftOut) == 0 {
-		return nil
-	}
-	var values []string
-	req.LeftOut, req.authorizeAll = nil, true
-	for _, static := range walkTransfer(policy, automatic, req).statics {
-		values = append(values, static.value)
-	}
-	return values
 }
 
 // walkTransfer parses the file and walks it in document order, collecting
@@ -555,9 +542,13 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	if dropper, ok := policy.(stateDropper); ok {
 		walk.droppedState = dropper.DropState(document)
 	}
+	removedPaths := slices.Clone(req.LeftOut)
+	for _, entry := range req.Omit {
+		removedPaths = append(removedPaths, entry.Path)
+	}
+	walk.removedCredentials = credentialsAt(document, removedPaths)
 	removed, changed := omitEntries(document, req.Omit)
 	walk.omitted = removed
-	removeSettings(document, req.LeftOut)
 	// A table left out as a whole needs no pruning.
 	if req.PruneHooks != "" && !slices.ContainsFunc(removed, func(path []string) bool {
 		return slices.Equal(path, []string{keyHooks})
@@ -572,6 +563,8 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 			changed = true
 		}
 	}
+	// After the pruning, whose fingerprints are of the whole file.
+	removeSettings(document, req.LeftOut)
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
