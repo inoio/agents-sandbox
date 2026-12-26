@@ -1,6 +1,6 @@
 ---
 description: 'Plan for preparing the strict config transfer to become the default (#1227): decisions and order of work.'
-read_if: 'Working on #1227, #1447..#1456, #1458 or #1459; releasing or defaulting `experimental.strict-config-transfer`; what harnesses without a policy do after the flip.'
+read_if: 'Working on #1227, #1447..#1456, #1458, #1459 or #1461; releasing or defaulting `experimental.strict-config-transfer`; what harnesses without a policy do after the flip.'
 ---
 
 # Preparing the strict transfer default (#1227)
@@ -24,8 +24,8 @@ Policies exist for opencode2, claude-code and codex. Catalogue and policy rows d
   #1441.
 - `experimental.strict-config-transfer: false` keeps working with a warning for one minor release; then the heuristic is
   removed for harnesses that have a policy.
-- `bypassPermissions` and `auto` are offered in the import dialog with their effect named. `dontAsk` denies whatever
-  would prompt, so it restricts and is taken over.
+- `bypassPermissions` and `auto` are offered in the import dialog with their effect named, left out by default.
+  `dontAsk` denies whatever would prompt, so it restricts and is taken over.
 - The user chooses per setting what an import takes over, with recommendations accepted in one step (#1458). One
   unreviewed value no longer loses the whole import.
 - codex saves a session's config through the strict transfer, with the same selection as the other harnesses (#1459).
@@ -33,7 +33,7 @@ Policies exist for opencode2, claude-code and codex. Catalogue and policy rows d
 
 ## Before the opt-in release
 
-1. #1436 (PR #1446) and #1221 (PR #1442), so declarations do not change shape after users have them.
+1. Done: #1436 (PR #1446) and #1221 (PR #1442), so declarations do not change shape after users have them.
 2. The `claude-code/` directory name in seed refusals (part of #1449); the launcher reads `claude/`.
 3. #1452, fixtures of documented configs. First, because it measures the steps after it.
 4. #1458, the import selection (steps 1 and 2 of its design). It comes before the next two because it takes over part of
@@ -50,10 +50,10 @@ Then release, announce the switch, and collect refusals from real use.
    (probed). This is the main risk for existing users. Needs a safety review.
 2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
    (probed), and no journey asserts the save.
-3. #1459, the save selection, then codex's write-back, then providers with their key and saving settings that run a
-   program. Needs #1450; the codex, provider and program parts need a safety review.
+3. #1459, the save selection with unknown settings, then codex's write-back, then providers with their key, then
+   settings that run a program. Needs #1450 and #1451, the program part also item 4. Every part needs a safety review.
 4. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
-   the default change, since the harness rule is kept until then.
+   the default change, since the harness rule is taken over in any case.
 5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
 6. #1455, the learn journeys with the switch on, after #1450, #1451 and #1459. The codex ones assert a saved provider
    config, so they need its write-back.
@@ -75,6 +75,7 @@ The open questions of the selection are in [its design](2026-12-26-per-setting-s
 
 ## Also worth doing
 
-Not required for either release: #1349 parts 1 and 3 (more frequent under the strict seed), the reporting of what was
-written from #790, the "login needed" hint from #1352. Once #1436 lands, #1423 can be closed; #1431 (only the default
-copy is left) and #1408 (the import already asks per plugin) can be closed or narrowed.
+Not required for either release: #1461, a policy for pi, which keeps the heuristic until then; #1349 parts 1 and 3 (more
+frequent under the strict seed), the reporting of what was written from #790, the "login needed" hint from #1352. #1436
+covers the second point of #1423, the other two are open; #1431 (only the default copy is left) and #1408 (the import
+already asks per plugin) can be closed or narrowed.
