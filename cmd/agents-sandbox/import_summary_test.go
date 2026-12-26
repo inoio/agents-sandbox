@@ -456,3 +456,30 @@ func TestReportLeftOutSettingsHintsAtTheSetupOnlyOutsideIt(t *testing.T) {
 		})
 	}
 }
+
+func TestImportSummaryFollowsTheAdviceThatASwitchChanges(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1"}
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"sandbox_mode = \"read-only\"\nweb_search = \"indexed\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[0], "Take over:\n    1  sandbox_mode")
+	require.Contains(t, ui.questions[0], "Leave out:\n    2  web_search")
+	require.Contains(t, ui.questions[1], "Take over:\n    2  web_search")
+	require.Equal(t, []string{"sandbox_mode"}, namesOf(offer, answer.LeftOut))
+}
+
+func TestImportSummaryKeepsASwitchedSettingWhenItsAdviceChanges(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "c", "a")
+	ui.inputs = []string{"2", "1 2"}
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"sandbox_mode = \"read-only\"\nweb_search = \"indexed\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, []string{"sandbox_mode", "web_search"}, namesOf(offer, answer.LeftOut))
+}

@@ -46,8 +46,12 @@ const (
 
 // importSummary is the state of one import summary dialog.
 type importSummary struct {
-	offer  firstrun.SummaryOffer
-	review transfer.ImportReview
+	// advised is each setting's last recommendation, and chosen marks those
+	// the user decided, which no longer follow it.
+	advised map[int]transfer.ImportAdvice
+	chosen  map[int]bool
+	offer   firstrun.SummaryOffer
+	review  transfer.ImportReview
 	// states holds where each numbered setting stands, by its index in the
 	// review.
 	states map[int]settingState
@@ -116,7 +120,8 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 
 func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 	summary := &importSummary{
-		offer: offer, review: offer.Review(nil), states: map[int]settingState{}, numbered: nil, fixed: nil, notes: nil,
+		offer: offer, review: offer.Review(nil), states: map[int]settingState{},
+		advised: map[int]transfer.ImportAdvice{}, chosen: map[int]bool{}, numbered: nil, fixed: nil, notes: nil,
 	}
 	for index, setting := range summary.review.Settings {
 		switch {
@@ -125,6 +130,7 @@ func newImportSummary(offer firstrun.SummaryOffer) *importSummary {
 			summary.fixed = append(summary.fixed, index)
 		default:
 			summary.states[index] = initialState(setting.Advice)
+			summary.advised[index] = setting.Advice
 			summary.numbered = append(summary.numbered, index)
 		}
 	}
@@ -174,9 +180,10 @@ func (s *importSummary) leftOut() []int {
 	return leftOut
 }
 
-// settle judges the settings against the current choice and leaves out those
-// that cannot stay without what is left out, with a note. It reports whether it
-// left one out or nothing can be imported as chosen.
+// settle judges the settings against the current choice: one the user has not
+// chosen follows a changed recommendation, and one that cannot stay without what
+// is left out is left out with a note. It reports whether either happened or
+// nothing can be imported as chosen.
 func (s *importSummary) settle() bool {
 	changed := false
 	for again := true; again; {
@@ -184,6 +191,13 @@ func (s *importSummary) settle() bool {
 		s.review = s.offer.Review(s.leftOut())
 		for _, index := range s.numbered {
 			setting := s.review.Settings[index]
+			if setting.Advice != s.advised[index] {
+				s.advised[index] = setting.Advice
+				if !s.chosen[index] {
+					s.states[index] = initialState(setting.Advice)
+					changed, again = true, true
+				}
+			}
 			if s.states[index] == stateLeave || setting.Invalid == nil {
 				continue
 			}
@@ -399,6 +413,7 @@ func (s *importSummary) switchSettings(numbers string) {
 	}
 	for _, position := range positions {
 		index := s.numbered[position-1]
+		s.chosen[index] = true
 		if s.states[index] == stateTake {
 			s.states[index] = stateLeave
 		} else {
@@ -476,13 +491,15 @@ func (s *importSummary) offerToLeaveOut(ui termio.Confirmer, undecided []int) (b
 		return false, err
 	}
 	for _, index := range undecided {
-		s.states[index] = stateLeave
+		s.states[index], s.chosen[index] = stateLeave, true
 	}
 	return true, nil
 }
 
 func (s *importSummary) askSetting(ui termio.Prompter, index int) error {
 	setting := s.review.Settings[index]
+	// Either answer is the user's choice, and a failed question imports nothing.
+	s.chosen[index] = true
 	where := termio.EscapeControl(setting.File)
 	if setting.Line > 0 {
 		where += ", line " + strconv.Itoa(setting.Line)

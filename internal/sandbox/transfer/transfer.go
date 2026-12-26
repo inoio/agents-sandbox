@@ -848,17 +848,7 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 		key = ""
 	}
 	if tier && !v.userAuthorized(decoded, container) {
-		// A path whose own shape refuses, or a container a descendant of
-		// which would still refuse, is never offered: authorizing it could
-		// not clear the refusal.
-		if !v.admitsShape(rendered, node, container, key) {
-			return
-		}
-		if v.descendantsRefuse(decoded, rendered, node, name) {
-			return
-		}
-		v.refuse(ReasonUnsupportedPath, rendered, node.Offset)
-		v.walk.declarable = append(v.walk.declarable, DeclarablePath{Path: slices.Clone(decoded), Container: container})
+		v.visitUnauthorized(decoded, rendered, node, name, container, key)
 		return
 	}
 	switch decision.Disposition {
@@ -886,6 +876,29 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 	}
 }
 
+// visitUnauthorized walks a table with consent for single members member by
+// member, and refuses any other unreviewed node, offering its path where
+// authorizing it would clear the refusal.
+func (v *transferVisitor) visitUnauthorized(
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName, container bool, key string,
+) {
+	// A path whose own shape refuses, or a container a descendant of which
+	// would still refuse, is never offered: authorizing it could not clear the
+	// refusal.
+	if !v.admitsShape(rendered, node, container, key) {
+		return
+	}
+	if v.authorizesMembers(decoded, node) {
+		v.visitContainer(decoded, rendered, node, name)
+		return
+	}
+	if v.descendantsRefuse(decoded, rendered, node, name) {
+		return
+	}
+	v.refuse(ReasonUnsupportedPath, rendered, node.Offset)
+	v.walk.declarable = append(v.walk.declarable, DeclarablePath{Path: slices.Clone(decoded), Container: container})
+}
+
 // setsAside records an unreviewed node that is left out rather than refused, and
 // reports whether it did. A node inside a list has no path of its own to leave
 // out, so it refuses.
@@ -893,6 +906,7 @@ func (v *transferVisitor) setsAside(
 	decision Decision, decoded []string, node *configdecode.TransferValue, container bool,
 ) bool {
 	if !v.setAsideUnreviewed || decision.Disposition != Unreviewed || v.userAuthorized(decoded, container) ||
+		v.authorizesMembers(decoded, node) ||
 		lookupMember(v.context.Document, decoded...) != node {
 		return false
 	}
@@ -993,6 +1007,12 @@ func (v *transferVisitor) admitsContainer(rendered []int, node *configdecode.Tra
 		return false
 	}
 	return true
+}
+
+// authorizesMembers reports whether a user pattern authorizes something inside
+// the table at the decoded path.
+func (v *transferVisitor) authorizesMembers(decoded []string, node *configdecode.TransferValue) bool {
+	return node.Kind == configdecode.TransferObject && v.patterns.Below(decoded)
 }
 
 // userAuthorized reports whether a user pattern authorizes the node at the

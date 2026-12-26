@@ -133,8 +133,8 @@ Taking over a setting that is `not reviewed` also saves its name to learn.safe-k
 The [hook](#claude-code-hooks), [plugin](#opencode2-mcp-servers-and-plugins) and secret questions come first and are not
 repeated in the summary. Your host files are never edited.
 
-Without a terminal, or with `--yes`, the config is copied only if every setting is recommended for taking over;
-otherwise the import is refused and names the settings. Run `agents-sandbox run --setup` in a terminal to choose.
+A setting that runs a program is never preselected, also when a saved `learn.safe-key-patterns` entry allows it.
+Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
 
 ### Claude Code hooks
 
@@ -323,8 +323,8 @@ copied. A header counts as a credential when it is `Authorization`, `X-API-Key`,
 secret (`PRIVATE-TOKEN`, `X-Auth-Token`, `Ocp-Apim-Subscription-Key`). A bare value, or one behind `Bearer`, `Basic`, or
 `Token`, becomes `${MCP_<SERVER>_TOKEN}` with the scheme kept (`_API_KEY` for `X-API-Key`; otherwise the header's own
 name), and the secret is sent only to the server's host, in that header.
-The import summary names the host before you accept; a server that a saved `learn.safe-key-patterns` entry already
-covers, and the reviewed GitHub entry, are recommended for taking over. The reviewed GitHub entry stores its
+The import summary names the host before you accept. The reviewed GitHub entry, and a remote server that a saved
+`learn.safe-key-patterns` entry already covers, are recommended for taking over. The reviewed GitHub entry stores its
 token, scoped to `api.githubcopilot.com` and the `Authorization` header, without a question. After the import,
 agents-sandbox lists every header token it stored. A server
 that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
@@ -392,7 +392,7 @@ declare instead. A `{env:NAME}` reference copies only when a user `env.secret.ya
 secret whose host variable `NAME` is set is offered first: the prompt names each variable, its host, and any header limit,
 never a value, and accepting stores the variable's value as a secret for this repository, sent only to that host. The
 variable is read again when the import runs; one that is no longer set refuses the import. A non-interactive run, a
-declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the setting that holds it is left out of the import; without a terminal the import is refused. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, a key for a plain-`http` or local host, or one for an endpoint on a port other than 443. A `${NAME}` reference also needs that declaration's
+declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the setting that holds it is left out of the import. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, a key for a plain-`http` or local host, or one for an endpoint on a port other than 443. A `${NAME}` reference also needs that declaration's
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 

@@ -421,7 +421,7 @@ func TestSeedRefusesAFileThatChangedWhileTheSummaryWasOpen(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"theme":"x"}`},
 		SeedOptions{ChooseSettings: choose})
 
-	require.ErrorContains(t, err, "changed while the import dialog was open")
+	require.ErrorContains(t, err, "changed after the import read it")
 	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
 	require.False(t, installed, "an answer holds for the file the dialog showed")
 }
@@ -1670,7 +1670,7 @@ func TestSeedRefusesAHeaderTokenWhoseHostChangedDuringTheDialog(t *testing.T) {
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
 	}, SeedOptions{ChooseSettings: choose}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
 
-	require.ErrorContains(t, err, "changed while the import dialog was open")
+	require.ErrorContains(t, err, "changed after the import read it")
 	require.Zero(t, result.Secrets)
 	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
 	require.False(t, installed)
@@ -1695,7 +1695,7 @@ func TestSeedRefusesAnAddedHeaderTokenOnTheOfferedHost(t *testing.T) {
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
 	}, SeedOptions{ChooseSettings: choose}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
 
-	require.ErrorContains(t, err, "changed while the import dialog was open")
+	require.ErrorContains(t, err, "changed after the import read it")
 	require.Zero(t, result.Secrets)
 }
 

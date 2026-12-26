@@ -1,12 +1,16 @@
 package firstrun
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 )
 
 // leaveOutSettings records each summary offered and takes over everything but
@@ -106,4 +110,49 @@ func TestSeedShowsTheSplitServerOfTwoFilesBesideAnUnreviewedSetting(t *testing.T
 		map[string]string{"opencode.json": server, "opencode.jsonc": server}, SeedOptions{})
 
 	require.ErrorContains(t, err, "more than one config file gives an MCP server")
+}
+
+func TestSeedRefusesAConfigEditedWhileItWaitedForTheLockThoughNothingWasAsked(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var hostConfig string
+
+	slugDir, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(_ configpaths.ConfigPaths, dir string) {
+			hostConfig = dir
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				release, lockErr := acquire(slug, name, onWait)
+				writeHostFile(t, hostConfig, "opencode.jsonc",
+					`{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"formatter":true}`)
+				return release, lockErr
+			}
+		})
+
+	require.ErrorContains(t, err, "changed after the import read it")
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`,
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "docs")
+	require.NotContains(t, string(managed), "jira")
+	var saved []string
+	for _, pattern := range learnpatterns.Load(configpaths.Get(), "widget-abc", "claude-code").Patterns {
+		saved = append(saved, pattern.String())
+	}
+	require.Equal(t, []string{"mcpServers.docs.**"}, saved)
 }

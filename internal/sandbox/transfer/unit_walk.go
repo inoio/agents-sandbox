@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"path"
-	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -195,22 +194,36 @@ func (walk UnitWalk) Installed() []UnitDocument {
 }
 
 // Residue refuses the unit when a literal one member's walk replaced, or what
-// may be a credential of a setting it removed, still appears in a member's
-// installed document: each walk checks only what it replaced itself. The check reads decoded values, so an escaped character does not hide
-// the literal.
+// may be a credential of a setting it removed or of a checked-only member, still
+// appears in a member's installed document: each walk checks only what it
+// replaced itself. The check reads decoded values, so an escaped character does
+// not hide the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
+	values := walk.checkedOnlyCredentials()
 	for _, source := range walk.Copied() {
-		values := slices.Clone(source.Result.removedCredentials)
+		values = append(values, source.Result.removedCredentials...)
 		for _, credential := range source.Result.Credentials {
 			values = append(values, credential.Value)
 		}
-		for _, value := range values {
-			for _, member := range walk.Copied() {
-				if DocumentContains(member.Result.Installed, value) {
-					return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
-				}
+	}
+	for _, value := range values {
+		for _, member := range walk.Copied() {
+			if DocumentContains(member.Result.Installed, value) {
+				return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
 			}
 		}
 	}
 	return nil
+}
+
+// checkedOnlyCredentials are the possible credentials of the members that are
+// checked but never installed.
+func (walk UnitWalk) checkedOnlyCredentials() []string {
+	var values []string
+	for _, member := range walk.Members {
+		if member.Document != nil {
+			values = append(values, documentCredentials(member.Document)...)
+		}
+	}
+	return values
 }

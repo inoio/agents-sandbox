@@ -53,6 +53,7 @@ func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
 	for file, document := range documents {
 		texts.secrets = append(texts.secrets, credentialsAt(document, paths[file])...)
 	}
+	texts.secrets = append(texts.secrets, walk.checkedOnlyCredentials()...)
 	for _, member := range walk.Copied() {
 		texts.stored[member.File.Path] = member.Result.stored
 		// An empty value would hide every text.

@@ -413,7 +413,8 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
-  authorize is not recommended for taking over; the user decides.
+  authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes it recommended,
+  except for a setting that runs a program: what it runs may have changed since.
 - A mention of a left-out server is named only for settings that stay.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
   any reference is resolved. A remaining setting may mention a left-out server; the dialog names both.
@@ -426,10 +427,11 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
   bytes.
-- The values taking it over stores as secrets, and the unreviewed paths it authorizes.
+- The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
+  setting, so consent for one server does not cover another. The walk then reads that table member by member.
 
 A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
-the unit, left out or not, is never in a name, a line or the value on request. A command's arguments are quoted so that
+the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. A command's arguments are quoted so that
 different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
 otherwise hide what stands beside them.
 
@@ -443,7 +445,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 - **No summary.** Nothing to list, a managed copy that exists, or a refusal of the unit as a whole. The walk reports
   that refusal; a split across files is reported ahead of it, since an unauthorized path would hide it.
 - **Choice.** Numbers are stable. `c` switches numbers and ranges; an undecided setting switched is not asked about
-  again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
+  again. A setting the user has not chosen follows its recommendation when another choice changes it, and the summary
+  is shown again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
   all out. A setting that cannot stay without a left-out one is left out with a note naming both, and the summary
   returns. A setting refused in any case or with an undeclared secret has no number.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
@@ -451,9 +454,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.
 - **Consent.** A taken unreviewed setting saves its exact path, with `.**` for a container, to `learn.safe-key-patterns`
   when the unit installs.
-- **Files seen.** Each member is fingerprinted when the summary is shown; a changed or new file at the locked walk
-  refuses the unit.
-- **Without a terminal.** The unit installs only when every listed setting is recommended for taking over; otherwise the
+- **Files seen.** Each member is fingerprinted when the questions read it, also when no summary is shown; a changed or
+  new file at the locked walk refuses the unit.
+- **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
+  installs only when every listed setting is recommended for taking over; otherwise the
   refusal names the others and `--setup`.
 - **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
   taken over (`takeEverySetting`).
@@ -461,7 +465,7 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 ### Removed credentials
 
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
-possible credential of it stands in a copied setting. It reads the removed values by key and shape
+possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
 (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
 a credential shape, the argument of a secret-named flag, and any entry of an env, header or query table its rule does not
 clear. Values below 8 characters never count, since they stand in any config.

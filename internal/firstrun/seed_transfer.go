@@ -82,8 +82,8 @@ type declarations struct {
 	// leftOutNames what the report calls them.
 	leftOut      map[string][][]string
 	leftOutNames []string
-	// seen fingerprints the unit's files as the summary showed them, nil without
-	// a summary.
+	// seen fingerprints the unit's files as the questions read them, nil when the
+	// import stopped before the settings.
 	seen map[string][sha256.Size]byte
 	// importNothing is true when the user chose to import nothing.
 	importNothing bool
@@ -449,8 +449,8 @@ func summaryRefusals(agentName string, decl declarations, results []seedMemberWa
 		refusals = append(refusals, decl.refusal)
 	}
 	if decl.seen != nil && !maps.Equal(decl.seen, unitFingerprints(results)) {
-		refusals = append(refusals, "Your config changed while the import dialog was open, so what you "+
-			"answered no longer holds. Run it again.")
+		refusals = append(refusals, "Your config changed after the import read it, so what was asked and "+
+			"checked no longer holds. Run it again.")
 	}
 	return append(refusals, splitRefusals(agentName, decl.unitRefusals, walked)...)
 }

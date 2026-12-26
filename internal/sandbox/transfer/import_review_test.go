@@ -708,7 +708,7 @@ func TestReviewImportSaysWhatASettingDoesAndWhatAppliesWithoutIt(t *testing.T) {
 	}
 }
 
-func TestReviewImportTakesWhatSavedPatternsAlreadyAuthorize(t *testing.T) {
+func TestReviewImportKeepsProgramsLeftOutThatSavedPatternsAuthorize(t *testing.T) {
 	t.Parallel()
 	saved, err := keypattern.Compile("statusLine.**")
 	require.NoError(t, err)
@@ -720,7 +720,51 @@ func TestReviewImportTakesWhatSavedPatternsAlreadyAuthorize(t *testing.T) {
 		Files: claudeSettings(`{"statusLine":{"type":"command","command":"jq"},"fooPolicy":true}`),
 	}, nil)
 
-	require.Equal(t, AdviseTakeOver, namedSetting(t, result, "statusLine").Advice)
+	require.Equal(t, AdviseLeaveOut, namedSetting(t, result, "statusLine").Advice)
 	require.Empty(t, namedSetting(t, result, "statusLine").Consent)
 	require.Equal(t, AdviseNothing, namedSetting(t, result, "fooPolicy").Advice)
+}
+
+func TestReviewImportAuthorizesEachServerNotTheTableAboveThem(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
+		`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`))
+
+	for _, name := range []string{"docs", "jira"} {
+		require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers", name}, Container: true}},
+			namedSetting(t, result, "mcpServers."+name).Consent)
+	}
+}
+
+func TestReviewImportHidesAndRefusesACredentialOfACheckedOnlyFile(t *testing.T) {
+	t.Parallel()
+	result := review(t, opencode2TransferPolicy(), []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"apiKey":"rosebudpass"}`)},
+		{Path: unitJSON, Content: []byte(`{"note":"rosebudpass"}`)},
+	})
+
+	note := namedSetting(t, result, "note")
+	require.NotContains(t, note.Name+note.Shown+note.Value, "rosebudpass")
+	require.Len(t, result.Refusals, 1)
+	require.Equal(t, ReasonExcludedPath, result.Refusals[0].Refusal.Reason)
+}
+
+func TestWalkKeepsATableWithConsentForOneOfItsMembers(t *testing.T) {
+	t.Parallel()
+	saved, err := keypattern.Compile("mcpServers.docs.**")
+	require.NoError(t, err)
+	for name, direction := range map[string]Direction{"seed": TransferSeed, "write-back": TransferWriteBack} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := Transfer(TransferRequest{
+				Policy: claudeCodeTransferPolicy(), Direction: direction, Path: ".claude/settings.json",
+				Content:      []byte(`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`),
+				UserPatterns: []keypattern.Pattern{saved}, SetAsideUnreviewed: true,
+			})
+
+			require.Empty(t, result.Refusals)
+			require.NotNil(t, lookupMember(result.Installed, "mcpServers", "docs"))
+			require.Nil(t, lookupMember(result.Installed, "mcpServers", "jira"))
+		})
+	}
 }

@@ -62,6 +62,8 @@ func (run seedRun) offerSettings(
 	}
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	request, results, readable := run.unitRequest(policy, members, patterns, declared)
+	// Recorded also when nothing is asked: the lock must see the same files.
+	collected.seen = unitFingerprints(results)
 	if len(readable) != len(members) {
 		return
 	}
@@ -91,7 +93,6 @@ func (run seedRun) offerSettings(
 		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
 		return
 	}
-	collected.seen = unitFingerprints(results)
 	answer := opts.ChooseSettings(offer)
 	switch {
 	case answer.Refusal != "":

@@ -132,9 +132,12 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
-		if slices.ContainsFunc(consented[setting.file], func(path []string) bool {
-			return overlaps(path, setting.part.paths)
-		}) {
+		// A saved pattern never preselects a program: what it runs may have
+		// changed since the pattern was saved.
+		if judged.effect.kind != EffectRunsProgram &&
+			slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+				return overlaps(path, setting.part.paths)
+			}) {
 			advice = authorized(advice, consent[index])
 		}
 		line := ImportSetting{
@@ -185,8 +188,8 @@ func declarablePaths(walk UnitWalk) map[string][]DeclarablePath {
 	return declarable
 }
 
-// consent returns what each setting needs authorized. It refuses the settings
-// that hold a path no pattern can name.
+// consent returns what each setting needs authorized, never more than the
+// setting itself. It refuses the settings that hold a path no pattern can name.
 func (u *importUnit) consent(
 	declarable map[string][]DeclarablePath, refused map[int]*TransferRefusal,
 ) map[int][]DeclarablePath {
@@ -195,12 +198,7 @@ func (u *importUnit) consent(
 		if refused[index] != nil {
 			continue
 		}
-		var needed []DeclarablePath
-		for _, path := range declarable[setting.file] {
-			if overlaps(path.Path, setting.part.paths) {
-				needed = append(needed, path)
-			}
-		}
+		needed := setting.needed(declarable[setting.file])
 		switch {
 		case unnameable(needed):
 			refusal := FileRefusal(ReasonUnsupportedPath)
@@ -211,6 +209,29 @@ func (u *importUnit) consent(
 		}
 	}
 	return consent
+}
+
+// needed is what of declarable the setting needs authorized. Where a whole table
+// above the setting is declarable, only the setting's own members are named, so
+// that consent for one does not cover its siblings.
+func (s unitSetting) needed(declarable []DeclarablePath) []DeclarablePath {
+	var needed []DeclarablePath
+	for _, path := range declarable {
+		for _, own := range s.part.paths {
+			if !overlaps(path.Path, [][]string{own}) {
+				continue
+			}
+			if len(path.Path) >= len(own) {
+				needed = append(needed, path)
+				continue
+			}
+			kind := lookupMember(s.document, own...).Kind
+			needed = append(needed, DeclarablePath{
+				Path: own, Container: kind == configdecode.TransferObject || kind == configdecode.TransferArray,
+			})
+		}
+	}
+	return needed
 }
 
 // divide collects the settings of the walked members and returns the refusal of

@@ -290,7 +290,7 @@ func TestReviewImportAuthorizesWhatIsNeededBesideARefusedSetting(t *testing.T) {
 		`{"mcpServers": {"ok": {"command": "npx"}, "bad": {"apiKey": "sample-secret"}}}`))
 
 	require.NotNil(t, namedSetting(t, result, "mcpServers.bad").Refusal)
-	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}},
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers", "ok"}, Container: true}},
 		namedSetting(t, result, "mcpServers.ok").Consent)
 	require.Empty(t, namedSetting(t, result, "mcpServers.bad").Consent)
 }
