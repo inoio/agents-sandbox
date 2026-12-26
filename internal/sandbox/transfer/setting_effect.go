@@ -55,6 +55,9 @@ type settingEffect struct {
 	askAlways bool
 	// withholdsValue keeps a value that may be a token off the summary line.
 	withholdsValue bool
+	// quoted is config text that reason names, which a line hides where it may
+	// be a credential; empty when reason names none.
+	quoted string
 }
 
 var (
@@ -65,6 +68,7 @@ var (
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 	harmless = settingEffect{
 		kind:           EffectHarmless,
@@ -73,6 +77,7 @@ var (
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 )
 
@@ -84,6 +89,7 @@ func restricts(reason string) settingEffect {
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 }
 
@@ -95,6 +101,7 @@ func loosens(reason string) settingEffect {
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 }
 
@@ -107,6 +114,7 @@ func loosensByChoice(reason string) settingEffect {
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 }
 
@@ -118,6 +126,7 @@ func runsProgram(reason string) settingEffect {
 		without:        "",
 		askAlways:      false,
 		withholdsValue: false,
+		quoted:         "",
 	}
 }
 
@@ -125,7 +134,13 @@ func runsProgram(reason string) settingEffect {
 // it at every import, with warning.
 func chosenEveryTime(warning string) settingEffect {
 	return settingEffect{
-		kind: EffectUndecided, reason: warning, ownChoice: false, without: "", askAlways: true, withholdsValue: false,
+		kind:           EffectUndecided,
+		reason:         warning,
+		ownChoice:      false,
+		without:        "",
+		askAlways:      true,
+		withholdsValue: false,
+		quoted:         "",
 	}
 }
 
@@ -133,14 +148,21 @@ func chosenEveryTime(warning string) settingEffect {
 // its provider, or whose path nobody reviewed. The host is written in ASCII, so
 // that no character hides another.
 func unreviewedEndpoint(host string, hostReviewed, pathReviewed bool) settingEffect {
-	warning := "sends requests and any key to " + strings.Trim(strconv.QuoteToASCII(host), `"`)
+	warning := "sends requests and any key to " + inASCII(host)
 	if !hostReviewed {
 		warning += ", a host nobody reviewed for this provider"
 	}
 	if !pathReviewed {
 		warning += ", at an unreviewed URL path"
 	}
-	return chosenEveryTime(warning)
+	effect := chosenEveryTime(warning)
+	effect.quoted = host
+	return effect
+}
+
+// inASCII is text with every other character escaped.
+func inASCII(text string) string {
+	return strings.Trim(strconv.QuoteToASCII(text), `"`)
 }
 
 // endpointEffect judges the base URL of a provider by whether its host is the

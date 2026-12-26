@@ -147,6 +147,8 @@ entry allows it. Accepting one MCP server does not allow the others. The first-r
 
 ### Provider endpoints
 
+This applies to opencode2, Claude Code and codex when `experimental.strict-config-transfer` is `true`.
+
 A provider's base URL (opencode2's `baseURL`, claude-code's `ANTHROPIC_BASE_URL`, codex's `base_url`) decides where
 your requests and the provider's key go. It is preselected only when both are reviewed:
 

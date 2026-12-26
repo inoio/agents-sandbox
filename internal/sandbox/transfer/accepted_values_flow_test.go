@@ -554,3 +554,13 @@ func TestAnEmptyBaseURLNamesNoEndpoint(t *testing.T) {
 	require.Equal(t, EffectHarmless, setting.Effect)
 	require.Equal(t, AdviseTakeOver, setting.Advice)
 }
+
+func TestAnEndpointWarningDoesNotPrintAHostThatMayHoldACredential(t *testing.T) {
+	t.Parallel()
+	const token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
+	result := review(t, claudeCodeTransferPolicy(), claudeEndpoint("https://"+token+".example.com/v1"))
+
+	setting := result.Settings[0]
+	require.Equal(t, foreignHostWarning("(hidden)")+", at an unreviewed URL path", setting.Warning)
+	require.Equal(t, setting.Warning, setting.Reason)
+}
