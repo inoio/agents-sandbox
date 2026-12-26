@@ -397,12 +397,26 @@ func TestPiPathBelowAReferenceIsNoFragment(t *testing.T) {
 
 // A slash after an escape follows no reference.
 func TestPiPathAfterAnEscapeIsAFragment(t *testing.T) {
+	for _, value := range []string{"$$/abcdefghij", "$!/abcdefghij"} {
+		t.Run(value, func(t *testing.T) {
+			var values []string
+			for _, credential := range classify(".pi/agent/models.json",
+				`{"providers": {"acme": {"apiKey": "`+value+`"}}}`) {
+				values = append(values, credential.Value)
+			}
+			require.Contains(t, values, "abcdefghij")
+		})
+	}
+}
+
+func TestPiTokenAfterAPathBelowAReferenceIsAFragment(t *testing.T) {
 	var values []string
 	for _, credential := range classify(".pi/agent/models.json",
-		`{"providers": {"acme": {"apiKey": "$$/abcdefghij"}}}`) {
+		`{"providers": {"acme": {"apiKey": "${HOME}/projects${SEPARATOR}abcdefghijk"}}}`) {
 		values = append(values, credential.Value)
 	}
-	require.Contains(t, values, "abcdefghij")
+	require.Contains(t, values, "abcdefghijk")
+	require.NotContains(t, values, "projects")
 }
 
 func TestPiAssignedValueLosesItsQuotes(t *testing.T) {
