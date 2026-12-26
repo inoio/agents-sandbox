@@ -412,3 +412,39 @@ func TestRollBackStillReportsAnUnconfirmedSecretFileItLeavesInPlace(t *testing.T
 		})
 	}
 }
+
+func TestInstallPreconditionsRefuseWhatTheInstallWouldRefuse(t *testing.T) {
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	for name, test := range map[string]struct {
+		admitted   []admittedTransfer
+		secretFile string
+		link       bool
+		holds      bool
+	}{
+		"nothing in the way":               {holds: true},
+		"an invalid secret file":           {secretFile: "secrets: [", holds: false},
+		"a linked file and secrets":        {admitted: []admittedTransfer{fileBinding("KEY")}, link: true},
+		"a linked file and no secret":      {admitted: []admittedTransfer{fileBinding()}, link: true, holds: true},
+		"a plain secret file and a secret": {admitted: []admittedTransfer{fileBinding("KEY")}, holds: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			scopeDir := paths.UserSlugConfigDir("widget-abc")
+			require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+			run := seedRun{
+				agentName: "opencode2", paths: paths, slug: "widget-abc", scopeDir: scopeDir,
+				targetDir: filepath.Join(scopeDir, "opencode2"),
+			}
+			if test.secretFile != "" {
+				require.NoError(t, os.WriteFile(run.secretFile(), []byte(test.secretFile), 0o600))
+			}
+			if test.link {
+				require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "shared.yaml"), run.secretFile()))
+			}
+
+			require.Equal(t, test.holds, run.installPreconditionsHold(policy, test.admitted))
+		})
+	}
+}

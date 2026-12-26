@@ -233,6 +233,7 @@ func (run seedRun) transferSeedUnit(
 		unsaved: false, unconfirmed: false, checkedOnly: nil, droppedState: nil, acceptedPatterns: nil,
 	}
 	if decl.importNothing {
+		// gomutants:disable-next-line RETURN_ZERO reason="with nothing to install, nothing reads the unit's declarations"
 		return unit
 	}
 	if decl.stoppedAtPlugin != "" {

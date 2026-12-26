@@ -424,3 +424,18 @@ func TestUnsetEnvRestoresTheVariableOnCleanup(t *testing.T) {
 		t.Errorf("after cleanup %s = %q (present=%v), want %q present", name, value, ok, "original")
 	}
 }
+
+func TestWriteExecutableOpensTheFileToItsOwnerAlone(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "script")
+
+	WriteExecutable(t, path, []byte("#!/bin/sh\n"))
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode&0o077 != 0 || mode&0o700 != 0o700 {
+		t.Errorf("mode = %o, want the owner alone to read, write, and execute", mode)
+	}
+}

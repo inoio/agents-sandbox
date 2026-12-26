@@ -4,11 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 )
@@ -203,4 +205,47 @@ func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
 		saved = append(saved, pattern.String())
 	}
 	require.Equal(t, []string{"mcpServers.docs.**"}, saved)
+}
+
+func TestSeedShowsNoSummaryWhileAMemberCannotBeRead(t *testing.T) {
+	var offers []SummaryOffer
+
+	_, _, err := opencode2Seed(t, map[string]string{
+		"opencode.json":  `{"theme":"x"}`,
+		"opencode.jsonc": `{"layout":"` + strings.Repeat("y", configread.MaxBytes) + `"}`,
+	}, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
+
+	require.Error(t, err)
+	require.Empty(t, offers)
+}
+
+func TestSeedReportsNoLeftOutSettingsForARefusedUnit(t *testing.T) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		var offers []SummaryOffer
+		answer := leaveOutSettings(&offers, "layout")(offer)
+		writeHostFile(t, filepath.Dir(offer.HostPaths[0]), "opencode.jsonc", `{"theme":["x"],"layout":"y"}`)
+		return answer
+	}
+
+	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"theme":"x","layout":"y"}`},
+		SeedOptions{ChooseSettings: choose})
+
+	require.ErrorContains(t, err, "changed after the import read it")
+	require.Empty(t, result.LeftOutSettings)
+}
+
+func TestSeedAsksNothingMoreOnceThePluginsAreStopped(t *testing.T) {
+	var offers []SummaryOffer
+	var asked []string
+
+	_, _, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"share":"manual","plugins":["./local.ts"]}`},
+		SeedOptions{
+			SelectPlugin:   decidePlugins(&asked, map[string]PluginDecision{"./local.ts": PluginStop}),
+			ChooseSettings: leaveOutSettings(&offers),
+		})
+
+	require.Error(t, err)
+	require.Empty(t, offers)
+	require.NotContains(t, err.Error(), "changed after the import read it")
 }

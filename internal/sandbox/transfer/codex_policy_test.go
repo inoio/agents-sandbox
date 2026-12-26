@@ -650,3 +650,9 @@ func TestCodexCredentialStoreDecisionAdmitsOnlyKnownStores(t *testing.T) {
 		require.Equal(t, Refuse, decision.Disposition, name)
 	}
 }
+
+func TestCodexShowsTheIDOfAServerAndOfAProvider(t *testing.T) {
+	t.Parallel()
+	require.True(t, codexPolicy{}.ShownSegment([]string{"mcp_servers", "srv"}))
+	require.True(t, codexPolicy{}.ShownSegment([]string{"model_providers", "acme"}))
+}

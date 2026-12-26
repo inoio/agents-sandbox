@@ -431,3 +431,17 @@ type failingReader struct{}
 func (f *failingReader) Read([]byte) (int, error) {
 	return 0, errors.New("read failed")
 }
+
+func TestSelectShowsTheDefaultBeforeAsking(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	ui := New(strings.NewReader("\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui.(*printer).isTerminal = func(int) bool { return true }
+
+	got, err := ui.Select("What to do?", []Choice{{Label: "Keep", Key: "k", Description: "Keep it"}}, "k")
+	if err != nil || got != "k" {
+		t.Fatalf("got %q, %v; want k", got, err)
+	}
+	if !strings.Contains(stderr.String(), "default [k]") {
+		t.Errorf("want the default line, got %q", stderr.String())
+	}
+}

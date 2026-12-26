@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
@@ -867,4 +868,25 @@ func TestWalkKeepsATableWithConsentForOneOfItsMembers(t *testing.T) {
 			require.Nil(t, lookupMember(result.Installed, "mcpServers", "jira"))
 		})
 	}
+}
+
+func TestNeededNamesOnlyTheSettingsOwnPaths(t *testing.T) {
+	t.Parallel()
+	const content = `{"table":{"object":{},"list":[1],"scalar":1},"other":1}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), len(content))
+	require.NoError(t, err)
+	own := [][]string{{"table", "object"}, {"table", "list"}, {"table", "scalar"}, {"other"}}
+	setting := unitSetting{file: "f", document: document, part: settingPart{paths: own}}
+
+	needed := setting.needed([]DeclarablePath{
+		{Path: []string{"table"}, Container: true},
+		{Path: []string{"other"}, Container: true},
+	})
+
+	require.Equal(t, []DeclarablePath{
+		{Path: []string{"table", "object"}, Container: true},
+		{Path: []string{"table", "list"}, Container: true},
+		{Path: []string{"table", "scalar"}, Container: false},
+		{Path: []string{"other"}, Container: true},
+	}, needed)
 }
