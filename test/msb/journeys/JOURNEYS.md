@@ -412,6 +412,47 @@ Scenario: strict-codex-seed
   And the user quits the harness and the launcher exits 0
 ```
 
+## imported-key-upstream
+
+Runs on: opencode2, claude-code, codex
+
+Network profile: `host`
+
+Not yet:
+
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2, claude-code and codex have a strict import that creates a provider's secret (#1454)
+
+```gherkin
+Scenario: imported-key-upstream
+  Given the journey runs on a project of its own (upstreamauth)
+  And a fresh isolated home
+  And a stub stands in for the provider, and the sandbox reaches nothing else
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds a config with a provider key
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user accepts what the import asks
+  Then the harness TUI comes up
+  # check
+  And the imported secret is limited to the provider's host and headers
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  And the user stops the project VM
+  And later runs may reach public hosts
+  And the user runs `agents-sandbox run`
+  And the user answers what the harness asks at its start
+  Then the harness TUI comes up
+  # check
+  And the VM's variable for the secret holds a value other than the key
+  When the user sends the prompt "journeys imported key turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the provider's host receives the turn with the real key in its header
+```
+
 ## core-session
 
 Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, mistral-vibe, grok-build

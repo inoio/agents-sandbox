@@ -27,16 +27,17 @@ const (
 // journey therefore points it at a bundle of the runtime and stub CAs.
 const stubCAEnv = "NODE_EXTRA_CA_CERTS"
 
-// stubTLS is a test CA and a server certificate it issued for the VM's name
-// for the host, which the VM and the fake browser both reach the stub under.
+// stubTLS is a test CA and a server certificate it issued for the name the
+// stub is reached under.
 type stubTLS struct {
 	caPEM  []byte
 	pool   *x509.CertPool
 	server tls.Certificate
 }
 
-// newStubTLS issues a fresh, short-lived test CA and server certificate.
-func newStubTLS() (*stubTLS, error) {
+// newStubTLS issues a fresh, short-lived test CA and a server certificate for
+// host.
+func newStubTLS(host string) (*stubTLS, error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	// gomutants:disable-next-line BRANCH_IF reason="key generation fails only on a broken system random source, which a test cannot provoke"
 	if err != nil {
@@ -72,8 +73,8 @@ func newStubTLS() (*stubTLS, error) {
 	serverTemplate := &x509.Certificate{
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="a test certificate's serial is no contract; any value the parser accepts serves"
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: stubGatewayHost},
-		DNSNames:     []string{stubGatewayHost},
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
 		NotBefore:    now.Add(-time.Hour),
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="the validity only has to outlast a suite run; its exact length is no contract"
 		NotAfter:    now.Add(24 * time.Hour),

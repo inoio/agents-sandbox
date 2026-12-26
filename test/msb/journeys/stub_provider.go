@@ -62,6 +62,10 @@ type StubRequest struct {
 	DecodeError string
 	// TLS records the actual incoming transport, not the advertised scheme.
 	TLS bool
+	// Host and ServerName are the request's Host header and, over TLS, the name
+	// the client's handshake asked for.
+	Host       string
+	ServerName string
 	// Credential digests allow exact assertions without retaining header values
 	// in request diagnostics. Only a single, non-empty header value is accepted.
 	authorization [sha256.Size]byte
@@ -144,7 +148,7 @@ const stubLoopback = "127.0.0.1"
 // The client must trust CAPEM; trusting it proves transport only, not that msb
 // intercepted the connection or substituted a secret.
 func StartTLSStubProvider(tb driver.TB) (StubProvider, error) {
-	certificates, err := newStubTLS()
+	certificates, err := newStubTLS(stubGatewayHost)
 	// gomutants:disable-next-line BRANCH_IF reason="newStubTLS fails only on a broken system random source, which a test cannot provoke"
 	if err != nil {
 		return nil, err
@@ -248,6 +252,8 @@ func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Req
 		Method: request.Method, Path: request.URL.Path, Model: completion.Model, Side: completion.side(),
 		DecodeError:   decodeError,
 		TLS:           request.TLS != nil,
+		Host:          request.Host,
+		ServerName:    serverName(request.TLS),
 		authorization: credentialDigest(request.Header, "Authorization"),
 		apiKey:        credentialDigest(request.Header, "X-Api-Key"),
 	}
@@ -276,6 +282,14 @@ func (p *stubProvider) ServeHTTP(response http.ResponseWriter, request *http.Req
 	default:
 		http.NotFound(response, request)
 	}
+}
+
+// serverName is the name a TLS handshake asked for, empty without TLS.
+func serverName(state *tls.ConnectionState) string {
+	if state == nil {
+		return ""
+	}
+	return state.ServerName
 }
 
 // turnProtocol is one model protocol the stub speaks: the path suffix of its

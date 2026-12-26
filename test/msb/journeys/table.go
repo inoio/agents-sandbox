@@ -15,6 +15,7 @@ var Journeys = []Journey{
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
 	strictCodexSeedJourney,
+	importedKeyUpstreamJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -122,6 +123,11 @@ var Exemptions = map[string]map[string]string{
 		strictCodexSeedJourney,
 		"the journey drives the import of codex's hooks and config; claude-code's travel in its settings "+
 			"(strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)",
+		nil,
+	),
+	importedKeyUpstreamJourney.Name: exemptionsFor(
+		importedKeyUpstreamJourney,
+		"only opencode2, claude-code and codex have a strict import that creates a provider's secret (#1454)",
 		nil,
 	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
