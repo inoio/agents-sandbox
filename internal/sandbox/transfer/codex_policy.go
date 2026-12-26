@@ -215,7 +215,7 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
 		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
-			havingEffect(endpointEffect(usualCodexBasePath)),
+			havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
 		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
 		// Either sends a credential the import does not scope: the user's OpenAI
 		// login, or the key outside an HTTPS request.
@@ -264,7 +264,7 @@ func codexSandboxMode(document *configdecode.TransferDocument) string {
 // default for the workspace the launcher trusts. Without prompts a read-only
 // agent cannot get out of its sandbox; in any other it only asks less.
 var codexApprovalEffect rowEffect = func(
-	node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
 	switch node.Scalar {
 	case "on-request":
@@ -284,7 +284,7 @@ var codexApprovalEffect rowEffect = func(
 // Without its own sandbox codex turns cached into live, but keeps a configured
 // indexed or disabled.
 var codexWebSearchEffect rowEffect = func(
-	node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
 	searchesLive := codexSandboxMode(document) == codexFullAccess
 	without := "cached search results"

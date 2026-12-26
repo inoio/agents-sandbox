@@ -11,6 +11,12 @@ import (
 
 const gatewayToken = "sk-gateway-0123456789abcdefghij"
 
+// foreignGatewayWarning is the warning for an unreviewed path on an unreviewed
+// host.
+func foreignGatewayWarning(host string) string {
+	return foreignHostWarning(host) + ", at an unreviewed URL path"
+}
+
 func opencode2Files(content string) []UnitFile {
 	return []UnitFile{{Path: ".config/opencode/opencode.json", Content: []byte(content)}}
 }
@@ -53,7 +59,7 @@ func TestOpencode2UnusualBaseURLPathIsOnlyTakenByChoice(t *testing.T) {
 		require.Nil(t, provider.Refusal, name)
 		require.NotEmpty(t, provider.Consent, name)
 		require.Equal(t, AdviseNothing, provider.Advice, name)
-		require.Equal(t, unreviewedEndpoint("llm.example.com").reason, provider.Warning, name)
+		require.Equal(t, foreignGatewayWarning("llm.example.com"), provider.Warning, name)
 		require.Equal(t, provider.Warning, provider.Reason, name)
 		require.Empty(t, provider.LeftOutWarning, name)
 	}
@@ -71,7 +77,7 @@ func TestASavedPatternDoesNotPreselectAnUnusualEndpoint(t *testing.T) {
 	}, nil)
 
 	require.Equal(t, AdviseNothing, result.Settings[0].Advice)
-	require.Equal(t, unreviewedEndpoint("llm.example.com").reason, result.Settings[0].Warning)
+	require.Equal(t, foreignGatewayWarning("llm.example.com"), result.Settings[0].Warning)
 }
 
 func TestOpencode2BaseURLPathThatMayHoldATokenStaysRefused(t *testing.T) {
@@ -132,11 +138,11 @@ func TestAnEndpointWarningNamesTheHost(t *testing.T) {
 	}{
 		"port": {
 			"https://llm.example.com:443/gateway",
-			"sends requests and any key to llm.example.com:443, at an unreviewed URL path",
+			foreignGatewayWarning("llm.example.com:443"),
 		},
 		"not ASCII": {
 			"https://ll\u043c.example.com/gateway",
-			"sends requests and any key to ll\\u043c.example.com, at an unreviewed URL path",
+			foreignGatewayWarning("ll\\u043c.example.com"),
 		},
 	} {
 		result := review(t, opencode2TransferPolicy(), opencode2Files(
@@ -208,7 +214,7 @@ func TestClaudeGatewayWithAPathAndATokenIsOnlyTakenByChoice(t *testing.T) {
 	gateway := result.Settings[0]
 	require.Nil(t, gateway.Refusal)
 	require.Equal(t, AdviseNothing, gateway.Advice)
-	require.Equal(t, unreviewedEndpoint("llm.example.com").reason, gateway.Warning)
+	require.Equal(t, foreignGatewayWarning("llm.example.com"), gateway.Warning)
 	require.Equal(t, []DeclarablePath{{Path: []string{"env", "ANTHROPIC_BASE_URL"}, Container: false}}, gateway.Consent)
 	require.Len(t, gateway.Secrets, 1)
 	require.Equal(t, "llm.example.com", gateway.Secrets[0].Host)
@@ -320,30 +326,16 @@ func TestASavedPatternDoesNotPreselectAnUnusualCodexEndpoint(t *testing.T) {
 
 	provider := namedSetting(t, result, "model_providers.acme")
 	require.Equal(t, AdviseNothing, provider.Advice)
-	require.Equal(t, unreviewedEndpoint("llm.acme.example").reason, provider.Warning)
+	require.Equal(t, foreignGatewayWarning("llm.acme.example"), provider.Warning)
 }
 
-func TestAReviewedEndpointPathCarriesNoWarning(t *testing.T) {
+func TestAnUnreviewedPathOnTheReviewedHostNamesThePath(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		policy TransferPolicy
-		files  []UnitFile
-	}{
-		"claude host": {claudeCodeTransferPolicy(), claudeSettings(
-			`{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com"}}`)},
-		"claude slash": {claudeCodeTransferPolicy(), claudeSettings(
-			`{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com/"}}`)},
-		"claude not a URL": {claudeCodeTransferPolicy(), claudeSettings(
-			`{"env":{"ANTHROPIC_BASE_URL":"http://[::1"}}`)},
-		"opencode2 catalogued path": {opencode2TransferPolicy(), opencode2Files(
-			`{"provider":{"anthropic":{"options":{"baseURL":"https://llm.example.com/v1/"}}}}`)},
-		"codex usual path": {codexTransferPolicy(), codexConfigFile(
-			"[model_providers.acme]\nbase_url = \"https://llm.acme.example/v1\"\n")},
-	} {
-		result := review(t, test.policy, test.files)
+	result := review(t, opencode2TransferPolicy(),
+		opencode2Endpoint("anthropic", "https://api.anthropic.com/gateway"))
 
-		require.Empty(t, result.Settings[0].Warning, name)
-	}
+	require.Equal(t, "sends requests and any key to api.anthropic.com, at an unreviewed URL path",
+		result.Settings[0].Warning)
 }
 
 func TestAnEndpointWarningWinsOverTheOtherEffectsOfItsPart(t *testing.T) {
@@ -360,7 +352,7 @@ func TestAnEndpointWarningWinsOverTheOtherEffectsOfItsPart(t *testing.T) {
 	} {
 		result := review(t, test.policy, test.files)
 
-		require.Equal(t, unreviewedEndpoint("llm.example.com").reason, result.Settings[0].Warning, name)
+		require.Equal(t, foreignGatewayWarning("llm.example.com"), result.Settings[0].Warning, name)
 	}
 }
 
@@ -408,4 +400,167 @@ func TestOpencode2DoesNotPrintADeclaredModelThatMayBeAToken(t *testing.T) {
 		require.Equal(t, "a model the built-in catalogue does not list", setting.Reason, key)
 		require.Empty(t, setting.Shown, key)
 	}
+}
+
+func foreignHostWarning(host string) string {
+	return "sends requests and any key to " + host + ", a host nobody reviewed for this provider"
+}
+
+func opencode2Endpoint(provider, baseURL string) []UnitFile {
+	return opencode2Files(`{"provider":{"` + provider + `":{"options":{"baseURL":"` + baseURL + `"}}}}`)
+}
+
+func opencode2NativeEndpoint(provider, baseURL string) []UnitFile {
+	return opencode2Files(`{"providers":{"` + provider + `":{"settings":{"baseURL":"` + baseURL + `"}}}}`)
+}
+
+func claudeEndpoint(baseURL string) []UnitFile {
+	return claudeSettings(`{"env":{"ANTHROPIC_BASE_URL":"` + baseURL + `"}}`)
+}
+
+func codexEndpointFile(provider, baseURL string) []UnitFile {
+	return codexConfigFile("[model_providers." + provider + "]\nbase_url = \"" + baseURL + "\"\n")
+}
+
+// reviewSaved reviews files with a saved pattern that covers the endpoint.
+func reviewSaved(t *testing.T, policy TransferPolicy, files []UnitFile, pattern string) ImportSetting {
+	t.Helper()
+	shared := seedShared()
+	shared.UserPatterns = patterns(t, pattern)
+	result := ReviewImport(UnitWalkRequest{
+		Policy: policy, Direction: TransferSeed, Shared: shared, Adjust: nil, Files: files,
+	}, nil)
+	require.Len(t, result.Settings, 1)
+	return result.Settings[0]
+}
+
+func TestAnEndpointOnAForeignHostIsOnlyTakenByChoice(t *testing.T) {
+	t.Parallel()
+	const foreign = "https://llm.example.com"
+	for name, test := range map[string]struct {
+		policy  TransferPolicy
+		files   []UnitFile
+		pattern string
+	}{
+		"opencode2 options, known path": {
+			opencode2TransferPolicy(), opencode2Endpoint("anthropic", foreign+"/v1"),
+			"provider.anthropic.options.baseURL",
+		},
+		"opencode2 options, no path": {
+			opencode2TransferPolicy(), opencode2Endpoint("anthropic", foreign),
+			"provider.anthropic.options.baseURL",
+		},
+		"opencode2 settings, known path": {
+			opencode2TransferPolicy(), opencode2NativeEndpoint("openai", foreign+"/v1"),
+			"providers.openai.settings.baseURL",
+		},
+		"opencode2 settings, no path": {
+			opencode2TransferPolicy(), opencode2NativeEndpoint("openai", foreign),
+			"providers.openai.settings.baseURL",
+		},
+		"claude-code, no path": {claudeCodeTransferPolicy(), claudeEndpoint(foreign), "env.ANTHROPIC_BASE_URL"},
+		"claude-code, slash":   {claudeCodeTransferPolicy(), claudeEndpoint(foreign + "/"), "env.ANTHROPIC_BASE_URL"},
+		"codex, known path": {
+			codexTransferPolicy(), codexEndpointFile("openrouter", foreign+"/v1"),
+			"model_providers.openrouter.base_url",
+		},
+		"codex, no path": {
+			codexTransferPolicy(), codexEndpointFile("openrouter", foreign),
+			"model_providers.openrouter.base_url",
+		},
+	} {
+		setting := reviewSaved(t, test.policy, test.files, test.pattern)
+
+		require.Nil(t, setting.Refusal, name)
+		require.Equal(t, AdviseNothing, setting.Advice, name)
+		require.Equal(t, foreignHostWarning("llm.example.com"), setting.Warning, name)
+	}
+}
+
+func TestAnEndpointOnTheHostReviewedForItsProviderCarriesNoWarning(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		policy TransferPolicy
+		files  []UnitFile
+	}{
+		"SDK default": {
+			opencode2TransferPolicy(), opencode2Endpoint("anthropic", "https://api.anthropic.com/v1"),
+		},
+		"catalogued API host": {
+			opencode2TransferPolicy(), opencode2NativeEndpoint("openrouter", "https://openrouter.ai/api/v1"),
+		},
+		"catalogued local host with a port": {
+			opencode2TransferPolicy(), opencode2Endpoint("lmstudio", "http://127.0.0.1:1234/v1"),
+		},
+		"any case": {claudeCodeTransferPolicy(), claudeEndpoint("https://API.Anthropic.com")},
+		"codex":    {codexTransferPolicy(), codexEndpointFile("openrouter", "https://openrouter.ai/api/v1")},
+		"no URL":   {claudeCodeTransferPolicy(), claudeEndpoint("")},
+	} {
+		result := review(t, test.policy, test.files)
+
+		require.Empty(t, result.Settings[0].Warning, name)
+	}
+}
+
+func TestEveryHostOfAProviderWithoutAKnownHostIsUnreviewed(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		policy TransferPolicy
+		files  []UnitFile
+		host   string
+	}{
+		"custom provider": {
+			opencode2TransferPolicy(), opencode2Endpoint("acme", "https://api.anthropic.com/v1"),
+			"api.anthropic.com",
+		},
+		"per-resource host": {
+			opencode2TransferPolicy(), opencode2Endpoint("azure", "https://acme.openai.azure.com/openai/v1"),
+			"acme.openai.azure.com",
+		},
+		"local endpoint": {
+			codexTransferPolicy(), codexEndpointFile("local", "http://localhost:11434/v1"), "localhost:11434",
+		},
+		"another provider's host": {
+			opencode2TransferPolicy(), opencode2Endpoint("anthropic", "https://api.openai.com/v1"),
+			"api.openai.com",
+		},
+	} {
+		result := review(t, test.policy, test.files)
+
+		require.Equal(t, foreignHostWarning(test.host), result.Settings[0].Warning, name)
+		require.Equal(t, AdviseNothing, result.Settings[0].Advice, name)
+	}
+}
+
+// A JavaScript harness reads a host from some of these where Go reads none.
+func TestAnEndpointWithoutAReadableHostIsOnlyTakenByChoice(t *testing.T) {
+	t.Parallel()
+	for _, baseURL := range []string{
+		"https:/llm.example.com", "https:llm.example.com", "llm.example.com",
+		`https://api.anthropic.com\\@llm.example.com`,
+	} {
+		setting := reviewSaved(t, claudeCodeTransferPolicy(), claudeEndpoint(baseURL), "env.ANTHROPIC_BASE_URL")
+
+		require.Equal(t, AdviseNothing, setting.Advice, baseURL)
+		require.Equal(t, "sends requests and any key to an endpoint whose host cannot be read",
+			setting.Warning, baseURL)
+	}
+}
+
+func TestAnEmptyBaseURLNamesNoEndpoint(t *testing.T) {
+	t.Parallel()
+	setting := reviewSaved(t, claudeCodeTransferPolicy(), claudeEndpoint(""), "env.ANTHROPIC_BASE_URL")
+
+	require.Equal(t, EffectHarmless, setting.Effect)
+	require.Equal(t, AdviseTakeOver, setting.Advice)
+}
+
+func TestAnEndpointWarningDoesNotPrintAHostThatMayHoldACredential(t *testing.T) {
+	t.Parallel()
+	const token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"
+	result := review(t, claudeCodeTransferPolicy(), claudeEndpoint("https://"+token+".example.com/v1"))
+
+	setting := result.Settings[0]
+	require.Equal(t, foreignHostWarning("(hidden)")+", at an unreviewed URL path", setting.Warning)
+	require.Equal(t, setting.Warning, setting.Reason)
 }

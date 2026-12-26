@@ -309,9 +309,21 @@ endpoint-host fallback names no host for it, so no secret scope widens from a co
   an opaque run, a hex or UUID segment), as it is for claude-code's key. Under `providers` only a known key shape
   refuses: such a path may hold an account id, and its URL was declarable before. Query, fragment, userinfo and the
   scheme rules still refuse.
-- An endpoint path nobody reviewed (also codex's `base_url` and claude-code's `ANTHROPIC_BASE_URL`) has the effect
-  `unreviewedEndpoint`: undecided with a warning that names the host, and asked at every import. A saved pattern authorizes the walk and
-  never preselects it, and without a terminal the import refuses.
+- An endpoint path nobody reviewed (also codex's `base_url` and claude-code's `ANTHROPIC_BASE_URL`) is taken over only
+  by choice ([endpoints](#endpoints-nobody-reviewed)).
+
+### Endpoints nobody reviewed
+
+A provider's base URL (both opencode2 spellings, claude-code's `ANTHROPIC_BASE_URL`, codex's `base_url`) is harmless
+only when its host and its path are reviewed. Otherwise it has the effect `unreviewedEndpoint`: undecided with a warning
+that names the host, asked at every import, never preselected by a saved pattern, and refused without a terminal.
+
+- **Reviewed host:** the one a key of that provider id is scoped to without a base URL (`defaultHost`): the catalogue's
+  API host, else the reviewed SDK default host. claude-code's provider is `anthropic`. The id is matched as spelled. A
+  provider outside the catalogue, or one without a fixed host, has none, local hosts included. Ports are not compared.
+- A non-empty value whose host Go cannot read is treated alike, since a JavaScript harness may still find one there.
+- The write-back needs no such rule: it holds a base URL fixed, and a new provider is consented with its host, skipped
+  by default.
 
 ### OpenCode 2 native providers
 
@@ -403,7 +415,7 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   `cached` into `live`.
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
   or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over. An
-  [unreviewed endpoint path](#model-names-and-endpoint-paths) is undecided and carries a warning.
+  [unreviewed endpoint](#endpoints-nobody-reviewed) is undecided and carries a warning.
 - A path without a row, and a row nobody classified (codex's `otel`), are undecided and get no advice. A row that admits
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
@@ -525,7 +537,7 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   guest variable's value; the `strict-claude-seed` journey runs this seed in a real VM and checks the scope and that the VM holds only the placeholder, but not that the upstream accepts the substituted key. claude-code asks "Do you want to use this API key?" on its first start after the seed, defaulting to No. The endpoint is `api.anthropic.com` unless `env.ANTHROPIC_BASE_URL` is set; the URL is allowed
   (and the key scoped to its host) only as an `https` URL with a lowercase DNS name of at least two labels and a letter-led
   top label, no port, userinfo, query or fragment. With a path beyond `/` that holds no token, the key is scoped to the
-  host and the URL itself is the user's [choice](#model-names-and-endpoint-paths). Any other base URL (http, local name, address)
+  host; the URL itself is the user's [choice](#endpoints-nobody-reviewed), as is one on a host other than Anthropic's. Any other base URL (http, local name, address)
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
   local-gateway route. A value that holds a reference refuses as unauthorized: claude-code has no reference form.
 - **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the

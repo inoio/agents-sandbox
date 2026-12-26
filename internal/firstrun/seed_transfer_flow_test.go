@@ -124,7 +124,7 @@ func TestSeedRefusesALiteralKeyThatRecursInAnotherMember(t *testing.T) {
 	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{
 		{
 			"opencode.json",
-			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plainkey99"}}}}`,
+			`{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"plainkey99"}}}}`,
 		},
 		{"opencode.jsonc", `{"provider":{"y":{"name":"plainkey99"}}}`},
 	}, SeedOptions{})
@@ -170,8 +170,8 @@ func TestSeedKeepsSecretsWhoseOnlyFailureFollowedTheRename(t *testing.T) {
 	}
 
 	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"provider":{` +
-		`"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}},` +
-		`"y":{"options":{"baseURL":"https://api.y.example/v1","apiKey":"sk-y-BBBBBBBB"}}}}`}}, SeedOptions{})
+		`"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}},` +
+		`"cerebras":{"options":{"baseURL":"https://api.cerebras.ai/v1","apiKey":"sk-y-BBBBBBBB"}}}}`}}, SeedOptions{})
 
 	require.ErrorContains(t, err, "wrote 1 file(s) whose durability could not be confirmed")
 	require.ErrorContains(t, err, filepath.Join(slugDir, "env.secret.yaml"))
@@ -186,6 +186,23 @@ func TestSeedKeepsSecretsWhoseOnlyFailureFollowedTheRename(t *testing.T) {
 func opencode2Seed(t *testing.T, files map[string]string, opts SeedOptions) (string, SeedResult, error) {
 	t.Helper()
 	return opencode2SeedAfter(t, files, opts, nil)
+}
+
+// choosing answers the import summary as a user who leaves nothing out, as a
+// custom provider's endpoint needs a user, unless the test chooses itself.
+func choosing(opts SeedOptions) SeedOptions {
+	if opts.ChooseSettings == nil {
+		opts.ChooseSettings = func(SummaryOffer) SummaryAnswer {
+			return SummaryAnswer{LeftOut: nil, ImportNothing: false, Refusal: ""}
+		}
+	}
+	return opts
+}
+
+// choosingSeed is opencode2Seed for a user who is asked.
+func choosingSeed(t *testing.T, files map[string]string, opts SeedOptions) (string, SeedResult, error) {
+	t.Helper()
+	return opencode2Seed(t, files, choosing(opts))
 }
 
 // opencode2SeedAfter is opencode2Seed with prepare run on the fresh config
@@ -219,7 +236,7 @@ func managedOpencode2(slugDir, name string) (string, bool) {
 
 const opencode2ProviderConfig = `{
   // a provider and a rule
-  "provider": {"x": {"options": {"baseURL": "https://api.x.example/v1", "apiKey": "sk-x-literal"}}},
+  "provider": {"xai": {"options": {"baseURL": "https://api.x.ai/v1", "apiKey": "sk-x-literal"}}},
   "permissions": [{"action": "read", "resource": "*.env", "effect": "deny"},
                   {"action": "*", "resource": "*", "effect": "allow"}]
 }`
@@ -235,7 +252,7 @@ func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
 	require.Equal(t, 1, result.Secrets)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
-	require.Contains(t, managed, `"apiKey": "${X_API_KEY}"`)
+	require.Contains(t, managed, `"apiKey": "${XAI_API_KEY}"`)
 	require.NotContains(t, managed, "sk-x-literal")
 	var installed struct {
 		Permissions []map[string]string `json:"permissions"`
@@ -246,8 +263,8 @@ func TestSeedTransfersTheOpencode2Unit(t *testing.T) {
 		{"action": "*", "resource": "*", "effect": "allow"},
 	}, installed.Permissions, "the rules install in order with their effects")
 	secrets := readSeedSecrets(t, slugDir)
-	require.Equal(t, "sk-x-literal", secrets["X_API_KEY"].Value)
-	require.Equal(t, []string{"api.x.example"}, secrets["X_API_KEY"].Hosts)
+	require.Equal(t, "sk-x-literal", secrets["XAI_API_KEY"].Value)
+	require.Equal(t, []string{"api.x.ai"}, secrets["XAI_API_KEY"].Hosts)
 }
 
 func TestSeedRefusesTheWholeUnit(t *testing.T) {
@@ -346,7 +363,7 @@ func TestSeedRefusesAV1V2PairSplitAcrossTheUnit(t *testing.T) {
 }
 
 func TestSeedRequiresAPreexistingReferenceDeclaration(t *testing.T) {
-	const document = `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"${EXISTING}"}}}}`
+	const document = `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"${EXISTING}"}}}}`
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{})
 	require.ErrorContains(t, err, "references a secret that is not declared")
@@ -357,7 +374,7 @@ func TestSeedRequiresAPreexistingReferenceDeclaration(t *testing.T) {
 	paths := configpaths.Get()
 	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "EXISTING",
 		envsecret.SecretSpec{
-			Value: "v", Hosts: []string{"api.x.example"}, Placeholder: envsecret.PlaceholderFor("EXISTING"),
+			Value: "v", Hosts: []string{"api.x.ai"}, Placeholder: envsecret.PlaceholderFor("EXISTING"),
 		}))
 	hostHome := t.TempDir()
 	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
@@ -387,12 +404,12 @@ func TestSeedCopiesADollarReferenceOnlyToItsDeclaredPlaceholder(t *testing.T) {
 			// A declaration without a placeholder reaches the VM as $MSB_EXISTING,
 			// which a verbatim ${EXISTING} never matches.
 			require.NoError(t, envsecret.WriteSecretSpec(slugDir, "EXISTING",
-				envsecret.SecretSpec{Value: "v", Hosts: []string{"api.x.example"}}))
+				envsecret.SecretSpec{Value: "v", Hosts: []string{"api.x.ai"}}))
 			hostHome := t.TempDir()
 			hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")
 			require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
 			require.NoError(t, os.WriteFile(hostFile, []byte(
-				`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"`+reference+`"}}}}`,
+				`{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"`+reference+`"}}}}`,
 			), 0o600))
 
 			_, err := SeedFromHost(
@@ -471,8 +488,8 @@ func TestSeedAppliesTheLoadedPatterns(t *testing.T) {
 }
 
 func TestSeedRefusesACredentialTwoUnitFilesClaimDifferently(t *testing.T) {
-	slugDir, result, err := opencode2Seed(t, map[string]string{
-		"opencode.json":  `{"provider":{"x.y":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+	slugDir, result, err := choosingSeed(t, map[string]string{
+		"opencode.json":  `{"provider":{"x.y":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		"opencode.jsonc": `{"provider":{"x-y":{"options":{"baseURL":"https://other.example/v1","apiKey":"sk-x-BBBBBBBB"}}}}`,
 	}, SeedOptions{})
 
@@ -640,11 +657,14 @@ func TestSeedRefusesASpellingPairSplitAcrossTheUnit(t *testing.T) {
 
 func TestSeedMigratesTheCredentialsOfEveryMember(t *testing.T) {
 	_, result, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"provider":{"a":{"options":{"baseURL":"https://a.example/v1","apiKey":"sk-a-AAAAAAAA"},
-			"models":{"m":{}}},"b":{"options":{"baseURL":"https://b.example/v1","apiKey":"sk-b-BBBBBBBB"}}}}`},
+		{
+			"opencode.json",
+			`{"provider":{"groq":{"options":{"baseURL":"https://api.groq.com/v1","apiKey":"sk-a-AAAAAAAA"},
+			"models":{"m":{}}},"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"sk-b-BBBBBBBB"}}}}`,
+		},
 		{
 			"opencode.jsonc",
-			`{"provider":{"c":{"options":{"baseURL":"https://c.example/v1","apiKey":"sk-c-CCCCCCCC"}}}}`,
+			`{"provider":{"cohere":{"options":{"baseURL":"https://api.cohere.com/v1","apiKey":"sk-c-CCCCCCCC"}}}}`,
 		},
 	}, SeedOptions{})
 
@@ -663,7 +683,7 @@ func TestSeedInstallsNoCopyWhenASecretCannotBeWritten(t *testing.T) {
 	require.NoError(t, os.WriteFile(
 		hostFile,
 		[]byte(
-			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+			`{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		),
 		0o600,
 	))
@@ -839,7 +859,7 @@ func TestSeedInstallsNoCopyWhenAnAdmittedSecretCannotBeWritten(t *testing.T) {
 	slugDir, result, err := opencode2SeedInOrder(t, [][2]string{
 		{
 			"opencode.json",
-			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+			`{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		},
 	}, SeedOptions{})
 
@@ -929,7 +949,7 @@ func TestSeedRefusesALiteralKeyThatRecursEscapedInAnotherMember(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 		{
 			"opencode.json",
-			`{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"plain\"key99"}}}}`,
+			`{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"plain\"key99"}}}}`,
 		},
 		{"opencode.jsonc", `{"provider":{"y":{"name":"plain\"key99"}}}`},
 	}, SeedOptions{})
@@ -946,7 +966,7 @@ func TestSeedRestoresTheSecretFileWhenACopyFails(t *testing.T) {
 	slugDir := paths.UserSlugConfigDir("widget-abc")
 	failSecondManagedCopy(t)
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json":  `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json":  `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		"opencode.jsonc": `{"share":"disabled"}`,
 	})
 
@@ -973,7 +993,7 @@ func TestSeedRestoresAnExistingSecretFileWhenACopyFails(t *testing.T) {
 	require.NoError(t, err)
 	failSecondManagedCopy(t)
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json":  `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json":  `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		"opencode.jsonc": `{"share":"disabled"}`,
 	})
 
@@ -995,7 +1015,7 @@ func TestSeedRefusesAManagedCopyThatAppearedWhileItRan(t *testing.T) {
 	paths := configpaths.Get()
 	managedDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 	})
 	writeHostFile(t, managedDir, "opencode.json", `{"share":"manual"}`)
 
@@ -1077,8 +1097,8 @@ func TestSeedSavesNoAcceptedPatternForAUnitItDoesNotInstall(t *testing.T) {
 		},
 		"could not be bound": func(t *testing.T, slugDir string) {
 			t.Helper()
-			require.NoError(t, envsecret.WriteSecretSpec(slugDir, "X_API_KEY",
-				envsecret.SecretSpec{Value: "other", Hosts: []string{"api.x.example"}}))
+			require.NoError(t, envsecret.WriteSecretSpec(slugDir, "XAI_API_KEY",
+				envsecret.SecretSpec{Value: "other", Hosts: []string{"api.x.ai"}}))
 		},
 	} {
 		t.Run(refusal, func(t *testing.T) {
@@ -1087,7 +1107,7 @@ func TestSeedSavesNoAcceptedPatternForAUnitItDoesNotInstall(t *testing.T) {
 			conflicting(t, paths.UserSlugConfigDir("widget-abc"))
 			hostFiles := writeOpencode2HostFiles(t, map[string]string{
 				"opencode.json": `{"mcp":{"srv":{"type":"local"}},` +
-					`"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+					`"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 			})
 
 			_, err := SeedFromHost(
@@ -1144,7 +1164,7 @@ func TestSeedRefusesToWriteSecretsThroughASymlinkedSecretFile(t *testing.T) {
 			link := filepath.Join(slugDir, "env.secret.yaml")
 			require.NoError(t, os.Symlink(target, link))
 			hostFiles := writeOpencode2HostFiles(t, map[string]string{
-				"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+				"opencode.json": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 			})
 
 			_, err := SeedFromHost(
@@ -1191,7 +1211,7 @@ func TestSeedAddsSecretsToARegularSecretFile(t *testing.T) {
 		Value: "v", Hosts: []string{"owned.example"},
 	}))
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 	})
 
 	_, err := SeedFromHost(
@@ -1264,7 +1284,7 @@ func TestSeedReportsASecretFileItCouldNotRestoreApartFromLeftoverCopies(t *testi
 	t.Cleanup(func() { removeManagedCopy = restore })
 	removeManagedCopy = func(string) error { return errors.New("read-only file system") }
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json":  `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json":  `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 		"opencode.jsonc": `{"share":"disabled"}`,
 	})
 
@@ -1276,7 +1296,7 @@ func TestSeedReportsASecretFileItCouldNotRestoreApartFromLeftoverCopies(t *testi
 	secretFile := filepath.Join(slugDir, "env.secret.yaml")
 	require.ErrorContains(t, err, "left 1 managed config file(s) from a failed install in place")
 	require.ErrorContains(t, err, "could not restore "+secretFile+" after a failed install")
-	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
+	require.ErrorContains(t, err, "the install wrote XAI_API_KEY there")
 	for clause := range strings.SplitSeq(err.Error(), "; ") {
 		if strings.Contains(clause, "remove them") {
 			require.NotContains(t, clause, secretFile, "the secret file is never offered for removal")
@@ -1295,7 +1315,7 @@ func TestSeedSaysItLeftASecretFileThatChangedDuringAFailedInstall(t *testing.T) 
 		return errors.New("disk full")
 	}
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 	})
 
 	_, err := SeedFromHost(
@@ -1304,7 +1324,7 @@ func TestSeedSaysItLeftASecretFileThatChangedDuringAFailedInstall(t *testing.T) 
 	)
 
 	require.ErrorContains(t, err, "left "+secretFile+" as it is, because it changed during a failed install")
-	require.ErrorContains(t, err, "the install wrote X_API_KEY there")
+	require.ErrorContains(t, err, "the install wrote XAI_API_KEY there")
 	require.ErrorContains(t, err, "bound to sessions, including this run, until you delete its entry")
 	require.NotContains(t, err.Error(), "sk-x-AAAAAAAA")
 }
@@ -1322,7 +1342,7 @@ func TestSeedSaysTheSecretFileWasRemovedDuringAFailedInstall(t *testing.T) {
 		return errors.New("disk full")
 	}
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
-		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
+		"opencode.json": `{"provider":{"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 	})
 
 	_, err := SeedFromHost(

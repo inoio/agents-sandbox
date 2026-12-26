@@ -313,9 +313,10 @@ out before. Everything is escaped; logs, warnings and refusals still carry no va
 taking over, else it is refused and names the settings. A save writes nothing.
 
 **Declared patterns** in `learn.safe-key-patterns` keep working, and taking over an unreviewed setting on import still
-saves one, until the save no longer needs it (step 6). One exception: a base URL with an unreviewed path is asked at
-every import and never preselected, since a pattern names the setting's path, not its value, and so cannot tell the URL
-that was approved from another.
+saves one, until the save no longer needs it (step 6). One exception: a base URL on an unreviewed host or with an
+unreviewed path is asked at every import and never preselected, since a pattern names the setting's path, not its value,
+and so cannot tell the URL that was approved from another
+([contract](../specs/onboarding/learn-mode/config-transfer.md#endpoints-nobody-reviewed)).
 
 ## Security of saving agent-writable content
 

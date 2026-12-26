@@ -128,15 +128,15 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 		recommend ImportAdvice
 	}{
 		"reviewed provider": {
-			opencode2PolicyName, `{"provider":{"acme":{"options":{"baseURL":"u","apiKey":"k"}}}}`,
+			opencode2PolicyName, `{"provider":{"anthropic":{"options":{"baseURL":"https://api.anthropic.com","apiKey":"k"}}}}`,
 			EffectHarmless, AdviseTakeOver,
 		},
 		"provider with an unreviewed option": {
-			opencode2PolicyName, `{"provider":{"acme":{"options":{"foo":1,"baseURL":"u"}}}}`,
+			opencode2PolicyName, `{"provider":{"anthropic":{"options":{"foo":1,"baseURL":"https://api.anthropic.com"}}}}`,
 			EffectUndecided, AdviseNothing,
 		},
 		"codex provider": {
-			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, EffectHarmless, AdviseTakeOver,
+			codexPolicyName, `{"model_providers":{"openrouter":{"base_url":"https://openrouter.ai/api/v1"}}}`, EffectHarmless, AdviseTakeOver,
 		},
 		"codex provider with an unreviewed option": {
 			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, EffectUndecided, AdviseNothing,
@@ -165,7 +165,7 @@ func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {
 		},
 		"empty permission block": {opencode2PolicyName, `{"permission":{}}`, EffectHarmless, AdviseTakeOver},
 		"claude key and base URL": {
-			claudeCodePolicyName, `{"env":{"ANTHROPIC_API_KEY":"x","ANTHROPIC_BASE_URL":"u"}}`,
+			claudeCodePolicyName, `{"env":{"ANTHROPIC_API_KEY":"x","ANTHROPIC_BASE_URL":"https://api.anthropic.com"}}`,
 			EffectHarmless, AdviseTakeOver,
 		},
 
@@ -244,7 +244,7 @@ func TestLeavingAPartOutWarnsWhatIsThenMissing(t *testing.T) {
 		},
 		"local MCP server": {claudeCodePolicyName, `{"mcpServers":{"a":{"command":"x"}}}`, ""},
 		"reviewed provider": {
-			codexPolicyName, `{"model_providers":{"acme":{"base_url":"u"}}}`, "",
+			codexPolicyName, `{"model_providers":{"openrouter":{"base_url":"https://openrouter.ai/api/v1"}}}`, "",
 		},
 		"provider with an unreviewed option": {
 			codexPolicyName, `{"model_providers":{"acme":{"foo":1}}}`, restrictionMaybeMissing,

@@ -226,13 +226,13 @@ func TestCodexSeedAsksAboutNodeForTheHooksThatNeedIt(t *testing.T) {
 
 // A refused config does not stop the hooks, and refused hooks not the config.
 func TestCodexSeedImportsConfigAndHooksIndependently(t *testing.T) {
-	const provider = "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n"
+	const provider = "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\n"
 	host := newCodexHost(t, map[string]string{
 		".codex/config.toml": provider + "http_headers = { \"X-Corp-Auth\" = \"corp-secret-value-123\" }\n",
 		".codex/hooks.json":  codexStopHooks,
 	})
 	result, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
-	require.ErrorContains(t, err, "it holds a credential (at `model_providers.corp.http_headers`)")
+	require.ErrorContains(t, err, "it holds a credential (at `model_providers.openrouter.http_headers`)")
 	require.Equal(t, 1, result.CodexHooks.Imported)
 	require.NoFileExists(t, host.managed("config.toml"))
 
@@ -254,7 +254,7 @@ func TestCodexSeedImportsConfigAndHooksIndependently(t *testing.T) {
 	}, result.CodexHooks.Problems)
 	config := host.read(t, "config.toml")
 	require.Contains(t, config, "env_key")
-	require.Contains(t, config, "CORP_API_KEY")
+	require.Contains(t, config, "OPENROUTER_API_KEY")
 	for _, absent := range []string{"sk-corp-inline", "sk-ant", "hooks"} {
 		require.NotContains(t, config, absent)
 	}

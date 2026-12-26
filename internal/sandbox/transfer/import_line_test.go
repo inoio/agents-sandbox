@@ -352,3 +352,33 @@ func TestReviewImportNumbersANameWithATokenRun(t *testing.T) {
 
 	require.Equal(t, "entry 1", result.Settings[0].Name)
 }
+
+func TestLineTextsHideACredentialOfTheUnitInTheTextAReasonNames(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only what the hiding reads
+	texts := &lineTexts{secrets: []string{"plainvalue"}}
+
+	require.Equal(t, foreignHostWarning("(hidden)"),
+		texts.reason(unreviewedEndpoint("plainvalue.example.com", false, true)))
+	require.Equal(t, foreignHostWarning("llm.example.com"),
+		texts.reason(unreviewedEndpoint("llm.example.com", false, true)))
+	require.Equal(t, "runs a program", texts.reason(runsProgram("runs a program")))
+}
+
+func TestLineTextsHideAHostWrittenWithEscapes(t *testing.T) {
+	t.Parallel()
+	//exhaustruct:ignore // only what the hiding reads
+	texts := &lineTexts{secrets: []string{"plainvalue"}}
+
+	require.Equal(t, foreignHostWarning("(hidden)"),
+		texts.reason(unreviewedEndpoint("plainvalue.münchen.example", false, true)))
+}
+
+func TestLineTextsKeepAReasonThatNamesNoConfigText(t *testing.T) {
+	t.Parallel()
+	// An empty credential is held by every text, also by the one not named.
+	//exhaustruct:ignore // only what the hiding reads
+	texts := &lineTexts{secrets: []string{""}}
+
+	require.Equal(t, "runs a program", texts.reason(runsProgram("runs a program")))
+}

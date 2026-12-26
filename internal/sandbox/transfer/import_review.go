@@ -135,9 +135,10 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
+		reason := texts.reason(judged.effect)
 		var warning string
 		if judged.effect.askAlways {
-			warning = judged.effect.reason
+			warning = reason
 		}
 		// gomutants:disable-next-line EXPRESSION_REMOVE reason="every undecided setting is the user tier's, so it is among the approved paths, and authorized changes no other advice without consent"
 		if !judged.effect.askAlways && slices.ContainsFunc(consented[setting.file], func(path []string) bool {
@@ -151,7 +152,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
 			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
 			Advice: advice, Effect: judged.effect.kind, Default: judged.effect.without,
-			Reason: judged.effect.reason, Warning: warning, LeftOutWarning: judged.leftOut,
+			Reason: reason, Warning: warning, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
 			Refusal:     refused[index], Missing: unit.missing[index], Invalid: nil, Needs: nil,
 		}

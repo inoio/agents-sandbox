@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	envReferenceProvider = `{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+	envReferenceProvider = `{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 	envReferenceHeader = `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 		`"headers":{"Authorization":"Bearer {env:JIRA_TOKEN}"}}}}}`
@@ -61,13 +61,13 @@ func TestSeedCreatesTheSecretAnEnvReferenceLacks(t *testing.T) {
 	require.Len(t, offers, 1)
 	require.Len(t, offers[0].Secrets, 1)
 	require.Equal(t, "P_API_KEY", offers[0].Secrets[0].EnvVar)
-	require.Equal(t, "api.example.com", offers[0].Secrets[0].Host)
+	require.Equal(t, "openrouter.ai", offers[0].Secrets[0].Host)
 	require.Equal(t, []string{"P_API_KEY"}, result.CreatedSecrets)
 	secrets, readErr := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
 	require.NoError(t, readErr)
 	require.Contains(t, string(secrets), "P_API_KEY")
 	require.Contains(t, string(secrets), hostSecretValue)
-	require.Contains(t, string(secrets), "api.example.com")
+	require.Contains(t, string(secrets), "openrouter.ai")
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
 	require.Contains(t, managed, "{env:P_API_KEY}")
@@ -152,7 +152,7 @@ func TestSeedRefusesWhenTheHostVariableVanishesAfterTheOffer(t *testing.T) {
 // the secret the dialog named, so the unit refuses.
 func TestSeedRefusesWhenTheReferenceMovedToAnotherHostAfterTheOffer(t *testing.T) {
 	var hostDir string
-	changed := `{"provider":{"p":{"options":{"baseURL":"https://other.example.org/v1","apiKey":"{env:P_API_KEY}"}}}}`
+	changed := `{"provider":{"openrouter":{"options":{"baseURL":"https://other.example.org/v1","apiKey":"{env:P_API_KEY}"}}}}`
 	accept := func(SecretOffer) bool {
 		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
 		return true
@@ -236,15 +236,16 @@ func TestSeedNeverOffersASecretForAPatternOrLocalHost(t *testing.T) {
 		"https://a.localhost/v1",
 	} {
 		offered := false
-		document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
+		document := `{"provider":{"openrouter":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
 
-		_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+		slugDir, _, _ := choosingSeed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 			CreateSecrets: func(SecretOffer) bool { offered = true; return true },
 			LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
 		})
 
 		require.False(t, offered, baseURL)
-		require.Error(t, err, baseURL)
+		managed, _ := managedOpencode2(slugDir, "opencode.jsonc")
+		require.NotContains(t, managed, "P_API_KEY", baseURL)
 	}
 }
 
@@ -287,8 +288,8 @@ func TestSeedRollsBackACreatedSecretWhenTheInstallFails(t *testing.T) {
 func TestSeedOffersNoSecretWhenTwoReferencesScopeOneNameDifferently(t *testing.T) {
 	offered := false
 	document := `{"provider":{` +
-		`"a":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
-		`"b":{"options":{"baseURL":"https://b.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`
+		`"groq":{"options":{"baseURL":"https://api.groq.com/v1","apiKey":"{env:P_API_KEY}"}},` +
+		`"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"{env:P_API_KEY}"}}}}`
 
 	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
@@ -301,7 +302,7 @@ func TestSeedOffersNoSecretWhenTwoReferencesScopeOneNameDifferently(t *testing.T
 
 func TestSeedOffersNoSecretWhenAKeyAndAHeaderShareOneName(t *testing.T) {
 	offered := false
-	document := `{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:SHARED}"}}},` +
+	document := `{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1","apiKey":"{env:SHARED}"}}},` +
 		`"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m",` +
 		`"headers":{"Authorization":"Bearer {env:SHARED}"}}}}}`
 
@@ -344,7 +345,7 @@ func TestSeedOffersTheSecretAndTheDeclarationOfOneFileTogether(t *testing.T) {
 	var secretOffers []SecretOffer
 	var promptOrder []string
 	summaryOffers := 0
-	document := `{"theme":"x","provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+	document := `{"theme":"x","provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -375,7 +376,7 @@ func TestSeedOffersTheSecretAndTheDeclarationOfOneFileTogether(t *testing.T) {
 
 // Importing nothing after accepting the secret stores no secret.
 func TestSeedStoresNoSecretWhenTheImportIsDeclined(t *testing.T) {
-	document := `{"theme":"x","provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+	document := `{"theme":"x","provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -419,13 +420,13 @@ func TestSeedNeverOffersASecretNamedByAHeaderBoundDeclaration(t *testing.T) {
 // config under a different claim would be refused under the lock, so it is not offered.
 func TestSeedOffersNoSecretThatCollidesWithAStaticCredentialOfTheConfig(t *testing.T) {
 	document := `{"provider":{` +
-		`"p":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"` + hostSecretValue + `"}},` +
-		`"q":{"options":{"baseURL":"https://b.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`
+		`"groq":{"options":{"baseURL":"https://api.groq.com/v1","apiKey":"` + hostSecretValue + `"}},` +
+		`"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"{env:GROQ_API_KEY}"}}}}`
 
 	offered := false
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": "another-host-secret-BBBBBBBB"}),
+		LookupEnv:     hostEnvironment(map[string]string{"GROQ_API_KEY": "another-host-secret-BBBBBBBB"}),
 	})
 
 	require.False(t, offered)
@@ -458,9 +459,9 @@ func TestSeedOffersNoSecretWhenTwoReferencesDifferOnlyInTheHeader(t *testing.T) 
 func TestSeedSkipsAnOfferedSecretTheConfigNoLongerReferencesAndKeepsTheRest(t *testing.T) {
 	var hostDir string
 	both := `{"provider":{` +
-		`"p":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"{env:FIRST_KEY}"}},` +
-		`"q":{"options":{"baseURL":"https://b.example.com/v1","apiKey":"{env:SECOND_KEY}"}}}}`
-	onlySecond := `{"provider":{"q":{"options":{"baseURL":"https://b.example.com/v1","apiKey":"{env:SECOND_KEY}"}}}}`
+		`"groq":{"options":{"baseURL":"https://api.groq.com/v1","apiKey":"{env:FIRST_KEY}"}},` +
+		`"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"{env:SECOND_KEY}"}}}}`
+	onlySecond := `{"provider":{"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"{env:SECOND_KEY}"}}}}`
 	accept := func(SecretOffer) bool {
 		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(onlySecond), 0o600))
 		return true
@@ -522,9 +523,9 @@ func TestSeedOffersTheSecretAndTheDeclarationOfAReferenceUnderAnUnreviewedPath(t
 func TestSeedOffersEachAgreedSecretOnce(t *testing.T) {
 	var offers []SecretOffer
 	document := `{"provider":{` +
-		`"b":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:AGREED_KEY}"}},` +
-		`"c":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:AGREED_KEY}"}},` +
-		`"d":{"options":{"baseURL":"https://y.example.com/v1","apiKey":"{env:LAST_KEY}"}}}}`
+		`"zai":{"options":{"baseURL":"https://api.z.ai/v1","apiKey":"{env:AGREED_KEY}"}},` +
+		`"zai-coding-plan":{"options":{"baseURL":"https://api.z.ai/v1","apiKey":"{env:AGREED_KEY}"}},` +
+		`"cerebras":{"options":{"baseURL":"https://api.cerebras.ai/v1","apiKey":"{env:LAST_KEY}"}}}}`
 
 	_, _, _ = opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		CreateSecrets: acceptSecretOffers(&offers),
@@ -547,14 +548,14 @@ func TestSeedOffersEachAgreedSecretOnce(t *testing.T) {
 func TestSeedOffersNoSecretWhenTheFileRefusesForAnotherReason(t *testing.T) {
 	for name, document := range map[string]string{
 		"a second reference whose variable is unset": `{"provider":{` +
-			`"a":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
-			`"b":{"options":{"baseURL":"https://y.example.com/v1","apiKey":"{env:UNSET_KEY}"}}}}`,
+			`"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"{env:P_API_KEY}"}},` +
+			`"cerebras":{"options":{"baseURL":"https://api.cerebras.ai/v1","apiKey":"{env:UNSET_KEY}"}}}}`,
 		"a credential no policy classifies": `{"provider":{` +
-			`"a":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
-			`"b":{"options":{"baseURL":"https://y.example.com/v1","apiKey":5}}}}`,
+			`"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"{env:P_API_KEY}"}},` +
+			`"cerebras":{"options":{"baseURL":"https://api.cerebras.ai/v1","apiKey":5}}}}`,
 		"a second provider whose baseURL is refused": `{"provider":{` +
-			`"a":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
-			`"b":{"options":{"baseURL":"https://user:pw@y.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`,
+			`"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"{env:P_API_KEY}"}},` +
+			`"cerebras":{"options":{"baseURL":"https://user:pw@api.cerebras.ai/v1","apiKey":"{env:P_API_KEY}"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			offered := false
@@ -577,7 +578,7 @@ func TestSeedOffersNoSecretWhenTheFileRefusesForAnotherReason(t *testing.T) {
 // A created secret whose value the config holds elsewhere would leave the value
 // in the managed copy, so no secret is offered and the unit is refused.
 func TestSeedOffersNoSecretWhoseValueTheConfigStillHolds(t *testing.T) {
-	document := `{"provider":{"p":{"name":"acme-blue","options":{"baseURL":"https://api.example.com/v1",` +
+	document := `{"provider":{"openrouter":{"name":"acme-blue","options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	offered := false
@@ -597,27 +598,27 @@ func TestSeedOffersNoSecretWhoseValueTheConfigStillHolds(t *testing.T) {
 // same binding, is still reported as created.
 func TestSeedReportsACreatedSecretAStaticCredentialAlsoClaims(t *testing.T) {
 	document := `{"provider":{` +
-		`"p":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"` + hostSecretValue + `"}},` +
-		`"q":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`
+		`"zai":{"options":{"baseURL":"https://api.z.ai/v1","apiKey":"` + hostSecretValue + `"}},` +
+		`"zai-coding-plan":{"options":{"baseURL":"https://api.z.ai/v1","apiKey":"{env:ZAI_API_KEY}"}}}}`
 
 	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		CreateSecrets: func(SecretOffer) bool { return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		LookupEnv:     hostEnvironment(map[string]string{"ZAI_API_KEY": hostSecretValue}),
 	})
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"P_API_KEY"}, result.CreatedSecrets)
+	require.Equal(t, []string{"ZAI_API_KEY"}, result.CreatedSecrets)
 }
 
 // The provider's baseURL refuses a key over http to a remote host: no secret is
 // offered for an import that cannot succeed. A local http endpoint still is.
 func TestSeedOffersNoSecretForAKeyOverPlainHTTPToARemoteHost(t *testing.T) {
 	for baseURL, wantOffer := range map[string]bool{
-		"http://remote.example.com/v1":  false,
-		"https://remote.example.com/v1": true,
+		"http://openrouter.ai/v1":  false,
+		"https://openrouter.ai/v1": true,
 	} {
 		offered := false
-		document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
+		document := `{"provider":{"openrouter":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
 
 		_, _, _ = opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 			CreateSecrets: func(SecretOffer) bool { offered = true; return false },
@@ -695,7 +696,7 @@ func TestSeedReportsNoCreatedSecretWhenACompatibleDeclarationAppearsDuringTheDia
 			t,
 			envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "P_API_KEY", envsecret.SecretSpec{
 				Value:       hostSecretValue,
-				Hosts:       []string{"api.example.com"},
+				Hosts:       []string{"openrouter.ai"},
 				Placeholder: envsecret.PlaceholderFor("P_API_KEY"),
 			}),
 		)
@@ -718,7 +719,7 @@ func TestSeedOffersTheSecretAndTheSummaryOfOneFileTogether(t *testing.T) {
 	var secretOffers []SecretOffer
 	var summaries []SummaryOffer
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
-		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+		`"headers":{"Cookie":"session=abc"}}}},"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -753,7 +754,7 @@ func TestSeedOffersTheSecretAndTheSummaryOfOneFileTogether(t *testing.T) {
 func TestSeedLeavesOutTheSettingWhoseSecretOfferWasDeclined(t *testing.T) {
 	summarized := false
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
-		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+		`"headers":{"Cookie":"session=abc"}}}},"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -822,15 +823,15 @@ func TestSeedDoesNotOfferASecretWhoseHostValueIsTooShortToBeACredential(t *testi
 
 func TestSeedOffersNoSecretForAProviderWhoseBaseURLTheSeedRefuses(t *testing.T) {
 	for name, baseURL := range map[string]string{
-		"scheme":   "ftp://api.example.com/v1",
-		"userinfo": "https://user:pw@api.example.com/v1",
-		"query":    "https://api.example.com/v1?x=1",
-		"path":     "https://api.example.com/unknown/v2",
-		"plain":    "http://api.example.com/v1",
+		"scheme":   "ftp://openrouter.ai/v1",
+		"userinfo": "https://user:pw@openrouter.ai/v1",
+		"query":    "https://openrouter.ai/v1?x=1",
+		"path":     "https://openrouter.ai/unknown/v2",
+		"plain":    "http://openrouter.ai/v1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			offered := false
-			config := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
+			config := `{"provider":{"openrouter":{"options":{"baseURL":"` + baseURL + `","apiKey":"{env:P_API_KEY}"}}}}`
 
 			slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": config}, SeedOptions{
 				CreateSecrets: func(SecretOffer) bool { offered = true; return true },
@@ -851,7 +852,7 @@ func TestSeedOffersNoSecretForAProviderWhoseBaseURLTheSeedRefuses(t *testing.T) 
 func TestSeedStoresNoCredentialForAnEndpointOnAnotherPort(t *testing.T) {
 	for name, credential := range map[string]string{"literal": "sk-literal-AAAAAAAAAAAA", "reference": "{env:TOKEN}"} {
 		for kind, document := range map[string]string{
-			"provider": `{"provider":{"p":{"options":{"baseURL":"https://api.example.com:8443/v1",` +
+			"provider": `{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai:8443/v1",` +
 				`"apiKey":"` + credential + `"}}}}`,
 			"mcp": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com:8443/mcp",` +
 				`"headers":{"Authorization":"Bearer ` + credential + `"}}}}}`,
@@ -881,7 +882,7 @@ func TestSeedStoresNoCredentialForAnEndpointOnAnotherPort(t *testing.T) {
 func TestSeedOffersNoSecretForAnOmittableRefusalWhenNoOmissionOfferRuns(t *testing.T) {
 	offered := false
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
-		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+		`"headers":{"Cookie":"session=abc"}}}},"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -901,8 +902,8 @@ func TestSeedOffersTheSecretBesideASettingThatStaysUnsatisfied(t *testing.T) {
 	var offers []SecretOffer
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc"}}}},"provider":{` +
-		`"a":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
-		`"b":{"options":{"baseURL":"https://y.example.com/v1","apiKey":"{env:UNSET_KEY}"}}}}`
+		`"xai":{"options":{"baseURL":"https://api.x.ai/v1","apiKey":"{env:P_API_KEY}"}},` +
+		`"cerebras":{"options":{"baseURL":"https://api.cerebras.ai/v1","apiKey":"{env:UNSET_KEY}"}}}}`
 
 	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
@@ -923,7 +924,7 @@ func TestSeedOffersTheRetainedSecretWhenAnOmittedSecretsValueAppearsInTheConfig(
 	var offers []SecretOffer
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc","X-API-Key":"{env:JIRA_KEY}"}}}},` +
-		`"provider":{"p":{"name":"acme-blue","options":{"baseURL":"https://api.example.com/v1",` +
+		`"provider":{"openrouter":{"name":"acme-blue","options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -946,7 +947,7 @@ func TestSeedOffersTheRetainedSecretWhenAnOmittedSecretsValueAppearsInTheConfig(
 // found by the dry run, not first by the lock.
 func TestSeedOffersNoSecretWhoseValueAppearsInAMemberAwaitingADeclaration(t *testing.T) {
 	offered := false
-	document := `{"theme":"x","provider":{"p":{"name":"acme-blue","options":{"baseURL":"https://api.example.com/v1",` +
+	document := `{"theme":"x","provider":{"openrouter":{"name":"acme-blue","options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -999,7 +1000,7 @@ func TestSeedOffersNoSecretWhenASecretFileIsInvalid(t *testing.T) {
 // Consenting to the secret and then then importing nothing: nothing is created or reported.
 func TestSeedCreatesNothingWhenTheImportIsDeclinedAfterTheSecretIsAccepted(t *testing.T) {
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
-		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
+		`"headers":{"Cookie":"session=abc"}}}},"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -1021,7 +1022,7 @@ func TestSeedOffersNoRetainedSecretWhoseValueTheConfigHoldsAfterAnOmissionDropsA
 	offered := false
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc","X-API-Key":"{env:JIRA_KEY}"}}}},` +
-		`"provider":{"p":{"name":"acme-blue","options":{"baseURL":"https://api.example.com/v1",` +
+		`"provider":{"openrouter":{"name":"acme-blue","options":{"baseURL":"https://openrouter.ai/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -1106,13 +1107,13 @@ func TestSeedOffersNoSecretWhenAReopenedSetupOverlapsAnExistingAgentConfig(t *te
 // another host refuses the unit, so the other reference's secret is not offered.
 func TestSeedOffersNoSecretWhenAStaticCredentialConflictsWithADeclaration(t *testing.T) {
 	document := `{"provider":{` +
-		`"p":{"options":{"baseURL":"https://a.example.com/v1","apiKey":"` + hostSecretValue + `"}},` +
-		`"q":{"options":{"baseURL":"https://b.example.com/v1","apiKey":"{env:Q_API_KEY}"}}}}`
+		`"groq":{"options":{"baseURL":"https://api.groq.com/v1","apiKey":"` + hostSecretValue + `"}},` +
+		`"mistral":{"options":{"baseURL":"https://api.mistral.ai/v1","apiKey":"{env:Q_API_KEY}"}}}}`
 	prepare := func(paths configpaths.ConfigPaths, _ string) {
-		require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "P_API_KEY",
+		require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "GROQ_API_KEY",
 			envsecret.SecretSpec{
 				Value: "another-host-secret-BBBBBBBB", Hosts: []string{"other.example.com"},
-				Placeholder: envsecret.PlaceholderFor("P_API_KEY"),
+				Placeholder: envsecret.PlaceholderFor("GROQ_API_KEY"),
 			}))
 	}
 	offered := false
@@ -1196,8 +1197,8 @@ func TestSeedImportsTheReviewedGitHubServerAfterOfferingItsTokenSecret(t *testin
 func TestSeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 	var offers []SecretOffer
 	for name, document := range map[string]string{
-		"X_API_KEY": opencode2ProviderConfig,
-		"P_API_KEY": envReferenceProvider,
+		"XAI_API_KEY": opencode2ProviderConfig,
+		"P_API_KEY":   envReferenceProvider,
 	} {
 		slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 			CreateSecrets: acceptSecretOffers(&offers),
@@ -1216,9 +1217,9 @@ func TestSeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 // key from settings.apiKey or from its env list, and both are offered.
 func TestSeedOffersTheSecretsOfNativeProviders(t *testing.T) {
 	for reference, document := range map[string]string{
-		"settings.apiKey": `{"providers":{"p":{"settings":{"baseURL":"https://llm.example.com/v1",` +
+		"settings.apiKey": `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/v1",` +
 			`"apiKey":"{env:P_API_KEY}"}}}}`,
-		"env": `{"providers":{"p":{"env":["P_API_KEY"],"settings":{"baseURL":"https://llm.example.com/v1"}}}}`,
+		"env": `{"providers":{"openrouter":{"env":["P_API_KEY"],"settings":{"baseURL":"https://openrouter.ai/v1"}}}}`,
 	} {
 		var offers []SecretOffer
 		slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
@@ -1241,7 +1242,7 @@ func TestSeedOffersTheSecretsOfNativeProviders(t *testing.T) {
 // TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey: a declaration from an
 // earlier import without header_fields covers the key and is not rewritten.
 func TestSeedReusesAnUnlimitedDeclarationOfAnImportedKey(t *testing.T) {
-	earlier := "X_API_KEY:\n  value: sk-x-literal\n  host: api.x.example\n  placeholder: ${X_API_KEY}\n"
+	earlier := "XAI_API_KEY:\n  value: sk-x-literal\n  host: api.x.ai\n  placeholder: ${XAI_API_KEY}\n"
 
 	slugDir, _, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": opencode2ProviderConfig},
 		SeedOptions{}, func(paths configpaths.ConfigPaths, _ string) {

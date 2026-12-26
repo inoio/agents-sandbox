@@ -273,15 +273,19 @@ func TestImportSummaryLeavesOutWhatCannotStayAlone(t *testing.T) {
 	ui := scripted("c", "a", "a")
 	// The provider is the second setting listed.
 	ui.inputs = []string{"2"}
-	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
-		"model = \"m\"\nmodel_provider = \"acme\"\n[model_providers.acme]\nbase_url = \"https://llm.example.com\"\n")
+	offer := summaryOffer(
+		t,
+		"codex",
+		"/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"openrouter\"\n[model_providers.openrouter]\nbase_url = \"https://openrouter.ai\"\n",
+	)
 
 	ui.inputs = []string{"3"}
 	answer := chooseImportSettings(ui, offer)
 
 	require.Contains(t, ui.questions[1],
-		"`model_provider` cannot stay without `model_providers.acme`, so it is left out too.")
-	require.ElementsMatch(t, []string{"model_provider", "model_providers.acme"}, namesOf(offer, answer.LeftOut))
+		"`model_provider` cannot stay without `model_providers.openrouter`, so it is left out too.")
+	require.ElementsMatch(t, []string{"model_provider", "model_providers.openrouter"}, namesOf(offer, answer.LeftOut))
 }
 
 func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
@@ -501,11 +505,11 @@ func TestImportSummaryWarnsAboutAnUnreviewedEndpointPath(t *testing.T) {
 	require.Contains(
 		t,
 		ui.questions[1],
-		"Warning: it sends requests and any key to llm.example.com, at an unreviewed URL path.",
+		"Warning: it sends requests and any key to llm.example.com, a host nobody reviewed for this provider, at an unreviewed URL path.",
 	)
 	require.Equal(t, []string{
 		"first-run setup: taking over env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_BASE_URL: " +
-			"sends requests and any key to llm.example.com, at an unreviewed URL path, not reviewed",
+			"sends requests and any key to llm.example.com, a host nobody reviewed for this provider, at an unreviewed URL path, not reviewed",
 	}, ui.WarnCalls)
 }
 
@@ -534,7 +538,7 @@ func TestImportSummaryRepeatsAnEndpointWarningOfASavedPattern(t *testing.T) {
 
 	require.Equal(t, []string{
 		"first-run setup: taking over env.ANTHROPIC_BASE_URL: " +
-			"sends requests and any key to llm.example.com, at an unreviewed URL path",
+			"sends requests and any key to llm.example.com, a host nobody reviewed for this provider, at an unreviewed URL path",
 	}, ui.WarnCalls)
 }
 

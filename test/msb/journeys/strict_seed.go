@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,6 +222,42 @@ func StepAcceptImportSummary(wants ...string) Step {
 		}
 		return writeLine(c, "")
 	}})
+}
+
+// endpointWarning starts the warning of the question about an endpoint on host.
+func endpointWarning(host string) string {
+	return "Warning: it sends requests and any key to " + host + ", a host nobody reviewed"
+}
+
+// stubProviderHost is the host, with its port, of the stub provider.
+func stubProviderHost(c *Context) (string, error) {
+	if c.Stub == nil {
+		return "", errors.New("no stub provider on the context; seed it first")
+	}
+	address, err := url.Parse(c.Stub.Addr())
+	if err != nil {
+		return "", fmt.Errorf("read the stub's address: %w", err)
+	}
+	return address.Host, nil
+}
+
+// StepTakeOverEndpoint waits for the question about the endpoint on the host
+// that hostOf names and takes the setting over.
+func StepTakeOverEndpoint(hostOf func(*Context) (string, error)) Step {
+	return Step{Name: "the user takes over an endpoint the question warns about", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		host, err := hostOf(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(endpointWarning(host), scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("the endpoint on %s was not asked about: %w", host, err)
+		}
+		return writeLine(c, "t")
+	}}
 }
 
 // importSummaryProblem reports what the import summary gets wrong.

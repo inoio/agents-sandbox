@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	codexKeyedConfig = "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nenv_key = \"CORP_KEY\"\n"
+	codexKeyedConfig = "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\nenv_key = \"CORP_KEY\"\n"
 	codexHostKey     = "host-secret-AAAAAAAAAAAA"
 )
 
@@ -50,13 +50,13 @@ func TestCodexSeedCreatesTheSecretItsEnvKeyLacks(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []SecretOffer{{Agent: "codex", Secrets: []transfer.MissingSecret{{
-		EnvVar: "CORP_KEY", Host: "llm.corp.example", HeaderFields: []string{"authorization"},
-		Path: []string{"model_providers", "corp", "env_key"},
+		EnvVar: "CORP_KEY", Host: "openrouter.ai", HeaderFields: []string{"authorization"},
+		Path: []string{"model_providers", "openrouter", "env_key"},
 	}}}}, offers)
 	require.Equal(t, []string{"CORP_KEY"}, result.CreatedSecrets)
 	secret := readSeedSecrets(t, host.slugDir)["CORP_KEY"]
 	require.Equal(t, codexHostKey, secret.Value)
-	require.Equal(t, []string{"llm.corp.example"}, secret.Hosts)
+	require.Equal(t, []string{"openrouter.ai"}, secret.Hosts)
 	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
 	managed := host.read(t, "config.toml")
 	require.Contains(t, managed, "CORP_KEY")
@@ -94,7 +94,7 @@ func TestCodexSeedStoresNoSecretItMayNotCreate(t *testing.T) {
 // One variable named for two hosts is no single secret, so neither host gets it.
 func TestCodexSeedOffersNoSecretForOneVariableOfTwoHosts(t *testing.T) {
 	host := newCodexHost(t, map[string]string{".codex/config.toml": codexKeyedConfig +
-		"[model_providers.other]\nbase_url = \"https://llm.other.example/v1\"\nenv_key = \"CORP_KEY\"\n"})
+		"[model_providers.groq]\nbase_url = \"https://api.groq.com/v1\"\nenv_key = \"CORP_KEY\"\n"})
 
 	_, err := host.seed(t, true, SeedOptions{
 		CreateSecrets: func(SecretOffer) bool { t.Error("offered"); return true },

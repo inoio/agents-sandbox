@@ -148,6 +148,15 @@ func (t *lineTexts) hides(text string) bool {
 	})
 }
 
+// reason is what effect says of its setting, with the config text it names
+// hidden where that may be a credential.
+func (t *lineTexts) reason(effect settingEffect) string {
+	if effect.quoted == "" || !t.hides(effect.quoted) {
+		return effect.reason
+	}
+	return strings.ReplaceAll(effect.reason, inASCII(effect.quoted), hiddenValue)
+}
+
 // showable reports whether text can stand on a line as it is.
 func (t *lineTexts) showable(text string) bool {
 	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= maxShownRunes &&

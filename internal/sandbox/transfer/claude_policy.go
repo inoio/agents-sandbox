@@ -169,7 +169,7 @@ var claudeCodeRows = []policyRow{
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().havingEffect(endpointEffect(rootBasePath)).asJointPart(),
+		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
@@ -178,6 +178,9 @@ var claudeCodeRows = []policyRow{
 	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
 	rowAndBelow(nil, named(claudeMCPServers), anyKey),
 }
+
+// claudeProvider is the provider claude-code's one endpoint belongs to.
+func claudeProvider([]string) string { return claudeCodeProvider }
 
 // claudeDefaultModeEffects judges a mode against claude-code's own default,
 // which is auto in a terminal (since v2.1.283) and Manual where auto is not

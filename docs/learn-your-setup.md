@@ -73,10 +73,9 @@ The second form is copied only: a learning session saves no change under `provid
 there.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
-provider. A `baseURL` with a path the list does not have sends your requests and key somewhere nobody reviewed: it is
-never preselected, the question shows a warning, and it is asked at every import, also after you have taken it over
-once. The warning names the host. Under `provider`, a path that may hold a token (a known key shape, a long id or a
-UUID) stays refused. Under `providers`, only a known key shape does, so an account id in a gateway path can be taken
+provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
+[yours to choose](#provider-endpoints). Under `provider`, a path that may hold a token (a known key shape, a long id or
+a UUID) stays refused. Under `providers`, only a known key shape does, so an account id in a gateway path can be taken
 over. A model the built-in list does not have is shown with its name; one that reads like a token is refused.
 
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
@@ -86,9 +85,9 @@ the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontA
 listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
-`https` URL (a lowercase DNS name, no port, userinfo or query). A base URL with a path, such as a gateway's, is asked
-about with a warning, like an opencode2 `baseURL`. Any other base URL, or a path that may hold a token, leaves the key
-refused. A
+`https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
+with a path, is [yours to choose](#provider-endpoints). Any other base URL, or a path that may hold a token, leaves the
+key refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` is left out.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
 [import summary](#choosing-what-to-import). The reviewed rows come from claude-code's documented settings and were not
@@ -135,7 +134,7 @@ Taking over a setting that is `not reviewed` also saves its name to learn.safe-k
 - A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
   it, and the summary says so before you accept.
 - Before the import writes, it repeats each choice that loosens the agent, runs a program, takes an unreviewed setting or
-  endpoint path, or drops a restriction.
+  endpoint, or drops a restriction.
 - Line numbers are shown for JSON files; codex's `config.toml` gets none.
 - The answer holds for the files as they were shown. If one changed while the summary was open, nothing is imported.
 - A summary too long to read, over 200 lines or 16 KiB, refuses the import and names the file.
@@ -145,6 +144,25 @@ repeated in the summary. Your host files are never edited.
 
 A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
 entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
+
+### Provider endpoints
+
+This applies to opencode2, Claude Code and codex when `experimental.strict-config-transfer` is `true`.
+
+A provider's base URL (opencode2's `baseURL`, claude-code's `ANTHROPIC_BASE_URL`, codex's `base_url`) decides where
+your requests and the provider's key go. It is preselected only when both are reviewed:
+
+- **The host** is the one agents-sandbox knows for that provider id: the API host models.dev records, or the default
+  host of the provider's SDK, such as `api.anthropic.com` for `anthropic` and for claude-code. The port does not matter.
+  A provider you named yourself has no known host, and neither has one whose host depends on your account or region,
+  such as `azure` or `amazon-bedrock`. So a self-hosted gateway, a model server on your own machine and a per-resource
+  Azure host are all unreviewed.
+- **The path** is one of the usual API paths.
+
+Otherwise the setting is under "You decide", and the question shows a warning that names the host. It is asked at every
+import, also after you have taken it over once, and a saved `learn.safe-key-patterns` entry does not preselect it. An
+import without a terminal is refused. A base URL whose host cannot be read, such as `https:/host`, is treated the same
+way. A learning session does not save a changed base URL, and asks before it saves a new opencode2 provider.
 
 ### Claude Code hooks
 

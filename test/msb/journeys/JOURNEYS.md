@@ -361,6 +361,8 @@ Scenario: strict-codex-seed
   When the user lets the seed create the secret
   # check
   Then the user accepts the import summary, which names Leave out:, mcp_servers.journeys-docs, runs a program
+  When the user takes over an endpoint the question warns about
+  And the user takes over an endpoint the question warns about
   And codex asks to review the hooks, and the user trusts them
   Then the harness TUI comes up
   # check
