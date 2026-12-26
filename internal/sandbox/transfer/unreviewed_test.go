@@ -253,7 +253,12 @@ func TestCheckSavedRefusesAResultThePolicyRefuses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			refusals := tc.result.CheckSaved([]byte(tc.managed), tc.changes)
+			// A policy caches what it walked, so parallel cases cannot share one.
+			result := tc.result
+			policy, ok := WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+			result.request.Policy = policy
+			refusals := result.CheckSaved([]byte(tc.managed), tc.changes)
 
 			if tc.reason == "" {
 				require.Empty(t, refusals)
