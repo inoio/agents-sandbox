@@ -206,7 +206,7 @@ func (run seedRun) addCreatedSecrets(
 				" is also claimed by a credential in the config with a different value or host scope; remove" +
 				" one of the two."
 		}
-		if residue := admittedResidue(admitted, value); residue != "" {
+		if residue := admittedResidue(run.agentName, admitted, value); residue != "" {
 			return nil, residue
 		}
 		if !claimed {
@@ -231,10 +231,10 @@ func (run seedRun) addCreatedSecrets(
 
 // admittedResidue refuses a created secret whose value an admitted member's
 // installed document still holds, the way walked credentials are checked.
-func admittedResidue(admitted []admittedTransfer, value string) string {
+func admittedResidue(agentName string, admitted []admittedTransfer, value string) string {
 	for _, file := range admitted {
 		if transfer.DocumentContains(file.result.Installed, value) {
-			return transfer.Render(file.hostPath, "", transfer.TransferSeed,
+			return transfer.Render(file.hostPath, agentName, transfer.TransferSeed,
 				[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonExcludedPath)})
 		}
 	}

@@ -248,7 +248,7 @@ func (run seedRun) transferSeedUnit(
 		kept.Members = append(kept.Members, result.walked)
 	}
 	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
-	unit.refusals = append(summaryRefusals(decl, results, unit.refusals), unit.refusals...)
+	unit.refusals = append(summaryRefusals(policy.Name(), decl, results, unit.refusals), unit.refusals...)
 	if len(unit.refusals) > 0 {
 		if len(decl.refusingPlugins) > 0 && !changedSinceQuestions(results) {
 			unit.refusals = append([]string{fmt.Sprintf(
@@ -419,22 +419,22 @@ func unitShapeRefusals(policy transfer.TransferPolicy, kept transfer.UnitWalk) [
 	var refusals []string
 	split := transfer.SplitRefusal(policy, kept.Documents())
 	if split != nil {
-		refusals = append(refusals, renderUnitRefusal(split))
+		refusals = append(refusals, renderUnitRefusal(policy.Name(), split))
 	}
 	if _, refusal := transfer.MergeUnit(policy, kept.Originals()); refusal != nil {
 		// The merge repeats a split the first check already named, possibly
 		// against another member.
 		if split == nil || split.Refusal.Reason != refusal.Refusal.Reason {
-			refusals = append(refusals, renderUnitRefusal(refusal))
+			refusals = append(refusals, renderUnitRefusal(policy.Name(), refusal))
 		}
 	}
 	return refusals
 }
 
-func renderUnitRefusal(refusal *transfer.UnitRefusal) string {
+func renderUnitRefusal(agentName string, refusal *transfer.UnitRefusal) string {
 	return transfer.Render(
 		refusal.File,
-		"",
+		agentName,
 		transfer.TransferSeed,
 		[]transfer.TransferRefusal{refusal.Refusal},
 	)
@@ -443,7 +443,7 @@ func renderUnitRefusal(refusal *transfer.UnitRefusal) string {
 // summaryRefusals are the refusals the questions add to the walk's: why nothing
 // was asked, an edit made while the summary was open, and a split the summary
 // was not shown for. They come first, since they explain the walk's.
-func summaryRefusals(decl declarations, results []seedMemberWalk, walked []string) []string {
+func summaryRefusals(agentName string, decl declarations, results []seedMemberWalk, walked []string) []string {
 	var refusals []string
 	if decl.refusal != "" {
 		refusals = append(refusals, decl.refusal)
@@ -452,19 +452,19 @@ func summaryRefusals(decl declarations, results []seedMemberWalk, walked []strin
 		refusals = append(refusals, "Your config changed while the import dialog was open, so what you "+
 			"answered no longer holds. Run it again.")
 	}
-	return append(refusals, splitRefusals(decl.unitRefusals, walked)...)
+	return append(refusals, splitRefusals(agentName, decl.unitRefusals, walked)...)
 }
 
 // splitRefusals renders the refusals of a setting split across the files, which
 // the walk does not show beside an unauthorized path, without those in known.
-func splitRefusals(unitRefusals []transfer.UnitRefusal, known []string) []string {
+func splitRefusals(agentName string, unitRefusals []transfer.UnitRefusal, known []string) []string {
 	var refusals []string
 	for _, refusal := range unitRefusals {
 		reason := refusal.Refusal.Reason
 		if reason != transfer.ReasonAmbiguousDocument && reason != transfer.ReasonSplitMCPServer {
 			continue
 		}
-		if rendered := renderUnitRefusal(&refusal); !slices.Contains(known, rendered) {
+		if rendered := renderUnitRefusal(agentName, &refusal); !slices.Contains(known, rendered) {
 			refusals = append(refusals, rendered)
 		}
 	}
@@ -480,7 +480,7 @@ func crossMemberRefusals(
 	refusals := unitShapeRefusals(policy, kept)
 	residue := ""
 	if refusal := kept.Residue(); refusal != nil {
-		residue = renderUnitRefusal(refusal)
+		residue = renderUnitRefusal(policy.Name(), refusal)
 	}
 	for _, refusal := range []string{unofferedHeaderSecretRefusal(walked, decl), residue} {
 		if refusal != "" {

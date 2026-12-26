@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 const refusedFile = "~/.config/opencode/opencode.jsonc"
@@ -132,7 +135,7 @@ func TestRenderAnUnsupportedHarness(t *testing.T) {
 	text := Render(refusedFile, "codex", TransferSeed, []TransferRefusal{refusal(ReasonHarnessUnsupported)})
 
 	require.Equal(t, "Did not copy `~/.config/opencode/opencode.jsonc`: automatic config transfer is not "+
-		"available for codex.", text)
+		"available for codex. Set the settings you need in your user config's `codex/` directory.", text)
 }
 
 func TestRenderAGenericReasonWithItsLocation(t *testing.T) {
@@ -146,7 +149,7 @@ func TestRenderAGenericReasonWithItsLocation(t *testing.T) {
 	)
 
 	require.Equal(t, "Did not copy `~/.config/opencode/opencode.jsonc`: a value is outside what the transfer "+
-		"policy admits (at `share`). Your host file is unchanged.", text)
+		"policy admits (at `share`). Change or remove the value, then import again. Your host file is unchanged.", text)
 	require.Empty(t, Render(refusedFile, "opencode2", TransferSeed, nil))
 }
 
@@ -182,7 +185,8 @@ func TestRenderAWriteBackNamesTheManagedFileAndNoPattern(t *testing.T) {
 		[]TransferRefusal{refusal(ReasonUnsupportedPath, "<key 1>")})
 
 	require.Equal(t, "Did not update the managed `opencode2/opencode.jsonc`: it holds settings outside the "+
-		"reviewed transfer policy (at `<key 1>`). It stays as it was.", text)
+		"reviewed transfer policy (at `<key 1>`). It stays as it was. To unblock it, remove it, or set it in "+
+		"your user config's `opencode2/` directory.", text)
 	require.NotContains(t, text, "learn.safe-key-patterns")
 }
 
@@ -305,4 +309,248 @@ func TestRenderAnUnsupportedMCPHeaderOnWriteBackSaysToRestoreTheReference(t *tes
 	require.Contains(t, text, "`mcp.servers.jira.headers.Authorization`")
 	require.Contains(t, text, "Restore the reference")
 	require.NotContains(t, text, "holds an MCP header")
+}
+
+func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
+	t.Parallel()
+	const userDir = "your user config's `claude/` directory"
+	steps := map[TransferReason]struct{ seed, writeBack string }{
+		ReasonHarnessUnsupported: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedFormat: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedFile: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedPath: {"Copy the settings you need into " + userDir, "remove it, or set it in " + userDir},
+		ReasonInvalidSyntax:   {"Fix its syntax, then import again.", "fix its syntax"},
+		ReasonAmbiguousDocument: {
+			"Remove the duplicate or ambiguous construct, then import again.",
+			"remove the duplicate or ambiguous construct",
+		},
+		ReasonLimitExceeded: {
+			"Make it smaller or less deeply nested, then import again.", "make it smaller or less deeply nested",
+		},
+		ReasonSplitMCPServer: {"declare each server in one file", "declare each server in one file"},
+		ReasonExcludedPath: {
+			"Remove the setting from the config, then import again;",
+			"remove the credential and declare it as a secret in `env.secret.yaml`",
+		},
+		ReasonCredentialUnclassified: {
+			"Remove it from the config and declare it there, then import again.",
+			"remove the credential and declare it as a secret in `env.secret.yaml`",
+		},
+		ReasonMCPHeaderUnsupported: {"Remove or correct the header", "Restore the reference"},
+		ReasonCredentialEndpointPort: {
+			"Use an endpoint on port 443, or remove the credential.",
+			"use an endpoint on port 443, or remove the credential",
+		},
+		ReasonCredentialConflict: {"Keep one credential per provider and per secret name", "keep one credential per"},
+		ReasonDependencyMissing: {
+			"Declare the secret in `env.secret.yaml`, then import again.", "declare the secret in `env.secret.yaml`",
+		},
+		ReasonUnauthorizedReference: {
+			"Remove it, or move the value into a secret", "remove the reference, or move the value into a secret",
+		},
+		ReasonValueOutsideDomain: {"Change or remove the value, then import again.", "change or remove the value"},
+		ReasonOmittedEntryReferenced: {
+			"Remove the setting that refers to it, or keep the entry, then import again.",
+			"remove the setting that refers to it, or keep the entry",
+		},
+		ReasonOmittedEntryChanged: {
+			"Leave the config unchanged while the import asks, then import again.",
+			"leave the config unchanged while the import asks",
+		},
+		ReasonWriteBackChanged: {
+			"set a new value in the project's `.agents-sandbox/claude/` directory",
+			"undo that change, or make it yourself: set a new value in the project's `.agents-sandbox/claude/` " +
+				"directory, or delete a removed setting from the agents-sandbox config that sets it",
+		},
+		ReasonBaselineMissing: {
+			"Start the agent with learn mode to record a baseline, then import again.",
+			"start the agent with learn mode to record a baseline",
+		},
+	}
+	require.Len(t, steps, len(refusalRank))
+	for reason := range refusalRank {
+		refusals := []TransferRefusal{refusal(reason, "env", "TOKEN")}
+
+		seed := Render("settings.json", "claude-code", TransferSeed, refusals)
+		writeBack := Render("settings.json", "claude-code", TransferWriteBack, refusals)
+
+		require.Contains(t, seed, steps[reason].seed, reason)
+		require.Contains(t, writeBack, steps[reason].writeBack, reason)
+		require.NotContains(t, seed+writeBack, "claude-code/", reason)
+		if reason != ReasonHarnessUnsupported && reason != ReasonSplitMCPServer {
+			require.Contains(t, seed, "env.TOKEN", reason)
+			require.Contains(t, writeBack, "env.TOKEN", reason)
+		}
+	}
+}
+
+func TestRefusalLocationsShowSafeKeyNames(t *testing.T) {
+	t.Parallel()
+
+	shown := seedFixture(t, `{"theme":"dark","ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"Has Space":2}`)
+
+	require.Equal(t, []string{"theme", "<key 1>", "<key 2>"}, locations(shown.Refusals))
+
+	credential := seedFixture(t, `{"apiKey":"hunter2hunter2","nested":{"x-hunter2hunter2":1}}`)
+
+	require.NotContains(t, strings.Join(locations(credential.Refusals), " "), "hunter2")
+}
+
+// A name the policy spells or shows stays visible though it is no plain name.
+func TestRefusalLocationsShowPolicyNamesThatAreNoPlainNames(t *testing.T) {
+	t.Parallel()
+
+	static := opencode2Seed(t, `{"$schema":"https://example.com/config.json"}`)
+	shown := opencode2Seed(t, mcpHeaderDocument(`{"X.Cookie":"session-AAAAAAAAAAAAAAAA","Cookie":"a"}`), "mcp.**")
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	written := comparison.refusal([]string{"mcp", "servers", "jira", "headers", "X.Trace"})
+
+	require.Equal(t, []string{"$schema"}, locations(static.Refusals))
+	require.Contains(t, locations(shown.Refusals), "mcp.servers.jira.headers.X.Cookie")
+	require.Equal(t, []string{"mcp", "servers", "jira", "headers", "X.Trace"}, written.Refusal.Location)
+}
+
+func TestWriteBackRefusalLocationHidesAKeyHoldingACredential(t *testing.T) {
+	t.Parallel()
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	comparison.walked.credentials = []readback.Credential{{Value: "plainvalue42"}}
+
+	refused := comparison.refusal([]string{"mcp", "x-plainvalue42"})
+
+	require.Equal(t, []string{"mcp", "<key 1>"}, refused.Refusal.Location)
+}
+
+func TestRenderNamesTheDirectoryOfAnUnregisteredAgentByItsName(t *testing.T) {
+	t.Parallel()
+
+	text := Render("f.json", "unregistered", TransferSeed, []TransferRefusal{refusal(ReasonUnsupportedFile)})
+
+	require.Contains(t, text, "`unregistered/` directory")
+}
+
+func TestRefusalLocationsHideNamesHoldingAnOpaqueRun(t *testing.T) {
+	t.Parallel()
+	for name, shown := range map[string]bool{
+		"skipDangerousModePermissionPrompt": true,
+		"enableAllProjectMcpServers":        true,
+		"maxMCPOutputTokens":                true,
+		"a_long_but_separated_setting_name": true,
+		"deadbeefcafebabe":                  false,
+		"xkqzjvwmpfhtrbnd":                  false,
+		"XKQZJVWMPFHTRBND":                  false,
+		"kJhGfDsAqWeRtYuIoP":                false,
+		"tok-9f86d081884c7d659a2f":          false,
+		// The mean word length that still reads as wording, and one below it.
+		"AbcDefGhiJklMnoPqr": true,
+		"AbcDeAbcDeAbcDeAb":  false,
+		// Every run counts, not only the first.
+		"enableAllProjectMcpServers_deadbeefcafebabe": false,
+	} {
+		require.Equal(t, shown, PrintableName(name), name)
+	}
+
+	require.True(t, holdsOpaqueRun("enableProjectServers2Now"), "a digit, though the wording is camelCase")
+
+	result := seedFixture(t, `{"deadbeefcafebabe":1}`)
+
+	require.Equal(t, []string{"<key 1>"}, locations(result.Refusals))
+}
+
+func TestRefusalLocationsHideAPolicyShownNameHoldingAnOpaqueRun(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"mcp":{"servers":{"deadbeefcafebabe":{"type":"remote",`+
+		`"url":"https://mcp.example.com/m","headers":{"Cookie":"session-AAAAAAAAAAAAAAAA"}}}}}`, "mcp.**")
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	written := comparison.refusal([]string{"mcp", "servers", "deadbeefcafebabe"})
+
+	require.NotEmpty(t, result.Refusals)
+	require.NotContains(t, strings.Join(locations(result.Refusals), " "), "deadbeef")
+	require.Equal(t, []string{"mcp", "servers", "<key 1>"}, written.Refusal.Location)
+}
+
+// A key that spells a credential of a setting the walk never classifies, or
+// drops, or finds in another member, is not printed.
+func TestRefusalLocationsHideAKeyEqualToAnyCredentialOfTheUnit(t *testing.T) {
+	t.Parallel()
+	const password = "correcthorse"
+	removed := Transfer(TransferRequest{
+		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: nil, Omit: []OmitEntry{{Path: []string{"first"}, Fingerprint: ""}},
+		Content: []byte(`{"first":{"password":"` + password + `"},"` + password + `":1}`),
+	})
+	other, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"password":"`+password+`"}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	elsewhere := Transfer(TransferRequest{
+		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		DeclaredEnvVars: nil, UnitDocuments: []*configdecode.TransferDocument{other},
+		Content: []byte(`{"` + password + `":1}`),
+	})
+
+	for _, result := range []TransferResult{removed, elsewhere} {
+		require.NotEmpty(t, result.Refusals)
+		require.NotContains(t, strings.Join(locations(result.Refusals), " "), password)
+	}
+}
+
+func TestWriteBackHidesAKeyEqualToACredentialOfASetAsideSetting(t *testing.T) {
+	t.Parallel()
+
+	result := writeBackOf(t, `{}`, `{"unreviewed":{"password":"correcthorse"},"correcthorse":true}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []string{"unreviewed", "<key 1>"}, result.LeftOut)
+}
+
+// A header the policy shows by name is still hidden when it spells a credential.
+func TestRefusalLocationsHideAHeaderNameEqualToItsCredential(t *testing.T) {
+	t.Parallel()
+
+	for _, patterns := range [][]string{nil, {"mcp.**"}} {
+		result := opencode2Seed(t, mcpHeaderDocument(`{"plainvalue42":"Bearer plainvalue42"}`), patterns...)
+
+		require.NotEmpty(t, result.Refusals)
+		require.NotContains(t, strings.Join(locations(result.Refusals), " "), "plainvalue42")
+	}
+}
+
+func TestRenderAnExcludedPathDoesNotSuggestAReference(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"provider":{"openai":{"options":{"headers":{"X-Tenant":"{env:TENANT}"}}}}}`)
+	text := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
+
+	require.Contains(t, text, "(at `provider.openai.options.headers`)")
+	require.Contains(t, text, "Remove the setting from the config, then import again; a secret reference in its "+
+		"place is not taken either.")
+}
+
+// The session need not have changed anything: the declaration's host decides.
+func TestRenderAWriteBackForAnUncoveredSecretNamesItsHost(t *testing.T) {
+	t.Parallel()
+	const variable = "ANTHROPIC_API_KEY"
+	document := parsedEffect(t, `{"env":{"`+variable+`":"${`+variable+`}"}}`)
+	decision := claudePlaceholderDecision(lookupMember(document, "env", variable), &PolicyContext{
+		Direction: TransferWriteBack, Document: document,
+		DeclaredEnvVars:     map[string][]string{variable: {"llm.example.com"}},
+		LiteralPlaceholders: map[string]bool{variable: true},
+	}, variable, claudeAPIKeyHeader)
+
+	text := Render("settings.json", "claude-code", TransferWriteBack, []TransferRefusal{{
+		Reason: decision.Reason, Meaning: decision.Meaning, Location: []string{"env", variable}, Offset: -1,
+	}})
+
+	require.Contains(t, text, "does not cover the endpoint (at `env."+variable+"`)")
+	require.Contains(t, text, "add it to that secret's `host` in `env.secret.yaml`")
+	require.NotContains(t, text, "undo that change")
 }

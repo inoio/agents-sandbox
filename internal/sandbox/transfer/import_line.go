@@ -88,7 +88,7 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 func (t *lineTexts) name(path []string) string {
 	segments := make([]string, 0, len(path))
 	for _, segment := range path {
-		if !SafeEntryName(segment) || t.hides(segment) {
+		if !PrintableName(segment) || t.hides(segment) {
 			t.unnamed++
 			segment = "entry " + strconv.Itoa(t.unnamed)
 		}

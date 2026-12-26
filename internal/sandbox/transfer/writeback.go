@@ -205,6 +205,9 @@ type walkedUnit struct {
 	approved    [][]string
 	// unreviewed are the topmost paths of the unreviewed settings.
 	unreviewed [][]string
+	// documentValues are every value of the unit that may be a credential,
+	// collected when a name is first printed.
+	documentValues []string
 }
 
 type walkedMember struct {
@@ -224,7 +227,15 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			PruneHooks: "", KeptHooks: nil, HookScripts: nil, SetAsideUnreviewed: true,
 		},
 	})
-	unit := walkedUnit{walk: walk, members: nil, credentials: nil, references: nil, approved: nil, unreviewed: nil}
+	unit := walkedUnit{
+		walk:           walk,
+		members:        nil,
+		credentials:    nil,
+		references:     nil,
+		approved:       nil,
+		unreviewed:     nil,
+		documentValues: nil,
+	}
 	var refusals []UnitRefusal
 	for _, member := range walk.Members {
 		refusals = append(refusals, member.Refusals()...)
@@ -505,13 +516,14 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 	}
 }
 
-// refusal is a writeback-changed refusal located at keyPath, naming only the
-// segments the policy names.
+// refusal is a writeback-changed refusal located at keyPath, naming the
+// segments the policy names and those safe to print.
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
 		if c.policy.StaticSegment(keyPath[:index+1]) ||
-			shownSegment(c.policy, keyPath[:index+1]) && !c.walked.holdsCredential(segment) {
+			(shownSegment(c.policy, keyPath[:index+1]) && !holdsOpaqueRun(segment) || PrintableName(segment)) &&
+				!c.walked.holdsCredential(segment) {
 			location = append(location, segment)
 			continue
 		}

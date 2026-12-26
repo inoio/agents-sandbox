@@ -224,23 +224,18 @@ func TestTransferCollectsEveryRefusal(t *testing.T) {
 	result := seedFixture(t, `{"first":1,"name":"a","second":2}`)
 
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath, ReasonUnsupportedPath}, reasons(result.Refusals))
-	require.Equal(t, []string{"<key 1>", "<key 2>"}, locations(result.Refusals))
+	require.Equal(t, []string{"first", "second"}, locations(result.Refusals))
 }
 
-func TestTransferRendersDynamicKeysPerDocument(t *testing.T) {
+func TestTransferNumbersHiddenKeysPerDocument(t *testing.T) {
 	result := seedFixture(t, `{
-		"provider": {"alpha": {"name": "A", "first": 1}, "beta": {"second": 2}},
-		"other": 3
+		"provider": {"al pha": {"name": "A", "fir st": 1}, "be ta": {"sec ond": 2}},
+		"oth er": 3
 	}`)
 
 	require.Equal(t,
 		[]string{"provider.<key 1>.<key 2>", "provider.<key 3>.<key 4>", "<key 5>"},
 		locations(result.Refusals))
-	for _, location := range locations(result.Refusals) {
-		for _, raw := range []string{"alpha", "beta", "first", "second", "other"} {
-			require.NotContains(t, location, raw)
-		}
-	}
 }
 
 func TestTransferRefusesAnUnknownEmptyContainer(t *testing.T) {

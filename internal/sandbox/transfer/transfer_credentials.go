@@ -211,7 +211,9 @@ func declaredReference(ctx *PolicyContext, binding CredentialBinding) Decision {
 	case binding.Form == ReferenceDollar && !ctx.LiteralPlaceholders[binding.EnvVar]:
 		return refuse(ReasonUnauthorizedReference)
 	case len(covering) == 0 && ctx.Direction == TransferWriteBack:
-		return refuse(ReasonWriteBackChanged)
+		decision := refuse(ReasonWriteBackChanged)
+		decision.Meaning = uncoveredSecretMeaning
+		return decision
 	case len(covering) == 0:
 		return refuse(ReasonCredentialConflict)
 	}

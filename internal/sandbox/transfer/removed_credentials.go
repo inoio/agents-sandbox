@@ -34,6 +34,20 @@ func credentialsAt(document *configdecode.TransferDocument, paths [][]string) []
 	return found
 }
 
+// documentCredentials returns every value that may be a credential anywhere in
+// documents.
+func documentCredentials(documents ...*configdecode.TransferDocument) []string {
+	var found []string
+	for _, document := range documents {
+		var paths [][]string
+		for _, member := range document.Root.Members {
+			paths = append(paths, []string{member.Key})
+		}
+		found = append(found, credentialsAt(document, paths)...)
+	}
+	return found
+}
+
 // isProgramPath reports whether a value of a credential helper's command is the
 // path of a program or file, which yields the credential and is not one.
 func isProgramPath(value string) bool {
