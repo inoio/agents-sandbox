@@ -228,7 +228,10 @@ other than 443 the seed refuses a literal or an undeclared reference as `credent
 
 The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
 decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
-authorizes a reference in one of those headers only, never a provider key.
+authorizes a reference only when its list names every header the value is sent in: the MCP header, claude-code's key
+header, codex's `authorization`, or all of an opencode2 provider key's [authentication headers](#provider-key-headers). A
+key sent in any header needs an unlimited declaration. The refusal of a provider key names the headers the declaration
+must cover.
 
 A header whose name is no HTTP token (`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`) refuses as `mcp-header-unsupported`. A refusal shows an
 MCP server id that fits the server-name grammar (`^[a-z0-9][a-z0-9_-]{0,63}$`) and a header name that is a token, never a value; a
@@ -250,6 +253,20 @@ different values or hosts refuse.
 A provider key is scoped to the host of its `baseURL`, which must be written with ASCII letters, digits, `.`, `-`, and `:`.
 A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
 endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
+
+### Provider key headers
+
+A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-key`, `x-goog-api-key`
+(`modelsdev.KeyHeaders`), when the provider's package is one reviewed to send its key in one of them
+(`reviewedKeyPackages`, checked against opencode2's reviewed release) or the provider is outside the catalogue. Any
+other package keeps an unlimited secret; the import is not refused. One list, not one header per provider: a provider's
+models may use different packages against one host, and opencode2 remaps some packages to clients that send another
+header. A config provider id is in the catalogue only when spelled exactly; an id read from a login store may omit
+`-` and `_`. The login keys `learn` moves out of codex's and claude-code's stores take the same list.
+
+The list applies to those two only: opencode2's strict seed (`experimental.strict-config-transfer`) and the moved login
+keys. An MCP header token, claude-code's key and codex's provider token are limited to the one header each is sent in
+(codex: `authorization`). The default config copy adds no limit. Otherwise learn mode limits a new secret to the headers it observed or knows for the key, if any, and `config harden` keeps a secret's list.
 
 ## Authorization
 
@@ -424,7 +441,7 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   and for a provider id whose derived name starts with a digit.
 - **`env_key`.** A bare variable name is a reference at this path only (`ReferenceVariable`). It is kept when a declared
   secret covers the host and the `authorization` header, or limits no header. A secret for another host or header is
-  `credential-conflict`. An undeclared name is `dependency-missing`; the refusal names variable, host and
+  `credential-conflict`; for another header the refusal names the one to cover. An undeclared name is `dependency-missing`; the refusal names variable, host and
   `env.secret.yaml` when the name is upper-case words joined by `_`, and no secret is offered. A value that is no
   variable name or looks like a key is refused unshown. For a local host every `env_key` refuses like a literal token,
   declared or not: no secret is substituted there.
@@ -596,10 +613,11 @@ reuse requires explicit, independently established compatible identity and scope
 is refused with a non-value-bearing conflict reason.
 
 An existing declaration is reused only when its value binding, placeholder, host/header scope, effective
-precedence, and harness reference semantics are compatible. A broader existing scope, a different value,
+precedence, and harness reference semantics are compatible. A declaration that differs only in substituting into more
+header fields (none means all) is reused and left as written; so is one limited to every
+[provider key header](#provider-key-headers) when the proposal names none and its provider's key takes that list. A broader host scope, a different value,
 an unresolved/shadowed declaration, or ambiguous duplicate names is a conflict, not permission to
-overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. The seed reuses no
-declaration limited to named header fields: it cannot tell which header a provider sends its key in. It
+overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. The seed
 writes no secret under a name the project's `env.secret.yaml` declares, since that declaration overrides the
 per-slug one at startup.
 

@@ -51,7 +51,7 @@ func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
 
 // SecretOffer asks the user to create secrets the host config references by
 // {env:NAME} and nothing declares: each is named with the host it would be sent
-// to and the one header it is limited to. Values are never part of the offer.
+// to and the headers it is limited to. Values are never part of the offer.
 type SecretOffer struct {
 	Agent   string
 	Secrets []transfer.MissingSecret
@@ -125,7 +125,7 @@ func (run seedRun) offerableSecrets(
 	disagreeing := map[string]bool{}
 	for _, secret := range missing {
 		if earlier, seen := first[secret.EnvVar]; seen {
-			if earlier.Host != secret.Host || earlier.HeaderField != secret.HeaderField {
+			if earlier.Host != secret.Host || !slices.Equal(earlier.HeaderFields, secret.HeaderFields) {
 				disagreeing[secret.EnvVar] = true
 			}
 			continue
@@ -157,8 +157,14 @@ func (run seedRun) bindable(secret transfer.MissingSecret, value string) bool {
 // createdCredential is the secret a created offer stores for secret.
 func createdCredential(secret transfer.MissingSecret, value string) readback.Credential {
 	return readback.Credential{
-		Kind: readback.CredentialStatic, Source: "", Provider: "", EnvVar: secret.EnvVar, Field: secret.HeaderField,
-		Hosts: []string{secret.Host}, Value: value, Path: secret.Path,
+		Kind:         readback.CredentialStatic,
+		Source:       "",
+		Provider:     "",
+		EnvVar:       secret.EnvVar,
+		HeaderFields: secret.HeaderFields,
+		Hosts:        []string{secret.Host},
+		Value:        value,
+		Path:         secret.Path,
 	}
 }
 
@@ -291,9 +297,9 @@ func withCreatedSecrets(
 	declared.Hosts = maps.Clone(declared.Hosts)
 	declared.HeaderBound = maps.Clone(declared.HeaderBound)
 	for _, secret := range created {
-		if secret.HeaderField != "" {
+		if len(secret.HeaderFields) > 0 {
 			declared.HeaderBound[secret.EnvVar] = envsecret.HeaderScope{
-				Hosts: []string{secret.Host}, Fields: []string{secret.HeaderField},
+				Hosts: []string{secret.Host}, Fields: secret.HeaderFields,
 			}
 			continue
 		}

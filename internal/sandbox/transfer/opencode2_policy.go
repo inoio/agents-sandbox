@@ -374,8 +374,9 @@ func (p opencode2Policy) apiKeyDecision(
 	}
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
+	keyHeaders := p.configKeyHeaders(keyPath[1])
 	// A literal yields no name, which nothing declares.
-	_, declared := ctx.DeclaredEnvVars[name]
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, keyHeaders)
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -390,6 +391,7 @@ func (p opencode2Policy) apiKeyDecision(
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
 			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
+			KeyHeaders: keyHeaders,
 		}}
 	}
 	if !declared && p.providerBaseURLRefused(keyPath, ctx) {
@@ -398,9 +400,33 @@ func (p opencode2Policy) apiKeyDecision(
 		// secret would not help.
 		return refuse(ReasonDependencyMissing)
 	}
-	return declaredReference(ctx, CredentialBinding{
-		Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, Form: form,
+	decision := declaredReference(ctx, CredentialBinding{
+		Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, Form: form, KeyHeaders: keyHeaders,
 	})
+	if _, headerBound := ctx.HeaderScopes[name]; headerBound && !declared {
+		decision.Meaning = headerLimitMeaning(keyHeaders)
+	}
+	return decision
+}
+
+// configKeyHeaders are the headers the key of the config provider id is
+// limited to. A config id names a catalogue provider only when spelled exactly;
+// any other is outside the catalogue.
+func (p opencode2Policy) configKeyHeaders(id string) []string {
+	if _, catalogued := p.catalogue.ProviderFor(id); !catalogued {
+		return modelsdev.KeyHeaders()
+	}
+	return p.catalogue.KeyHeadersFor(id)
+}
+
+// headerLimitMeaning states why a declaration limited to header fields does not
+// cover a provider key sent in keyHeaders, empty for any header.
+func headerLimitMeaning(keyHeaders []string) string {
+	const subject = "it references a secret whose `header_fields` must "
+	if len(keyHeaders) == 0 {
+		return subject + "be removed"
+	}
+	return subject + "cover `" + strings.Join(keyHeaders, "`, `") + "`, or be removed"
 }
 
 // hostsForProvider returns a provider's endpoint host: its baseURL's host,
@@ -1029,7 +1055,7 @@ func (opencode2Policy) mcpHeaderDecision(
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:
-		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderFields())
 		if !declared && neverSubstituted {
 			return refuse(ReasonCredentialEndpointPort)
 		}

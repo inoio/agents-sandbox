@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 )
 
 // writeBackOf compares a session's opencode.jsonc candidate against the
@@ -547,6 +548,7 @@ func TestWriteBackReportsTheReferencesItAccepted(t *testing.T) {
 	require.Equal(t, []CredentialReference{{
 		Path: []string{"provider", "openrouter", "options", "apiKey"}, Provider: "openrouter",
 		EnvVar: "OPENROUTER_API_KEY", Hosts: []string{"openrouter.ai"}, Host: "openrouter.ai", Form: ReferenceEnv,
+		HeaderFields: modelsdev.KeyHeaders(),
 	}}, result.References)
 }
 

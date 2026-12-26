@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -1086,6 +1087,26 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 	require.Equal(t, testSecrets, string(after))
 }
 
+// TestSeedFromHostReusesAKeyHeaderLimitedSecret pins that a secret an import
+// limited to the key headers serves the same key seeded without a limit.
+func TestSeedFromHostReusesAKeyHeaderLimitedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	testSecrets := "MOONSHOT_API_KEY:\n  value: sk-inline\n  hosts: [api.custom.example]\n" +
+		"  placeholder: ${MOONSHOT_API_KEY}\n  header_fields: [" + strings.Join(modelsdev.KeyHeaders(), ", ") + "]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, testSecrets, string(after))
+}
+
 // TestSeedFromHostRefusesToActivateAnOlderManagedConfig pins that a new secret
 // is not written when a managed config already references its name without a
 // declaration — also the copy the seed is about to replace, whose older content
@@ -1262,25 +1283,18 @@ func readFileString(t *testing.T, path string) string {
 	return string(content)
 }
 
-func TestSeedSecretSpecLimitsOnlyAConfigHeaderToItsField(t *testing.T) {
+// TestSeedSecretSpecNarrowsToTheNamedHeadersOnly: a dotenv key's field is a
+// hint and narrows nothing.
+func TestSeedSecretSpecNarrowsToTheNamedHeadersOnly(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		path   []string
-		field  string
-		fields []string
-	}{
-		"a config header":          {[]string{"mcp", "headers", "Authorization"}, "authorization", []string{"authorization"}},
-		"a one-segment path":       {[]string{"Authorization"}, "authorization", []string{"authorization"}},
-		"a dotenv hint":            {nil, "authorization", nil},
-		"a config value no header": {[]string{"provider", "x", "options", "apiKey"}, "", nil},
-	} {
-		spec := seedSecretSpec(readback.Credential{
-			Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v",
-			Path: test.path, Field: test.field,
-		})
-
-		require.Equal(t, test.fields, spec.HeaderFields, name)
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v", Field: "authorization",
 	}
+
+	require.Empty(t, seedSecretSpec(credential).HeaderFields)
+
+	credential.HeaderFields = []string{"x-api-key"}
+	require.Equal(t, []string{"x-api-key"}, seedSecretSpec(credential).HeaderFields)
 }
 
 func TestSeedCandidatesLetOnlyTheUnitsOwnPathPastTheCredentialSkip(t *testing.T) {

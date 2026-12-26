@@ -791,6 +791,7 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 			Slug:             run.slug,
 			EnvVar:           credential.EnvVar,
 			Spec:             seedSecretSpec(credential),
+			Provider:         credential.Provider,
 			MovedHomeTargets: nil,
 		})
 		if err != nil {
@@ -814,11 +815,9 @@ func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
 		Hosts:       credential.Hosts,
 		Placeholder: envsecret.PlaceholderFor(credential.EnvVar),
 	}
-	// A token read from a config header is substituted into that header only;
-	// a dotenv key's field is a hint and narrows nothing.
-	if len(credential.Path) > 0 && credential.Field != "" {
-		spec.HeaderFields = []string{credential.Field}
-	}
+	// An imported credential names its headers; a dotenv key's field is a hint
+	// and narrows nothing.
+	spec.HeaderFields = credential.HeaderFields
 	return spec
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -62,6 +63,9 @@ type Request struct {
 	Slug   string
 	EnvVar string
 	Spec   envsecret.SecretSpec
+	// Provider is the model provider whose key the binding holds, empty when
+	// unknown; it may be spelled without "-" and "_".
+	Provider string
 	// MovedHomeTargets are the home targets the same transfer replaces with the
 	// secret's placeholder, such as the login store an exposed key moves out of.
 	// Their source may hold the key under the name; that is the store's own
@@ -89,9 +93,13 @@ func Decide(request Request) (Decision, error) {
 		}
 		for _, spec := range specs {
 			declared = true
-			if !envsecret.SpecsCompatible(spec, request.Spec) {
-				return conflict("%s is already declared in %s with a different value, placeholder, or host scope; "+
-					"it is not overwritten", request.EnvVar, scope.Dir), nil
+			if !provides(spec, request.Spec, request.Provider) {
+				return conflict(
+					"%s is already declared in %s with a different value, placeholder, host, or header scope; "+
+						"it is not overwritten",
+					request.EnvVar,
+					scope.Dir,
+				), nil
 			}
 		}
 	}
@@ -107,6 +115,22 @@ func Decide(request Request) (Decision, error) {
 			"adding the secret would activate it", referencing, request.EnvVar), nil
 	}
 	return Decision{Outcome: Write, Reason: ""}, nil
+}
+
+// provides reports whether the declaration serves the proposed binding. A
+// proposal naming no header is also served by one limited to every header the
+// provider's imported key is sent in; the declaration keeps its limit. A
+// provider whose key stays unlimited has no such headers, so its proposal
+// stays unlimited.
+func provides(declared, proposed envsecret.SecretSpec, provider string) bool {
+	if envsecret.SpecProvides(declared, proposed) {
+		return true
+	}
+	if len(proposed.HeaderFields) > 0 || provider == "" {
+		return false
+	}
+	proposed.HeaderFields = modelsdev.Pin().KeyHeadersFor(provider)
+	return envsecret.SpecProvides(declared, proposed)
 }
 
 func conflict(format string, arguments ...any) Decision {

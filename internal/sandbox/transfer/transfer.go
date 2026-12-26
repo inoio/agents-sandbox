@@ -89,6 +89,10 @@ type Decision struct {
 	// key's wording, do not apply to it.
 	//exhaustruct:optional
 	ChildrenDecided bool
+	// Meaning replaces the reason's generic meaning in a refusal; empty keeps
+	// it. It never holds a value of the document.
+	//exhaustruct:optional
+	Meaning string
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -107,6 +111,10 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// KeyHeaders are the headers a key outside a header is limited to, empty
+	// for any.
+	//exhaustruct:optional
+	KeyHeaders []string
 	// RenamedTo, when set, is the member that names EnvVar in place of the
 	// literal credential, for a harness that expands no placeholder.
 	//exhaustruct:optional
@@ -114,6 +122,15 @@ type CredentialBinding struct {
 	// Form is the spelling of a reference.
 	//exhaustruct:optional
 	Form ReferenceForm
+}
+
+// HeaderFields returns the headers the binding's secret is limited to, empty
+// for any.
+func (b CredentialBinding) HeaderFields() []string {
+	if b.HeaderField != "" {
+		return []string{b.HeaderField}
+	}
+	return b.KeyHeaders
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -311,6 +328,9 @@ type TransferRefusal struct {
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
+	// Meaning replaces the reason's generic meaning; empty keeps it.
+	//exhaustruct:optional
+	Meaning string
 	// Lacks is the secret a bare variable name refers to and nothing declares,
 	// when the name can be shown.
 	//exhaustruct:optional
@@ -328,9 +348,9 @@ type CredentialReference struct {
 	Hosts    []string
 	Host     string
 	Form     ReferenceForm
-	// HeaderField is the header the reference sits in, empty outside a header.
+	// HeaderFields are the headers the reference is sent in, empty for any.
 	//exhaustruct:optional
-	HeaderField string
+	HeaderFields []string
 }
 
 // BoundBy reports whether the declarations still bind the reference the way the
@@ -342,7 +362,7 @@ func (r CredentialReference) BoundBy(
 	hosts map[string][]string, headers map[string]envsecret.HeaderScope, literal map[string]bool,
 ) bool {
 	// An undeclared name has no scopes, so none covers the host.
-	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderField)
+	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderFields)
 	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(scopes, r.Host)) > 0
 }
 
@@ -378,13 +398,13 @@ type TransferResult struct {
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
-// the env-var name, the host it would be sent to, the one header it would be
+// the env-var name, the host it would be sent to, the headers it would be
 // limited to (empty for any), and the path of the reference.
 type MissingSecret struct {
-	EnvVar      string
-	Host        string
-	HeaderField string
-	Path        []string
+	EnvVar       string
+	Host         string
+	HeaderFields []string
+	Path         []string
 }
 
 // DeclarablePath is an unreviewed path the walk refused: its decoded key path,
@@ -706,6 +726,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
 		v.refuse(decision.Reason, rendered, node.Offset)
+		v.walk.refusals[len(v.walk.refusals)-1].Meaning = decision.Meaning
 		if decision.Binding != nil {
 			v.recordMissing(*decision.Binding, decoded)
 		}
@@ -746,7 +767,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		binding := bindingOf(decision)
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: binding.Form, HeaderField: binding.HeaderField,
+			Host: binding.Host, Form: binding.Form, HeaderFields: binding.HeaderFields(),
 		})
 		return
 	case Refuse, Allow, Unreviewed:
@@ -769,7 +790,8 @@ func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []str
 		return
 	}
 	v.walk.missing = append(v.walk.missing, MissingSecret{
-		EnvVar: binding.EnvVar, Host: binding.Host, HeaderField: binding.HeaderField, Path: slices.Clone(decoded),
+		EnvVar: binding.EnvVar, Host: binding.Host, HeaderFields: binding.HeaderFields(),
+		Path: slices.Clone(decoded),
 	})
 }
 
