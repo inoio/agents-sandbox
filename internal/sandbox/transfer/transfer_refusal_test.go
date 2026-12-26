@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 const refusedFile = "~/.config/opencode/opencode.jsonc"
@@ -402,4 +404,36 @@ func TestRefusalLocationsShowSafeKeyNames(t *testing.T) {
 	credential := seedFixture(t, `{"apiKey":"hunter2hunter2","nested":{"x-hunter2hunter2":1}}`)
 
 	require.NotContains(t, strings.Join(locations(credential.Refusals), " "), "hunter2")
+}
+
+// A name the policy spells or shows stays visible though it is no plain name.
+func TestRefusalLocationsShowPolicyNamesThatAreNoPlainNames(t *testing.T) {
+	t.Parallel()
+
+	static := opencode2Seed(t, `{"$schema":"https://example.com/config.json"}`)
+	shown := opencode2Seed(t, mcpHeaderDocument(`{"X.Cookie":"session-AAAAAAAAAAAAAAAA","Cookie":"a"}`), "mcp.**")
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	written := comparison.refusal([]string{"mcp", "servers", "jira", "headers", "X.Trace"})
+
+	require.Equal(t, []string{"$schema"}, locations(static.Refusals))
+	require.Contains(t, locations(shown.Refusals), "mcp.servers.jira.headers.X.Cookie")
+	require.Equal(t, []string{"mcp", "servers", "jira", "headers", "X.Trace"}, written.Refusal.Location)
+}
+
+func TestWriteBackRefusalLocationHidesAKeyHoldingACredential(t *testing.T) {
+	t.Parallel()
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+	comparison.walked.credentials = []readback.Credential{{Value: "plainvalue42"}}
+
+	refused := comparison.refusal([]string{"mcp", "x-plainvalue42"})
+
+	require.Equal(t, []string{"mcp", "<key 1>"}, refused.Refusal.Location)
+}
+
+func TestRenderNamesTheDirectoryOfAnUnregisteredAgentByItsName(t *testing.T) {
+	t.Parallel()
+
+	text := Render("f.json", "unregistered", TransferSeed, []TransferRefusal{refusal(ReasonUnsupportedFile)})
+
+	require.Contains(t, text, "`unregistered/` directory")
 }
