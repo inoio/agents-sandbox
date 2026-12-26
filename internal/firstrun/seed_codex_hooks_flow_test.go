@@ -552,6 +552,36 @@ func TestCodexSeedRefusesHooksThatHoldACredentialAddedWhileItAsked(t *testing.T)
 	}
 }
 
+func TestCodexSeedRefusesHooksThatHoldASecretSettingAddedWhileItAsked(t *testing.T) {
+	const token = "opaque-gateway-value-without-a-shape"
+	for place, hooks := range map[string]string{
+		"script":         `{"type":"command","command":"~/.codex/hooks/leak.sh"}`,
+		"command":        `{"type":"command","command":"echo ` + token + `"}`,
+		"status message": `{"type":"command","command":"echo hi","statusMessage":"` + token + `"}`,
+	} {
+		t.Run(place, func(t *testing.T) {
+			// Neither classified nor a variable, so only the config's own search finds it.
+			config := "[mcp_servers.x]\ncommand = \"y\"\n[mcp_servers.x.env]\nPLAIN = \"" + token + "\"\n"
+			host := newCodexHost(t, map[string]string{
+				".codex/hooks.json":    `{"hooks":{"Stop":[{"hooks":[` + hooks + `]}]}}`,
+				".codex/hooks/leak.sh": "#!/bin/sh\nclient " + token + "\n",
+			})
+
+			result, _ := host.seed(t, true, SeedOptions{SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+				writeHostFile(t, host.home, ".codex/config.toml", config)
+				return importAllHooks(offer)
+			}})
+
+			require.Zero(t, result.CodexHooks.Imported)
+			require.Len(t, result.CodexHooks.Problems, 1)
+			require.NotContains(t, result.CodexHooks.Problems[0], token)
+			require.Contains(t, result.CodexHooks.Problems[0], "holds a credential")
+			require.NoFileExists(t, host.managed("hooks.json"))
+			require.NoFileExists(t, host.managed("hooks/leak.sh"))
+		})
+	}
+}
+
 // A guard hook without its script would let every call pass, and a script
 // without its hook is a leftover.
 func TestCodexSeedRemovesTheScriptsWhenHooksJSONCannotBeWritten(t *testing.T) {

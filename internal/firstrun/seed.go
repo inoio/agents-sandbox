@@ -89,12 +89,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
 		lookupEnv:     opts.LookupEnv,
 	}
-	var codexHooks codexHookChoice
-	if transfer.SeparatesHooks(f.Agent, f.StrictTransfer) {
-		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, targetDir, scopes)
-		codexHooks = run.chooseCodexHooks(hostHome, opts)
-	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
+	codexHooks := run.screenAndChooseHooks(f, hostHome, scopes, opts)
 	var decl declarations
 	if strict {
 		// The saved pattern only lets the write-back hold what was imported.
@@ -143,6 +139,25 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
 	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
 	return result, skips.err()
+}
+
+// screenAndChooseHooks sets what no copied file may carry, from the config
+// unit, and offers the hooks an agent keeps apart from its config.
+func (run *seedRun) screenAndChooseHooks(
+	f Facts, hostHome string, scopes []configpaths.ConfigScope, opts SeedOptions,
+) codexHookChoice {
+	separatesHooks := transfer.SeparatesHooks(f.Agent, f.StrictTransfer)
+	if separatesHooks {
+		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes)
+	}
+	// The heuristic seed screens nothing.
+	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
+		run.hookScripts.screen = run.secretScreenOf(hostHome, policy)
+	}
+	if !separatesHooks {
+		return codexHookChoice{} //exhaustruct:ignore // no hooks, so no choice
+	}
+	return run.chooseCodexHooks(hostHome, opts)
 }
 
 // seedHeuristic seeds an agent without a reviewed transfer policy: each config
@@ -205,6 +220,8 @@ func (run seedRun) seedStrict(
 	var skips seedSkips
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
+	// The config may name another variable than it did at the offers.
+	run.hookScripts.screen = run.secretScreenOf(hostHome, policy)
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
 	if err := setupSnippetConflict(policy, run.setupSnippets, installedDocuments(unit.installs)); err != nil {
 		//exhaustruct:ignore // an aborted seed reports only its error
@@ -341,14 +358,15 @@ func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) in
 	if run.reopenSetup {
 		return instructionSeedOutcome{}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, func(string, []byte, os.FileMode) error { return nil })
+	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen,
+		func(string, []byte, os.FileMode) error { return nil })
 }
 
 func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
 	if run.reopenSetup {
 		return instructionSeedOutcome{}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, atomicwrite.WriteFileMode)
+	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, atomicwrite.WriteFileMode)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -571,6 +589,7 @@ type seedSkips struct {
 	unbound                 []string
 	unmergeable             []string
 	secretShapedInstruction []string
+	screenedInstructions    []string
 	scriptedSkills          []string
 	escapingLinks           []string
 	overCapInstructions     int
@@ -597,6 +616,7 @@ func (s *seedSkips) addInstall(outcome installOutcome) {
 func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unseedable = append(s.unseedable, instructions.unseedable...)
 	s.secretShapedInstruction = instructions.secretShaped
+	s.screenedInstructions = instructions.screened
 	s.scriptedSkills = instructions.scriptedSkills
 	s.escapingLinks = instructions.escapingLinks
 	s.overCapInstructions = instructions.overCap
@@ -648,6 +668,8 @@ func (s seedSkips) err() error {
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
+	addList("skipped %d instruction file(s) that hold the value of a variable or credential your config names; "+
+		"remove it, then copy them yourself: %s", s.screenedInstructions)
 	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
 		s.scriptedSkills)
 	addList("skipped %d symlink(s) that resolve outside your home: %s", s.escapingLinks)

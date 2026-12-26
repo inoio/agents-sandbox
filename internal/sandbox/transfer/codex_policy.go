@@ -24,16 +24,18 @@ const (
 
 	maxCodexProviderNumber = 10_000_000
 
-	keyCodexTUI         = "tui"
-	keyCodexMCP         = "mcp_servers"
-	keyCodexBaseURL     = "base_url"
-	keyCodexEnvKey      = "env_key"
-	keyCodexBearerToken = "experimental_bearer_token"
-	keyCodexSandboxMode = "sandbox_mode"
-	codexReadOnly       = "read-only"
-	codexFullAccess     = "danger-full-access"
-	codexShellTool      = "shell_tool"
-	codexSearchOff      = "disabled"
+	keyCodexTUI            = "tui"
+	keyCodexMCP            = "mcp_servers"
+	keyCodexBaseURL        = "base_url"
+	keyCodexEnvKey         = "env_key"
+	keyCodexBearerEnvVar   = "bearer_token_env_var" //nolint:gosec // a config key, not a credential
+	keyCodexEnvHTTPHeaders = "env_http_headers"
+	keyCodexBearerToken    = "experimental_bearer_token"
+	keyCodexSandboxMode    = "sandbox_mode"
+	codexReadOnly          = "read-only"
+	codexFullAccess        = "danger-full-access"
+	codexShellTool         = "shell_tool"
+	codexSearchOff         = "disabled"
 	// codexAuthHeader is the header codex sends a provider's key in.
 	codexAuthHeader = "authorization"
 )
@@ -222,7 +224,7 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)).having(harmless),
 		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).having(harmless),
 		rowAndBelow(pathRow(unsupportedSetting), providers, id, named(
-			"http_headers", "env_http_headers", "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
+			"http_headers", keyCodexEnvHTTPHeaders, "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
@@ -460,24 +462,6 @@ func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue
 	}
 	binding.RenamedTo = keyCodexEnvKey
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
-}
-
-// CodexKeyVariables are the host variables a codex config.toml names as a
-// provider's key (env_key), in any spelling, except those the sandbox owns.
-func CodexKeyVariables(content []byte) []string {
-	// A config that does not decode names none.
-	settings, _ := configdecode.Decode(configdecode.FormatTOML, content)
-	providers, _ := settings[codexConfigUnit().ProviderKey].(map[string]any)
-	var names []string
-	for _, provider := range providers {
-		entry, _ := provider.(map[string]any)
-		name, _ := entry[keyCodexEnvKey].(string)
-		if isEnvVarName(name) && !systemVariableName(name) {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return slices.Compact(names)
 }
 
 // codexEnvKeyDecision admits the name of a variable a declared secret fills for

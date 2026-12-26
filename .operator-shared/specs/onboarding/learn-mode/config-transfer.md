@@ -29,6 +29,24 @@ is saved after a session ([codex `config.toml`](#codex-configtoml)). The heurist
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
+## Screened values
+
+The seed copies no file unchanged (instruction files, and the scripts and `hooks.json` of imported hooks) that holds
+the trimmed value of a host variable the config unit names, or of a literal credential the unit holds. The unit's files
+are read at their home paths, through any link, also where the import does not see them (a linked config directory).
+
+A variable is named by a `${NAME}` or `{env:NAME}` reference outside the hooks, a provider's `env` list, or codex's
+`env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), whether or not the unit
+imports the setting; a file that does not decode names what its text references. Literal credentials are those the
+home read-back finds and those the walk classifies, every setting counted as consented to
+(`transfer.ClassifiedCredentials`), so a refused unit is screened too. A header token the walk refuses for its endpoint
+(plain HTTP, this machine) is not classified and so not screened.
+
+Not screened: names the sandbox owns; a value under eight bytes, which is no credential and would match unrelated text;
+a variable holding the absolute path of an existing directory, as a project root does. Matching is literal, so another
+encoding of a value passes, as does a value only a secret declaration holds. The report names the file and the variable,
+never the value.
+
 ## Threat model per source
 
 The two entry points read differently trusted input, so they protect different properties:
@@ -528,7 +546,8 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
   other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
   other content, and, if executed itself,
-  has a shell, `python3` or `node` shebang. A script holding the value of a credential the unit's settings classified is
+  has a shell, `python3` or `node` shebang. A script holding a [screened value](#screened-values) or the value of a
+  credential the unit's settings classified is
   refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses
   the unit. The default image has no node, so hooks that run a script by `node` (name or
   shebang) are marked (`HookOffer.NeedsNode`), and after the selection `SeedOptions.ImportNodeHooks` decides about the
@@ -655,7 +674,7 @@ Facts about codex below were read in its source at rust-v0.180.0; the parts mark
   (`${NAME:-text}`) is left out, since it can carry a literal secret. A script named by its
   absolute host path is called from `$HOME` in the copy (`hookcheck.Agent.FromHome`), and the offer shows that form.
 - **Credentials.** A handler whose command, matcher, status message, or script holds a value of `transfer.CodexCredentials` is
-  left out unshown: the classified credentials of `config.toml`, and the literal values of at least eight characters that
+  left out unshown: the [screened values](#screened-values), the classified credentials of `config.toml`, and the literal values of at least eight characters that
   `secretshape.SearchedValues` finds in the rest of it (secret-named keys and lists, env and header tables, the values of
   secret-named flags and headers in argument lists, URL passwords, secret query values and the user name of a web URL without a password; a header value
   also without its scheme word). A flag's value or an assignment that is a bare upper-case word names a variable and is

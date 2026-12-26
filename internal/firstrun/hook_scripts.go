@@ -48,6 +48,8 @@ type hookScripts struct {
 	// credentials are the values the settings transfer classified, which no
 	// script may carry into the sandbox.
 	credentials []string
+	// screen are the values of the host config, which no script may carry.
+	screen secretScreen
 }
 
 type hookScript struct {
@@ -64,7 +66,7 @@ func newAgentHookScripts(
 ) *hookScripts {
 	return &hookScripts{
 		agent: agent, hostHome: hostHome, targetDir: targetDir, scopes: scopes,
-		read: map[string]hookScript{}, credentials: nil,
+		read: map[string]hookScript{}, credentials: nil, screen: nil,
 	}
 }
 
@@ -75,8 +77,10 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 	switch {
 	case script.problem != "":
 		return script.problem
-	case s.holdsCredential(script.content):
+	case s.holdsListed(script.content):
 		return "the script holds a credential of your settings"
+	case len(s.screen.variablesIn(script.content)) > 0:
+		return "the script holds the value of " + strings.Join(s.screen.variablesIn(script.content), ", ")
 	case leaksSecret(call, script.content):
 		return "the script looks like it holds a secret"
 	case s.holdsOther(call.Path, script.content):
@@ -125,7 +129,13 @@ func (s *hookScripts) projectAgentDirs() []string {
 	return dirs
 }
 
+// holdsCredential reports whether content holds a credential or a screened
+// value.
 func (s *hookScripts) holdsCredential(content []byte) bool {
+	return s.holdsListed(content) || len(s.screen.variablesIn(content)) > 0
+}
+
+func (s *hookScripts) holdsListed(content []byte) bool {
 	return slices.ContainsFunc(s.credentials, func(value string) bool {
 		return bytes.Contains(content, []byte(value))
 	})

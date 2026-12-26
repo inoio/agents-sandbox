@@ -131,6 +131,7 @@ type instructionSeedOutcome struct {
 	copied         int
 	unseedable     []string // unreadable, over the per-file cap, or failed to write
 	secretShaped   []string // a line looks like a literal credential
+	screened       []string // host path and the variables whose value it holds
 	scriptedSkills []string // root-relative skill dirs holding a non-Markdown file
 	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
 	overCap        int      // files of the units past the seed's file-count or byte cap
@@ -141,18 +142,20 @@ type instructionSeedOutcome struct {
 // seedInstructions copies a's planned instruction units (planInstructions) to
 // the same root-relative paths under targetDir, the managed config dir the
 // mirror copies into the VM's config dir. Each unit is admitted or refused
-// whole, in sorted order: it is refused when a file is unreadable or any line
-// looks like a literal credential (secretshape.TextLeaksSecret), and skipped when
+// whole, in sorted order: it is refused when a file is unreadable, any line
+// looks like a literal credential (secretshape.TextLeaksSecret), or a file holds
+// a value of screen, and skipped when
 // it would take the copy past maxSeedInstructionFiles or
 // maxSeedInstructionBytes, while a later smaller unit may still fit.
 func seedInstructions(
-	a agent.Agent, hostHome, targetDir string, write func(string, []byte, os.FileMode) error,
+	a agent.Agent, hostHome, targetDir string, screen secretScreen, write func(string, []byte, os.FileMode) error,
 ) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
 		copied:         0,
 		unseedable:     nil,
 		secretShaped:   nil,
+		screened:       nil,
 		scriptedSkills: plan.scriptedSkills,
 		escapingLinks:  plan.escapingLinks,
 		overCap:        0,
@@ -164,7 +167,9 @@ func seedInstructions(
 		contents, unreadable, secretShaped := readInstructionUnit(unit)
 		outcome.unseedable = append(outcome.unseedable, unreadable...)
 		outcome.secretShaped = append(outcome.secretShaped, secretShaped...)
-		if len(unreadable) > 0 || len(secretShaped) > 0 {
+		screened := screenedSources(unit, contents, screen)
+		outcome.screened = append(outcome.screened, screened...)
+		if len(unreadable) > 0 || len(secretShaped) > 0 || len(screened) > 0 {
 			continue
 		}
 		unitBytes := 0
@@ -210,4 +215,16 @@ func readInstructionUnit(unit instructionUnit) ([][]byte, []string, []string) {
 		contents = append(contents, content)
 	}
 	return contents, unreadable, secretShaped
+}
+
+// screenedSources names each file of unit that holds a value of screen, with
+// the variables, never the values.
+func screenedSources(unit instructionUnit, contents [][]byte, screen secretScreen) []string {
+	var found []string
+	for index, source := range unit.sources {
+		if variables := screen.variablesIn(contents[index]); len(variables) > 0 {
+			found = append(found, source.hostPath+" ("+strings.Join(variables, ", ")+")")
+		}
+	}
+	return found
 }

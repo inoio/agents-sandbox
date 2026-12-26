@@ -437,7 +437,10 @@ searched.
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
-and so is a file with a line such as `export OPENAI_API_KEY=...`. A symlink into your home, such as a dotfiles
+and so is a file with a line such as `export OPENAI_API_KEY=...`. For opencode2, Claude Code, and Codex, a file or
+hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
+Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
+shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
 checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
 reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
