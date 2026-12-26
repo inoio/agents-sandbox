@@ -2360,6 +2360,9 @@ func TestOpencode2NativeProviderRefusals(t *testing.T) {
 			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic"}}}}`,
 			ReasonUnsupportedPath,
 		},
+		"an unparsable endpoint": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://[::1/x"}}}}`, ReasonValueOutsideDomain,
+		},
 		"a query in the endpoint": {
 			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic?k=v"}}}}`,
 			ReasonValueOutsideDomain,
