@@ -424,6 +424,18 @@ func isFilesystemPath(value string) bool {
 
 var filesystemPathChars = regexp.MustCompile(`^[A-Za-z0-9._~/-]+$`)
 
+// longTokenRun matches a run of token characters that counts as a literal
+// secret even without a digit.
+var longTokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{` + strconv.Itoa(literalSecretLength) + `,}`)
+
+// IsPlainPathTail reports whether text continues a path below a directory
+// ("/projects"): path characters only, no digit, and no run long enough to be a
+// token.
+func IsPlainPathTail(text string) bool {
+	return strings.HasPrefix(text, "/") && filesystemPathChars.MatchString(text) &&
+		!strings.ContainsAny(text, "0123456789") && !longTokenRun.MatchString(text)
+}
+
 // IsNonSecretScalar reports whether value is a number or a boolean word, which
 // config files hold as strings (Claude Code requires env values to be strings).
 func IsNonSecretScalar(value string) bool {

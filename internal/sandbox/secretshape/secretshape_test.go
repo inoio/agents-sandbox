@@ -377,3 +377,23 @@ func TestPlainHeaderAndConfigEnvEntries(t *testing.T) {
 	require.True(t, IsConfigEnvEntry("LOG_LEVEL", "debugging"))
 	require.False(t, IsConfigEnvEntry("GREETING", "q7Rk2mVx9TzLp4Ws"))
 }
+
+func TestIsPlainPathTail(t *testing.T) {
+	cases := map[string]bool{
+		"/projects":            true,
+		"/.local/bin":          true,
+		"/projects/":           true,
+		"/abcdefghijklmno":     true,
+		"/abcdefghijklmnop":    false,
+		"/my-application-data": false,
+		"/projects2":           false,
+		"/pro+jects":           false,
+		"/pro=jects":           false,
+		"projects":             false,
+		"-/projects":           false,
+		"":                     false,
+	}
+	for text, want := range cases {
+		require.Equal(t, want, IsPlainPathTail(text), text)
+	}
+}

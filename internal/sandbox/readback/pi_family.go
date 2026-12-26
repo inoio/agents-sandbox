@@ -182,6 +182,24 @@ func (w piFamilyWalk) record(site credentialSite, value string) {
 	})
 }
 
+// piecesBesideReferences are what stands between the interpolations of literal,
+// without a path that continues below a reference ("${HOME}/projects").
+func (w piFamilyWalk) piecesBesideReferences(literal string) []string {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit splits at every match"
+	pieces := w.file.interpolation.Split(literal, -1)
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit finds every match"
+	matches := w.file.interpolation.FindAllString(literal, -1)
+	var kept []string
+	for index, piece := range pieces {
+		followsReference := index > 0 && matches[index-1] != "$$" && matches[index-1] != "$!"
+		if followsReference && secretshape.IsPlainPathTail(piece) {
+			continue
+		}
+		kept = append(kept, strings.Trim(piece, fragmentSeparators))
+	}
+	return kept
+}
+
 // fragments are the parts of literal that may be the secret by themselves, so a
 // copy that holds only such a part is refused too: what stands beside an
 // interpolation and the unescaped value, the value of a name=value pair, and
@@ -189,10 +207,7 @@ func (w piFamilyWalk) record(site credentialSite, value string) {
 func (w piFamilyWalk) fragments(site credentialSite, literal string) []string {
 	var candidates []string
 	if w.isInterpolated(literal) {
-		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit splits at every match"
-		for _, piece := range w.file.interpolation.Split(literal, -1) {
-			candidates = append(candidates, strings.Trim(piece, fragmentSeparators))
-		}
+		candidates = w.piecesBesideReferences(literal)
 		candidates = append(candidates, piUnescaper.Replace(literal))
 	}
 	words := strings.Fields(literal)
@@ -202,7 +217,7 @@ func (w piFamilyWalk) fragments(site credentialSite, literal string) []string {
 	for _, word := range words {
 		for pair := range strings.SplitSeq(word, ";") {
 			if _, assigned, ok := strings.Cut(pair, "="); ok {
-				candidates = append(candidates, assigned)
+				candidates = append(candidates, strings.Trim(assigned, assignedValueWrapping))
 			}
 		}
 	}
@@ -226,6 +241,10 @@ func isSchemeToken(name, word string) bool {
 
 // fragmentSeparators join a literal to the reference beside it.
 const fragmentSeparators = " \t\r\n-_.:;,/="
+
+// assignedValueWrapping surrounds the value of a name=value pair: quotes, and
+// the comma between the pairs of a list.
+const assignedValueWrapping = `"',`
 
 // piUnescaper resolves pi's escapes.
 var piUnescaper = strings.NewReplacer("$$", "$", "$!", "!")

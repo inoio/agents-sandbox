@@ -354,6 +354,15 @@ func TestPiEnvFragmentsBesideAReferenceSurviveTheConfigRule(t *testing.T) {
 		"token under an unknown name": {"GREETING", "${PREFIX}abcdefghijk", []string{"abcdefghijk"}},
 		"path under a path name":      {"PATH", "${HOME}/.local/bin", nil},
 		"endpoint under a url name":   {"AUTH_URL", "${BASE}/oauth/token", nil},
+		"directory after a reference": {"WORKSPACE_ROOT_URL", "${HOME}/projects", nil},
+		"directory under a path name": {"PROJECT_DIR", "${HOME}/projects/${USER}/downloads", nil},
+		"long run after a slash": {
+			"GREETING", "${BASE}/abcdefghijklmnop", []string{"${BASE}/abcdefghijklmnop", "abcdefghijklmnop"},
+		},
+		"digit after a slash": {
+			"GREETING", "${BASE}/abcdefgh7", []string{"${BASE}/abcdefgh7", "abcdefgh7"},
+		},
+		"no slash": {"GREETING", "${BASE}-projects", []string{"projects"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -365,6 +374,51 @@ func TestPiEnvFragmentsBesideAReferenceSurviveTheConfigRule(t *testing.T) {
 				values = append(values, credential.Value)
 			}
 			require.Equal(t, tc.want, values)
+		})
+	}
+}
+
+// A directory below a reference is no token: recording it would refuse every
+// settings copy that holds the word.
+func TestPiPathBelowAReferenceIsNoFragment(t *testing.T) {
+	for _, value := range []string{"${HOME}/projects", "$HOME/projects"} {
+		for source, document := range map[string]string{
+			"env":    `{"mcpServers": {"r": {"env": {"WORKSPACE": "` + value + `"}}}}`,
+			"header": `{"mcpServers": {"r": {"headers": {"X-Root": "` + value + `"}}}}`,
+		} {
+			t.Run(source+" "+value, func(t *testing.T) {
+				for _, credential := range classify(".pi/agent/mcp.json", document) {
+					require.Equal(t, value, credential.Value)
+				}
+			})
+		}
+	}
+}
+
+// A slash after an escape follows no reference.
+func TestPiPathAfterAnEscapeIsAFragment(t *testing.T) {
+	var values []string
+	for _, credential := range classify(".pi/agent/models.json",
+		`{"providers": {"acme": {"apiKey": "$$/abcdefghij"}}}`) {
+		values = append(values, credential.Value)
+	}
+	require.Contains(t, values, "abcdefghij")
+}
+
+func TestPiAssignedValueLosesItsQuotes(t *testing.T) {
+	cases := map[string]string{
+		"double quotes": `Token token=\"qrmvklpwstzn\"`,
+		"single quotes": `Token token='qrmvklpwstzn'`,
+		"list comma":    `Token token=\"qrmvklpwstzn\", nonce=\"1\"`,
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			var values []string
+			for _, credential := range classify(".pi/agent/models.json",
+				`{"providers": {"acme": {"headers": {"Authorization": "`+value+`"}}}}`) {
+				values = append(values, credential.Value)
+			}
+			require.Contains(t, values, "qrmvklpwstzn")
 		})
 	}
 }
