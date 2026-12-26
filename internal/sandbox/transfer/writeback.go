@@ -360,8 +360,7 @@ func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, no
 		return !c.baseline.Holds(keyPath)
 	case ConsentProvider:
 		comparison, _ := c.baseline.Compare(keyPath, node)
-		return comparison != NodeEqual &&
-			!slices.ContainsFunc(c.policy.ProviderEntries(consent.Provider), c.baseline.Holds)
+		return comparison != NodeEqual && !c.baseline.Holds(c.policy.ProviderEntry(consent.Provider))
 	}
 	return false
 }

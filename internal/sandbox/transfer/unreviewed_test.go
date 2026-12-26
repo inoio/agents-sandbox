@@ -154,7 +154,7 @@ func TestWriteBackWithholdsAChangeThatDependsOnAnUnreviewedSetting(t *testing.T)
 				`"settings":{"apiKey":"sk-abc123def456"}}},"model":"openai/gpt-4o",` +
 				`"small_model":"anthropic/claude-fable-5"}`,
 			changes:   [][]string{{"small_model"}},
-			dependent: []string{"providers.openai.settings.apiKey", "model"},
+			dependent: []string{"model"},
 		},
 		"a display name of a provider a nested table redirects": {
 			baseline:  `{}`,
@@ -230,7 +230,7 @@ func TestCheckSavedRefusesAResultThePolicyRefuses(t *testing.T) {
 			changes: keyPath, reason: ReasonUnsupportedPath,
 		},
 		"a model whose provider the host redirects": {
-			result: model, managed: `{"config":{"providers":{"openai":{}}},"model":"openai/gpt-4o"}`,
+			result: model, managed: `{"providers":{"openai":{}},"model":"openai/gpt-4o"}`,
 			changes: [][]string{{"model"}}, reason: ReasonUnsupportedPath,
 		},
 		"a change the result does not hold": {result: model, managed: `{}`, changes: [][]string{{"model"}}},

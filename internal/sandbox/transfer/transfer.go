@@ -233,10 +233,9 @@ type WriteBackPolicy interface {
 	// ManagedFile is the unit member the launcher reconciles its managed
 	// config into, keeping the settings the agent writes there.
 	ManagedFile() string
-	// ProviderEntries are the paths of a provider's entry, one per spelling,
-	// which a model target naming the provider needs no consent for once the
-	// baseline holds it.
-	ProviderEntries(provider string) [][]string
+	// ProviderEntry is the path of a provider's entry, which a model target
+	// naming the provider needs no consent for once the baseline holds it.
+	ProviderEntry(provider string) []string
 }
 
 // WriteBackPolicyFor returns the harness's reviewed policy when it supports

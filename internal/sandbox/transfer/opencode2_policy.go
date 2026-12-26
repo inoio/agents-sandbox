@@ -217,9 +217,9 @@ func (opencode2Policy) ManagedFile() string {
 	return opencode2ConfigUnit().ManagedPath()
 }
 
-// ProviderEntries are provider.<id> and the native providers.<id>.
-func (opencode2Policy) ProviderEntries(provider string) [][]string {
-	return [][]string{{providerKey(), provider}, {keyProviders, provider}}
+// ProviderEntry is provider.<id>.
+func (opencode2Policy) ProviderEntry(provider string) []string {
+	return []string{providerKey(), provider}
 }
 
 // SpellingPairs names each v1/v2 spelling pair, v1 first.
@@ -368,18 +368,18 @@ func canonicalProviderID(id string) string {
 }
 
 // ambiguousProvider reports whether keyPath is a provider entry whose provider
-// the document declares under both spellings.
+// the document declares more than once, under either spelling or a renamed id.
 func ambiguousProvider(keyPath []string, document *configdecode.TransferDocument) bool {
 	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
 		return false
 	}
-	declaredIn := func(table string) bool {
-		entries := lookupMember(document, table)
-		return entries != nil && slices.ContainsFunc(entries.Members, func(member configdecode.TransferMember) bool {
-			return canonicalProviderID(member.Key) == canonicalProviderID(keyPath[1])
-		})
+	declarations := 0
+	for _, id := range documentProviderIDs(document) {
+		if canonicalProviderID(id) == canonicalProviderID(keyPath[1]) {
+			declarations++
+		}
 	}
-	return declaredIn(providerKey()) && declaredIn(keyProviders)
+	return declarations > 1
 }
 
 // baseURLAllowed admits an http(s) URL without userinfo, query, or fragment

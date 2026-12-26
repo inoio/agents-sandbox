@@ -2378,6 +2378,9 @@ func TestOpencode2NativeProviderRefusals(t *testing.T) {
 		"both spellings": {
 			`{"provider":{"anthropic":{}},"providers":{"anthropic":{}}}`, ReasonAmbiguousDocument,
 		},
+		"a renamed id beside its successor": {
+			`{"provider":{"azure":{},"azure-cognitive-services":{}}}`, ReasonAmbiguousDocument,
+		},
 		"both spellings of a renamed id": {
 			`{"provider":{"azure-cognitive-services":{}},"providers":{"azure":{}}}`, ReasonAmbiguousDocument,
 		},
@@ -2413,32 +2416,60 @@ func TestSplitProviderMemberComparesBothSpellings(t *testing.T) {
 	}
 }
 
-func TestWriteBackOfTheNativeProviderForm(t *testing.T) {
+// The write-back reviews no native setting: it saves none and asks for none.
+func TestWriteBackSavesNoNativeProviderSetting(t *testing.T) {
 	t.Parallel()
-	result := writeBackOf(t, `{}`,
-		`{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-abc123def456"}}}}`)
+	for name, candidate := range map[string]string{
+		"literal key": `{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-abc123def456"}}}}`,
+		"env list":    `{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"]}}}`,
+		"endpoint":    `{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/v1"}}}}`,
+	} {
+		result := writeBackOf(t, `{}`, candidate)
+
+		require.Empty(t, result.Refusals, name)
+		require.Empty(t, result.Changes, name)
+		require.Empty(t, result.Consents, name)
+		require.Empty(t, result.Credentials, name)
+		require.Equal(t, []string{"providers"}, result.LeftOut, name)
+		require.NotContains(t, writtenEffect(t, result), "providers", name)
+	}
+}
+
+func TestWriteBackWithholdsAModelOfANativeProvider(t *testing.T) {
+	t.Parallel()
+	const native = `"providers":{"openrouter":{"settings":{"baseURL":"https://proxy.example/tenant"}}}`
+
+	result := writeBackOf(t, `{`+native+`}`, `{`+native+`,"model":"openrouter/anthropic/claude-fable-5"}`)
 
 	require.Empty(t, result.Refusals)
-	require.ElementsMatch(t, []Consent{
-		{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: ""},
-		{Kind: ConsentAPIKey, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: "ANTHROPIC_API_KEY"},
-	}, result.Consents)
-	require.NotContains(t, writtenEffect(t, result), "sk-ant-abc123def456")
+	require.Empty(t, result.Changes)
+	require.Equal(t, []string{"model"}, result.Dependent)
+}
 
-	// A model of a provider the baseline holds asks nothing, in either spelling.
-	held := writeBackOf(t, `{"providers":{"openrouter":{"name":"OR"}}}`,
-		`{"providers":{"openrouter":{"name":"OR"}},"model":"openrouter/anthropic/claude-fable-5"}`)
-	require.Empty(t, held.Refusals)
-	require.Empty(t, held.Consents)
+// The consent for a model names the host the session's config gives it.
+func TestWriteBackRefusesAModelTheSavedNativeProviderRedirects(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"model":"openrouter/anthropic/claude-fable-5"}`)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
 
-	redirected := writeBackOf(t, `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,
+	refusals := result.CheckSaved([]byte(`{"model":"openrouter/anthropic/claude-fable-5",`+
+		`"providers":{"openrouter":{"settings":{"baseURL":"https://proxy.example/api/v1"}}}}`), result.Changes)
+
+	require.NotEmpty(t, refusals)
+}
+
+// A provisioned endpoint the session removes or redirects is never saved.
+func TestWriteBackKeepsAProvisionedNativeEndpoint(t *testing.T) {
+	t.Parallel()
+	const native = `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/api/v1"}}}}`
+
+	removed := writeBackOf(t, native, `{}`)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(removed))
+
+	redirected := writeBackOf(t, native,
 		`{"providers":{"openrouter":{"settings":{"baseURL":"https://evil.example/api/v1"}}}}`)
-	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(redirected))
-
-	env := writeBackOf(t, `{}`, `{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"]}}}`)
-	require.Empty(t, env.Refusals)
-	require.Contains(t, env.Consents,
-		Consent{Kind: ConsentAPIKey, Provider: "openrouter", Host: "openrouter.ai", EnvVar: "OPENROUTER_API_KEY"})
+	require.Empty(t, redirected.Refusals)
+	require.Empty(t, redirected.Changes)
 }
 
 // opencode2SeedDeclaring seeds document with the given secrets declared.

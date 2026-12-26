@@ -130,7 +130,7 @@ structural and secrecy checks.
   `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
-  - an unreviewed setting has a member named like the provider it sets or targets, or an uncopied
+  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
     file (`config.json`) names that provider anywhere;
   - it targets a provider whose entry is not saved as the session left it;
   - it is a permission rule that names an MCP server that is left out.
@@ -285,9 +285,13 @@ endpoint-host fallback names no host for it, so no secret scope widens from a co
 `@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
 provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
 `body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. A `baseURL` refused only for its
-path is left to the user tier. One provider under both spellings refuses as `ambiguous-document`, the renamed ids
-`azure-cognitive-services` and `google-vertex-anthropic` counting as `azure` and `google-vertex`; two members doing so
-split it.
+path is left to the user tier. One provider declared twice, under both spellings or beside its successor id
+(`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
+`ambiguous-document`; two members doing so split it.
+
+These rows serve the seed. The write-back treats the whole `providers` table as unreviewed: it saves no native setting
+and asks for none, since its consent, secret and baseline checks cover `provider.<id>` only. A model of a provider the
+table names is withheld, and removing a provisioned native path the policy compares refuses.
 
 ### Provider key headers
 

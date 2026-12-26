@@ -323,7 +323,7 @@ func TestClaudeWriteBackNamesTheUnitItReads(t *testing.T) {
 
 	require.Equal(t, []string{claudeSettingsPath}, policy.UnitFiles())
 	require.Equal(t, claudeSettingsPath, policy.ManagedFile())
-	require.Nil(t, policy.ProviderEntries("anthropic"))
+	require.Nil(t, policy.ProviderEntry("anthropic"))
 }
 
 // refusalReasonsOf writes back a settings file against an equal baseline with

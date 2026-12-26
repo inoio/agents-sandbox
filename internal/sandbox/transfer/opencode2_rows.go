@@ -229,7 +229,8 @@ var opencode2Rows = func() []policyRow {
 // opencode2NativeProviderRows review the native providers.<id> form, whose
 // settings table takes the place of options and package that of npm. Checked
 // against the schema of v2.2.5. Header and body tables have no row, so the user
-// tier decides them.
+// tier decides them. These rows serve the seed: the write-back does not review
+// the table (Decides).
 func opencode2NativeProviderRows() []policyRow {
 	provider := []segment{named(keyProviders), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
@@ -242,17 +243,17 @@ func opencode2NativeProviderRows() []policyRow {
 	price := numberRow(0, maxModelCost, false)
 	return []policyRow{
 		row(objectRow, named(keyProviders)).having(harmless),
-		row(opencode2Policy.providerIDOK, provider...).consenting(providerConsent).having(harmless).asOnePart(),
+		row(opencode2Policy.providerIDOK, provider...).having(harmless).asOnePart(),
 		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
 			comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), under(provider, named(keyName))...).having(harmless),
 		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
-			comparingExactly().consenting(apiKeyConsent).having(harmless),
+			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
 		row(opencode2Policy.nativeBaseURLAllowed, under(settings, named(keyBaseURL))...).
 			comparingExactly().having(harmless),
 		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
-			comparingExactly().consenting(apiKeyConsent).having(harmless),
+			comparingExactly().having(harmless),
 		row(
 			valueRow(providerTimeoutDecision),
 			under(settings, named("timeout", "headerTimeout", "chunkTimeout"))...).having(harmless),
@@ -289,6 +290,11 @@ func (p opencode2Policy) table() rowTable { return rowTable{rows: opencode2Rows,
 func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if ambiguousSpelling(keyPath, ctx.Document) || ambiguousProvider(keyPath, ctx.Document) {
 		return refuse(ReasonAmbiguousDocument)
+	}
+	// A session's native setting is never saved: the write-back's consent,
+	// secret and baseline checks cover the provider.<id> spelling only.
+	if ctx.Direction == TransferWriteBack && keyPath[0] == keyProviders {
+		return unreviewed()
 	}
 	return p.table().decide(keyPath, node, ctx)
 }

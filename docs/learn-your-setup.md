@@ -69,6 +69,8 @@ A provider may be written as `provider.<id>` with `options` and `npm`, or as `pr
 to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
 other `settings` keys (such as `resourceName` or `region`), and a `baseURL` with an unlisted path are refused unless you
 declare them in the import dialog; a credential in them is still refused.
+The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
+there.
 
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
