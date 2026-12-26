@@ -83,7 +83,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		conflicted:    nil,
 		reopenSetup:   f.reopenSetup,
 		setupSnippets: nil,
-		omit:          nil,
+		leftOut:       nil,
 		hooks:         nil,
 		plugins:       nil,
 		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
@@ -177,7 +177,8 @@ func (run seedRun) seedHeuristic(
 	result := SeedResult{
 		Secrets:                migrated,
 		HeaderSecrets:          nil,
-		OmittedEntries:         nil,
+		LeftOutSettings:        nil,
+		ImportDeclined:         false,
 		DroppedState:           nil,
 		LeftOutHooks:           nil,
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
@@ -210,10 +211,9 @@ func (run seedRun) seedStrict(
 		return SeedResult{}, seedSkips{}, err
 	}
 	skips.refused = append(skips.refused, unit.refusals...)
-	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
-	var omittedEntries [][]string
+	var leftOutSettings []string
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
 	var leftOutPlugins []string
@@ -258,7 +258,11 @@ func (run seedRun) seedStrict(
 			}
 		} else {
 			migrated = outcome.migrated
-			omittedEntries = installedOmissions(decl.omitted, admitted)
+			// A refused member leaves nothing admitted, so nothing was left out of
+			// an import.
+			if len(admitted) > 0 {
+				leftOutSettings = decl.leftOutNames
+			}
 			droppedState = unit.droppedState
 			leftOutHooks = decl.leftOutHooks
 			leftOutPlugins = decl.leftOutPlugins
@@ -276,7 +280,8 @@ func (run seedRun) seedStrict(
 	result := SeedResult{
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
-		OmittedEntries:         omittedEntries,
+		LeftOutSettings:        leftOutSettings,
+		ImportDeclined:         decl.importNothing,
 		DroppedState:           droppedState,
 		CreatedSecrets:         created,
 		LeftOutHooks:           leftOutHooks,
@@ -462,8 +467,8 @@ type seedRun struct {
 	conflicted    map[string]bool
 	reopenSetup   bool
 	setupSnippets []string
-	// omit are the decoded paths of the entries this walk leaves out, per host file.
-	omit map[string][]transfer.OmitEntry
+	// leftOut are the settings this walk leaves out, per host file.
+	leftOut map[string][][]string
 	// hooks are the selections from the hooks tables this walk prunes, per host file.
 	hooks map[string]hookSelection
 	// plugins are the plugin entries this walk leaves out, per host file.
@@ -493,9 +498,10 @@ func (run seedRun) hostVariable(name string) string {
 type SeedResult struct {
 	// NodeHooks are the imported hooks that need node.
 	NodeHooks []transfer.Hook
-	// OmittedEntries are the rendered locations of the whole entries the
-	// import left out at the user's request.
-	OmittedEntries [][]string
+	// LeftOutSettings names the settings the import summary left out.
+	LeftOutSettings []string
+	// ImportDeclined is true when the user chose to import nothing of the config.
+	ImportDeclined bool
 	// DroppedState names the settings the import left out because the agent
 	// records its own use in them.
 	DroppedState []string
@@ -525,8 +531,6 @@ type SeedResult struct {
 type seedSkips struct {
 	// refused holds the strict transfer's rendered refusals, one per file.
 	refused []string
-	// undeclarable counts unreviewed paths no pattern could name exactly.
-	undeclarable int
 	// unsavedPatterns is true when accepted patterns could not be written.
 	unsavedPatterns bool
 	// unconfirmedPatterns is true when accepted patterns were written but the
@@ -602,13 +606,6 @@ func (s seedSkips) err() error {
 		}
 	}
 	clauses = append(clauses, s.refused...)
-	if s.undeclarable > 0 {
-		clauses = append(clauses, fmt.Sprintf(
-			"%d unreviewed path(s) could not be offered as a pattern because a key holds a character a pattern cannot "+
-				"spell; allow a parent key and everything under it in learn.safe-key-patterns, or, for a top-level key, "+
-				"add the setting to the managed config yourself",
-			s.undeclarable))
-	}
 	if s.unsavedPatterns {
 		clauses = append(clauses, "the accepted paths could not be saved to learn.safe-key-patterns")
 	}

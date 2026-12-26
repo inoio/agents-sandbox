@@ -57,17 +57,18 @@ func importHooksShown(shown ...string) func(HookOffer) ([]transfer.Hook, bool) {
 
 func TestStrictSeedImportsTheClaudeCodeHooksThatCanRun(t *testing.T) {
 	var offers []HookOffer
-	omissions := 0
+	var summaries []SummaryOffer
 	slugDir, result, err := claudeCodeStrictSeedWith(t, mixedHooks, SeedOptions{
-		SelectHooks: recordOffers(&offers),
-		OmitEntries: func(OmitOffer) bool { omissions++; return true },
+		SelectHooks:    recordOffers(&offers),
+		ChooseSettings: leaveOutSettings(&summaries),
 	})
 
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
 	require.Len(t, offers[0].Runnable, 1)
 	require.Len(t, offers[0].Blocked, 1)
-	require.Zero(t, omissions, "the accepted hooks are not offered for omission")
+	require.Len(t, summaries, 1)
+	require.NotContains(t, offeredSettings(summaries[0]), "hooks", "the hook question decided them")
 	managed := managedClaudeSettings(t, slugDir)
 	require.Contains(t, managed, "echo finished")
 	require.NotContains(t, managed, "osascript")
@@ -84,15 +85,15 @@ func TestStrictSeedImportsTheRestWhenNoClaudeCodeHookCanRun(t *testing.T) {
 	require.Len(t, result.LeftOutHooks, 1)
 }
 
-func TestStrictSeedFallsBackToTheEntryOffersWhenTheHookSelectionIsDeclined(t *testing.T) {
+func TestStrictSeedLeavesOutTheHooksTheUserDeclined(t *testing.T) {
 	slugDir, result, err := claudeCodeStrictSeedWith(t, mixedHooks, SeedOptions{
-		SelectHooks: importNoHooks,
-		OmitEntries: func(OmitOffer) bool { return true },
+		SelectHooks:    importNoHooks,
+		ChooseSettings: takeEverySetting,
 	})
 
 	require.NoError(t, err)
 	require.Empty(t, result.LeftOutHooks)
-	require.Equal(t, [][]string{{"hooks"}}, result.OmittedEntries)
+	require.Equal(t, []string{"hooks"}, result.LeftOutSettings)
 	require.NotContains(t, managedClaudeSettings(t, slugDir), "echo finished")
 }
 
@@ -124,13 +125,12 @@ func TestStrictSeedKeepsSelectedHooksWhenAnotherEntryIsLeftOut(t *testing.T) {
 			slugDir, result, err := claudeCodeStrictSeedWith(t, `{`+entry+`,"hooks":{"Stop":[{"hooks":[`+
 				`{"type":"command","command":"echo finished"}]}]}}`,
 				SeedOptions{
-					SelectHooks: importAllHooks,
-					OmitEntries: func(OmitOffer) bool { return true },
-					Declare:     func(DeclareOffer) ([]string, bool) { return nil, false },
+					SelectHooks:    importAllHooks,
+					ChooseSettings: leaveOutSettings(new([]SummaryOffer), "statusLine"),
 				})
 
 			require.NoError(t, err)
-			require.Len(t, result.OmittedEntries, 1)
+			require.Len(t, result.LeftOutSettings, 1)
 			require.Contains(t, managedClaudeSettings(t, slugDir), "echo finished")
 		})
 	}
@@ -157,7 +157,7 @@ func TestStrictSeedMakesNoHookOfferForAnUnknownShape(t *testing.T) {
 				offered = true
 				return importAllHooks(offer)
 			},
-			OmitEntries: func(OmitOffer) bool { return true },
+			ChooseSettings: leaveOutSettings(new([]SummaryOffer), "hooks"),
 		})
 
 	require.NoError(t, err)
@@ -191,20 +191,19 @@ func TestStrictSeedSavesTheHooksPatternOnlyForInstalledHooks(t *testing.T) {
 
 // A left-out handler the walk would refuse on its own must not turn into an
 // offer to leave all hooks out.
-func TestStrictSeedKeepsSelectedHooksBesideALeftOutCredentialAndAnOmission(t *testing.T) {
-	var offered int
+func TestStrictSeedKeepsSelectedHooksBesideALeftOutCredentialAndSetting(t *testing.T) {
+	var offers []SummaryOffer
 	slugDir, result, err := claudeCodeStrictSeedWith(t, `{"statusLine":{"type":"command","command":"x"},`+
 		`"hooks":{"Notification":[{"hooks":[{"type":"http","url":"https://example.com",`+
 		`"headers":{"Authorization":"Bearer abcdefgh12345678"}}]}],`+
 		`"Stop":[{"hooks":[{"type":"command","command":"echo finished"}]}]}}`,
 		SeedOptions{
-			SelectHooks: importAllHooks,
-			OmitEntries: func(offer OmitOffer) bool { offered += len(offer.Entries); return true },
+			SelectHooks:    importAllHooks,
+			ChooseSettings: leaveOutSettings(&offers, "statusLine"),
 		})
 
 	require.NoError(t, err)
-	require.Equal(t, 1, offered, "only statusLine is offered for omission")
-	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+	require.Equal(t, []string{"statusLine"}, result.LeftOutSettings)
 	require.Contains(t, managedClaudeSettings(t, slugDir), "echo finished")
 }
 
@@ -212,13 +211,13 @@ func TestStrictSeedOffersMixedHooksBesideAnotherEntryToLeaveOut(t *testing.T) {
 	var offers []HookOffer
 	slugDir, result, err := claudeCodeStrictSeedWith(t, `{"statusLine":{"type":"command","command":"x"},`+
 		mixedHooks[1:], SeedOptions{
-		SelectHooks: recordOffers(&offers),
-		OmitEntries: func(OmitOffer) bool { return true },
+		SelectHooks:    recordOffers(&offers),
+		ChooseSettings: leaveOutSettings(new([]SummaryOffer), "statusLine"),
 	})
 
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
-	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+	require.Equal(t, []string{"statusLine"}, result.LeftOutSettings)
 	managed := managedClaudeSettings(t, slugDir)
 	require.Contains(t, managed, "echo finished")
 	require.NotContains(t, managed, "osascript")
@@ -279,14 +278,14 @@ func TestStrictSeedCopiesNoScriptWhenTheHooksAreDeclined(t *testing.T) {
 }
 
 func TestStrictSeedCopiesNoScriptWhenTheUnitIsRefused(t *testing.T) {
-	// The second entry needs a declaration the user declines.
+	// The summary cannot be shown, which refuses the unit after the hooks.
 	settings := `{"enabledPlugins":{"x":true},` + strings.TrimPrefix(scriptHooks, "{")
 
 	slugDir, _, err := claudeCodeStrictSeedIn(t, settings,
 		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\n"},
 		SeedOptions{
-			SelectHooks: importAllHooks,
-			Declare:     func(DeclareOffer) ([]string, bool) { return nil, false },
+			SelectHooks:    importAllHooks,
+			ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{Refusal: "no summary"} },
 		})
 
 	require.Error(t, err)
@@ -492,10 +491,8 @@ func TestStrictSeedNamesWhatImportedHooksNeedThatTheSandboxLacks(t *testing.T) {
 	_, _, _ = claudeCodeStrictSeedIn(t, settings,
 		map[string]string{".claude/hooks/done.sh": script},
 		SeedOptions{
-			SelectHooks: recordOffers(&offers),
-			Declare: func(DeclareOffer) ([]string, bool) {
-				return []string{"env.FROM_SETTINGS"}, true
-			},
+			SelectHooks:    recordOffers(&offers),
+			ChooseSettings: takeEverySetting,
 		})
 
 	require.Len(t, offers, 1)
@@ -581,11 +578,12 @@ func TestStrictSeedImportsOnlyTheSelectedHooks(t *testing.T) {
 func TestStrictSeedTakesAnEmptySelectionAsDeclined(t *testing.T) {
 	for name, settings := range map[string]string{"one hook can run": mixedHooks, "several can run": threeHooks} {
 		t.Run(name, func(t *testing.T) {
-			slugDir, _, err := claudeCodeStrictSeedIn(t, settings, threeHookScripts,
+			slugDir, result, err := claudeCodeStrictSeedIn(t, settings, threeHookScripts,
 				SeedOptions{SelectHooks: importHooksShown()})
 
-			require.Error(t, err)
-			require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+			require.NoError(t, err)
+			require.Contains(t, result.LeftOutSettings, "hooks")
+			require.NotContains(t, managedClaudeSettings(t, slugDir), `"command"`)
 			require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
 		})
 	}
@@ -596,9 +594,10 @@ func TestStrictSeedKeepsNothingWhenTheRestWithoutHooksIsDeclined(t *testing.T) {
 	const blockedOnly = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
 		`{"type":"command","command":"osascript -e beep"}]}]}}`
 
-	slugDir, _, err := claudeCodeStrictSeedWith(t, blockedOnly, SeedOptions{SelectHooks: importNoHooks})
+	slugDir, result, err := claudeCodeStrictSeedWith(t, blockedOnly, SeedOptions{SelectHooks: importNoHooks})
 
-	require.Error(t, err)
+	require.NoError(t, err)
+	require.True(t, result.ImportDeclined)
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
 }
 
@@ -622,7 +621,7 @@ func TestStrictSeedAsksForNodeOnlyForASelectedNodeHook(t *testing.T) {
 			selected: []string{nodeHook, plainHook}, asked: []string{nodeHook}, installed: true,
 			imported: []string{plainHook}, leftOut: []string{nodeHook},
 		},
-		"declined alone": {selected: []string{nodeHook}, asked: []string{nodeHook}},
+		"declined alone": {selected: []string{nodeHook}, asked: []string{nodeHook}, installed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked []string
@@ -731,9 +730,9 @@ func TestStrictSeedRefusesAScriptThatHoldsACredentialAddedWhileItAsked(t *testin
 	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
 }
 
-// Turning the hooks down, and then the omission of the table, must not leave a
-// generic question that authorizes every handler of it.
-func TestStrictSeedNeverDeclaresHooksWhoseSelectionWasDeclined(t *testing.T) {
+// Hooks the hook question declined are not listed again in the summary, which
+// could otherwise take them over.
+func TestStrictSeedNeverTakesOverHooksWhoseSelectionWasDeclined(t *testing.T) {
 	const blockedOnly = `{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[` +
 		`{"type":"command","command":"osascript -e beep"}]}]}}`
 	for name, test := range map[string]struct {
@@ -749,40 +748,36 @@ func TestStrictSeedNeverDeclaresHooksWhoseSelectionWasDeclined(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var offers []SummaryOffer
 			opts := test.opts
-			opts.OmitEntries = func(OmitOffer) bool { return false }
-			opts.Declare = func(offer DeclareOffer) ([]string, bool) {
-				t.Errorf("declare offered for %v", offer.Paths)
-				return []string{"hooks.**"}, true
-			}
+			opts.ChooseSettings = leaveOutSettings(&offers)
 
 			slugDir, _, err := claudeCodeStrictSeedIn(t, test.settings,
 				map[string]string{".claude/hooks/done.js": "x\n"}, opts)
 
-			require.Error(t, err)
-			require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+			require.NoError(t, err)
+			for _, offer := range offers {
+				require.NotContains(t, offeredSettings(offer), "hooks")
+			}
+			content, readErr := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+			if readErr == nil {
+				require.NotContains(t, string(content), `"command"`)
+			}
+			require.NotContains(t, savedConfig(t, slugDir), "hooks")
 		})
 	}
 }
 
-// Only the hooks are closed to the declare offer: what else the file holds can
-// still be declared once the table is left out.
-func TestStrictSeedDeclaresOtherSettingsBesideDeclinedHooks(t *testing.T) {
-	var offered [][][]string
+func TestStrictSeedTakesOverOtherSettingsBesideDeclinedHooks(t *testing.T) {
+	var offers []SummaryOffer
 
 	slugDir, _, err := claudeCodeStrictSeedWith(t, `{"enabledPlugins":{"x":true},`+strings.TrimPrefix(mixedHooks, "{"),
-		SeedOptions{
-			SelectHooks: importNoHooks,
-			OmitEntries: func(OmitOffer) bool { return true },
-			Declare: func(offer DeclareOffer) ([]string, bool) {
-				offered = append(offered, offer.Paths)
-				return []string{"enabledPlugins.**"}, true
-			},
-		})
+		SeedOptions{SelectHooks: importNoHooks, ChooseSettings: leaveOutSettings(&offers)})
 
 	require.NoError(t, err)
-	require.Len(t, offered, 1)
-	require.Len(t, offered[0], 1, "the plugins only: %v", offered[0])
+	require.Len(t, offers, 1)
+	require.NotContains(t, offeredSettings(offers[0]), "hooks")
+	require.Contains(t, managedClaudeSettings(t, slugDir), "enabledPlugins")
 	require.NotContains(t, managedClaudeSettings(t, slugDir), "echo finished")
 }
 

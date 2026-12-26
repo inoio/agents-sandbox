@@ -3,7 +3,6 @@ package firstrun
 import (
 	"slices"
 
-	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -55,7 +54,7 @@ func (run seedRun) offerPlugins(
 	declared envsecret.TransferDeclarations, opts SeedOptions,
 ) {
 	var found []hostPlugins
-	collected.plugins = map[string]transfer.PluginSelection{}
+	collected.plugins, collected.askedPlugins = map[string]transfer.PluginSelection{}, map[string][]string{}
 	asks := false
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	for _, member := range members {
@@ -64,6 +63,9 @@ func (run seedRun) offerPlugins(
 		asks = asks || ok
 		found = append(found, hostPlugins{hostPath: member.hostPath, review: review})
 		collected.plugins[member.hostPath] = transfer.PluginSelection{Fingerprint: review.Fingerprint, Left: nil}
+		for _, plugin := range review.Plugins {
+			collected.askedPlugins[member.hostPath] = append(collected.askedPlugins[member.hostPath], plugin.List)
+		}
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="it only skips a dry run that would ask nothing"
 	if !asks {
@@ -118,23 +120,7 @@ func (run seedRun) choosePlugins(found []hostPlugins, decide func(PluginOffer) P
 
 func (collected *declarations) addPlugins(choices pluginChoices) {
 	collected.plugins, collected.leftOutPlugins = choices.selections, choices.leftOut
-	for _, raw := range choices.raw {
-		// The list keys are valid patterns.
-		compiled, _ := keypattern.Compile(raw)
-		collected.raw = append(collected.raw, raw)
-		collected.patterns = append(collected.patterns, compiled)
-	}
-}
-
-// refusesOverPlugins reports whether file refuses over a plugin list the
-// questions cover: the declare offer never authorizes such a list as a whole.
-func refusesOverPlugins(policy transfer.TransferPolicy, file transferredFile) bool {
-	review, _ := transfer.ReviewPlugins(policy, file.result.Original)
-	return slices.ContainsFunc(review.Plugins, func(plugin transfer.Plugin) bool {
-		return slices.ContainsFunc(file.result.Declarable, func(declarable transfer.DeclarablePath) bool {
-			return declarable.Path[0] == plugin.List
-		})
-	})
+	collected.authorize(choices.raw...)
 }
 
 // importableWithPlugins dry-runs the install as a user who gives these answers

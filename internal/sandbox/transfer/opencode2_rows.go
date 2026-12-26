@@ -55,7 +55,7 @@ var opencode2AgentEffects = map[string]settingEffect{
 // opencode2FormatterEffects: without the setting no formatter runs, and false
 // also switches off what an earlier file turned on.
 var opencode2FormatterEffects = map[string]settingEffect{
-	jsonTrue:  runsProgram("runs formatters on edited files"),
+	jsonTrue: runsProgram("runs formatters on edited files"),
 	jsonFalse: restricts("switches formatters off").
 		otherwise("no formatter runs unless another config switches them on"),
 }

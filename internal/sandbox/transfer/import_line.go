@@ -1,4 +1,3 @@
-//deadcode:ignore reason="the import summary dialog (#1458) shows these; until then only tests read them"
 package transfer
 
 import (

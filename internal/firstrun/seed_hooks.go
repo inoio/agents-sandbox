@@ -37,7 +37,7 @@ type HookOffer struct {
 func (run seedRun) offerHooks(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) {
-	collected.hooks, collected.declinedHooks = map[string]hookSelection{}, map[string]bool{}
+	collected.hooks = map[string]hookSelection{}
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
 	patterns := slices.Concat(opts.Patterns, collected.patterns)
 	for _, member := range members {
@@ -57,7 +57,7 @@ func (run seedRun) offerMemberHooks(
 	// The unit has to install with all hooks that can run; leaving some of them
 	// out refuses nothing more.
 	hooks := map[string]hookSelection{member.hostPath: selectionOf(review, review.Runnable)}
-	offeredRaw, _ := hookAuthorization(review.Runnable)
+	offeredRaw := hookAuthorization(review.Runnable)
 	admitted, importable := run.dryRunWithHooks(*collected, policy, members, hooks, offeredRaw, opts)
 	if !importable {
 		return
@@ -77,16 +77,21 @@ func (run seedRun) offerMemberHooks(
 	}
 	selected, accepted := run.selectHooks(offer, opts)
 	if !accepted {
-		collected.declinedHooks[member.hostPath] = true
+		if len(review.Runnable) == 0 {
+			// The question was whether to import the file without them.
+			collected.importNothing = true
+			return
+		}
+		// Declined hooks stay on the host: no summary may take them over.
+		collected.hooks[member.hostPath] = selectionOf(review, nil)
+		collected.leftOutNames = append(collected.leftOutNames, keyHooks)
 		return
 	}
 	collected.hooks[member.hostPath] = selectionOf(review, selected.chosen)
 	collected.nodeHooks = selected.nodeHooks
 	collected.leftOutHooks = append(collected.leftOutHooks, selected.leftOut...)
 	collected.scripts = append(collected.scripts, selected.scripts...)
-	raw, patterns := hookAuthorization(selected.chosen)
-	collected.raw = append(collected.raw, raw...)
-	collected.patterns = append(collected.patterns, patterns...)
+	collected.authorize(hookAuthorization(selected.chosen)...)
 }
 
 // selectedHooks is the user's answer to a hook offer: the hooks to import, the
@@ -158,28 +163,23 @@ func withoutHooks(hooks, others []transfer.Hook) []transfer.Hook {
 
 // hookAuthorization is what accepting chosen authorizes: the write-back needs
 // the saved pattern only for hooks that are installed.
-func hookAuthorization(chosen []transfer.Hook) ([]string, []keypattern.Pattern) {
+func hookAuthorization(chosen []transfer.Hook) []string {
 	if len(chosen) == 0 {
-		return nil, nil
+		return nil
 	}
-	// The literal is a valid pattern.
-	compiled, _ := keypattern.Compile(hooksPattern)
-	return []string{hooksPattern}, []keypattern.Pattern{compiled}
+	return []string{hooksPattern}
 }
+
+// keyHooks is the config key of the hooks table.
+const (
+	keyHooks = "hooks"
+	// keyPlugin and keyPlugins are opencode2's plugin lists.
+	keyPlugin  = "plugin"
+	keyPlugins = "plugins"
+)
 
 // hooksPattern authorizes the hooks table.
-const hooksPattern = "hooks.**"
-
-// underHooks reports whether path lies in the hooks table.
-func underHooks(path []string) bool { return slices.Index(path, "hooks") == 0 }
-
-// declaresHooks reports whether declaring file's unreviewed paths would
-// authorize hooks.
-func declaresHooks(file transferredFile) bool {
-	return slices.ContainsFunc(file.result.Declarable, func(refused transfer.DeclarablePath) bool {
-		return underHooks(refused.Path)
-	})
-}
+const hooksPattern = keyHooks + ".**"
 
 // credentialValues are the values of the credentials the admitted files hold.
 func credentialValues(admitted []admittedTransfer) []string {
@@ -199,10 +199,7 @@ func (run seedRun) dryRunWithHooks(
 	raw []string, opts SeedOptions,
 ) ([]admittedTransfer, bool) {
 	var decl declarations
-	decl.created, decl.hooks, decl.raw = collected.created, hooks, raw
-	for _, pattern := range raw {
-		compiled, _ := keypattern.Compile(pattern)
-		decl.patterns = append(decl.patterns, compiled)
-	}
+	decl.created, decl.hooks = collected.created, hooks
+	decl.authorize(raw...)
 	return run.dryRunInstall(policy, members, decl, opts)
 }

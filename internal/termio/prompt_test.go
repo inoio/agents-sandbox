@@ -112,6 +112,20 @@ func TestHasTerminalProbeTargetsStdin(t *testing.T) {
 	}
 }
 
+func TestSelectWithoutADefaultAsksAgainOnAnEmptyLine(t *testing.T) {
+	stderr := &bytes.Buffer{}
+	ui := New(strings.NewReader("\nr\n"), &bytes.Buffer{}, stderr, false, LevelInfo, false, false)
+	ui.(*printer).isTerminal = func(int) bool { return true }
+
+	got, err := ui.Select("What to do?", []Choice{{Label: "Remove", Key: "r", Description: "Remove it"}}, "")
+	if err != nil || got != "r" {
+		t.Fatalf("got %q, %v; want r", got, err)
+	}
+	if strings.Contains(stderr.String(), "default") {
+		t.Errorf("want no default line, got %q", stderr.String())
+	}
+}
+
 func TestSelect(t *testing.T) {
 	choices := []Choice{
 		{Label: "Keep", Key: "k", Description: "Keep the worktree"},

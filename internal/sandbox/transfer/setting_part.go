@@ -1,4 +1,3 @@
-//deadcode:ignore reason="the import summary dialog (#1458) reads the review; until then only tests do"
 package transfer
 
 // gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
