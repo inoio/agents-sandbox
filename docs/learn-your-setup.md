@@ -494,9 +494,9 @@ so every clone of it shares the same settings. It proposes:
 
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
-  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` and a
-  `permissions.defaultMode` other than `plan` widen what the agent does without asking, so one question names each of them
-  and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
+  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
+  of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
   session removed a rule from `ask` or `deny`, changed anything in the `env` table (the key's placeholder, the base
   URL), or wrote a setting outside the reviewed ones, such as `hooks` or `enabledPlugins`.
 
