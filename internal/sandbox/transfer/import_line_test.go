@@ -373,3 +373,12 @@ func TestLineTextsHideAHostWrittenWithEscapes(t *testing.T) {
 	require.Equal(t, foreignHostWarning("(hidden)"),
 		texts.reason(unreviewedEndpoint("plainvalue.münchen.example", false, true)))
 }
+
+func TestLineTextsKeepAReasonThatNamesNoConfigText(t *testing.T) {
+	t.Parallel()
+	// An empty credential is held by every text, also by the one not named.
+	//exhaustruct:ignore // only what the hiding reads
+	texts := &lineTexts{secrets: []string{""}}
+
+	require.Equal(t, "runs a program", texts.reason(runsProgram("runs a program")))
+}

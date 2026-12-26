@@ -154,7 +154,7 @@ func (t *lineTexts) reason(effect settingEffect) string {
 	if effect.quoted == "" || !t.hides(effect.quoted) {
 		return effect.reason
 	}
-	return strings.Replace(effect.reason, inASCII(effect.quoted), hiddenValue, 1)
+	return strings.ReplaceAll(effect.reason, inASCII(effect.quoted), hiddenValue)
 }
 
 // showable reports whether text can stand on a line as it is.
