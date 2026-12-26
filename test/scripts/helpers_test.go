@@ -34,6 +34,12 @@ func fakeGhHandler(args []string) (string, string, int) {
 			return "", "fake gh: record argv: " + err.Error() + "\n", 1
 		}
 	}
+	// report-scheduled-failure's fake gh serves the job and issue reads and the
+	// issue writes; it activates only when its own tests set
+	// SCHEDULED_FAILURE_FAKE_GH.
+	if handled, stdout, stderr, status := scheduledFailureFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// new-changelog-fragment's fake gh serves its one `api` call; it activates
 	// only when its own tests set NEW_CHANGELOG_FRAGMENT_FAKE_GH, so every other
 	// case keeps the shared behaviour untouched.

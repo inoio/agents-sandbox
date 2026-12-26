@@ -459,7 +459,18 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"ci-guards-check", "event-base-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
-		{"modified workflow", ".github/workflows/ci.yml", "# x", []string{"actionlint", "ci-guards-check"}},
+		{
+			"modified workflow",
+			".github/workflows/ci.yml",
+			"# x",
+			[]string{"actionlint", "ci-guards-check", "scheduled-failure-test"},
+		},
+		{
+			"modified scheduled-failure reporter",
+			"ci/report-scheduled-failure.sh",
+			"# x",
+			[]string{"scheduled-failure-test", "shell-portability", "shellcheck"},
+		},
 		{
 			"modified surface-sweep script",
 			"scripts/surface-sweep.sh",
