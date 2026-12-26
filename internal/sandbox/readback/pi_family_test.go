@@ -279,14 +279,16 @@ func TestPiLoginStoreKeyFollowsPisGrammar(t *testing.T) {
   "bare": {"type": "api_key", "key": "ACME_KEY"},
   "reference": {"type": "api_key", "key": "$ACME_KEY"},
   "command": {"type": "api_key", "key": "!print-key"},
-  "named": {"type": "api_key", "key": "NAMED_API_KEY"}
+  "named": {"type": "api_key", "key": "NAMED_API_KEY"},
+  "zed": {"type": "api_key", "key": "zed-key-123456"}
 }`)
 
 	readBack, err := Read(home, "pi", Manifest{})
 
 	require.NoError(t, err)
-	require.Len(t, readBack.Exposed, 1)
+	require.Len(t, readBack.Exposed, 2)
 	require.Equal(t, "bare", readBack.Exposed[0].Provider)
+	require.Equal(t, "zed", readBack.Exposed[1].Provider)
 }
 
 func TestPiFilesWithAByteOrderMarkAreClassified(t *testing.T) {
@@ -322,6 +324,9 @@ func TestPiTokenAfterAnUnknownSchemeIsAFragment(t *testing.T) {
 	}{
 		"letters under a credential header": {"Authorization", "Bot qrmvklpwstzn", []string{"qrmvklpwstzn"}},
 		"mixed case under any header":       {"X-Trace", "Sess qRmVkLpWsTzN", []string{"qRmVkLpWsTzN"}},
+		"letters under a key header":        {"X-Api-Key", "Sess qrmvklpwstzn", []string{"qrmvklpwstzn"}},
+		"a digit under any header":          {"X-Trace", "Sess qrmvklpwst7n", []string{"qrmvklpwst7n"}},
+		"a capital second in the word":      {"X-Trace", "Sess qRmvklpwstzn", []string{"qRmvklpwstzn"}},
 		"prose":                             {"X-Trace", "Acme Application", nil},
 		"lower case prose":                  {"X-Trace", "internal documentation", nil},
 	}
@@ -362,6 +367,11 @@ func TestPiEnvFragmentsBesideAReferenceSurviveTheConfigRule(t *testing.T) {
 			require.Equal(t, tc.want, values)
 		})
 	}
+}
+
+func TestPiEnvCredentialDoesNotEndTheTable(t *testing.T) {
+	require.Len(t, classify(".pi/agent/mcp.json",
+		`{"mcpServers": {"r": {"env": {"A_TOKEN": "abcdefghijk", "B_TOKEN": "lmnopqrstuv"}}}}`), 2)
 }
 
 // A value spelling the name its secret would get is a name, and proposing it

@@ -220,7 +220,6 @@ func (w piFamilyWalk) fragments(site credentialSite, literal string) []string {
 // inside it; anything else is taken for prose.
 func isSchemeToken(name, word string) bool {
 	return secretshape.NamesAStoredSecret(strings.ToUpper(name)) ||
-		strings.HasSuffix(strings.ToLower(name), "authorization") ||
 		strings.ContainsAny(word, "0123456789") ||
 		strings.IndexFunc(word[1:], unicode.IsUpper) >= 0
 }
