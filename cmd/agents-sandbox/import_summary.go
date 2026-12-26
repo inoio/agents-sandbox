@@ -180,6 +180,8 @@ func (s *importSummary) leftOut() []int {
 			leftOut = append(leftOut, index)
 		}
 	}
+	// The import names the settings it left out in the order of the file.
+	slices.Sort(leftOut)
 	return leftOut
 }
 
