@@ -449,9 +449,16 @@ func TestRefusalLocationsHideNamesHoldingAnOpaqueRun(t *testing.T) {
 		"XKQZJVWMPFHTRBND":                  false,
 		"kJhGfDsAqWeRtYuIoP":                false,
 		"tok-9f86d081884c7d659a2f":          false,
+		// The mean word length that still reads as wording, and one below it.
+		"AbcDefGhiJklMnoPqr": true,
+		"AbcDeAbcDeAbcDeAb":  false,
+		// Every run counts, not only the first.
+		"enableAllProjectMcpServers_deadbeefcafebabe": false,
 	} {
 		require.Equal(t, shown, PrintableName(name), name)
 	}
+
+	require.True(t, holdsOpaqueRun("enableProjectServers2Now"), "a digit, though the wording is camelCase")
 
 	result := seedFixture(t, `{"deadbeefcafebabe":1}`)
 

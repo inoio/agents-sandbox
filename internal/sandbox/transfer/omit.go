@@ -52,9 +52,12 @@ func PrintableName(name string) bool {
 // is no camelCase wording: it has a digit, one case only, or words too short to
 // be words, as hex and random tokens do.
 func holdsOpaqueRun(name string) bool {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit finds every run"
 	return slices.ContainsFunc(longRun.FindAllString(name, -1), func(run string) bool {
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit finds every word"
+		words := camelWord.FindAllString(run, -1)
 		return strings.ContainsAny(run, "0123456789") || run == strings.ToLower(run) || run == strings.ToUpper(run) ||
-			len(run) < shortestMeanWord*len(camelWord.FindAllString(run, -1))
+			len(run) < shortestMeanWord*len(words)
 	})
 }
 
