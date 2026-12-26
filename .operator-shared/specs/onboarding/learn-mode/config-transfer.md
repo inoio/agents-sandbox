@@ -34,6 +34,9 @@ states what must stay true of the strict boundary wherever it applies.
 The seed copies no file unchanged (instruction files, and the scripts and `hooks.json` of imported hooks) that holds
 the trimmed value of a host variable the config unit names, or of a literal credential the unit holds. The unit's files
 are read at their home paths, through any link, also where the import does not see them (a linked config directory).
+The screen is built from the files as they are at each copy decision, the hooks' final check included. A file that
+exists and cannot be read, or exceeds the read cap, leaves the screen incomplete: then none of those files is copied, and
+the report names the config file. An absent file names nothing.
 
 A variable is named by a `${NAME}` or `{env:NAME}` reference outside the hooks, a provider's `env` list, or codex's
 `env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), whether or not the unit

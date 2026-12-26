@@ -113,6 +113,10 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.outcome.Problems = append(choice.outcome.Problems, keptCodexHooks(present))
 		return choice
 	}
+	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
+		choice.outcome.Problems = append(choice.outcome.Problems, unscreenedCodexHooks(unreadable))
+		return choice
+	}
 	if opts.SelectHooks == nil {
 		choice.outcome.Declined = true
 		return choice
@@ -149,7 +153,9 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 // installCodexHooks writes the chosen hooks and their scripts to the managed
 // scope, unless the host's hooks changed since the question. It returns the
 // choice as it took effect.
-func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) codexHookChoice {
+func (run seedRun) installCodexHooks(
+	hostHome string, policy transfer.TransferPolicy, choice codexHookChoice,
+) codexHookChoice {
 	if len(choice.selected.chosen) == 0 {
 		return choice
 	}
@@ -163,7 +169,11 @@ func (run seedRun) installCodexHooks(hostHome string, choice codexHookChoice) co
 		return refused(keptCodexHooks(present))
 	}
 	document := readCodexHooks(hostHome).document
-	// The config may have named a new credential since the question.
+	// The config may have named a new credential or variable since the question.
+	run.rescreen(hostHome, policy)
+	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
+		return refused(unscreenedCodexHooks(unreadable))
+	}
 	run.hookScripts.credentials = codexCredentials(hostHome)
 	review, _ := transfer.ReviewCodexHooks(document, run.hookScripts.check)
 	content, runnable := transfer.CodexHooksFile(document, run.hookScripts.check, choice.selection.kept)
@@ -256,6 +266,11 @@ func (run seedRun) presentCodexHooks() string {
 		}
 	}
 	return ""
+}
+
+func unscreenedCodexHooks(unreadableConfigs []string) string {
+	return fmt.Sprintf("left out the codex hooks: %s could not be read, so its secrets cannot be screened for",
+		strings.Join(unreadableConfigs, ", "))
 }
 
 func keptCodexHooks(path string) string {

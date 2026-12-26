@@ -50,6 +50,9 @@ type hookScripts struct {
 	credentials []string
 	// screen are the values of the host config, which no script may carry.
 	screen secretScreen
+	// unreadableConfigs are the config files the screen could not read, beside
+	// which nothing is copied unchanged.
+	unreadableConfigs []string
 }
 
 type hookScript struct {
@@ -66,7 +69,7 @@ func newAgentHookScripts(
 ) *hookScripts {
 	return &hookScripts{
 		agent: agent, hostHome: hostHome, targetDir: targetDir, scopes: scopes,
-		read: map[string]hookScript{}, credentials: nil, screen: nil,
+		read: map[string]hookScript{}, credentials: nil, screen: nil, unreadableConfigs: nil,
 	}
 }
 

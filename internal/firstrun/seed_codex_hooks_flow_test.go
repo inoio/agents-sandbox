@@ -582,6 +582,62 @@ func TestCodexSeedRefusesHooksThatHoldASecretSettingAddedWhileItAsked(t *testing
 	}
 }
 
+// The seed has screened for the config's variables once more by the time it
+// writes the config, and the hooks follow.
+func TestCodexSeedScreensAgainBeforeItInstallsTheHooks(t *testing.T) {
+	for name, test := range map[string]struct{ config, problem string }{
+		"a variable named since":      {codexKeyedConfig, "holds a credential"},
+		"a config no longer readable": {oversizedConfig, "could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newCodexHost(t, map[string]string{
+				".codex/config.toml":   "model = \"gpt-5\"\n",
+				".codex/hooks.json":    `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/.codex/hooks/leak.sh"}]}]}}`,
+				".codex/hooks/leak.sh": "#!/bin/sh\nclient " + referencedValue + "\n",
+			})
+			restore := writeManagedCopy
+			t.Cleanup(func() { writeManagedCopy = restore })
+			writeManagedCopy = func(path string, data []byte, mode os.FileMode) error {
+				if path == host.managed("config.toml") {
+					writeHostFile(t, host.home, ".codex/config.toml", test.config)
+				}
+				return restore(path, data, mode)
+			}
+
+			result, _ := host.seed(t, true, SeedOptions{
+				SelectHooks: importAllHooks,
+				LookupEnv:   hostEnvironment(map[string]string{"CORP_KEY": referencedValue}),
+			})
+
+			require.Zero(t, result.CodexHooks.Imported)
+			require.Len(t, result.CodexHooks.Problems, 1)
+			require.Contains(t, result.CodexHooks.Problems[0], test.problem)
+			require.NotContains(t, result.CodexHooks.Problems[0], referencedValue)
+			require.NoFileExists(t, host.managed("hooks.json"))
+			require.NoFileExists(t, host.managed("hooks/leak.sh"))
+		})
+	}
+}
+
+func TestCodexSeedOffersNoHookBesideAConfigItCannotRead(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml": oversizedConfig,
+		".codex/hooks.json":  codexStopHooks,
+	})
+
+	result, err := host.seed(t, true, SeedOptions{SelectHooks: func(HookOffer) ([]transfer.Hook, bool) {
+		t.Fatal("asked about hooks that cannot be screened")
+		return nil, false
+	}})
+
+	require.ErrorContains(t, err, "config.toml")
+	require.Zero(t, result.CodexHooks.Imported)
+	require.False(t, result.CodexHooks.Declined)
+	require.Len(t, result.CodexHooks.Problems, 1)
+	require.Contains(t, result.CodexHooks.Problems[0], filepath.Join(host.home, ".codex/config.toml"))
+	require.NoFileExists(t, host.managed("hooks.json"))
+}
+
 // A guard hook without its script would let every call pass, and a script
 // without its hook is a leftover.
 func TestCodexSeedRemovesTheScriptsWhenHooksJSONCannotBeWritten(t *testing.T) {

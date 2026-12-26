@@ -128,15 +128,18 @@ func instructionFileNames(a agent.Agent) []string {
 // instructionSeedOutcome is what the seed copied and what it left uncopied, by
 // reason.
 type instructionSeedOutcome struct {
-	copied         int
-	unseedable     []string // unreadable, over the per-file cap, or failed to write
-	secretShaped   []string // a line looks like a literal credential
-	screened       []string // host path and the variables whose value it holds
-	scriptedSkills []string // root-relative skill dirs holding a non-Markdown file
-	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
-	overCap        int      // files of the units past the seed's file-count or byte cap
-	admitted       []string // host paths of the files that were copied
-	unreviewed     []UnreviewedInstruction
+	copied       int
+	unseedable   []string // unreadable, over the per-file cap, or failed to write
+	secretShaped []string // a line looks like a literal credential
+	screened     []string // host path and the variables whose value it holds
+	// unscreened are the host files not copied beside unreadableConfigs.
+	unscreened        []string
+	unreadableConfigs []string
+	scriptedSkills    []string // root-relative skill dirs holding a non-Markdown file
+	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
+	overCap           int      // files of the units past the seed's file-count or byte cap
+	admitted          []string // host paths of the files that were copied
+	unreviewed        []UnreviewedInstruction
 }
 
 // seedInstructions copies a's planned instruction units (planInstructions) to
@@ -152,15 +155,18 @@ func seedInstructions(
 ) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
-		copied:         0,
-		unseedable:     nil,
-		secretShaped:   nil,
-		screened:       nil,
-		scriptedSkills: plan.scriptedSkills,
-		escapingLinks:  plan.escapingLinks,
-		overCap:        0,
-		admitted:       nil,
-		unreviewed:     nil,
+		copied:       0,
+		unseedable:   nil,
+		secretShaped: nil,
+		screened:     nil,
+		unscreened:   nil,
+		// seedRun refuses the copy before this where a config cannot be read.
+		unreadableConfigs: nil,
+		scriptedSkills:    plan.scriptedSkills,
+		escapingLinks:     plan.escapingLinks,
+		overCap:           0,
+		admitted:          nil,
+		unreviewed:        nil,
 	}
 	copiedBytes := 0
 	for _, unit := range plan.units {

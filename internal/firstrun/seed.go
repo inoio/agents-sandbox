@@ -132,7 +132,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	// The strict seed removes a new agent directory it leaves empty, so the
 	// hooks are written after it.
-	codexHooks = run.installCodexHooks(hostHome, codexHooks)
+	codexHooks = run.installCodexHooks(hostHome, policy, codexHooks)
 	result.ProjectReferenceWarnings = run.projectReferenceWarnings(declaredBefore)
 	result.CodexHooks = codexHooks.outcome
 	result.LeftOutHooks = append(result.LeftOutHooks, codexHooks.selected.leftOut...)
@@ -152,7 +152,7 @@ func (run *seedRun) screenAndChooseHooks(
 	}
 	// The heuristic seed screens nothing.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
-		run.hookScripts.screen = run.secretScreenOf(hostHome, policy)
+		run.rescreen(hostHome, policy)
 	}
 	if !separatesHooks {
 		return codexHookChoice{} //exhaustruct:ignore // no hooks, so no choice
@@ -221,7 +221,7 @@ func (run seedRun) seedStrict(
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	// The config may name another variable than it did at the offers.
-	run.hookScripts.screen = run.secretScreenOf(hostHome, policy)
+	run.rescreen(hostHome, policy)
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
 	if err := setupSnippetConflict(policy, run.setupSnippets, installedDocuments(unit.installs)); err != nil {
 		//exhaustruct:ignore // an aborted seed reports only its error
@@ -358,7 +358,7 @@ func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) in
 	if run.reopenSetup {
 		return instructionSeedOutcome{}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen,
+	return run.screenedInstructionSeed(profile, hostHome,
 		func(string, []byte, os.FileMode) error { return nil })
 }
 
@@ -366,7 +366,22 @@ func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instru
 	if run.reopenSetup {
 		return instructionSeedOutcome{}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, atomicwrite.WriteFileMode)
+	return run.screenedInstructionSeed(profile, hostHome, atomicwrite.WriteFileMode)
+}
+
+// screenedInstructionSeed copies the instruction files through write, or none
+// beside a config the screen could not read.
+func (run seedRun) screenedInstructionSeed(
+	profile agent.Agent, hostHome string, write func(string, []byte, os.FileMode) error,
+) instructionSeedOutcome {
+	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
+		//exhaustruct:ignore // nothing is read or copied
+		return instructionSeedOutcome{
+			unscreened:        HostInstructionFiles(profile, hostHome),
+			unreadableConfigs: unreadable,
+		}
+	}
+	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, write)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -590,9 +605,12 @@ type seedSkips struct {
 	unmergeable             []string
 	secretShapedInstruction []string
 	screenedInstructions    []string
-	scriptedSkills          []string
-	escapingLinks           []string
-	overCapInstructions     int
+	// unscreenedInstructions are left uncopied because of unreadableConfigs.
+	unscreenedInstructions []string
+	unreadableConfigs      []string
+	scriptedSkills         []string
+	escapingLinks          []string
+	overCapInstructions    int
 }
 
 // addInstall records what an install left behind.
@@ -617,6 +635,8 @@ func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unseedable = append(s.unseedable, instructions.unseedable...)
 	s.secretShapedInstruction = instructions.secretShaped
 	s.screenedInstructions = instructions.screened
+	s.unscreenedInstructions = instructions.unscreened
+	s.unreadableConfigs = instructions.unreadableConfigs
 	s.scriptedSkills = instructions.scriptedSkills
 	s.escapingLinks = instructions.escapingLinks
 	s.overCapInstructions = instructions.overCap
@@ -670,6 +690,12 @@ func (s seedSkips) err() error {
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
 	addList("skipped %d instruction file(s) that hold the value of a variable or credential your config names; "+
 		"remove it, then copy them yourself: %s", s.screenedInstructions)
+	if len(s.unscreenedInstructions) > 0 {
+		clauses = append(clauses, fmt.Sprintf(
+			"did not copy %d instruction file(s), because these config files could not be read, so their secrets "+
+				"cannot be screened for: %s; files left uncopied: %s", len(s.unscreenedInstructions),
+			strings.Join(s.unreadableConfigs, ", "), truncatedList(s.unscreenedInstructions)))
+	}
 	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
 		s.scriptedSkills)
 	addList("skipped %d symlink(s) that resolve outside your home: %s", s.escapingLinks)

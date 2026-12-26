@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -293,6 +295,54 @@ func TestStrictSeedScreensAConfigWithAByteOrderMark(t *testing.T) {
 	})
 
 	requireWithheld(t, managed, err, "CORP_API_TOKEN", nil, []string{"CLAUDE.md"})
+}
+
+// oversizedConfig is past the cap under which the screen reads a config.
+var oversizedConfig = "#" + strings.Repeat("x", readback.MaxHashedBytes) + "\n"
+
+func TestStrictSeedCopiesNoInstructionFileBesideAConfigItCannotRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		agentName, config, content, instructions string
+	}{
+		"over the cap": {"claude-code", ".claude/settings.json", oversizedConfig, ".claude/CLAUDE.md"},
+		"a directory": {
+			"codex", ".codex/config.toml/inside", "x", ".codex/AGENTS.md",
+		},
+		"a member that is never copied": {
+			"opencode2", ".config/opencode/config.json", oversizedConfig, ".config/opencode/AGENTS.md",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			managed, result, err := seedStrictly(t, test.agentName, "UNUSED", "", map[string]string{
+				test.config: test.content, test.instructions: "plain\n",
+			})
+
+			unreadable := strings.TrimSuffix(test.config, "/inside")
+			require.ErrorContains(t, err, "instruction file(s), because these config files could not be read")
+			require.ErrorContains(t, err, unreadable)
+			require.ErrorContains(t, err, filepath.Base(test.instructions))
+			require.Zero(t, result.InstructionFiles)
+			require.NoFileExists(t, filepath.Join(managed, filepath.Base(test.instructions)))
+		})
+	}
+}
+
+func TestStrictSeedSaysNothingOfAnUnreadableConfigWithoutInstructionFiles(t *testing.T) {
+	_, _, err := seedStrictly(t, "claude-code", "UNUSED", "", map[string]string{
+		".claude/settings.json": oversizedConfig,
+	})
+
+	require.NotContains(t, fmt.Sprint(err), "instruction file(s)")
+}
+
+func TestStrictSeedCopiesInstructionFilesWithoutAConfig(t *testing.T) {
+	managed, result, err := seedStrictly(t, "codex", "UNUSED", "", map[string]string{
+		".codex/AGENTS.md": "plain\n",
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.InstructionFiles)
+	require.FileExists(t, filepath.Join(managed, "AGENTS.md"))
 }
 
 // A variable that names a directory, as a project root does, holds no secret.

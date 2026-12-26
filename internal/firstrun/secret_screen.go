@@ -2,6 +2,8 @@ package firstrun
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,16 +51,27 @@ func (screen secretScreen) variablesIn(content []byte) []string {
 	return slices.Compact(variables)
 }
 
+// rescreen sets what no copied file may carry from the config as it is now.
+func (run seedRun) rescreen(hostHome string, policy transfer.TransferPolicy) {
+	run.hookScripts.screen, run.hookScripts.unreadableConfigs = run.secretScreenOf(hostHome, policy)
+}
+
 // secretScreenOf screens for the host values of the variables the config unit
 // names and for the credentials it holds literally. It reads the unit's files
-// at their home paths, through any link, as the copied files are reached.
-func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolicy) secretScreen {
+// at their home paths, through any link, as the copied files are reached. It
+// also returns the files that exist and cannot be read, whose secrets the screen
+// lacks.
+func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolicy) (secretScreen, []string) {
 	// An agent without a unit has no file to read.
 	unit, _ := agent.ConfigUnitOf(run.profile)
 	var screen secretScreen
+	var unreadable []string
 	for _, path := range unit.HomePaths() {
-		// A file that is missing or cannot be read names nothing.
-		content, _ := readback.ReadCappedFile(filepath.Join(hostHome, path), readback.MaxHashedBytes)
+		hostPath := filepath.Join(hostHome, path)
+		content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
+		if !ok && exists(hostPath) {
+			unreadable = append(unreadable, hostPath)
+		}
 		content = bytes.TrimPrefix(content, []byte("\ufeff"))
 		for _, variable := range transfer.ReferencedVariables(path, content) {
 			if value := run.hostVariable(variable); !namesDirectory(value) {
@@ -69,7 +82,13 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 		// Every file walks as the managed one, which the never-copied one is not.
 		screen = screen.withCredentials(transfer.ClassifiedCredentials(policy, unit.ManagedPath(), content))
 	}
-	return screen
+	return screen, unreadable
+}
+
+// exists reports whether there is something at path, or it cannot be ruled out.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // namesDirectory reports whether a variable's value is the absolute path of an
