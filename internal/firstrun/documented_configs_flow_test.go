@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
@@ -48,11 +49,16 @@ type documentedConfig struct {
 	// refused are the settings the policy does not take by itself, as
 	// "<setting>: <reason>".
 	refused []string
-	// asked are the questions put to the user, who accepts all of them except
-	// that they leave out each plugin entry.
+	// asked are the questions put to the user, who accepts all of them and
+	// imports each plugin entry that can be imported.
 	asked []string
 	// takes are the settings of the managed config the seed writes.
 	takes []string
+	// plugins are the plugin entries of the managed config.
+	plugins []any
+	// secrets are the secrets the seed stores; the managed config holds their
+	// placeholders instead of the values.
+	secrets map[string]envsecret.SecretSpec
 	// leftOutHooks are the events of the hooks that cannot run in the sandbox.
 	leftOutHooks []string
 }
@@ -114,9 +120,13 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "claude-code/format-hook.json",
 		source:  "https://code.claude.com/docs/en/hooks-guide",
-		outcome: documentedImported,
+		outcome: documentedAsked,
 		refused: []string{
 			"hooks: unsupported-path",
+		},
+		asked: []string{
+			"leave out blocked hook PostToolUse",
+			"leave out blocked hook Notification",
 		},
 		leftOutHooks: []string{
 			"PostToolUse",
@@ -130,6 +140,14 @@ var documentedConfigs = []documentedConfig{
 		takes: []string{
 			"env.ANTHROPIC_AUTH_TOKEN",
 			"env.ANTHROPIC_BASE_URL",
+		},
+		secrets: map[string]envsecret.SecretSpec{
+			"ANTHROPIC_AUTH_TOKEN": {
+				Value:        "sk-gateway-key",
+				Hosts:        []string{"llm-gateway.example.com"},
+				HeaderFields: []string{"authorization"},
+				Placeholder:  "${ANTHROPIC_AUTH_TOKEN}",
+			},
 		},
 	},
 	{
@@ -204,6 +222,7 @@ var documentedConfigs = []documentedConfig{
 			"plansDirectory: unsupported-path",
 		},
 		asked: []string{
+			"leave out blocked hook PreToolUse",
 			"declare extraKnownMarketplaces.**",
 			"declare enabledPlugins.**",
 			"declare sandbox.**",
@@ -501,6 +520,10 @@ var documentedConfigs = []documentedConfig{
 			"plugin opencode-example-plugin",
 			"plugin ./plugins/local",
 		},
+		takes: []string{
+			"plugins",
+		},
+		plugins: []any{"opencode-example-plugin"},
 	},
 	{
 		fixture: "opencode2/provider-endpoint.jsonc",
@@ -613,6 +636,7 @@ func seedDocumentedConfig(t *testing.T, agentName string, content []byte) docume
 	switch {
 	case err != nil:
 		require.ErrorContains(t, err, "Did not copy")
+		requireNoFiles(t, paths.UserConfigDir())
 		outcome.outcome = documentedRefused
 		return outcome
 	case len(outcome.asked) > 0:
@@ -632,7 +656,29 @@ func seedDocumentedConfig(t *testing.T, agentName string, content []byte) docume
 	require.NoError(t, err)
 	outcome.takes = leafSettings("", settings)
 	slices.Sort(outcome.takes)
+	outcome.plugins, _ = settings["plugins"].([]any)
+	if result.Secrets > 0 {
+		outcome.secrets = readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
+		for name, secret := range outcome.secrets {
+			require.Contains(t, string(installed), secret.Placeholder, name)
+			require.NotContains(t, string(installed), secret.Value, name)
+		}
+	}
 	return outcome
+}
+
+// requireNoFiles fails when dir, which need not exist, holds a file.
+func requireNoFiles(t *testing.T, dir string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		require.NoError(t, err)
+		require.True(t, entry.IsDir(), "a refused seed wrote %s", path)
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 // leafSettings returns the dotted paths of the values below settings; an empty
@@ -686,10 +732,17 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 			for _, hook := range offer.Runnable {
 				record("import hook", hook.Event)
 			}
+			// Accepting also confirms the import without the blocked hooks.
+			for _, hook := range offer.Blocked {
+				record("leave out blocked hook", hook.Event)
+			}
 			return offer.Runnable, true
 		},
 		SelectPlugin: func(offer PluginOffer) PluginDecision {
 			record("plugin", offer.Plugin.Shown)
+			if offer.Plugin.Kind == transfer.PluginImportable {
+				return PluginImport
+			}
 			return PluginLeaveOut
 		},
 	}
