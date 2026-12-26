@@ -421,6 +421,9 @@ type TransferResult struct {
 	// removedCredentials are the values that may be credentials of the settings
 	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
 	removedCredentials []string
+	// stored are the literal credentials the walk classified, also of a walk
+	// that refuses and so replaces none.
+	stored []HeaderSecret
 }
 
 // MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
@@ -493,6 +496,12 @@ func Transfer(req TransferRequest) TransferResult {
 
 		DroppedState: walk.droppedState,
 		SetAside:     walk.setAside,
+	}
+	for _, static := range walk.statics {
+		// A literal bound to no secret refuses and stores nothing.
+		if len(static.binding.Hosts) > 0 {
+			result.stored = append(result.stored, HeaderSecret{Path: static.path, Host: static.binding.Hosts[0]})
+		}
 	}
 	if len(walk.refusals) > 0 {
 		return result

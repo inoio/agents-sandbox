@@ -1,0 +1,308 @@
+//deadcode:ignore reason="the import summary dialog (#1458) shows these; until then only tests read them"
+package transfer
+
+import (
+	"bytes"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+const (
+	// maxShownRunes bounds the value on a summary line.
+	maxShownRunes = 200
+	// maxValueBytes bounds the value shown on request.
+	maxValueBytes = 4096
+	hiddenValue   = "(hidden)"
+	valueTooLong  = "(too long to show)"
+)
+
+// lineTexts words the settings of a unit for their summary lines.
+type lineTexts struct {
+	// files are the unit's files, for the line numbers.
+	files map[string][]byte
+	// secrets are the values that may be credentials, of every setting of the
+	// unit, so that one is hidden also where its own setting is left out.
+	secrets []string
+	// stored are the paths, per file, whose value becomes a secret.
+	stored map[string][]HeaderSecret
+	// unnamed counts the path segments too unsafe to print.
+	unnamed int
+}
+
+func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
+	texts := &lineTexts{
+		files:   map[string][]byte{},
+		secrets: nil,
+		stored:  map[string][]HeaderSecret{},
+		unnamed: 0,
+	}
+	for _, file := range u.request.Files {
+		texts.files[file.Path] = file.Content
+	}
+	paths := map[string][][]string{}
+	documents := map[string]*configdecode.TransferDocument{}
+	for _, setting := range u.settings {
+		paths[setting.file] = append(paths[setting.file], setting.part.paths...)
+		documents[setting.file] = setting.document
+	}
+	for file, document := range documents {
+		texts.secrets = append(texts.secrets, credentialsAt(document, paths[file])...)
+	}
+	for _, member := range walk.Copied() {
+		texts.stored[member.File.Path] = member.Result.stored
+	}
+	return texts
+}
+
+// describe fills in what the summary shows of setting. A refused setting shows
+// no value.
+func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
+	names := make([]string, 0, len(setting.part.paths))
+	for _, path := range setting.part.paths {
+		names = append(names, t.name(path))
+	}
+	line.Name = strings.Join(names, ", ")
+	line.Line = t.line(setting)
+	if line.Refusal != nil {
+		return
+	}
+	for _, secret := range t.stored[setting.file] {
+		if overlaps(secret.Path, setting.part.paths) {
+			line.Secrets = append(line.Secrets, secret)
+		}
+	}
+	line.Shown = t.shown(setting, len(line.Consent) == 0)
+	line.Value = t.value(setting, names)
+}
+
+// name is path as a line prints it: a segment that is no plain name shows as
+// "entry N".
+func (t *lineTexts) name(path []string) string {
+	segments := make([]string, 0, len(path))
+	for _, segment := range path {
+		if !SafeEntryName(segment) {
+			t.unnamed++
+			segment = "entry " + strconv.Itoa(t.unnamed)
+		}
+		segments = append(segments, segment)
+	}
+	return strings.Join(segments, ".")
+}
+
+// line is the line the setting starts on, or 0 for TOML, whose parse gives no
+// position.
+func (t *lineTexts) line(setting unitSetting) int {
+	if setting.document.Format == configdecode.FormatTOML {
+		return 0
+	}
+	return 1 + bytes.Count(t.files[setting.file][:setting.part.nodes[0].Offset], []byte("\n"))
+}
+
+// shown is the value on the setting's line: a command whole, a reviewed value,
+// and otherwise only the type.
+func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
+	texts := make([]string, 0, len(setting.part.nodes))
+	for index, node := range setting.part.nodes {
+		var text string
+		var whole bool
+		switch {
+		case t.isStored(setting.file, setting.part.paths[index]):
+			continue
+		case setting.part.effect.kind == effectRunsProgram:
+			text, whole = t.command(node)
+		case reviewed:
+			text, whole = t.plain(node)
+		}
+		if !whole {
+			text = describeType(node)
+		}
+		texts = append(texts, text)
+	}
+	return strings.Join(texts, ", ")
+}
+
+func (t *lineTexts) isStored(file string, path []string) bool {
+	return slices.ContainsFunc(t.stored[file], func(secret HeaderSecret) bool {
+		return slices.Equal(secret.Path, path)
+	})
+}
+
+// hides reports whether text is, or holds, what may be a credential.
+func (t *lineTexts) hides(text string) bool {
+	return secretshape.LooksLikeSecretValue(text) || slices.ContainsFunc(t.secrets, func(secret string) bool {
+		return strings.Contains(text, secret)
+	})
+}
+
+// showable reports whether text can stand on a line as it is.
+func (t *lineTexts) showable(text string) bool {
+	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= maxShownRunes &&
+		!strings.ContainsFunc(text, func(character rune) bool { return !strconv.IsPrint(character) }) &&
+		!t.hides(text)
+}
+
+// plain is a scalar, or a list of scalars, as a line shows it; false when it
+// cannot be shown whole.
+func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
+	var scalars []*configdecode.TransferValue
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return "", false
+	case configdecode.TransferArray:
+		scalars = node.Elements
+	case configdecode.TransferString, configdecode.TransferNumber, configdecode.TransferBool,
+		configdecode.TransferNull:
+		scalars = []*configdecode.TransferValue{node}
+	}
+	texts := make([]string, 0, len(scalars))
+	for _, scalar := range scalars {
+		if scalar.Kind == configdecode.TransferObject || scalar.Kind == configdecode.TransferArray ||
+			!t.showable(scalar.Scalar) {
+			return "", false
+		}
+		texts = append(texts, scalar.Scalar)
+	}
+	text := strings.Join(texts, ", ")
+	return text, t.showable(text)
+}
+
+// command is the command line a program setting runs: the command members of a
+// table with its arguments, or the value itself; false when any of it cannot be
+// shown whole.
+func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
+	var words []*configdecode.TransferValue
+	if node.Kind == configdecode.TransferObject {
+		for _, name := range append(slices.Clone(mcpServerCommands), "args") {
+			if member := lookupChild(node, name); member != nil {
+				words = append(words, wordsOf(member)...)
+			}
+		}
+	} else {
+		words = wordsOf(node)
+	}
+	texts := make([]string, 0, len(words))
+	for _, word := range words {
+		if word.Kind != configdecode.TransferString || !t.showable(word.Scalar) {
+			return "", false
+		}
+		text := word.Scalar
+		// A command that stands alone is a command line already.
+		if len(words) > 1 && (text == "" || strings.ContainsRune(text, ' ')) {
+			text = strconv.Quote(text)
+		}
+		texts = append(texts, text)
+	}
+	text := strings.Join(texts, " ")
+	return text, len(texts) > 0 && t.showable(text)
+}
+
+func wordsOf(node *configdecode.TransferValue) []*configdecode.TransferValue {
+	if node.Kind == configdecode.TransferArray {
+		return node.Elements
+	}
+	return []*configdecode.TransferValue{node}
+}
+
+// describeType says what kind of value node is, without any of it.
+func describeType(node *configdecode.TransferValue) string {
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return "a table with " + entries(len(node.Members))
+	case configdecode.TransferArray:
+		return "a list with " + entries(len(node.Elements))
+	case configdecode.TransferString:
+		return "text"
+	case configdecode.TransferNumber:
+		return "a number"
+	case configdecode.TransferBool:
+		return "true or false"
+	case configdecode.TransferNull:
+	}
+	return "empty"
+}
+
+func entries(count int) string {
+	if count == 1 {
+		return "1 entry"
+	}
+	return strconv.Itoa(count) + " entries"
+}
+
+// value is the whole value of the setting, escaped, with every recognised
+// secret hidden.
+func (t *lineTexts) value(setting unitSetting, names []string) string {
+	texts := make([]string, 0, len(setting.part.nodes))
+	for index, node := range setting.part.nodes {
+		var text strings.Builder
+		if len(setting.part.nodes) > 1 {
+			text.WriteString(names[index] + " = ")
+		}
+		if t.isStored(setting.file, setting.part.paths[index]) {
+			text.WriteString(hiddenValue)
+		} else {
+			t.write(&text, setting.file, setting.part.paths[index], node)
+		}
+		texts = append(texts, text.String())
+	}
+	value := strings.Join(texts, "\n")
+	if len(value) > maxValueBytes {
+		return valueTooLong
+	}
+	return value
+}
+
+func (t *lineTexts) write(text *strings.Builder, file string, path []string, node *configdecode.TransferValue) {
+	switch node.Kind {
+	case configdecode.TransferObject:
+		text.WriteByte('{')
+		for index, member := range node.Members {
+			if index > 0 {
+				text.WriteString(", ")
+			}
+			t.writeString(text, member.Key)
+			text.WriteString(": ")
+			memberPath := append(slices.Clone(path), member.Key)
+			if t.isStored(file, memberPath) {
+				text.WriteString(hiddenValue)
+				continue
+			}
+			t.write(text, file, memberPath, member.Value)
+		}
+		text.WriteByte('}')
+	case configdecode.TransferArray:
+		text.WriteByte('[')
+		for index, element := range node.Elements {
+			if index > 0 {
+				text.WriteString(", ")
+			}
+			t.write(text, file, path, element)
+		}
+		text.WriteByte(']')
+	case configdecode.TransferString:
+		t.writeString(text, node.Scalar)
+	case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+		text.WriteString(node.Scalar)
+	}
+}
+
+func (t *lineTexts) writeString(text *strings.Builder, value string) {
+	if t.hides(value) {
+		text.WriteString(hiddenValue)
+		return
+	}
+	text.WriteString(strconv.Quote(value))
+}
+
+// unnameable reports whether a path of declarable holds a key no pattern can
+// spell, so that no consent could authorize it.
+func unnameable(declarable []DeclarablePath) bool {
+	return slices.ContainsFunc(declarable, func(path DeclarablePath) bool {
+		return slices.ContainsFunc(path.Path, func(key string) bool { return !keypattern.Nameable(key) })
+	})
+}
