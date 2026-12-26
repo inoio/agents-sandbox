@@ -780,8 +780,10 @@ keys have removal semantics. A stricter implementation does not retroactively ce
 configs; auditing/remediation of those is explicit and must not silently delete user settings.
 
 Diagnostics distinguish unsupported content, identified credentials, invalid syntax, and binding
-conflicts. They use stable reasons and fixed policy paths with indexed/redacted dynamic segments, not
-raw values, untrusted key/file segments, or parser excerpts. Name the offending entry by its config-relative
+conflicts. They use stable reasons and the setting's path, not raw values or parser excerpts. A key segment the policy
+does not name is shown only when it is a plain name (`transfer.SafeEntryName`) holding none of the file's credentials
+(for a write-back, the unit's); any other renders as `<key N>`. Every refusal names a next step, with the agent's
+user-config directory as the launcher reads it. Name the offending entry by its config-relative
 path with control characters escaped; do not drop the location or dump its contents, since an unidentifiable
 refusal is unusable. Report a primary refusal and a bounded list of any additional distinct refused paths.
 Unsupported content is not falsely described as a confirmed credential. Non-interactive and preview

@@ -211,8 +211,8 @@ type TransferPolicy interface {
 	// setting, as dotted key paths, v1 first; a unit carrying both refuses.
 	SpellingPairs() [][2]string
 	// StaticSegment reports whether the last segment of path is a member name
-	// the policy names statically, so a refusal location may show it. Every
-	// other segment renders as "<key N>".
+	// the policy names statically, which a refusal location always shows and the
+	// member-key checks exempt.
 	StaticSegment(path []string) bool
 	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
@@ -338,8 +338,8 @@ type HeaderSecret struct {
 // TransferRefusal is one value-free refusal.
 type TransferRefusal struct {
 	Reason TransferReason
-	// Location is rendered for display: a statically named policy segment or
-	// "<key N>". It never holds a decoded key or a value.
+	// Location is rendered for display: a key name that is safe to print or
+	// "<key N>". It never holds a value.
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
@@ -589,8 +589,9 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	visitor := transferVisitor{
-		policy:   policy,
-		patterns: keypattern.NewSet(req.UserPatterns),
+		policy:      policy,
+		credentials: credentialsAt(document, memberPaths(document.Root)),
+		patterns:    keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction:           req.Direction,
 			Document:            document,
@@ -656,8 +657,10 @@ type transferVisitor struct {
 	patterns keypattern.Set
 	context  *PolicyContext
 	walk     *transferWalk
-	// unnamed numbers the keys no policy names, per document, in order.
+	// unnamed numbers the keys a location hides, per document, in order.
 	unnamed int
+	// credentials are the values a shown key name must not hold.
+	credentials []string
 	// assumeAuthorized treats every path as user-authorized: a trial walk
 	// below an offered container sets it to see what accepting the offer leaves.
 	assumeAuthorized bool
@@ -700,7 +703,7 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			shown := named || shownSegment(v.policy, childDecoded)
+			shown := named || shownSegment(v.policy, childDecoded) || v.showsKeyName(member.Key)
 			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
@@ -715,8 +718,25 @@ func (v *transferVisitor) visitContainer(
 	}
 }
 
+// showsKeyName reports whether a location may print a member name the policy
+// does not name: a plain name that holds none of the document's credentials.
+func (v *transferVisitor) showsKeyName(name string) bool {
+	return SafeEntryName(name) && !slices.ContainsFunc(v.credentials, func(credential string) bool {
+		return strings.Contains(name, credential)
+	})
+}
+
+// memberPaths returns the path of every member of an object.
+func memberPaths(node *configdecode.TransferValue) [][]string {
+	paths := make([][]string, 0, len(node.Members))
+	for _, member := range node.Members {
+		paths = append(paths, []string{member.Key})
+	}
+	return paths
+}
+
 // renderSegment returns a segment as a refusal location shows it: the member
-// name when the policy names it, else the next "<key N>".
+// name when it may be shown, else the next "<key N>".
 func (v *transferVisitor) renderSegment(name string, named bool) string {
 	if named {
 		return name

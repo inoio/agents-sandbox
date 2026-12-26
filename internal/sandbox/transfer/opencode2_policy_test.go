@@ -1147,7 +1147,7 @@ func TestOpencode2RefusalsUnderAWithheldOfferKeepTheirKeyNumbers(t *testing.T) {
 
 	result := opencode2Seed(
 		t,
-		`{"mcp":{"a":{"zz":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"},"b":{"yy":"sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBB"}}}`,
+		`{"mcp":{"a":{"z z":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"},"b":{"y y":"sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBB"}}}`,
 	)
 
 	require.Equal(t, []string{"mcp.a.<key 1>", "mcp.b.<key 2>"}, locations(result.Refusals),

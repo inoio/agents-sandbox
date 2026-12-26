@@ -389,7 +389,7 @@ func TestWriteBackNamesNoSettingAfterACredential(t *testing.T) {
 	refused := writeBackOf(t, `{}`, key+`,"permission":{"plainvalue42":"allow"}}`)
 
 	require.NotEmpty(t, refused.Refusals)
-	require.Equal(t, []string{"permission", "<key 2>"}, refused.Refusals[0].Refusal.Location)
+	require.Equal(t, []string{"permission", "<key 1>"}, refused.Refusals[0].Refusal.Location)
 }
 
 func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {

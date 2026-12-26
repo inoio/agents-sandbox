@@ -132,7 +132,7 @@ func TestRenderAnUnsupportedHarness(t *testing.T) {
 	text := Render(refusedFile, "codex", TransferSeed, []TransferRefusal{refusal(ReasonHarnessUnsupported)})
 
 	require.Equal(t, "Did not copy `~/.config/opencode/opencode.jsonc`: automatic config transfer is not "+
-		"available for codex.", text)
+		"available for codex. Set the settings you need in your user config's `codex/` directory.", text)
 }
 
 func TestRenderAGenericReasonWithItsLocation(t *testing.T) {
@@ -146,7 +146,7 @@ func TestRenderAGenericReasonWithItsLocation(t *testing.T) {
 	)
 
 	require.Equal(t, "Did not copy `~/.config/opencode/opencode.jsonc`: a value is outside what the transfer "+
-		"policy admits (at `share`). Your host file is unchanged.", text)
+		"policy admits (at `share`). Change or remove the value, then import again. Your host file is unchanged.", text)
 	require.Empty(t, Render(refusedFile, "opencode2", TransferSeed, nil))
 }
 
@@ -182,7 +182,8 @@ func TestRenderAWriteBackNamesTheManagedFileAndNoPattern(t *testing.T) {
 		[]TransferRefusal{refusal(ReasonUnsupportedPath, "<key 1>")})
 
 	require.Equal(t, "Did not update the managed `opencode2/opencode.jsonc`: it holds settings outside the "+
-		"reviewed transfer policy (at `<key 1>`). It stays as it was.", text)
+		"reviewed transfer policy (at `<key 1>`). It stays as it was. To unblock it, remove it, or set it in "+
+		"your user config's `opencode2/` directory.", text)
 	require.NotContains(t, text, "learn.safe-key-patterns")
 }
 
@@ -305,4 +306,100 @@ func TestRenderAnUnsupportedMCPHeaderOnWriteBackSaysToRestoreTheReference(t *tes
 	require.Contains(t, text, "`mcp.servers.jira.headers.Authorization`")
 	require.Contains(t, text, "Restore the reference")
 	require.NotContains(t, text, "holds an MCP header")
+}
+
+func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
+	t.Parallel()
+	const userDir = "your user config's `claude/` directory"
+	steps := map[TransferReason]struct{ seed, writeBack string }{
+		ReasonHarnessUnsupported: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedFormat: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedFile: {
+			"Set the settings you need in " + userDir + ".",
+			"set the settings you need in " + userDir,
+		},
+		ReasonUnsupportedPath: {"Copy the settings you need into " + userDir, "remove it, or set it in " + userDir},
+		ReasonInvalidSyntax:   {"Fix its syntax, then import again.", "fix its syntax"},
+		ReasonAmbiguousDocument: {
+			"Remove the duplicate or ambiguous construct, then import again.",
+			"remove the duplicate or ambiguous construct",
+		},
+		ReasonLimitExceeded: {
+			"Make it smaller or less deeply nested, then import again.", "make it smaller or less deeply nested",
+		},
+		ReasonSplitMCPServer: {"declare each server in one file", "declare each server in one file"},
+		ReasonExcludedPath: {
+			"Remove it from the config and declare it there, then import again.",
+			"remove the credential and declare it as a secret in `env.secret.yaml`",
+		},
+		ReasonCredentialUnclassified: {
+			"Remove it from the config and declare it there, then import again.",
+			"remove the credential and declare it as a secret in `env.secret.yaml`",
+		},
+		ReasonMCPHeaderUnsupported: {"Remove or correct the header", "Restore the reference"},
+		ReasonCredentialEndpointPort: {
+			"Use an endpoint on port 443, or remove the credential.",
+			"use an endpoint on port 443, or remove the credential",
+		},
+		ReasonCredentialConflict: {
+			"Make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree with this use, then import again.",
+			"make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree with this use",
+		},
+		ReasonDependencyMissing: {
+			"Declare the secret in `env.secret.yaml`, then import again.", "declare the secret in `env.secret.yaml`",
+		},
+		ReasonUnauthorizedReference: {
+			"Remove it, or move the value into a secret", "remove the reference, or move the value into a secret",
+		},
+		ReasonValueOutsideDomain: {"Change or remove the value, then import again.", "change or remove the value"},
+		ReasonOmittedEntryReferenced: {
+			"Remove the setting that refers to it, or keep the entry, then import again.",
+			"remove the setting that refers to it, or keep the entry",
+		},
+		ReasonOmittedEntryChanged: {
+			"Leave the config unchanged while the import asks, then import again.",
+			"leave the config unchanged while the import asks",
+		},
+		ReasonWriteBackChanged: {
+			"Undo that change, or set it in " + userDir + ".",
+			"undo that change, or set it in " + userDir,
+		},
+		ReasonBaselineMissing: {
+			"Start the agent with learn mode to record a baseline, then import again.",
+			"start the agent with learn mode to record a baseline",
+		},
+	}
+	require.Len(t, steps, len(refusalRank))
+	for reason := range refusalRank {
+		refusals := []TransferRefusal{refusal(reason, "env", "TOKEN")}
+
+		seed := Render("settings.json", "claude-code", TransferSeed, refusals)
+		writeBack := Render("settings.json", "claude-code", TransferWriteBack, refusals)
+
+		require.Contains(t, seed, steps[reason].seed, reason)
+		require.Contains(t, writeBack, steps[reason].writeBack, reason)
+		require.NotContains(t, seed+writeBack, "claude-code/", reason)
+		if reason != ReasonHarnessUnsupported && reason != ReasonSplitMCPServer {
+			require.Contains(t, seed, "env.TOKEN", reason)
+			require.Contains(t, writeBack, "env.TOKEN", reason)
+		}
+	}
+}
+
+func TestRefusalLocationsShowSafeKeyNames(t *testing.T) {
+	t.Parallel()
+
+	shown := seedFixture(t, `{"theme":"dark","ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"Has Space":2}`)
+
+	require.Equal(t, []string{"theme", "<key 1>", "<key 2>"}, locations(shown.Refusals))
+
+	credential := seedFixture(t, `{"apiKey":"hunter2hunter2","nested":{"x-hunter2hunter2":1}}`)
+
+	require.NotContains(t, strings.Join(locations(credential.Refusals), " "), "hunter2")
 }

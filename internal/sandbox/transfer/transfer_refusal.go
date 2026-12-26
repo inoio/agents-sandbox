@@ -3,6 +3,8 @@ package transfer
 import (
 	"slices"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
 // FileRefusal refuses a whole file for reason: it names no location and no
@@ -65,6 +67,65 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonOmittedEntryChanged:    "a setting the import asks about, or a script it calls, changed since",
 }
 
+// userDirPlaceholder stands in a fix for the agent's user config directory.
+const userDirPlaceholder = "%DIR%"
+
+const (
+	fixUserConfig = "set the settings you need in your user config's `" + userDirPlaceholder + "/` directory"
+	fixCredential = "remove the credential and declare it as a secret in `env.secret.yaml`"
+)
+
+// reasonFixes is what clears each refusal, as an imperative clause.
+//
+//nolint:gosec // G101: refusal texts, not credentials
+var reasonFixes = map[TransferReason]string{
+	ReasonHarnessUnsupported:     fixUserConfig,
+	ReasonUnsupportedFormat:      fixUserConfig,
+	ReasonUnsupportedFile:        fixUserConfig,
+	ReasonInvalidSyntax:          "fix its syntax",
+	ReasonAmbiguousDocument:      "remove the duplicate or ambiguous construct",
+	ReasonLimitExceeded:          "make it smaller or less deeply nested",
+	ReasonSplitMCPServer:         "declare each server in one file",
+	ReasonExcludedPath:           fixCredential,
+	ReasonCredentialUnclassified: fixCredential,
+	ReasonMCPHeaderUnsupported:   "remove or correct the header",
+	ReasonCredentialEndpointPort: "use an endpoint on port 443, or remove the credential",
+	ReasonCredentialConflict: "make the secret's value, `host` and `header_fields` in `env.secret.yaml` agree " +
+		"with this use",
+	ReasonDependencyMissing:     "declare the secret in `env.secret.yaml`",
+	ReasonUnauthorizedReference: "remove the reference, or move the value into a secret (`env.secret.yaml`)",
+	ReasonUnsupportedPath: "remove it, or set it in your user config's `" + userDirPlaceholder +
+		"/` directory",
+	ReasonValueOutsideDomain:     "change or remove the value",
+	ReasonOmittedEntryReferenced: "remove the setting that refers to it, or keep the entry",
+	ReasonOmittedEntryChanged:    "leave the config unchanged while the import asks",
+	ReasonWriteBackChanged:       "undo that change, or set it in your user config's `" + userDirPlaceholder + "/` directory",
+	ReasonBaselineMissing:        "start the agent with learn mode to record a baseline",
+}
+
+// userConfigDir is the name of the agent's directory in the user config.
+func userConfigDir(agentName string) string {
+	if profile, ok := agent.Lookup(agentName); ok {
+		return profile.ConfigDirName()
+	}
+	return agentName
+}
+
+func reasonFix(reason TransferReason, agentName string) string {
+	return strings.ReplaceAll(reasonFixes[reason], userDirPlaceholder, userConfigDir(agentName))
+}
+
+// seedNextStep is reasonFix as the sentence ending a seed refusal. Settings
+// made in the user config need no new import.
+func seedNextStep(reason TransferReason, agentName string) string {
+	fix := reasonFix(reason, agentName)
+	sentence := strings.ToUpper(fix[:1]) + fix[1:]
+	if strings.Contains(reasonFixes[reason], userDirPlaceholder) {
+		return " " + sentence + "."
+	}
+	return " " + sentence + ", then import again."
+}
+
 // Explanation is the one-line meaning of the refusal: its own, else its
 // reason's.
 func (r TransferRefusal) Explanation() string {
@@ -125,13 +186,14 @@ func renderPrimaryRefusal(
 	file, agentName string, direction Direction, refusal TransferRefusal, all []TransferRefusal,
 ) string {
 	if direction == TransferWriteBack {
-		return renderWriteBack(file, refusal)
+		return renderWriteBack(file, agentName, refusal)
 	}
 	at := locationClause(refusal.Location)
 	unchanged := " Your host file is unchanged."
 	switch refusal.Reason {
 	case ReasonHarnessUnsupported:
-		return "Did not copy `" + file + "`: automatic config transfer is not available for " + agentName + "."
+		return "Did not copy `" + file + "`: automatic config transfer is not available for " + agentName + "." +
+			seedNextStep(refusal.Reason, agentName)
 	case ReasonUnsupportedPath:
 		first := ""
 		if len(refusal.Location) > 0 {
@@ -139,10 +201,11 @@ func renderPrimaryRefusal(
 		}
 		return "Did not copy `" + file + "` into this repo's agent config: it holds settings outside the " +
 			"reviewed transfer policy" + first + "." + unchanged + " Copy the settings you need into your user " +
-			"config's `" + agentName + "/` directory, or " + howToAllow(all)
+			"config's `" + userConfigDir(agentName) + "/` directory, or " + howToAllow(all)
 	case ReasonExcludedPath, ReasonCredentialUnclassified:
 		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
-			"secrets (`env.secret.yaml`), and no path pattern can admit it." + unchanged
+			"secrets (`env.secret.yaml`), and no path pattern can admit it. Remove it from the config and declare " +
+			"it there, then import again." + unchanged
 	case ReasonMCPHeaderUnsupported:
 		return "Did not copy `" + file + "`: an MCP header" + at + " cannot be taken. A credential header is " +
 			"stored as a secret only for an https remote server with a plain host and a single token, optionally " +
@@ -172,7 +235,8 @@ func renderPrimaryRefusal(
 			" that the transfer policy does not authorize. Remove it, or move the value into a secret " +
 			"(`env.secret.yaml`)." + unchanged
 	}
-	return "Did not copy `" + file + "`: " + refusalDetail(refusal) + "." + unchanged
+	return "Did not copy `" + file + "`: " + refusalDetail(refusal) + "." + seedNextStep(refusal.Reason, agentName) +
+		unchanged
 }
 
 // questionsNeedNoOtherRefusal explains why a terminal import may not have asked.
@@ -199,15 +263,16 @@ func howToAllow(refusals []TransferRefusal) string {
 	}
 }
 
-// renderWriteBack states why the managed file was not updated. It never
-// suggests a path pattern: the tier is a seed-time offer.
-func renderWriteBack(file string, refusal TransferRefusal) string {
+// renderWriteBack states why the managed file was not updated and how to
+// unblock it. It never suggests a path pattern: the tier is a seed-time offer.
+func renderWriteBack(file, agentName string, refusal TransferRefusal) string {
 	if refusal.Reason == ReasonMCPHeaderUnsupported {
 		return "Did not update the managed `" + file + "`: an MCP header" + locationClause(refusal.Location) +
 			" no longer holds the declared secret reference, or is a header the transfer cannot take. Restore " +
 			"the reference (`${NAME}` or `{env:NAME}` of a scoped secret) or remove the header. It stays as it was."
 	}
-	return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was."
+	return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was. " +
+		"To unblock it, " + reasonFix(refusal.Reason, agentName) + "."
 }
 
 // RenderBaseline states a baseline condition once per harness. It carries no

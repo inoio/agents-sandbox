@@ -505,13 +505,14 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 	}
 }
 
-// refusal is a writeback-changed refusal located at keyPath, naming only the
-// segments the policy names.
+// refusal is a writeback-changed refusal located at keyPath, naming the
+// segments the policy names and those safe to print.
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
 		if c.policy.StaticSegment(keyPath[:index+1]) ||
-			shownSegment(c.policy, keyPath[:index+1]) && !c.walked.holdsCredential(segment) {
+			(shownSegment(c.policy, keyPath[:index+1]) || SafeEntryName(segment)) &&
+				!c.walked.holdsCredential(segment) {
 			location = append(location, segment)
 			continue
 		}

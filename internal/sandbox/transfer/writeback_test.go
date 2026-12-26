@@ -338,7 +338,7 @@ func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 		"a changed baseURL": {
 			`{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,
 			`{"provider":{"openrouter":{"options":{"baseURL":"https://evil.example/v1"}}}}`,
-			[]string{"provider", "<key 1>", "options", "baseURL"},
+			[]string{"provider", "openrouter", "options", "baseURL"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
