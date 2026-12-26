@@ -314,6 +314,20 @@ func TestImportSummarySaysWhatALeftOutFormatterTableLoses(t *testing.T) {
 	require.Contains(t, ui.questions[0], "; your formatters do not run in the sandbox")
 }
 
+func TestImportSummaryShowsLongValuesWithoutRefusingTheImport(t *testing.T) {
+	t.Parallel()
+	var settings []string
+	for _, name := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		settings = append(settings, `"`+name+`":"`+strings.Repeat("word ", 700)+`"`)
+	}
+	ui := scripted("v", "a", "l", "l", "l", "l", "l")
+
+	answer := chooseImportSettings(ui, claudeOffer(t, "{"+strings.Join(settings, ",")+"}"))
+
+	require.Empty(t, answer.Refusal)
+	require.Len(t, answer.LeftOut, 5)
+}
+
 func TestImportSummaryRefusesWhatIsTooLongToRead(t *testing.T) {
 	t.Parallel()
 	var settings []string

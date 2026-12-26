@@ -75,13 +75,16 @@ func chooseImportSettings(ui importSummaryUI, offer firstrun.SummaryOffer) first
 	summary := newImportSummary(offer)
 	for {
 		summary.settle()
-		text := summary.render()
-		if strings.Count(text, "\n") >= maxSummaryLines || len(text) > maxSummaryBytes {
+		// The limit is on the summary itself, not on values shown on request.
+		listed := summary.render(nil)
+		if strings.Count(listed, "\n") >= maxSummaryLines || len(listed) > maxSummaryBytes {
 			//exhaustruct:ignore // nothing is chosen
 			return firstrun.SummaryAnswer{Refusal: fmt.Sprintf(
 				"Did not copy the transfer unit: the settings of %s are too many to show in one summary.",
 				summary.files())}
 		}
+		text := summary.render(summary.notes)
+		summary.notes = nil
 		answer, err := ui.Select(text, summary.choices(), summaryAccept)
 		if err != nil {
 			return nothing
@@ -226,7 +229,7 @@ type summaryRow struct {
 
 // render is the summary as it is asked: the notes, and the settings grouped by
 // where they stand.
-func (s *importSummary) render() string {
+func (s *importSummary) render(notes []string) string {
 	var take, leave, decide []summaryRow
 	var harmless []string
 	unreviewed := false
@@ -259,8 +262,7 @@ func (s *importSummary) render() string {
 		})
 	}
 	names, values := columnWidths(slices.Concat(take, leave, decide))
-	lines := append([]string{fmt.Sprintf("Import %s into the sandbox?", s.files())}, s.notes...)
-	s.notes = nil
+	lines := append([]string{fmt.Sprintf("Import %s into the sandbox?", s.files())}, notes...)
 	group := func(title string, rows []summaryRow, extra ...string) {
 		if len(rows) == 0 && len(extra) == 0 {
 			return

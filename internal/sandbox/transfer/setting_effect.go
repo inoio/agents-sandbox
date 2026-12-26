@@ -75,7 +75,6 @@ func (e settingEffect) otherwise(applies string) settingEffect {
 
 // recommendation is what an import suggests for a setting with this effect, the
 // same for every policy.
-//
 func (e settingEffect) recommendation() ImportAdvice {
 	switch e.kind {
 	case EffectHarmless, EffectRestricts:
@@ -122,7 +121,6 @@ func (r policyRow) havingEffect(effect rowEffect) policyRow {
 
 // effectOf is the effect of the first row that matches keyPath; a path no row
 // matches, or whose row states none, is undecided.
-//
 func (t rowTable) effectOf(
 	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
