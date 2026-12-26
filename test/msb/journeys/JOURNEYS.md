@@ -5,13 +5,12 @@ Run `go test -tags microsandbox_ffi_path ./test/msb/journeys/ -run TestJourneyCa
 
 ## uc1-learn-by-using
 
-Runs on: opencode2, oh-my-pi, codex
+Runs on: opencode2, pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
-- pi: learn mode on this harness waits for its journey facts: the read-back classifies models.json and mcp.json, and the adapter has no Learn facts yet (#1356)
 
 ```gherkin
 Scenario: uc1-learn-by-using
@@ -38,13 +37,12 @@ Scenario: uc1-learn-by-using
 
 ## uc4-learn-from-host
 
-Runs on: opencode2, oh-my-pi, codex
+Runs on: opencode2, pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
-- pi: learn mode on this harness waits for its journey facts: the read-back classifies models.json and mcp.json, and the adapter has no Learn facts yet (#1356)
 
 ```gherkin
 Scenario: uc4-learn-from-host
@@ -69,13 +67,12 @@ Scenario: uc4-learn-from-host
 
 ## config-learn-replay
 
-Runs on: opencode2, oh-my-pi, codex
+Runs on: opencode2, pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
-- pi: learn mode on this harness waits for its journey facts: the read-back classifies models.json and mcp.json, and the adapter has no Learn facts yet (#1356)
 
 ```gherkin
 Scenario: config-learn-replay
@@ -102,7 +99,7 @@ Scenario: config-learn-replay
 
 ## attribution-observed-pair
 
-Runs on: opencode2, oh-my-pi, codex
+Runs on: opencode2, pi, oh-my-pi, codex
 
 Network profile: `host`
 
@@ -110,7 +107,6 @@ Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
-- pi: learn mode on this harness waits for its journey facts: the read-back classifies models.json and mcp.json, and the adapter has no Learn facts yet (#1356)
 
 ```gherkin
 Scenario: attribution-observed-pair

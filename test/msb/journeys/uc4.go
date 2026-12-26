@@ -47,7 +47,7 @@ var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: n
 // config's provider baseURL can carry the stub's runtime address.
 var uc4Journey = Journey{
 	Name:      "uc4-learn-from-host",
-	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("uc4")),

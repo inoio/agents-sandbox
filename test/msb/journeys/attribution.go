@@ -48,7 +48,7 @@ var attributionScope = ScopeWant{
 // VM only because the seed step's launcher config sets provision-host-config: true.
 var attributionJourney = Journey{
 	Name:      "attribution-observed-pair",
-	Harnesses: []string{opencode2AgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Network:   hostNetwork,
 	Steps: []Step{
