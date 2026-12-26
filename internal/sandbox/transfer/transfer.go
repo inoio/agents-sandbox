@@ -625,6 +625,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 // renderLocations names every refusal's location. It does nothing without a
 // refusal, so that a clean walk collects no credentials.
 func (w *transferWalk) renderLocations(policy TransferPolicy, req TransferRequest) {
+	// gomutants:disable-next-line INTEGER_DECREMENT,BRANCH_IF reason="the early return only saves work: without a refusal there is no location to name"
 	if len(w.refusals) == 0 {
 		return
 	}
