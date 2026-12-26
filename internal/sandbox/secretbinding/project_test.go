@@ -128,3 +128,90 @@ func TestProjectWarningReportsAnUnreadableProject(t *testing.T) {
 		require.Contains(t, ProjectWarning(paths, testSlug, "KEY"), "Could not check")
 	})
 }
+
+func TestProjectWarningReportsAnUncheckedHomeSource(t *testing.T) {
+	t.Run("unreadable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		writeFile(t, filepath.Join(paths.ProjectConfigDir(), "config.yaml"), "home:\n  .tool.env: tool.env\n")
+		source := filepath.Join(paths.ProjectConfigDir(), "tool.env")
+		writeFile(t, source, "TOKEN=${KEY}\n")
+		failToOpen(t, source)
+
+		warning := ProjectWarning(paths, testSlug, "KEY")
+
+		require.Contains(t, warning, "Could not check")
+		require.Contains(t, warning, source)
+	})
+	t.Run("not statable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		writeFile(t, filepath.Join(paths.ProjectConfigDir(), "config.yaml"),
+			"home:\n  .tool.env: tool.env/nested\n")
+		writeFile(t, filepath.Join(paths.ProjectConfigDir(), "tool.env"), "")
+
+		require.Contains(t, ProjectWarning(paths, testSlug, "KEY"), "Could not check")
+
+		decision, err := Decide(Request{
+			Paths: paths, Slug: testSlug, EnvVar: "KEY", Spec: proposedSpec(), MovedHomeTargets: nil,
+		})
+		require.NoError(t, err)
+		require.Equal(t, Write, decision.Outcome)
+	})
+	t.Run("missing", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		writeFile(t, filepath.Join(paths.ProjectConfigDir(), "config.yaml"), "home:\n  .tool.env: tool.env\n")
+
+		require.Empty(t, ProjectWarning(paths, testSlug, "KEY"))
+	})
+}
+
+func TestProjectWarningVerifiesTheApprovedProjectFiles(t *testing.T) {
+	const manifest = "home:\n  .tool.env: tool.env\n"
+	const mentioning = `{"key":"$KEY"}`
+	// approve guards the project layer holding the manifest and one approved
+	// file beside it.
+	approve := func(t *testing.T, name string) (configpaths.ConfigPaths, string) {
+		t.Helper()
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		config := filepath.Join(paths.ProjectConfigDir(), "config.yaml")
+		writeFile(t, config, manifest)
+		file := filepath.Join(paths.ProjectConfigDir(), name)
+		writeFile(t, file, mentioning)
+		root, err := filepath.EvalSymlinks(paths.ProjectConfigDir())
+		require.NoError(t, err)
+		root, err = filepath.Abs(root)
+		require.NoError(t, err)
+		t.Cleanup(projectguard.Install([]string{root}, map[string]projectguard.Approval{
+			config: projectguard.ApprovalOf([]byte(manifest)),
+			file:   projectguard.ApprovalOf([]byte(mentioning)),
+		}))
+		return paths, file
+	}
+	for _, name := range []string{"tool.env", filepath.Join("opencode", "opencode.json")} {
+		t.Run("unchanged "+name, func(t *testing.T) {
+			paths, file := approve(t, name)
+
+			require.Contains(t, ProjectWarning(paths, testSlug, "KEY"), file)
+		})
+		t.Run("changed "+name, func(t *testing.T) {
+			paths, file := approve(t, name)
+			writeFile(t, file, `{}`)
+
+			warning := ProjectWarning(paths, testSlug, "KEY")
+
+			require.Contains(t, warning, "Could not check")
+			require.Contains(t, warning, file)
+			require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
+		})
+	}
+	t.Run("removed home source", func(t *testing.T) {
+		paths, file := approve(t, "tool.env")
+		require.NoError(t, os.Remove(file))
+
+		require.Contains(t, ProjectWarning(paths, testSlug, "KEY"), "Could not check")
+		require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
+	})
+}

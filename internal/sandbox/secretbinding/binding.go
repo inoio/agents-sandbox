@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
@@ -232,22 +233,24 @@ type referenceScan struct {
 	substitution *regexp.Regexp
 	movedTargets []string
 	visited      map[string]bool
-	// everyFile searches past the first referencing file.
-	everyFile bool
+	// project scans the project layer: past the first referencing file, with
+	// reads verified against the approval, and reporting a home source it
+	// could not check.
+	project bool
 }
 
-func newReferenceScan(envVar string, movedTargets []string, everyFile bool) referenceScan {
+func newReferenceScan(envVar string, movedTargets []string, project bool) referenceScan {
 	return referenceScan{
 		reference:    referencePattern(envVar),
 		substitution: substitutionReferencePattern(envVar),
 		movedTargets: movedTargets,
 		visited:      map[string]bool{},
-		everyFile:    everyFile,
+		project:      project,
 	}
 }
 
 // scopes returns the referencing files of scopes, each once, stopping at the
-// first one unless everyFile is set.
+// first one unless project is set.
 func (scan referenceScan) scopes(scopes []configpaths.ConfigScope) ([]string, error) {
 	var found []string
 	for _, scope := range scopes {
@@ -261,24 +264,17 @@ func (scan referenceScan) scopes(scopes []configpaths.ConfigScope) ([]string, er
 				return found, nil
 			}
 		}
-		sources, err := homeSources(scope)
-		if err != nil {
-			return nil, err
-		}
-		for _, source := range sources {
-			if file := scan.homeReference(source); file != "" && !slices.Contains(found, file) {
-				found = append(found, file)
-			}
-			if scan.done(found) {
-				return found, nil
-			}
+		var err error
+		found, err = scan.homes(scope, found)
+		if err != nil || scan.done(found) {
+			return found, err
 		}
 	}
 	return found, nil
 }
 
 func (scan referenceScan) done(found []string) bool {
-	return !scan.everyFile && len(found) > 0
+	return !scan.project && len(found) > 0
 }
 
 // under returns the referencing files at or below path. A missing path holds
@@ -305,24 +301,48 @@ func (scan referenceScan) under(path string) ([]string, error) {
 	return []string{file}, nil
 }
 
+// homes returns found extended by the referencing home sources of scope.
+func (scan referenceScan) homes(scope configpaths.ConfigScope, found []string) ([]string, error) {
+	sources, err := homeSources(scope)
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range sources {
+		file, err := scan.homeReference(source)
+		if err != nil && scan.project {
+			return nil, err
+		}
+		if file != "" && !slices.Contains(found, file) {
+			found = append(found, file)
+		}
+		if scan.done(found) {
+			break
+		}
+	}
+	return found, nil
+}
+
 // homeReference returns source's path when it references the variable.
 // Provisioning copies a regular file and skips a source it cannot read or that
 // is a directory, so only a readable regular file is searched, whatever its
 // size. A source provisioning a moved target is searched only for substitution
 // forms. A moved target is identified exactly, by its manifest spelling: a
 // differently spelled entry for the same VM path is still provisioned, so its
-// source keeps the whole-word rule.
-func (scan referenceScan) homeReference(source homeSource) string {
+// source keeps the whole-word rule. An error means a source that may be
+// provisioned was not checked.
+func (scan referenceScan) homeReference(source homeSource) (string, error) {
 	info, err := os.Stat(source.Source)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", projectguard.Missing(source.Source)
+	}
 	if err != nil || !info.Mode().IsRegular() {
-		return ""
+		return "", err
 	}
 	pattern := scan.reference
 	if slices.Contains(scan.movedTargets, source.Target) {
 		pattern = scan.substitution
 	}
-	found, _ := scan.matchFile(source.Source, pattern)
-	return found
+	return scan.matchFile(source.Source, pattern)
 }
 
 // resolveDir resolves a directory the scan visits. It is a seam so a test can
@@ -337,9 +357,20 @@ var readDir = os.ReadDir
 // whatever the user it runs as.
 var openFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
-// matchFile searches one file for pattern. It streams the file, so a large one
-// is searched rather than refused.
+// matchFile searches one file for pattern. A project file is read whole, so
+// the searched bytes are the ones verified against the approval; any other is
+// streamed, so a large one is searched rather than refused.
 func (scan referenceScan) matchFile(path string, pattern *regexp.Regexp) (string, error) {
+	if scan.project {
+		data, err := projectguard.ReadFile(path, readFile)
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", path, err)
+		}
+		if pattern.Match(data) {
+			return path, nil
+		}
+		return "", nil
+	}
 	file, err := openFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
@@ -354,6 +385,16 @@ func (scan referenceScan) matchFile(path string, pattern *regexp.Regexp) (string
 		return path, nil
 	}
 	return "", nil
+}
+
+// readFile reads a whole file through openFile.
+func readFile(path string) ([]byte, error) {
+	file, err := openFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(file)
 }
 
 // failureRecordingReader keeps the read error regexp matching swallows, so a
