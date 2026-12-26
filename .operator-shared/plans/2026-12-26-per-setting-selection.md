@@ -245,6 +245,9 @@ Each `policyRow` gets an effect next to its decision, comparison and consent, so
   launcher's `danger-full-access`; without `defaultMode`, claude-code gets the harness's default, often `auto`
   ([permission modes](https://code.claude.com/docs/en/permission-modes)). So `default`, `plan` and `dontAsk` restrict,
   and codex `never` restricts only beside `sandbox_mode = "read-only"`.
+- An effect can depend on other settings (codex `never` and `web_search` on `sandbox_mode`, an opencode2 `ask` on a
+  `deny`), so it holds only while those survive the selection. Step 2 judges each line against what would be written,
+  across the whole unit, and recomputes after every switch: with `sandbox_mode = "read-only"` left out, `never` loosens.
 - Every effect except harmless has a short reason. One function shared by all policies derives the recommendation.
 - Rows are checked against the pinned harness release before they get an effect.
 

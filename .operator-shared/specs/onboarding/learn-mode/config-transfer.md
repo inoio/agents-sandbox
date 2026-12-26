@@ -327,11 +327,13 @@ selection (#1458) will.
 - The effect is judged against what applies in the sandbox without the setting: the harness's default, or the launcher's
   where it sets one (codex's `danger-full-access`). It can depend on another setting: codex's `never` restricts only
   beside `sandbox_mode = "read-only"`, and `web_search` depends on codex's own sandbox, without which codex turns
-  `cached` into `live`.
+  `cached` into `live`. An opencode2 `ask` rule is undecided beside any `deny` in `permission` or `permissions`: the
+  last matching rule wins, so the `ask` can reopen what the `deny` closed.
 - `recommendation` derives one advice for every policy: take over what is harmless or restricts, leave out what loosens
   or runs a program. Your own `allow` rules and `acceptEdits` loosen and are taken over.
 - A path without a row, and a row nobody classified, are undecided and get no advice. Among them are codex's `otel` and
-  each MCP server outside the reviewed ones, since only its entry says whether it runs a program. A row that admits a
+  each MCP server entry other than the reviewed ones, also under a reviewed name, since only the entry says whether it
+  runs a program. A row that admits a
   value and states no effect fails a test.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and

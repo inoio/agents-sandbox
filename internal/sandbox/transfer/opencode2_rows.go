@@ -17,9 +17,56 @@ var (
 // opencode2RuleEffects are the effects of a permission rule. Rules are ordered,
 // so what a whole block does depends on more than one rule.
 var opencode2RuleEffects = map[string]settingEffect{
-	"allow": loosensByChoice("the agent does this without asking"),
-	"ask":   restricts("the agent asks first"),
-	"deny":  restricts("the agent may not do this"),
+	"allow":              loosensByChoice("the agent does this without asking"),
+	claudePermissionAsk:  restricts("the agent asks first"),
+	claudePermissionDeny: restricts("the agent may not do this"),
+}
+
+// opencode2RuleEffect is the effect of one rule, and otherwise for a value that
+// is not a rule. The last matching rule wins, so beside a deny an ask can reopen
+// what the deny closed and has no effect of its own.
+func opencode2RuleEffect(otherwise settingEffect) rowEffect {
+	return func(node *configdecode.TransferValue, document *configdecode.TransferDocument) settingEffect {
+		if node.Scalar == claudePermissionAsk && (holdsDeny(lookupMember(document, keyPermissions)) ||
+			holdsDeny(lookupMember(document, keyPermission))) {
+			return undecided
+		}
+		if effect, ok := opencode2RuleEffects[node.Scalar]; ok {
+			return effect
+		}
+		return otherwise
+	}
+}
+
+// holdsDeny reports whether any string below node is "deny".
+func holdsDeny(node *configdecode.TransferValue) bool {
+	if node == nil {
+		return false
+	}
+	return node.Scalar == claudePermissionDeny || slices.ContainsFunc(node.Elements, holdsDeny) ||
+		slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
+			return holdsDeny(member.Value)
+		})
+}
+
+// reviewedEntryEffect is harmless for the reviewed entry of server. Another
+// entry under the name may start a process, so it has no effect.
+func reviewedEntryEffect(server reviewedServer) rowEffect {
+	return func(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+		if server.reviews(node) {
+			return harmless
+		}
+		return undecided
+	}
+}
+
+// onlyHarmless is harmless for the named scalars and has no effect otherwise.
+func onlyHarmless(scalars ...string) map[string]settingEffect {
+	effects := make(map[string]settingEffect, len(scalars))
+	for _, scalar := range scalars {
+		effects[scalar] = harmless
+	}
+	return effects
 }
 
 var opencode2AgentEffects = map[string]settingEffect{
@@ -99,7 +146,7 @@ var opencode2Rows = func() []policyRow {
 			inSetRow(opencode2Effects),
 			named(keyPermissions),
 			named(keyEffect),
-		).havingByValue(opencode2RuleEffects, undecided),
+		).havingEffect(opencode2RuleEffect(undecided)),
 		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
 		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless),
@@ -107,13 +154,13 @@ var opencode2Rows = func() []policyRow {
 			valueRow(v1PermissionRuleDecision),
 			named(keyPermission),
 			vocabulary(opencode2V1Key),
-		).havingByValue(opencode2RuleEffects, harmless),
+		).havingEffect(opencode2RuleEffect(harmless)),
 		row(
 			pathRow(v1PermissionResourceDecision),
 			named(keyPermission),
 			anyKey,
 			anyKey,
-		).havingByValue(opencode2RuleEffects, undecided),
+		).havingEffect(opencode2RuleEffect(undecided)),
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
@@ -165,13 +212,15 @@ var opencode2Rows = func() []policyRow {
 		} {
 			rows = append(
 				rows,
-				row(valueRow(reviewed.decision), server...).having(harmless),
+				row(valueRow(reviewed.decision), server...).havingEffect(reviewedEntryEffect(reviewed)),
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, remoteServerType),
-					under(server, named("type"))...).having(harmless),
+					under(server, named("type"))...).
+					havingByValue(onlyHarmless(remoteServerType), undecided),
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, reviewed.endpoints...),
-					under(server, named("url"))...).having(harmless),
+					under(server, named("url"))...).
+					havingByValue(onlyHarmless(reviewed.endpoints...), undecided),
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
 				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
 				// Spelled so a refusal below them can name them.

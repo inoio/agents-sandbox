@@ -312,17 +312,116 @@ func TestOpencode2PermissionEffectsStateTheirEffect(t *testing.T) {
 	t.Parallel()
 	expected := map[string]effectKind{"allow": effectLoosens, "ask": effectRestricts, "deny": effectRestricts}
 	table := policyTables()[opencode2PolicyName]
+	empty := &configdecode.TransferDocument{Root: &configdecode.TransferValue{Kind: configdecode.TransferObject}}
 	for _, value := range opencode2Effects {
 		node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: value}
 		for _, keyPath := range [][]string{
 			{"permissions", "effect"}, {"permission", "bash"}, {"permission", "bash", "git *"},
 		} {
-			got := table.effectOf(keyPath, node, nil)
+			got := table.effectOf(keyPath, node, empty)
 
 			require.Equal(t, expected[value], got.kind, "%s %s", keyPath, value)
 			require.Equal(t, adviseTakeOver, got.recommendation(), "your own rules are taken over")
 			require.NotEmpty(t, got.reason)
 		}
+	}
+}
+
+// The last matching rule wins, so beside a deny an ask can reopen what the deny
+// closed: leaving the ask out would be the stricter choice.
+func TestOpencode2AskBesideADenyHasNoEffect(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		content string
+		keyPath []string
+		effect  effectKind
+	}{
+		"ask after deny in one action": {
+			`{"permission":{"bash":{"git *":"deny","git status":"ask"}}}`,
+			[]string{"permission", "bash", "git status"},
+			effectUndecided,
+		},
+		"ask for an action after a denied wildcard": {
+			`{"permission":{"*":"deny","bash":"ask"}}`,
+			[]string{"permission", "bash"},
+			effectUndecided,
+		},
+		"ask after a deny in the rule list": {
+			`{"permissions":[{"action":"shell","resource":"*","effect":"deny"},` +
+				`{"action":"shell","resource":"ls","effect":"ask"}]}`,
+			[]string{"permissions", "effect"},
+			effectUndecided,
+		},
+		"ask beside a deny in the other spelling": {
+			`{"permission":{"bash":"ask"},"permissions":[{"action":"shell","resource":"*","effect":"deny"}]}`,
+			[]string{"permission", "bash"},
+			effectUndecided,
+		},
+		"ask without a deny": {
+			`{"permission":{"bash":"ask","edit":"allow"}}`, []string{"permission", "bash"}, effectRestricts,
+		},
+		"deny beside an ask": {
+			`{"permission":{"bash":"deny","edit":"ask"}}`, []string{"permission", "bash"}, effectRestricts,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(test.content), 1<<20)
+			require.NoError(t, err)
+			// A rule list has no path per rule, so its effect is read from an ask node.
+			node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "ask"}
+			if test.keyPath[0] == "permission" {
+				node = lookupMember(document, test.keyPath...)
+				require.NotNil(t, node)
+			}
+
+			got := policyTables()[opencode2PolicyName].effectOf(test.keyPath, node, document)
+
+			require.Equal(t, test.effect, got.kind)
+		})
+	}
+}
+
+// Only the reviewed entry is known to run nothing: another one under the same
+// name may start a process.
+func TestOpencode2ReviewedServerNameWithAnotherEntryHasNoEffect(t *testing.T) {
+	t.Parallel()
+	const local = `{"type":"local","command":["node","./mcp-server.js"]}`
+	const reviewed = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	for name, test := range map[string]struct {
+		content string
+		keyPath []string
+		effect  effectKind
+	}{
+		"reviewed entry": {
+			`{"mcp":{"context7":` + reviewed + `}}`, []string{"mcp", "context7"}, effectHarmless,
+		},
+		"reviewed type": {
+			`{"mcp":{"context7":` + reviewed + `}}`, []string{"mcp", "context7", "type"}, effectHarmless,
+		},
+		"reviewed url": {
+			`{"mcp":{"servers":{"context7":` + reviewed + `}}}`,
+			[]string{"mcp", "servers", "context7", "url"},
+			effectHarmless,
+		},
+		"local command": {`{"mcp":{"context7":` + local + `}}`, []string{"mcp", "context7"}, effectUndecided},
+		"local command, native spelling": {
+			`{"mcp":{"servers":{"github":` + local + `}}}`, []string{"mcp", "servers", "github"}, effectUndecided,
+		},
+		"local type": {`{"mcp":{"context7":` + local + `}}`, []string{"mcp", "context7", "type"}, effectUndecided},
+		"other address": {
+			`{"mcp":{"context7":{"type":"remote","url":"https://example.com/mcp"}}}`,
+			[]string{"mcp", "context7", "url"},
+			effectUndecided,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got := settingEffectAt(t, opencode2PolicyName, test.content, test.keyPath...)
+
+			require.Equal(t, test.effect, got.kind)
+		})
 	}
 }
 
