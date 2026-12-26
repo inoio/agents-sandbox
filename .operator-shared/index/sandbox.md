@@ -20,7 +20,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `analyser/` — The learn-mode findings engine (analysis)
 
-- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
+- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `unreviewed_settings.go` (what a strict write-back leaves out, and the check of the config it would leave), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
 
 ### `learnapply/` — The learn-mode applier
 

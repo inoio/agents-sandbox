@@ -26,7 +26,8 @@ import (
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
 // the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was. A
+// per-slug managed config, leaving every other setting there as it was. An
+// unreviewed setting is never written, and named when the session changed it. A
 // refused unit, a missing baseline, or a credential that will not become a
 // secret is reported, by file and location and never by value, and yields no
 // finding. A per-slug managed config it cannot read is an error, which a
@@ -62,6 +63,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		f.warnUnitRefusals(result.Refusals)
 		return nil, nil
 	}
+	f.warnLeftOut(result)
 	managedName := path.Base(policy.ManagedFile())
 	layers := f.snippetLayers(managedName)
 	if layers == nil {
@@ -81,6 +83,9 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	// another member a removal alone writes nothing: it may not be the managed
 	// file's.
 	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0) {
+		return nil, nil
+	}
+	if f.refusesWholeEffect(result, layers, others) {
 		return nil, nil
 	}
 	var write *strictWrite
@@ -193,7 +198,7 @@ func (f ManagedConfigFacts) snippetWrite(
 	write := newStrictWrite(result, surviving)
 	write.replaces = replaces
 	write.content, ok = f.patchPerSlugConfig(layers, existing, result.Effect, surviving, spellingPairs)
-	if !ok {
+	if !ok || !f.savedConfigHolds(layers, write.content, result, surviving) {
 		return nil, nil
 	}
 	return write, nil
@@ -676,6 +681,16 @@ var mergeProvisioned = configmerge.BuildMergedOverriding
 func (f ManagedConfigFacts) survivingChanges(
 	layers *snippetLayers, content string, effect *configdecode.TransferDocument, changes [][]string,
 ) [][]string {
+	provisioned := f.provisionedWith(layers, content)
+	if provisioned == nil {
+		return nil
+	}
+	return f.changesKeptByProvisioning(provisioned, effect, changes)
+}
+
+// provisionedWith merges the snippets as provisioning does with content as the
+// per-slug config; nil after reporting when the merge cannot be read.
+func (f ManagedConfigFacts) provisionedWith(layers *snippetLayers, content string) *configdecode.TransferDocument {
 	merged, err := mergeProvisioned(layers.managedName, layers.pattern, layers.dirs, "",
 		map[string][]byte{layers.perSlugFile: []byte(content)})
 	provisioned, isObject := jsonObjectWithinCap(merged.Content)
@@ -683,7 +698,7 @@ func (f ManagedConfigFacts) survivingChanges(
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
 		return nil
 	}
-	return f.changesKeptByProvisioning(provisioned, effect, changes)
+	return provisioned
 }
 
 func (f ManagedConfigFacts) changesKeptByProvisioning(

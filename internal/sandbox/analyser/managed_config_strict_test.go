@@ -2,6 +2,7 @@ package analyser
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -542,12 +543,14 @@ func TestStrictWriteBackReplacesTheOtherSpellingOfASetting(t *testing.T) {
 }
 
 func TestStrictWriteBackLeavesOutASettingBelowAValueTheProjectSets(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"},"model":"openai/gpt-4o"}`)
+	const interleaved = `{"provider":{"openrouter":{"models":{"m":{"interleaved":%s}}}}`
+	facts, ui := strictFacts(t, `{}`,
+		fmt.Sprintf(interleaved, `{"field":"reasoning_content"}`)+`,"model":"openai/gpt-4o"}`)
 	projectDir := configpaths.ConfigScope{Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir()}.
 		AgentConfigDir("opencode2")
 	require.NoError(t, os.MkdirAll(projectDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "opencode.jsonc"),
-		[]byte(`{"compaction":true}`), 0o600))
+		[]byte(fmt.Sprintf(interleaved, `true`)+`}`), 0o600))
 
 	findings := managedConfigFindings(t, facts)
 
@@ -1180,9 +1183,9 @@ func TestStrictWriteBackIgnoresIntegrationConsentForAnOmittedSibling(t *testing.
 		t,
 		facts.Home,
 		".config/opencode/opencode.json",
-		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`,
 	)
-	genericSnippet(t, facts, "opencode.jsonc", `{"plugin":["existing@1.2.3"]}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"mcp":{"servers":{"existing":{"command":["npx","x"]}}}}`)
 
 	findings := managedConfigFindings(t, facts)
 	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))

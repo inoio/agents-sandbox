@@ -466,8 +466,8 @@ so every clone of it shares the same settings. It proposes:
   formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
   config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
 
-  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an existing MCP server or plugin,
-  or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
+  or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
   opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
   configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
@@ -497,8 +497,15 @@ so every clone of it shares the same settings. It proposes:
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` and a
   `permissions.defaultMode` other than `plan` widen what the agent does without asking, so one question names each of them
   and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
-  session removed a rule from `ask` or `deny`, changed anything in the `env` table (the key's placeholder, the base
-  URL), or wrote a setting outside the reviewed ones, such as `hooks` or `enabledPlugins`.
+  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
+
+  For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
+  is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
+  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
+  provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
+  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
+  you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
+  and the warning names the file to create.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a
