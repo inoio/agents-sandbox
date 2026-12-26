@@ -84,17 +84,22 @@ name, so these files have their own walk in place of the provider walk above:
 
 - In a models file, `apiKey` and every `headers` table below a provider (models and override maps included) are
   classified, scoped to the nearest `baseUrl` above them. In `mcp.json`, a server's `headers` and `env` are scoped to
-  its `url` host; a stdio server has none. `oauth.clientSecret` goes to the authorization server, so it is proposed
-  only for the `oauth.authServerMetadataUrl` host; without one it only refuses copies.
+  its `url` host; a stdio server has none. `oauth.clientSecret` goes to a token endpoint that only fetched metadata
+  names, so it is never proposed and only refuses copies.
+- oh-my-pi's `models.yml` also gets every provider-walk credential at a path its own walk did not classify (a short
+  `apiKey`, an entry's `env` table).
 - A literal header value is a credential unless the header is on a short plain list; an `env` entry follows the
   env-table rule. A value under eight characters, or one naming its own provider, is a setting or dummy key unless its
-  name or shape marks a secret. A leading byte order mark is ignored, as both harnesses ignore it.
+  name or shape marks a secret. A literal spelling the env-var name it would be proposed under is no secret. A leading byte order mark is ignored, as both harnesses ignore it.
 - References follow the harness. pi reads `$NAME` and `${NAME}` as references, a bare `NAME` as a literal, and a
   leading `!` as a command. oh-my-pi expands nothing inside a value; a whole `!command`, `${...}` or bare upper-case
   `NAME` is a reference. A pi literal mixed with references or escapes has no env-var name, so nothing is proposed for
   it.
 - A copy holding a literal is refused, and so is one holding a part that may be the secret alone: what stands beside an
-  interpolation, the unescaped value, the value of a `name=value` pair, or the token after an unknown scheme.
+  interpolation, the unescaped value, the value of a `name=value` pair, or the token after an unknown scheme. A
+  fragment of an `env` value follows the env-table rule by itself, whatever the whole value reads as. The second of
+  two words is a token under a name that marks a credential (`Authorization`, a key or token name), and elsewhere only
+  with a digit or an inner capital.
 
 A server's `url` (userinfo, query), `command` and `args`, and pi's `samplingParams*` are not classified. Neither
 harness merges these files, so the write-back never copies them; their classified values only feed secret proposals

@@ -679,9 +679,33 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if err != nil {
 		return nil
 	}
-	if file, ok := piFamilyFileFor(source); ok {
-		return piFamilyCredentials(file, source, document)
+	file, isPiFamily := piFamilyFileFor(source)
+	if !isPiFamily {
+		return providerWalkCredentials(document, source)
 	}
+	found := piFamilyCredentials(file, source, document)
+	if file.keepsProviderWalk {
+		found = appendUnclassifiedPaths(found, providerWalkCredentials(document, source))
+	}
+	return found
+}
+
+// appendUnclassifiedPaths adds the credentials at paths found has none for.
+func appendUnclassifiedPaths(found, more []Credential) []Credential {
+	for _, credential := range more {
+		if !slices.ContainsFunc(
+			found,
+			func(known Credential) bool { return slices.Equal(known.Path, credential.Path) },
+		) {
+			found = append(found, credential)
+		}
+	}
+	return found
+}
+
+// providerWalkCredentials returns what the provider entries and env tables of a
+// decoded config document hold.
+func providerWalkCredentials(document map[string]any, source string) []Credential {
 	var credentials []Credential
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)

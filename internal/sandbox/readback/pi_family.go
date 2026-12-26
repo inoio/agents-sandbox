@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
@@ -25,6 +26,9 @@ type piFamilyFile struct {
 	// inside a value; nil for a harness that reads a value whole.
 	interpolation *regexp.Regexp
 	classify      func(piFamilyWalk, map[string]any)
+	// keepsProviderWalk adds what the provider walk of every other harness
+	// finds, for a file that walk already classified.
+	keepsProviderWalk bool
 }
 
 var piFamilyFiles = []piFamilyFile{
@@ -33,12 +37,16 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   piIsReference,
 		interpolation: piReferenceToken,
 		classify:      piFamilyWalk.providers,
+
+		keepsProviderWalk: false,
 	},
 	{
 		pathTails:     []string{"pi/agent/mcp.json", "pi/mcp.json"},
 		isReference:   piIsReference,
 		interpolation: piReferenceToken,
 		classify:      piFamilyWalk.mcpServers,
+
+		keepsProviderWalk: false,
 	},
 	{
 		// omp reads a bare environment-variable name as a reference, pi does
@@ -47,6 +55,8 @@ var piFamilyFiles = []piFamilyFile{
 		isReference:   secretshape.IsReferenceValue,
 		interpolation: nil,
 		classify:      piFamilyWalk.providers,
+
+		keepsProviderWalk: true,
 	},
 }
 
@@ -122,8 +132,10 @@ type credentialSite struct {
 	provider string
 	envVar   string
 	field    string
-	hosts    []string
-	path     []string
+	// name is the key or header the value stands under.
+	name  string
+	hosts []string
+	path  []string
 }
 
 // add records the literal in value as a credential of site, if it holds one. A
@@ -132,17 +144,28 @@ type credentialSite struct {
 // it is refused. So is a copy holding one of its fragments.
 func (w piFamilyWalk) add(site credentialSite, value string) {
 	literal := w.literalPart(value)
-	if literal == "" {
+	// A value spelling the name its secret would get holds no secret, and the
+	// proposal would print it.
+	if literal == "" || literal == site.envVar {
 		return
 	}
-	if w.file.interpolation != nil && w.file.interpolation.MatchString(literal) {
+	if w.isInterpolated(literal) {
 		site.envVar = ""
 	}
 	w.record(site, literal)
+	w.recordFragments(site, w.fragments(site, literal))
+}
+
+// recordFragments records parts of a literal, which refuse copies only.
+func (w piFamilyWalk) recordFragments(site credentialSite, fragments []string) {
 	site.envVar, site.field = "", ""
-	for _, fragment := range w.fragments(site.provider, literal) {
+	for _, fragment := range fragments {
 		w.record(site, fragment)
 	}
+}
+
+func (w piFamilyWalk) isInterpolated(literal string) bool {
+	return w.file.interpolation != nil && w.file.interpolation.MatchString(literal)
 }
 
 // record appends value as a credential of site.
@@ -163,18 +186,17 @@ func (w piFamilyWalk) record(site credentialSite, value string) {
 // copy that holds only such a part is refused too: what stands beside an
 // interpolation and the unescaped value, the value of a name=value pair, and
 // the token after a scheme that is not known.
-func (w piFamilyWalk) fragments(owner, literal string) []string {
+func (w piFamilyWalk) fragments(site credentialSite, literal string) []string {
 	var candidates []string
-	if token := w.file.interpolation; token != nil && token.MatchString(literal) {
+	if w.isInterpolated(literal) {
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="any negative limit splits at every match"
-		for _, piece := range token.Split(literal, -1) {
+		for _, piece := range w.file.interpolation.Split(literal, -1) {
 			candidates = append(candidates, strings.Trim(piece, fragmentSeparators))
 		}
 		candidates = append(candidates, piUnescaper.Replace(literal))
 	}
 	words := strings.Fields(literal)
-	// A second word without a digit is taken for prose, not for a token.
-	if len(words) == 2 && !strings.Contains(words[0], "=") && strings.ContainsAny(words[1], "0123456789") {
+	if len(words) == 2 && !strings.Contains(words[0], "=") && isSchemeToken(site.name, words[1]) {
 		candidates = append(candidates, words[1])
 	}
 	for _, word := range words {
@@ -186,11 +208,21 @@ func (w piFamilyWalk) fragments(owner, literal string) []string {
 	}
 	var fragments []string
 	for _, candidate := range candidates {
-		if candidate != literal && !slices.Contains(fragments, candidate) && looksSecret(owner, "", candidate) {
+		if candidate != literal && !slices.Contains(fragments, candidate) && looksSecret(site.provider, "", candidate) {
 			fragments = append(fragments, candidate)
 		}
 	}
 	return fragments
+}
+
+// isSchemeToken reports whether the second of two words under name is a token.
+// Under a name that marks no credential, a word needs a digit or a capital
+// inside it; anything else is taken for prose.
+func isSchemeToken(name, word string) bool {
+	return secretshape.NamesAStoredSecret(strings.ToUpper(name)) ||
+		strings.HasSuffix(strings.ToLower(name), "authorization") ||
+		strings.ContainsAny(word, "0123456789") ||
+		strings.IndexFunc(word[1:], unicode.IsUpper) >= 0
 }
 
 // fragmentSeparators join a literal to the reference beside it.
@@ -264,7 +296,8 @@ func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []stri
 		if slices.Contains(inlineCredentialKeys, secretshape.NormalizeToken(key)) &&
 			looksSecret(provider, "", value) {
 			w.add(credentialSite{
-				provider: provider, envVar: DerivedEnvVarName(provider), field: "", hosts: hosts, path: childPath,
+				provider: provider, envVar: DerivedEnvVarName(provider), field: "", name: key,
+				hosts: hosts, path: childPath,
 			}, value)
 		}
 	}
@@ -290,7 +323,8 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 			continue
 		}
 		site := credentialSite{
-			provider: provider, envVar: "", field: "", hosts: hosts, path: appendPathSegment(path, name),
+			provider: provider, envVar: "", field: "", name: name, hosts: hosts,
+			path: appendPathSegment(path, name),
 		}
 		if headerName.MatchString(name) {
 			site.envVar = envVarSegment(owner) + "_" + envVarSegment(name)
@@ -304,7 +338,8 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // mcpServers walks an MCP file: each server's headers, env table, and OAuth
-// client secret, scoped to the host of its url. A stdio server has none.
+// client secret, the first two scoped to the host of its url. A stdio server has
+// none.
 func (w piFamilyWalk) mcpServers(document map[string]any) {
 	servers := secretshape.StringKeyedEntries(document["mcpServers"])
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
@@ -315,45 +350,44 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 		w.headers(provider, owner, hosts, secretshape.StringKeyedEntries(server["headers"]),
 			appendPathSegment(path, "headers"))
 
-		env := secretshape.StringKeyedEntries(server[secretshape.EnvTableKey])
-		for _, key := range slices.Sorted(maps.Keys(env)) {
-			value, _ := env[key].(string)
-			literal := w.literalPart(value)
-			if secretshape.IsConfigEnvEntry(key, literal) || !looksSecret(name, key, literal) {
-				continue
-			}
-			site := credentialSite{
-				provider: provider, envVar: "", field: "", hosts: hosts,
-				path: appendPathSegment(appendPathSegment(path, secretshape.EnvTableKey), key),
-			}
-			if envVarName.MatchString(key) {
-				site.envVar = key
-			}
-			w.add(site, value)
-		}
+		w.env(provider, name, hosts, secretshape.StringKeyedEntries(server[secretshape.EnvTableKey]),
+			appendPathSegment(path, secretshape.EnvTableKey))
 
 		oauth := secretshape.StringKeyedEntries(server["oauth"])
 		if secret, ok := oauth["clientSecret"].(string); ok {
-			w.add(clientSecretSite(provider, owner, oauth, hosts, path), secret)
+			// pi sends it to the token endpoint that fetched metadata names,
+			// so no host is known for it: without an env-var name it only refuses
+			// copies.
+			w.add(credentialSite{
+				provider: provider, envVar: "", field: "", name: "clientSecret", hosts: hosts,
+				path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"),
+			}, secret)
 		}
 	}
 }
 
-// clientSecretSite is where a server's OAuth client secret sits. pi sends it to
-// the authorization server, so only a named metadata URL scopes a proposal;
-// without one the site has no env-var name and the secret only refuses copies.
-func clientSecretSite(
-	provider, owner string,
-	oauth map[string]any,
-	serverHosts, path []string,
-) credentialSite {
-	site := credentialSite{
-		provider: provider, envVar: "", field: "", hosts: serverHosts,
-		path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"),
+// env classifies an MCP server's env table by the env-table rule. A value read
+// as configuration can still splice a token beside a reference, so its
+// fragments are judged by the rule on their own.
+func (w piFamilyWalk) env(provider, owner string, hosts []string, table map[string]any, path []string) {
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		value, _ := table[key].(string)
+		literal := w.literalPart(value)
+		site := credentialSite{
+			provider: provider, envVar: "", field: "", name: key, hosts: hosts,
+			path: appendPathSegment(path, key),
+		}
+		if envVarName.MatchString(key) {
+			site.envVar = key
+		}
+		if !secretshape.IsConfigEnvEntry(key, literal) && looksSecret(owner, key, literal) {
+			w.add(site, value)
+			continue
+		}
+		if w.isInterpolated(literal) {
+			w.recordFragments(site, slices.DeleteFunc(w.fragments(site, literal), func(fragment string) bool {
+				return secretshape.IsConfigEnvEntry(key, fragment)
+			}))
+		}
 	}
-	metadataURL, _ := oauth["authServerMetadataUrl"].(string)
-	if host := endpointHost(metadataURL); host != "" {
-		site.envVar, site.hosts = envVarSegment(owner)+"_CLIENT_SECRET", []string{host}
-	}
-	return site
 }

@@ -161,6 +161,10 @@ func perProviderKeys(home, source string) []ExposedKey {
 			continue
 		}
 		envVar := DerivedEnvVarName(provider)
+		// A key spelling that name holds no secret, and the proposal would print it.
+		if value == envVar {
+			continue
+		}
 		//exhaustruct:ignore // the session learns the hosts, and nothing is provisioned in the store's place
 		exposed = append(exposed, ExposedKey{
 			Source:   source,

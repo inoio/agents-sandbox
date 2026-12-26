@@ -278,7 +278,8 @@ func TestPiLoginStoreKeyFollowsPisGrammar(t *testing.T) {
 	writeFile(t, home, ".pi/agent/auth.json", `{
   "bare": {"type": "api_key", "key": "ACME_KEY"},
   "reference": {"type": "api_key", "key": "$ACME_KEY"},
-  "command": {"type": "api_key", "key": "!print-key"}
+  "command": {"type": "api_key", "key": "!print-key"},
+  "named": {"type": "api_key", "key": "NAMED_API_KEY"}
 }`)
 
 	readBack, err := Read(home, "pi", Manifest{})
@@ -303,19 +304,100 @@ func TestByteOrderMarkIsStrippedFromPiFilesOnly(t *testing.T) {
 	require.Empty(t, classify(".other/config.json", document))
 }
 
-func TestPiClientSecretIsScopedToTheAuthorizationServer(t *testing.T) {
-	document := `{"mcpServers": {
-  "named": {"url": "https://mcp.example.com", "oauth": {
+// The token endpoint comes from metadata the read-back never fetches, so no
+// host can be named for a client secret.
+func TestPiClientSecretIsNeverProposed(t *testing.T) {
+	document := `{"mcpServers": {"named": {"url": "https://mcp.example.com", "oauth": {
     "clientSecret": "client-secret-12345",
-    "authServerMetadataUrl": "https://auth.example.com/.well-known/oauth-authorization-server"}},
-  "unusable": {"url": "https://mcp.example.com", "oauth": {
-    "clientSecret": "other-secret-12345", "authServerMetadataUrl": "not a url"}}
-}}`
+    "authServerMetadataUrl": "https://auth.example.com/.well-known/oauth-authorization-server"}}}}`
 
-	require.Equal(t, []classified{
-		{"MCP_NAMED_CLIENT_SECRET", "", "client-secret-12345", []string{"auth.example.com"}},
-		{"", "", "other-secret-12345", []string{"mcp.example.com"}},
-	}, classify(".pi/agent/mcp.json", document))
+	require.Equal(t, []classified{{"", "", "client-secret-12345", []string{"mcp.example.com"}}},
+		classify(".pi/agent/mcp.json", document))
+}
+
+func TestPiTokenAfterAnUnknownSchemeIsAFragment(t *testing.T) {
+	cases := map[string]struct {
+		header, value string
+		fragment      []string
+	}{
+		"letters under a credential header": {"Authorization", "Bot qrmvklpwstzn", []string{"qrmvklpwstzn"}},
+		"mixed case under any header":       {"X-Trace", "Sess qRmVkLpWsTzN", []string{"qRmVkLpWsTzN"}},
+		"prose":                             {"X-Trace", "Acme Application", nil},
+		"lower case prose":                  {"X-Trace", "internal documentation", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := `{"providers": {"acme": {"headers": {"` + tc.header + `": "` + tc.value + `"}}}}`
+
+			var fragments []string
+			for _, credential := range classify(".pi/agent/models.json", document) {
+				if credential.Value != tc.value {
+					fragments = append(fragments, credential.Value)
+				}
+			}
+			require.Equal(t, tc.fragment, fragments)
+		})
+	}
+}
+
+func TestPiEnvFragmentsBesideAReferenceSurviveTheConfigRule(t *testing.T) {
+	cases := map[string]struct {
+		key, value string
+		want       []string
+	}{
+		"token under a secret name":   {"SESSION_TOKEN", "${PREFIX}abcdefghijk", []string{"abcdefghijk"}},
+		"token under an unknown name": {"GREETING", "${PREFIX}abcdefghijk", []string{"abcdefghijk"}},
+		"path under a path name":      {"PATH", "${HOME}/.local/bin", nil},
+		"endpoint under a url name":   {"AUTH_URL", "${BASE}/oauth/token", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			document := `{"mcpServers": {"r": {"env": {"` + tc.key + `": "` + tc.value + `"}}}}`
+
+			var values []string
+			for _, credential := range classify(".pi/agent/mcp.json", document) {
+				require.Empty(t, credential.EnvVar)
+				values = append(values, credential.Value)
+			}
+			require.Equal(t, tc.want, values)
+		})
+	}
+}
+
+// A value spelling the name its secret would get is a name, and proposing it
+// would print it.
+func TestPiValueEqualToItsSecretNameIsNoCredential(t *testing.T) {
+	require.Empty(t, classify(".pi/agent/models.json",
+		`{"providers": {"acme": {"apiKey": "ACME_API_KEY", "headers": {"X-Trace": "ACME_X_TRACE"}}}}`))
+	require.Empty(t, classify(".pi/agent/mcp.json",
+		`{"mcpServers": {"r": {"env": {"SESSION_TOKEN": "SESSION_TOKEN"}}}}`))
+}
+
+func TestPiStandardHeadersAreNoCredentials(t *testing.T) {
+	document := `{"providers": {"acme": {"headers": {
+    "Content-Encoding": "identity", "Content-Language": "english-gb", "Accept-Charset": "iso-8859-1",
+    "Connection": "keep-alive", "Pragma": "no-cache-please"}}}}`
+
+	require.Empty(t, classify(".pi/agent/models.json", document))
+}
+
+func TestOhMyPiClassifiesNoLessThanTheProviderWalk(t *testing.T) {
+	document := `providers:
+  acme:
+    baseUrl: https://api.example
+    apiKey: a7b9c2d
+    env:
+      ACME_TOKEN: env-token-123456
+  other:
+    apiKey: Bearer other-token-123456
+`
+	host := []string{"api.example"}
+
+	require.ElementsMatch(t, []classified{
+		{"ACME_API_KEY", "", "a7b9c2d", host},
+		{"ACME_TOKEN", "", "env-token-123456", host},
+		{"OTHER_API_KEY", "", "other-token-123456", nil},
+	}, classify(".omp/agent/models.yml", document))
 }
 
 func TestOhMyPiReadsADollarAsPartOfTheValue(t *testing.T) {

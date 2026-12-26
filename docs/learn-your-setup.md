@@ -454,7 +454,7 @@ so every clone of it shares the same settings. It proposes:
   oh-my-pi's `models.yml`, this covers header values under any name, because a token can sit under a harmless one. A
   value of fewer than eight characters, or the headers `Accept`, `User-Agent`, `HTTP-Referer`, `X-Title` and a few
   like them, count as settings unless they look like a key. An MCP server's `oauth.clientSecret` in pi's `mcp.json` is
-  proposed only when `oauth.authServerMetadataUrl` names the host it is sent to; otherwise add the secret yourself;
+  never proposed, because the host it is sent to is only known from the server's metadata; add the secret yourself;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
   `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a

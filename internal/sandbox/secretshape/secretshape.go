@@ -280,6 +280,7 @@ var safeQueryNames = []string{"api-version", "version", "format"}
 var safeHeaderNames = []string{
 	"accept", "accept-encoding", "accept-language", "content-type", "user-agent", "anthropic-beta",
 	"anthropic-version", "openai-beta", "x-request-id", "cache-control", "content-length",
+	"content-encoding", "content-language", "accept-charset", "connection", "pragma",
 }
 
 // IsPlainHeaderName reports whether a header is known to carry no credential.
