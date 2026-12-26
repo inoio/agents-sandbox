@@ -2511,6 +2511,9 @@ func TestOpencode2NativeBaseURLWithAReferenceRefuses(t *testing.T) {
 	result := opencode2Seed(t, `{"providers":{"openrouter":{"settings":{"baseURL":"https://h.ex/{env:P}"}}}}`)
 
 	require.Equal(t, []TransferReason{ReasonUnauthorizedReference}, reasonsOrNil(result.Refusals))
+	requireRefused(t, ReasonUnauthorizedReference, opencode2Decide(t,
+		`{"providers":{"openrouter":{"settings":{"baseURL":"https://h.ex/{env:P}"}}}}`, nil,
+		"providers", "openrouter", "settings", "baseURL"))
 }
 
 // A provider whose package is not reviewed may send its key in any header.
