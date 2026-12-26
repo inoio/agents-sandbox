@@ -584,6 +584,12 @@ func hostsForProvider(
 		}
 		return "", false
 	}
+	return defaultHost(catalogue, provider)
+}
+
+// defaultHost returns the reviewed host of a provider without a base URL: the
+// catalogue's API host, else the reviewed SDK default host.
+func defaultHost(catalogue *modelsdev.Catalogue, provider string) (string, bool) {
 	known, _ := catalogue.ProviderFor(provider)
 	if known.APIHost == "" {
 		return modelsdev.DefaultHost(provider)
@@ -622,7 +628,9 @@ func (p opencode2Policy) modelReferenceOK(
 
 // modelEffect names a model the catalogue does not know, so that an import
 // shows which one it takes over.
-func modelEffect(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+func modelEffect(
+	_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+) settingEffect {
 	provider, model, _ := strings.Cut(node.Scalar, "/")
 	if modelsdev.Pin().HasModel(provider, model) {
 		return harmless

@@ -137,7 +137,8 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "claude-code/llm-gateway.json",
 		source:  "https://code.claude.com/docs/en/llm-gateway-connect",
-		outcome: documentedImported,
+		outcome: documentedAsked,
+		asked:   []string{"decide env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN"},
 		takes: []string{
 			"env.ANTHROPIC_AUTH_TOKEN",
 			"env.ANTHROPIC_BASE_URL",
@@ -391,6 +392,7 @@ var documentedConfigs = []documentedConfig{
 		asked: []string{
 			"create secret MISTRAL_API_KEY for api.mistral.ai",
 			"leave out model_provider",
+			"decide model_providers.local_ollama",
 			"leave out model_providers.proxy",
 		},
 		takes: []string{
@@ -490,6 +492,7 @@ var documentedConfigs = []documentedConfig{
 		},
 		asked: []string{
 			"create secret ACME_API_KEY for llm.acme.example",
+			"decide providers.acme",
 		},
 		takes: []string{
 			"$schema",

@@ -237,7 +237,9 @@ var mcpServerCommands = []string{"command", "headersHelper", "http_headers_helpe
 
 // mcpServerEffect judges an MCP server by its entry. A remote one runs nothing
 // here, but nobody reviewed what it offers the agent.
-func mcpServerEffect(node *configdecode.TransferValue, _ *configdecode.TransferDocument) settingEffect {
+func mcpServerEffect(
+	_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+) settingEffect {
 	if slices.ContainsFunc(mcpServerCommands, func(name string) bool { return lookupChild(node, name) != nil }) {
 		return runsProgram("runs a program")
 	}

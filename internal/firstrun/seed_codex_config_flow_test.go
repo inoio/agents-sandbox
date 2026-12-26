@@ -129,13 +129,13 @@ func TestCodexSeedCopiesNoConfigThatHoldsOnlyState(t *testing.T) {
 }
 
 func TestCodexSeedKeepsAnEnvKeyItsSecretCovers(t *testing.T) {
-	const config = "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\nenv_key = \"CORP_KEY\"\n"
+	const config = "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\nenv_key = \"CORP_KEY\"\n"
 	for name, test := range map[string]struct{ secret, problem string }{
-		"unrestricted":       {secret: "host: llm.corp.example"},
-		"its header":         {secret: "host: llm.corp.example\n  header_fields: [Authorization]"},
-		"another header":     {secret: "host: llm.corp.example\n  header_fields: [x-api-key]", problem: "cover `authorization`"},
+		"unrestricted":       {secret: "host: openrouter.ai"},
+		"its header":         {secret: "host: openrouter.ai\n  header_fields: [Authorization]"},
+		"another header":     {secret: "host: openrouter.ai\n  header_fields: [x-api-key]", problem: "cover `authorization`"},
 		"another host":       {secret: "host: x.example", problem: "conflicts"},
-		"no secret declared": {problem: "Declare it as a secret for the host `llm.corp.example`"},
+		"no secret declared": {problem: "Declare it as a secret for the host `openrouter.ai`"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := newCodexHost(t, map[string]string{".codex/config.toml": config})
@@ -172,7 +172,7 @@ func TestCodexSeedRemovesTheSecretOfAConfigItCannotWrite(t *testing.T) {
 		return restore(path, data, mode)
 	}
 	host := newCodexHost(t, map[string]string{
-		".codex/config.toml": "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n" +
+		".codex/config.toml": "[model_providers.openrouter]\nbase_url = \"https://openrouter.ai/v1\"\n" +
 			"experimental_bearer_token = \"opaque-gateway-value\"\n",
 		".codex/hooks.json": codexStopHooks,
 	})

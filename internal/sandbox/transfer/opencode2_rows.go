@@ -30,11 +30,13 @@ var opencode2RuleEffects = map[string]settingEffect{
 // reviewedEntryEffect is harmless for the reviewed entry of server. Another
 // entry under the name is judged like any other server.
 func reviewedEntryEffect(server reviewedServer) rowEffect {
-	return func(node *configdecode.TransferValue, document *configdecode.TransferDocument) settingEffect {
+	return func(
+		_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	) settingEffect {
 		if server.reviews(node) {
 			return harmless
 		}
-		return mcpServerEffect(node, document)
+		return mcpServerEffect(nil, node, document)
 	}
 }
 
@@ -78,7 +80,7 @@ var opencode2Rows = func() []policyRow {
 		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).having(harmless),
 		row(objectRow, options...).having(harmless),
 		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
-			havingEffect(endpointEffect(cataloguedBasePath)),
+			havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
 			comparingExactly().consenting(apiKeyConsent).having(harmless),
 		row(boolRow, under(options, named("setCacheKey"))...).having(harmless),
@@ -260,7 +262,7 @@ func opencode2NativeProviderRows() []policyRow {
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
 		row(opencode2Policy.pathedBaseURLAllowed, under(settings, named(keyBaseURL))...).
-			comparingExactly().havingEffect(endpointEffect(cataloguedBasePath)),
+			comparingExactly().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
 			comparingExactly().having(harmless),
 		row(

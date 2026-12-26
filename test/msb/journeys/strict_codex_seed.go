@@ -163,6 +163,10 @@ var strictCodexSeedJourney = Journey{
 		Then(StepAssertCodexSecretOffer()),
 		When(StepAcceptSecretOffer()),
 		Then(StepAcceptImportSummary("Leave out:", "mcp_servers."+codexSeedServer, "runs a program")),
+		// Neither provider is on a host reviewed for it, so each is asked about,
+		// in the order of their ids.
+		When(StepTakeOverEndpoint(func(*Context) (string, error) { return codexSeedGatewayHost, nil })),
+		And(StepTakeOverEndpoint(stubProviderHost)),
 		And(StepTrustCodexHooks()),
 		Then(StepWaitReady()),
 		And(StepAssertCodexSeedScope()),
