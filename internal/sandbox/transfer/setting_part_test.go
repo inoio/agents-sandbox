@@ -14,7 +14,11 @@ func settingParts(t *testing.T, policy, content string) []settingPart {
 	t.Helper()
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
 	require.NoError(t, err)
-	return policyTables()[policy].parts(document)
+	parts := policyTables()[policy].parts(document)
+	for _, part := range parts {
+		require.Len(t, part.nodes, len(part.paths), "a part holds the value of each of its paths")
+	}
+	return parts
 }
 
 // partNames spells each part as its dotted paths, joined by "+".
@@ -101,6 +105,15 @@ func TestPartsAreTheSmallestSettingsThatAreValidAlone(t *testing.T) {
 			require.Equal(t, test.parts, partNames(settingParts(t, test.policy, test.content)))
 		})
 	}
+}
+
+func TestAPathNoRowMatchesIsOnePartAlsoAboveADeeperRow(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":{"b":1,"c":2}}`), 1<<20)
+	require.NoError(t, err)
+	table := rowTable{rows: []policyRow{row(nil, named("a"), named("b"))}}
+
+	require.Equal(t, []string{"a"}, partNames(table.parts(document)))
 }
 
 func TestAPartStatesOneEffectForAllItHolds(t *testing.T) {

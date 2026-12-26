@@ -1,6 +1,8 @@
 //deadcode:ignore reason="the import summary (#1458, step 2) reads the parts; until then only tests do"
 package transfer
 
+// gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+
 import (
 	"slices"
 
@@ -73,7 +75,7 @@ type settingPart struct {
 // parts divides document into its parts, in document order.
 func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 	var parts []settingPart
-	joint := -1
+	joint := -1 // gomutants:disable INTEGER_INCREMENT reason="any negative index means there is no joint part yet"
 	var divide func(keyPath []string, node *configdecode.TransferValue)
 	divide = func(keyPath []string, node *configdecode.TransferValue) {
 		for _, member := range node.Members {
@@ -178,12 +180,10 @@ func strongestEffect(effects []settingEffect) settingEffect {
 }
 
 // mentionedBy returns the parts, of any file of the unit, that hold the name of
-// the MCP server p configures and stay when p is left out. A harmless setting
-// names no server.
+// the MCP server p configures and stay when p is left out; none for a part that
+// is no server, whose empty name matches nothing. A harmless setting names no
+// server.
 func (p settingPart) mentionedBy(parts []settingPart) []settingPart {
-	if p.mcpServer == "" {
-		return nil
-	}
 	var mentioning []settingPart
 	for _, other := range parts {
 		if other.mcpServer != p.mcpServer && other.effect.kind != effectHarmless &&
