@@ -512,9 +512,10 @@ func Transfer(req TransferRequest) TransferResult {
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)
+	// ReferenceNames does not know a bare variable name, such as codex's env_key
+	// or an opencode2 env list entry, as a reference.
 	for _, reference := range walk.references {
-		// ReferenceNames does not know a bare variable name as a reference.
-		if reference.Form == ReferenceVariable {
+		if reference.EnvVar != "" {
 			result.Dependencies = append(result.Dependencies, reference.EnvVar)
 		}
 	}

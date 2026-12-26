@@ -174,7 +174,7 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
 		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).having(harmless),
 		row(
-			inSetRow([]string{keyAuto, "concise", "detailed", "none"}),
+			inSetRow([]string{keyAuto, "concise", "detailed", jsonNone}),
 			named("model_reasoning_summary"),
 		).having(harmless),
 		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).having(harmless),
@@ -183,7 +183,7 @@ var codexRows = func() []policyRow {
 			named("web_search"),
 		).havingEffect(codexWebSearchEffect),
 		row(
-			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", "none"}),
+			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}),
 			named("file_opener"),
 		).having(harmless),
 		row(valueRow(codexSizeDecision), named(codexSizes...)).having(harmless),

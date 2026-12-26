@@ -33,6 +33,9 @@ const opencode2HostGateway = "host.microsandbox.internal"
 // catalogue.
 const openAICompatibleNPM = "@ai-sdk/openai-compatible"
 
+// openAICompatibleRoute is opencode2's own package for the same endpoints.
+const openAICompatibleRoute = "@opencode/ai/providers/openai-compatible"
+
 const (
 	maxDisplayNameRunes   = 64
 	maxPermissionResource = 256
@@ -40,6 +43,7 @@ const (
 	maxModelLimit         = 100_000_000
 	maxCompactionBuffer   = 1_000_000
 	maxMCPTimeoutMillis   = 600_000
+	maxProviderTimeout    = 86_400_000
 )
 
 // Member names and values the rows match.
@@ -74,6 +78,11 @@ const (
 	jsonTrue             = "true"
 	keyProvider          = "provider"
 	keyOptions           = "options"
+	keyProviders         = "providers"
+	keySettings          = "settings"
+	keyPackage           = "package"
+	keyCapabilities      = "capabilities"
+	keyCache             = "cache"
 	keyPermission        = "permission"
 	keyPermissions       = "permissions"
 	keyOutput            = "output"
@@ -95,6 +104,7 @@ const (
 	githubEndpoint       = "https://api.githubcopilot.com/mcp/"
 	githubReadonlyURL    = "https://api.githubcopilot.com/mcp/readonly"
 	remoteServerType     = "remote"
+	jsonNone             = "none"
 	jsonFalse            = "false"
 	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
 )
@@ -166,12 +176,18 @@ type providerIndex struct {
 	document *configdecode.TransferDocument
 	unitIDs  map[string]bool
 	counts   map[string]int
+	// declared and canonical hold each provider table's ids, as written and
+	// as canonicalProviderID names them.
+	declared  map[providerID]bool
+	canonical map[providerID]bool
 }
+
+type providerID struct{ table, id string }
 
 func opencode2TransferPolicy() TransferPolicy {
 	return opencode2Policy{
 		catalogue: modelsdev.Pin(),
-		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil},
+		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil, declared: nil, canonical: nil},
 	}
 }
 
@@ -260,6 +276,17 @@ func (p opencode2Policy) providerIndexFor(ctx *PolicyContext) *providerIndex {
 		index.document = ctx.Document
 		index.unitIDs = map[string]bool{}
 		index.counts = map[string]int{}
+		index.declared = map[providerID]bool{}
+		index.canonical = map[providerID]bool{}
+		for _, table := range []string{providerKey(), keyProviders} {
+			// Only an object has members.
+			if providers := lookupMember(ctx.Document, table); providers != nil {
+				for _, member := range providers.Members {
+					index.declared[providerID{table, member.Key}] = true
+					index.canonical[providerID{table, canonicalProviderID(member.Key)}] = true
+				}
+			}
+		}
 		for _, id := range documentProviderIDs(ctx.Document) {
 			index.counts[readback.DerivedEnvVarName(id)]++
 		}
@@ -282,6 +309,94 @@ func (p opencode2Policy) npmMatchesProvider(
 		want = known.NPM
 	}
 	return inSet(node, []string{want})
+}
+
+// packageMatchesProvider admits the native form's spellings of the npm value
+// npmMatchesProvider admits: the AI SDK specifier, or opencode2's own route for
+// the OpenAI-compatible one. Any other package loads code nobody reviewed.
+func (p opencode2Policy) packageMatchesProvider(
+	keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+) Decision {
+	npm := openAICompatibleNPM
+	if known, ok := p.catalogue.ProviderFor(keyPath[1]); ok {
+		npm = known.NPM
+	}
+	want := []string{"aisdk:" + npm}
+	if npm == openAICompatibleNPM {
+		want = append(want, openAICompatibleRoute)
+	}
+	return inSet(node, want)
+}
+
+// envNamesDecision admits the native env list: each name is a reference to the
+// secret that supplies the provider's key, like {env:NAME}, so a declaration
+// must cover the provider's host and key headers.
+func (p opencode2Policy) envNamesDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
+		if item.Kind != configdecode.TransferString || !isEnvVarName(item.Scalar) {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
+		if !hasHost {
+			return refuse(ReasonCredentialUnclassified)
+		}
+		keyHeaders := p.configKeyHeaders(keyPath[1])
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, item.Scalar, keyHeaders)
+		if !declared && seedsForUninterceptedPort(ctx, keyProviders, keyPath[1], keySettings, keyBaseURL) {
+			return refuse(ReasonCredentialEndpointPort)
+		}
+		return declaredReference(ctx, CredentialBinding{
+			Provider: keyPath[1], EnvVar: item.Scalar, Hosts: []string{host}, Host: host,
+			Form: ReferenceEnv, KeyHeaders: keyHeaders,
+		})
+	})
+}
+
+// providerTimeoutDecision admits a duration in milliseconds, or false for none.
+func providerTimeoutDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
+		return allow()
+	}
+	return numberIn(node, 0, maxProviderTimeout, false)
+}
+
+// providerOption is a provider's setting under either spelling of its entry:
+// provider.<id>.options or providers.<id>.settings. A document holding both for
+// one provider refuses, so the first found is the only one.
+func providerOption(document *configdecode.TransferDocument, provider, name string) *configdecode.TransferValue {
+	if option := lookupMember(document, providerKey(), provider, keyOptions, name); option != nil {
+		return option
+	}
+	return lookupMember(document, keyProviders, provider, keySettings, name)
+}
+
+// canonicalProviderID is the id opencode2 files a provider under: it renames two
+// retired v1 ids.
+func canonicalProviderID(id string) string {
+	switch id {
+	case "azure-cognitive-services":
+		return "azure"
+	case "google-vertex-anthropic":
+		return "google-vertex"
+	}
+	return id
+}
+
+// ambiguousProvider reports whether keyPath is a provider entry whose provider
+// the document declares under both spellings, or one of a retired id that its
+// table holds beside the successor.
+func (p opencode2Policy) ambiguousProvider(keyPath []string, ctx *PolicyContext) bool {
+	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
+		return false
+	}
+	index := p.providerIndexFor(ctx)
+	id := canonicalProviderID(keyPath[1])
+	if id != keyPath[1] && index.declared[providerID{keyPath[0], id}] {
+		return true
+	}
+	return index.canonical[providerID{providerKey(), id}] && index.canonical[providerID{keyProviders, id}]
 }
 
 // baseURLAllowed admits an http(s) URL without userinfo, query, or fragment
@@ -311,18 +426,46 @@ func (p opencode2Policy) baseURLAllowed(
 	return refuse(ReasonValueOutsideDomain)
 }
 
+// nativeBaseURLAllowed is baseURLAllowed for providers.<id>.settings.baseURL,
+// except that a URL refused for its path alone is left to the user tier.
+func (p opencode2Policy) nativeBaseURLAllowed(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	decision := p.baseURLAllowed(keyPath, node, ctx)
+	// A value that is no string has no host, so it refuses again below.
+	if decision.Disposition != Refuse || holdsReference(node.Scalar) {
+		return decision
+	}
+	endpoint, err := url.Parse(node.Scalar)
+	if err != nil {
+		return decision
+	}
+	endpoint.Path, endpoint.RawPath = "", ""
+	bare := *node
+	bare.Scalar = endpoint.String()
+	// A fragment or query survives in bare, so those still refuse.
+	if p.baseURLAllowed(keyPath, &bare, ctx).Disposition == Refuse {
+		return decision
+	}
+	return unreviewed()
+}
+
 // providerBaseURLRefused reports whether the provider's baseURL is one the
 // policy refuses, so the unit cannot install and no secret should be offered.
 // A missing baseURL takes the catalogue default and is not refused.
 func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
-	baseURL := lookupMember(ctx.Document, providerKey(), keyPath[1], keyOptions, keyBaseURL)
-	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
+	baseURL := providerOption(ctx.Document, keyPath[1], keyBaseURL)
+	allowed := p.baseURLAllowed
+	if keyPath[0] == keyProviders {
+		allowed = p.nativeBaseURLAllowed
+	}
+	return baseURL != nil && allowed(keyPath, baseURL, ctx).Disposition == Refuse
 }
 
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
 // the host gateway.
 func httpsHostGateway(document *configdecode.TransferDocument, provider string) bool {
-	baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL)
+	baseURL := providerOption(document, provider, keyBaseURL)
 	if baseURL == nil {
 		return false
 	}
@@ -386,7 +529,7 @@ func (p opencode2Policy) apiKeyDecision(
 		// The host-gateway HTTPS route delivers the placeholder unsubstituted,
 		// so a migrated key would never authenticate there.
 		return refuse(ReasonCredentialUnclassified)
-	case !declared && seedsForUninterceptedPort(ctx, providerKey(), keyPath[1], keyOptions, keyBaseURL):
+	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:3]), keyBaseURL)...):
 		return refuse(ReasonCredentialEndpointPort)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
@@ -435,7 +578,7 @@ func headerLimitMeaning(keyHeaders []string) string {
 func hostsForProvider(
 	document *configdecode.TransferDocument, provider string, catalogue *modelsdev.Catalogue,
 ) (string, bool) {
-	if baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL); baseURL != nil &&
+	if baseURL := providerOption(document, provider, keyBaseURL); baseURL != nil &&
 		baseURL.Kind == configdecode.TransferString {
 		// A host that is a pattern would scope the secret to every host it matches.
 		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && secretHostName.MatchString(endpoint.Hostname()) {
@@ -467,7 +610,8 @@ func (p opencode2Policy) modelReferenceOK(
 	if !opencode2ProviderID.MatchString(provider) || !opencode2ModelID.MatchString(model) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if unitDeclares(ctx, providerKey(), provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
+	if unitDeclares(ctx, providerKey(), provider, keyModels, model) ||
+		unitDeclares(ctx, keyProviders, provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
 		return allow()
 	}
 	return refuse(ReasonValueOutsideDomain)
@@ -689,10 +833,13 @@ func providerConsentFor(p opencode2Policy, kind ConsentKind, provider string, ct
 	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: "", Integration: ""}
 }
 
-// providerHasAPIKey reports whether the document gives provider an apiKey
-// other than the empty one, which holds no credential.
+// providerHasAPIKey reports whether the document gives provider a key: an
+// apiKey other than the empty one, which holds no credential, or an env list.
 func providerHasAPIKey(document *configdecode.TransferDocument, provider string) bool {
-	apiKey := lookupMember(document, providerKey(), provider, keyOptions, keyAPIKey)
+	if lookupMember(document, keyProviders, provider, keyEnv) != nil {
+		return true
+	}
+	apiKey := providerOption(document, provider, keyAPIKey)
 	return apiKey != nil && (apiKey.Kind != configdecode.TransferString || apiKey.Scalar != "")
 }
 
@@ -703,9 +850,13 @@ func providerHasAPIKey(document *configdecode.TransferDocument, provider string)
 func SplitProviderMember(documents []*configdecode.TransferDocument) (int, bool) {
 	declared := map[string]bool{}
 	for index, document := range documents {
-		for _, id := range documentProviderIDs(document) {
-			// A document cannot name one provider twice, so a declared one
-			// comes from an earlier document.
+		ids := documentProviderIDs(document)
+		for i, id := range ids {
+			ids[i] = canonicalProviderID(id)
+		}
+		// One document naming a provider twice is not a split between two.
+		slices.Sort(ids)
+		for _, id := range slices.Compact(ids) {
 			if declared[id] {
 				return index, true
 			}
@@ -755,15 +906,18 @@ func documentMCPEndpoints(document *configdecode.TransferDocument) []string {
 	return ids
 }
 
-// documentProviderIDs lists the provider ids the document declares.
+// documentProviderIDs lists the provider ids of both provider tables.
 func documentProviderIDs(document *configdecode.TransferDocument) []string {
-	providers := lookupMember(document, providerKey())
-	if providers == nil || providers.Kind != configdecode.TransferObject {
-		return nil
-	}
-	ids := make([]string, 0, len(providers.Members))
-	for _, member := range providers.Members {
-		ids = append(ids, member.Key)
+	var ids []string
+	for _, table := range []string{providerKey(), keyProviders} {
+		providers := lookupMember(document, table)
+		if providers == nil {
+			continue
+		}
+		// Only an object has members.
+		for _, member := range providers.Members {
+			ids = append(ids, member.Key)
+		}
 	}
 	return ids
 }
