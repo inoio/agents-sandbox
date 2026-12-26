@@ -41,7 +41,6 @@ func TestUnchangedHostConfig(t *testing.T) {
 		"a file beside the one a launcher snippet supplies": {
 			agentName: "opencode2", hostFiles: []string{".config/opencode/opencode.json"},
 			snippet: "opencode.jsonc", provision: true,
-			want: []string{".config/opencode/opencode.json"},
 		},
 		"a main config without keys": {
 			agentName: "claude-code", hostFiles: []string{".claude/settings.json"}, content: "{}", provision: true,

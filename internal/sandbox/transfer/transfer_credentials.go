@@ -99,14 +99,15 @@ func replaceStaticCredentials(
 func credentialForNode(static staticLocation, source string) readback.Credential {
 	//exhaustruct:ignore // the rest of a credential is read-back state
 	return readback.Credential{
-		Field:    static.binding.HeaderField,
-		Kind:     readback.CredentialStatic,
-		Source:   source,
-		Provider: secretshape.NormalizeToken(static.binding.Provider),
-		EnvVar:   static.binding.EnvVar,
-		Hosts:    slices.Clone(static.binding.Hosts),
-		Value:    static.value,
-		Path:     slices.Clone(static.path),
+		Field:        static.binding.HeaderField,
+		HeaderFields: static.binding.HeaderFields(),
+		Kind:         readback.CredentialStatic,
+		Source:       source,
+		Provider:     secretshape.NormalizeToken(static.binding.Provider),
+		EnvVar:       static.binding.EnvVar,
+		Hosts:        slices.Clone(static.binding.Hosts),
+		Value:        static.value,
+		Path:         slices.Clone(static.path),
 	}
 }
 
@@ -180,28 +181,29 @@ func cloneTransferValue(node *configdecode.TransferValue) *configdecode.Transfer
 }
 
 // scopesFor returns the host scopes under which the declaration of name reaches
-// header, which is empty outside a header; declared is false when no usable
-// declaration does.
+// every header of wanted, which is empty for a value that may be sent in any;
+// declared is false when no usable declaration does.
 func scopesFor(
-	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name, header string,
+	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name string, wanted []string,
 ) ([]string, bool) {
 	if scopes, declared := hosts[name]; declared {
 		return scopes, true
 	}
 	bound := headers[name]
-	if header == "" || !slices.ContainsFunc(bound.Fields, func(field string) bool {
-		return strings.EqualFold(field, header)
-	}) {
+	uncovered := func(header string) bool {
+		return !slices.ContainsFunc(bound.Fields, func(field string) bool { return strings.EqualFold(field, header) })
+	}
+	if len(wanted) == 0 || slices.ContainsFunc(wanted, uncovered) {
 		return nil, false
 	}
 	return bound.Hosts, true
 }
 
 // declaredReference decides a reference to the secret binding.EnvVar: it is
-// authorized when a declaration reaches binding.HeaderField, has the placeholder
+// authorized when a declaration reaches binding.HeaderFields(), has the placeholder
 // a ${NAME} reference needs, and covers binding.Host.
 func declaredReference(ctx *PolicyContext, binding CredentialBinding) Decision {
-	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, binding.EnvVar, binding.HeaderField)
+	scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, binding.EnvVar, binding.HeaderFields())
 	covering := coveringScopes(scopes, binding.Host)
 	switch {
 	case !declared:

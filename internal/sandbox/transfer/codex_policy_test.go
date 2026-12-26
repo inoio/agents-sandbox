@@ -232,6 +232,7 @@ func TestCodexBearerTokenBecomesASecretItsProviderNames(t *testing.T) {
 	require.Equal(t, token, secret.Value)
 	require.Equal(t, []string{"llm.corp.example"}, secret.Hosts)
 	require.Equal(t, "authorization", secret.Field)
+	require.Equal(t, []string{"authorization"}, secret.HeaderFields)
 }
 
 func TestCodexBearerTokenRefusesWhereNoSecretCouldReplaceIt(t *testing.T) {
@@ -312,6 +313,11 @@ func TestCodexEnvKeyNeedsADeclarationForItsHostAndHeader(t *testing.T) {
 		if test.reason != "" {
 			require.Equal(t, []TransferReason{test.reason}, reasons(result.Refusals), name)
 			require.Equal(t, test.reason == ReasonDependencyMissing, result.Refusals[0].Lacks != nil, name)
+			meaning := ""
+			if name == "limited to another header" {
+				meaning = "it references a secret whose `header_fields` must cover `authorization`, or be removed"
+			}
+			require.Equal(t, meaning, result.Refusals[0].Meaning, name)
 			continue
 		}
 		require.Empty(t, result.Refusals, name)

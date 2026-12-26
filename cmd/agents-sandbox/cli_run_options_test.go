@@ -1729,8 +1729,9 @@ func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *test
 	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
 
 	accepted := createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: []transfer.MissingSecret{
-		{EnvVar: "KEY_A", Host: "a.example.com", HeaderField: "", Path: nil},
-		{EnvVar: "KEY_B", Host: "b.example.com", HeaderField: "Authorization", Path: nil},
+		{EnvVar: "KEY_A", Host: "a.example.com", HeaderFields: nil, Path: nil},
+		{EnvVar: "KEY_C", Host: "c.example.com", HeaderFields: []string{"api-key", "authorization"}, Path: nil},
+		{EnvVar: "KEY_B", Host: "b.example.com", HeaderFields: []string{"Authorization"}, Path: nil},
 	}})
 
 	if !accepted || len(ui.ConfirmCalls) != 1 {
@@ -1738,7 +1739,8 @@ func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *test
 	}
 	prompt := ui.ConfirmCalls[0]
 	if !strings.Contains(prompt, "  KEY_A -> a.example.com\n") ||
-		!strings.Contains(prompt, "  KEY_B -> b.example.com (Authorization header only)\n") {
+		!strings.Contains(prompt, "  KEY_B -> b.example.com (Authorization header only)\n") ||
+		!strings.Contains(prompt, "  KEY_C -> c.example.com (authentication headers only)\n") {
 		t.Errorf("prompt = %q, want each variable with its host and only the header-limited one marked", prompt)
 	}
 }
@@ -1757,7 +1759,7 @@ func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
 	for index := range 14 {
 		secrets = append(secrets, transfer.MissingSecret{
 			EnvVar: fmt.Sprintf("KEY_%02d", index), Host: fmt.Sprintf("host%02d.example.com", index),
-			HeaderField: "", Path: nil,
+			HeaderFields: nil, Path: nil,
 		})
 	}
 

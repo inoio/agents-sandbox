@@ -746,10 +746,11 @@ func planSecretDependency(
 	}
 	//exhaustruct:ignore // the dependency decision moves no home target
 	decision, err := decideBinding(secretbinding.Request{
-		Paths:  opts.Paths,
-		Slug:   opts.Slug,
-		EnvVar: proposed.EnvVar,
-		Spec:   spec,
+		Paths:    opts.Paths,
+		Slug:     opts.Slug,
+		EnvVar:   proposed.EnvVar,
+		Spec:     spec,
+		Provider: proposed.Provider,
 	})
 	if err != nil {
 		return &refusal{
@@ -1119,6 +1120,7 @@ func planLearnedSecret(
 		Slug:             opts.Slug,
 		EnvVar:           write.Secret().EnvVar,
 		Spec:             secretSpec(plan),
+		Provider:         write.Secret().Provider,
 		MovedHomeTargets: movedHomeTargets(finding),
 	})
 	if err != nil {

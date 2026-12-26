@@ -324,7 +324,10 @@ func printConfigAgent(
 	ui.Outf("host files (drop-in, provision-host-config=%v):", provision)
 	for _, hf := range hostFiles {
 		status := "not merged"
-		if hf.Merged {
+		switch {
+		case hf.Skipped:
+			status = "skipped"
+		case hf.Merged:
 			status = "merged"
 		}
 		ui.Outf("  %-9s %s  ->  %s", status, hf.HostPath, hf.VMPath)

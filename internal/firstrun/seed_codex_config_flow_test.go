@@ -134,7 +134,7 @@ func TestCodexSeedKeepsAnEnvKeyItsSecretCovers(t *testing.T) {
 	for name, test := range map[string]struct{ secret, problem string }{
 		"unrestricted":       {secret: "host: llm.corp.example"},
 		"its header":         {secret: "host: llm.corp.example\n  header_fields: [Authorization]"},
-		"another header":     {secret: "host: llm.corp.example\n  header_fields: [x-api-key]", problem: "conflicts"},
+		"another header":     {secret: "host: llm.corp.example\n  header_fields: [x-api-key]", problem: "cover `authorization`"},
 		"another host":       {secret: "host: x.example", problem: "conflicts"},
 		"no secret declared": {problem: "Declare it as a secret for the host `llm.corp.example`"},
 	} {

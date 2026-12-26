@@ -12,8 +12,9 @@ login is never read.
 
 ## Decisions
 
-1. **No strict write-back for codex.** With the switch on, a session's config changes are not saved; they stay in the
-   project's home volume, and the review says so.
+1. **No strict write-back for codex yet.** With the switch on, a session's config changes are not saved; they stay in the
+   project's home volume, and the review says so. #1459 adds the write-back before the strict transfer becomes the
+   default ([design](2026-12-26-per-setting-selection.md#codex)).
 2. **codex's own state is dropped without asking**: `[projects]`, `[notice]`, `[tui.model_availability_nux]`. The
    report gets a line, and `config-transfer.md` states this exception to "no semantic setting is dropped". Dropping a
    trust entry widens nothing: codex asks for an unknown folder, and the launcher trusts only `/workspace`.
@@ -141,7 +142,7 @@ hooks should import even when the strict parser refuses the config).
 
 ## Left out
 
-Strict write-back and TOML in the write-back code; MCP servers as reviewed rows, `bearer_token_env_var`,
+Strict write-back and TOML in the write-back code (now #1459); MCP servers as reviewed rows, `bearer_token_env_var`,
 `env_http_headers` and header literals (a user pattern on an MCP server admits the variable's name, not its secret, so
 the docs say the secret is declared by hand); profile files, Bedrock and GCP providers, command-backed auth; rewriting
 host paths; rows generated from codex's schema; host `auth.json`. `provision-host-config: true` copies the raw file past
@@ -149,7 +150,7 @@ this policy and needs its own fix (#1423) before #1227.
 
 ## Other harnesses
 
-`pi` is next, in its own issue (`settings.json` holds no provider key; `models.json` stays with #1356). `opencode` (v1)
+`pi` is next, in #1461 (`settings.json` holds no provider key; `models.json` stays with #1356). `opencode` (v1)
 shares its file with opencode2, but that policy was reviewed for v2 only. `hermes` and `oh-my-pi` wait until someone
 asks. The seed copies no main config for `kimi-code`, `qwen-code`, `goose`, `grok-build` and `mistral-vibe`.
 Harnesses without a policy keep the heuristic transfer when the strict path becomes the default

@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -1881,14 +1882,14 @@ func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
 	envProvider := provider("{env:K}")
 	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
 	require.Equal(t, &CredentialBinding{
-		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"},
+		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"}, KeyHeaders: modelsdev.KeyHeaders(),
 		Host: "api.example.com", Form: ReferenceEnv,
 	}, envProvider.Binding)
 	envHeader := header("Bearer {env:K}")
 	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)
 	require.Equal(t, "K", envHeader.Binding.EnvVar)
 	require.Equal(t, "mcp.example.com", envHeader.Binding.Host)
-	require.Equal(t, "authorization", envHeader.Binding.HeaderField)
+	require.Equal(t, []string{"authorization"}, envHeader.Binding.HeaderFields())
 
 	require.Nil(t, provider("${K}").Binding)
 	require.Nil(t, header("${K}").Binding)
@@ -1905,9 +1906,12 @@ func TestTransferListsTheSecretsAnEnvReferenceLacks(t *testing.T) {
 		`"headers":{"Authorization":"Bearer {env:J}"}}}}}`, "mcp.servers.jira.**")
 
 	require.ElementsMatch(t, []MissingSecret{
-		{EnvVar: "K", Host: "api.example.com", HeaderField: "", Path: []string{"provider", "p", "options", "apiKey"}},
 		{
-			EnvVar: "J", Host: "mcp.example.com", HeaderField: "authorization",
+			EnvVar: "K", Host: "api.example.com", HeaderFields: modelsdev.KeyHeaders(),
+			Path: []string{"provider", "p", "options", "apiKey"},
+		},
+		{
+			EnvVar: "J", Host: "mcp.example.com", HeaderFields: []string{"authorization"},
 			Path: []string{"mcp", "servers", "jira", "headers", "Authorization"},
 		},
 	}, result.Missing)
@@ -2188,4 +2192,83 @@ func TestReviewedMCPAdmitsSeveralReviewedServersInTheLegacySpellingToo(t *testin
 	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{}}`), "mcp")))
 	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{"GitHub":`+github+`}}`), "mcp")))
 	require.Empty(t, reviewedMCPEndpoints(lookupMember(parsedEffect(t, `{"mcp":{"github":{}}}`), "mcp")))
+}
+
+// TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders: a reviewed
+// package's key is substituted in authentication headers only; an unreviewed
+// package's stays unlimited.
+func TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
+	t.Parallel()
+
+	reviewed := opencode2Seed(t, `{"provider":{"openai":{"options":{"apiKey":"sk-openai-literal"}}}}`)
+	unreviewed := opencode2Seed(t, `{"provider":{"perplexity":{"options":{"apiKey":"sk-perplexity-literal"}}}}`)
+
+	require.Len(t, reviewed.Credentials, 1)
+	require.Equal(t, modelsdev.KeyHeaders(), reviewed.Credentials[0].HeaderFields)
+	require.Empty(t, reviewed.Credentials[0].Field, "a provider key sits in no config header")
+	require.Len(t, unreviewed.Credentials, 1)
+	require.Empty(t, unreviewed.Credentials[0].HeaderFields)
+}
+
+// TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider: a
+// config id that is no exact catalogue key is its own provider, outside the
+// catalogue.
+func TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"cloudflareaigateway", "amazonbedrock"} {
+		seed := opencode2Seed(t, `{"provider":{"`+provider+`":{"options":{"apiKey":"sk-literal",`+
+			`"baseURL":"https://api.example.com/v1"}}}}`)
+
+		require.Len(t, seed.Credentials, 1, provider)
+		require.Equal(t, modelsdev.KeyHeaders(), seed.Credentials[0].HeaderFields, provider)
+	}
+}
+
+// TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret: a declaration
+// limited to header fields covers a key reference only when it names every
+// header the key may be sent in.
+func TestOpencode2AuthorizesAKeyReferenceToAHeaderLimitedSecret(t *testing.T) {
+	t.Parallel()
+	decide := func(provider string, fields ...string) Decision {
+		ctx := &PolicyContext{HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"api.openai.com"}, Fields: fields},
+		}}
+		document := `{"provider":{"` + provider + `":{"options":{"apiKey":"{env:K}",` +
+			`"baseURL":"https://api.openai.com/v1"}}}}`
+		return opencode2DecideWith(t, document, ctx, "provider", provider, "options", "apiKey")
+	}
+	superset := []string{"API-Key", "Authorization", "cookie", "x-api-key", "x-goog-api-key"}
+
+	covered := decide("openai", superset...)
+	require.Equal(t, AuthorizedReference, covered.Disposition)
+	require.Equal(t, modelsdev.KeyHeaders(), covered.Binding.HeaderFields())
+
+	narrow := decide("openai", "authorization")
+	require.Equal(t, ReasonDependencyMissing, narrow.Reason)
+	require.Equal(t, "it references a secret whose `header_fields` must cover `api-key`, `authorization`, "+
+		"`x-api-key`, `x-goog-api-key`, or be removed", narrow.Meaning)
+
+	unlimited := decide("perplexity", superset...)
+	require.Equal(t, ReasonDependencyMissing, unlimited.Reason)
+	require.Equal(t, "it references a secret whose `header_fields` must be removed", unlimited.Meaning)
+}
+
+// TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds: the rendered refusal
+// names the headers a narrower declaration lacks.
+func TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds(t *testing.T) {
+	t.Parallel()
+
+	result := Transfer(TransferRequest{
+		Path:      opencode2ConfigPath,
+		Content:   []byte(`{"provider":{"openai":{"options":{"apiKey":"{env:K}"}}}}`),
+		Policy:    opencode2TransferPolicy(),
+		Direction: TransferSeed,
+		HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"api.openai.com"}, Fields: []string{"authorization"}},
+		},
+	})
+
+	rendered := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
+	require.Contains(t, rendered, "`header_fields` must cover `api-key`, `authorization`")
+	require.NotContains(t, rendered, "not declared")
 }

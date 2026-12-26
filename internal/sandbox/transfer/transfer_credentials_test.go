@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -39,6 +40,7 @@ func TestTransferReplacesAStaticKeyAtItsLocation(t *testing.T) {
 	require.Equal(t, []readback.Credential{{
 		Kind: readback.CredentialStatic, Source: opencode2ConfigPath, Provider: "x", EnvVar: "X_API_KEY",
 		Hosts: []string{"api.x.example"}, Value: tokenShapedKey, Path: []string{"provider", "x", "options", "apiKey"},
+		HeaderFields: modelsdev.KeyHeaders(),
 	}}, result.Credentials)
 	content := string(result.Content)
 	require.NotContains(t, content, tokenShapedKey)
@@ -87,6 +89,7 @@ func TestTransferAcceptsADeclaredReferenceOnlyAtAPIKey(t *testing.T) {
 		require.Equal(t, []CredentialReference{{
 			Path: []string{"provider", "x", "options", "apiKey"}, Provider: "x", EnvVar: "X_API_KEY",
 			Hosts: []string{"api.x.example"}, Host: "api.x.example", Form: form,
+			HeaderFields: modelsdev.KeyHeaders(),
 		}}, result.References, reference)
 		require.Empty(t, result.Credentials)
 
@@ -287,19 +290,23 @@ func TestCredentialReferenceBoundByAHeaderLimitedSecret(t *testing.T) {
 		"K": {Hosts: []string{"mcp.example.com"}, Fields: []string{"Authorization", ""}},
 	}
 	inHeader := CredentialReference{
-		EnvVar:      "K",
-		Host:        "mcp.example.com",
-		Form:        ReferenceEnv,
-		HeaderField: "authorization",
+		EnvVar:       "K",
+		Host:         "mcp.example.com",
+		Form:         ReferenceEnv,
+		HeaderFields: []string{"authorization"},
 	}
 	elsewhere := inHeader
-	elsewhere.HeaderField = "x-api-key"
+	elsewhere.HeaderFields = []string{"x-api-key"}
 	outsideHeader := inHeader
-	outsideHeader.HeaderField = ""
+	outsideHeader.HeaderFields = nil
 
 	require.True(t, inHeader.BoundBy(nil, headers, nil), "the header matches in any case")
 	require.False(t, elsewhere.BoundBy(nil, headers, nil))
-	require.False(t, outsideHeader.BoundBy(nil, headers, nil), "a provider key is no header")
+	require.False(t, outsideHeader.BoundBy(nil, headers, nil), "an unlimited reference reaches every header")
+
+	oneOfSeveral := inHeader
+	oneOfSeveral.HeaderFields = []string{"api-key", "authorization"}
+	require.False(t, oneOfSeveral.BoundBy(nil, headers, nil), "every header must be covered")
 }
 
 func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
