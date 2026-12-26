@@ -13,8 +13,21 @@ import (
 type ImportSetting struct {
 	File string
 	// Paths are the members that leaving the setting out removes.
-	Paths  [][]string
-	Advice ImportAdvice
+	Paths [][]string
+	// Name spells the paths, and Line is where the setting starts in File, 0
+	// where the format gives none.
+	Name string
+	Line int
+	// Shown is the value on the setting's line, without the values that become
+	// secrets; Value is the whole value, to show on request. Both hide
+	// recognised secrets and are empty for a refused setting.
+	Shown string
+	Value string
+	// Secrets are the values taking the setting over stores as secrets.
+	Secrets []HeaderSecret
+	// Consent are the unreviewed paths taking the setting over authorizes.
+	Consent []DeclarablePath
+	Advice  ImportAdvice
 	// Reason says in a few words what the setting does; empty when harmless or
 	// undecided.
 	Reason string
@@ -81,6 +94,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		return ImportReview{Refusals: []UnitRefusal{{File: "", Refusal: FileRefusal(ReasonHarnessUnsupported)}}}
 	}
 	req.LeftOut = nil
+	unauthorized := req
 	req.Shared.authorizeAll = true
 	walk := WalkUnit(req)
 	//exhaustruct:ignore // the request's policy is a reviewed one, which has a table
@@ -92,10 +106,10 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	if len(refusals) > 0 {
 		return ImportReview{Settings: nil, LeftOutPaths: nil, Refusals: refusals}
 	}
-	gone := map[int]bool{}
-	for _, index := range leftOut {
-		gone[index] = true
-	}
+	// A refused setting keeps the walk from naming what stands beside it.
+	unauthorized.LeftOut = unit.paths(indexSet(slices.Collect(maps.Keys(refused))))
+	consent := unit.consent(declarablePaths(WalkUnit(unauthorized)), refused)
+	gone := indexSet(leftOut)
 	for index := range refused {
 		gone[index] = true
 	}
@@ -106,6 +120,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		LeftOutPaths: unit.paths(gone),
 		Refusals:     refusals,
 	}
+	texts := unit.lineTexts(walk)
 	parts := make([]settingPart, len(unit.settings))
 	for index, setting := range unit.settings {
 		parts[index] = setting.part
@@ -120,7 +135,9 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 			advice = AdviseNothing
 		}
 		line := ImportSetting{
-			File: setting.file, Paths: setting.part.paths,
+			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
+			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
 			Advice: advice, Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
 			Refusal:     refused[index], Missing: unit.missing[index], Invalid: nil, Needs: nil,
@@ -128,9 +145,55 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		if refusal := invalid[index]; refusal != nil {
 			line.Invalid, line.Needs = refusal, unit.needs(index, gone)
 		}
+		texts.describe(&line, setting)
 		review.Settings[index] = line
 	}
 	return review
+}
+
+func indexSet(indexes []int) map[int]bool {
+	set := map[int]bool{}
+	for _, index := range indexes {
+		set[index] = true
+	}
+	return set
+}
+
+// declarablePaths are the unreviewed paths of each file.
+func declarablePaths(walk UnitWalk) map[string][]DeclarablePath {
+	declarable := map[string][]DeclarablePath{}
+	for _, member := range walk.Copied() {
+		declarable[member.File.Path] = member.Result.Declarable
+	}
+	return declarable
+}
+
+// consent returns what each setting needs authorized. It refuses the settings
+// that hold a path no pattern can name.
+func (u *importUnit) consent(
+	declarable map[string][]DeclarablePath, refused map[int]*TransferRefusal,
+) map[int][]DeclarablePath {
+	consent := map[int][]DeclarablePath{}
+	for index, setting := range u.settings {
+		if refused[index] != nil {
+			continue
+		}
+		var needed []DeclarablePath
+		for _, path := range declarable[setting.file] {
+			if overlaps(path.Path, setting.part.paths) {
+				needed = append(needed, path)
+			}
+		}
+		switch {
+		case unnameable(needed):
+			refusal := FileRefusal(ReasonUnsupportedPath)
+			refused[index] = &refusal
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,INTEGER_DECREMENT reason="storing no paths reads back as storing none"
+		case len(needed) > 0:
+			consent[index] = needed
+		}
+	}
+	return consent
 }
 
 // divide collects the settings of the walked members and returns the refusal of

@@ -418,6 +418,21 @@ Nothing in production reads it yet.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
   any reference is resolved. A remaining setting may mention a left-out server, unlike with
   [entry omission](entry-omission.md).
+- A setting with a path no pattern can name is refused in any case, since no consent could authorize it.
+
+What a line carries (`import_line.go`), for a setting that is not refused; a refused one has name and line only:
+
+- The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
+- The value on the line: a program's command with its arguments, a reviewed scalar or list, otherwise the type alone. A
+  value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
+- The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
+  bytes.
+- The values taking it over stores as secrets, and the unreviewed paths it authorizes.
+
+A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
+the unit, left out or not, is never in a name, a line or the value on request. A command's arguments are quoted so that
+different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
+otherwise hide what stands beside them.
 
 ### Removed credentials
 
