@@ -158,7 +158,7 @@ func namesMember(node *configdecode.TransferValue, name string) bool {
 // providerEntryOf is the provider entry keyPath names or lies in; nil outside one.
 func providerEntryOf(policy WriteBackPolicy, keyPath []string) []string {
 	for index := range keyPath {
-		if entry := policy.ProviderEntry(keyPath[index]); entry != nil && pathWithin(keyPath, entry) {
+		if entry := policy.ProviderEntry(keyPath[index]); pathWithin(keyPath, entry) {
 			return entry
 		}
 	}
@@ -186,15 +186,15 @@ func removeMembers(document *configdecode.TransferDocument, paths [][]string) {
 }
 
 // displayNames renders each path for a message. A segment is agent-writable, so
-// one the policy does not name shows only when it is a plain name that does not
-// read as a secret; any other is numbered.
-func displayNames(policy TransferPolicy, paths [][]string) []string {
+// it shows only when it is a plain name that does not read as a secret; any other
+// is numbered.
+func displayNames(paths [][]string) []string {
 	var names []string
 	unnamed := 0
 	for _, path := range paths {
 		segments := slices.Clone(path)
 		for index, segment := range path {
-			if !policy.StaticSegment(path[:index+1]) && !SafeEntryName(segment) {
+			if !SafeEntryName(segment) {
 				unnamed++
 				segments[index] = "<key " + strconv.Itoa(unnamed) + ">"
 			}

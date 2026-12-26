@@ -97,6 +97,16 @@ func TestStrictWriteBackWithoutASnippetIgnoresAnotherFilesUnreviewedSetting(t *t
 	require.Empty(t, ui.WarnCalls)
 }
 
+func TestStrictWriteBackWithoutASnippetRefusesAnUnreviewedSettingBesideAnotherFile(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{`+managedAgents+`,"model":"openai/gpt-4o"}`)
+	facts.Baseline = strictBaseline(t, `{`+managedAgents+`,"compaction":{"auto":true}}`)
+	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":true}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "without a launcher config snippet")
+}
+
 func TestRefusesWholeEffectForAWithheldChange(t *testing.T) {
 	facts, ui := strictFacts(t, `{}`, `{}`)
 	//exhaustruct:ignore // only the withheld change is read

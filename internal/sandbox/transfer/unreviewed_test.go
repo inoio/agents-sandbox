@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 const (
@@ -69,6 +71,7 @@ func TestWriteBackStillRefusesAReviewedChangeInAGroupHoldingAnUnreviewedSetting(
 	for name, tc := range map[string]struct{ baseline, candidate string }{
 		"a reviewed server added":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`},
 		"a reviewed server removed": {`{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`, `{"mcp":{"servers":{` + jira + `}}}`},
+		"another fixed setting":     {`{}`, `{"mcp":{"servers":{` + jira + `}},"share":"auto"}`},
 		"the unreviewed one gone":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{}}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -152,6 +155,21 @@ func TestWriteBackWithholdsAChangeThatDependsOnAnUnreviewedSetting(t *testing.T)
 			changes:   [][]string{{"small_model"}},
 			dependent: []string{"provider.openai.options.apiKey", "model"},
 		},
+		"a display name of a provider a nested table redirects": {
+			baseline:  `{}`,
+			candidate: `{"config":{"providers":{"openai":{}}},"provider":{"openai":{"name":"X"}}}`,
+			dependent: []string{"provider.openai.name"},
+		},
+		"a setting without a provider beside an empty name": {
+			baseline: `{}`, candidate: `{"config":{"":1},"compaction":{"auto":true}}`,
+			changes: [][]string{{"compaction", "auto"}},
+		},
+		"a name that mentions a reviewed server that is saved": {
+			baseline: `{}`,
+			candidate: `{` + unreviewedAgents + `,"mcp":{"servers":{"context7":{"type":"remote",` +
+				`"url":"https://mcp.context7.com/mcp","oauth":false}}},"provider":{"acme":{"name":"context7 proxy"}}}`,
+			changes: [][]string{{"mcp"}, {"provider", "acme", "name"}},
+		},
 		"a model a list of an unreviewed setting configures": {
 			baseline:  `{}`,
 			candidate: `{"overrides":[{"openai":{}}],"model":"openai/gpt-4o"}`,
@@ -179,6 +197,9 @@ func TestClaudeWriteBackWithholdsARuleForAServerThatIsLeftOut(t *testing.T) {
 	besideAnother := claudeWriteBack(t, `{`+jira+`}`,
 		`{"mcpServers":{"jira":{"command":"npx"},"other":{"command":"x"}},`+rules+`}`)
 
+	hook := claudeWriteBack(t, `{}`, `{"hooks":{"Stop":[]},"permissions":{"allow":["Edit(hooks/x)"]}}`)
+
+	require.Equal(t, [][]string{{"permissions", "allow"}}, hook.Changes, "a top-level setting is no entry a rule names")
 	require.Equal(t, [][]string{{"theme"}}, added.Changes)
 	require.Equal(t, []string{"permissions.allow"}, added.Dependent)
 	require.Equal(t, []string{"mcpServers"}, added.LeftOut)
@@ -222,6 +243,9 @@ func TestCheckSavedRefusesAResultThePolicyRefuses(t *testing.T) {
 		"a model whose provider the host removed": {
 			result: model, managed: `{"model":"acme/m"}`, changes: [][]string{{"model"}}, reason: ReasonValueOutsideDomain,
 		},
+		"a saved group that holds an unreviewed setting": {
+			result: key, managed: `{` + unreviewedServer + `}`, changes: [][]string{{"mcp"}}, reason: ReasonUnsupportedPath,
+		},
 		"both spellings of a setting": {
 			result: model, managed: `{"snapshot":true,"snapshots":true}`, changes: nil, reason: ReasonAmbiguousDocument,
 		},
@@ -236,6 +260,9 @@ func TestCheckSavedRefusesAResultThePolicyRefuses(t *testing.T) {
 			}
 			require.NotEmpty(t, refusals)
 			require.Equal(t, tc.reason, refusals[0].Refusal.Reason)
+			if tc.reason == ReasonUnsupportedPath {
+				require.Equal(t, besideUnreviewedMeaning, refusals[0].Refusal.Explanation())
+			}
 		})
 	}
 }
@@ -285,6 +312,51 @@ func TestCheckSavedCountsAProposedSecretAsDeclaredForItsHeaders(t *testing.T) {
 
 			require.Empty(t, result.CheckSaved(
 				[]byte(strings.Replace(provider, "KEY", "${"+tc.envVar+"}", 1)), [][]string{{"provider", tc.id}}))
+		})
+	}
+}
+
+func TestCheckSavedReadsTheDeclarationsBesideTheProposedSecrets(t *testing.T) {
+	t.Parallel()
+	const (
+		reference = `"openrouter":{"options":{"apiKey":"${OPENROUTER_API_KEY}"}}`
+		unlimited = `"vercel":{"options":{"baseURL":"https://llm.vercel.dev","apiKey":"VERCEL"}}`
+		limited   = `"acme":{"options":{"baseURL":"https://llm.acme.dev","apiKey":"ACME"}}`
+		second    = `"beta":{"options":{"baseURL":"https://llm.beta.dev","apiKey":"BETA"}}`
+	)
+	literals := strings.NewReplacer("VERCEL", "sk-abc123def456", "ACME", "sk-def456abc123", "BETA", "sk-789abc123def")
+	placeholders := strings.NewReplacer(
+		"VERCEL",
+		"${VERCEL_API_KEY}",
+		"ACME",
+		"${ACME_API_KEY}",
+		"BETA",
+		"${BETA_API_KEY}",
+	)
+	content := `{"provider":{` + strings.Join([]string{reference, unlimited, limited, second}, ",") + `}}`
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	saved := [][]string{{"provider", "acme"}, {"provider", "beta"}, {"provider", "vercel"}}
+	for name, request := range map[string]WriteBackRequest{
+		"an unlimited declaration": {DeclaredEnvVars: map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}},
+		"one limited to headers": {HeaderScopes: map[string]envsecret.HeaderScope{
+			"OPENROUTER_API_KEY": {Hosts: []string{"openrouter.ai"}, Fields: modelsdev.KeyHeaders()},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			request.Policy = policy
+			request.Files = []UnitFile{{Path: unitJSONC, Content: []byte(literals.Replace(content))}}
+			request.LiteralPlaceholders = map[string]bool{"OPENROUTER_API_KEY": true}
+			result := WriteBack(request)
+			require.Empty(t, result.Refusals)
+			require.Len(t, result.Credentials, 3)
+
+			require.Empty(t, result.CheckSaved([]byte(placeholders.Replace(content)), saved))
+			require.NotEmpty(t, result.CheckSaved([]byte(placeholders.Replace(content)), saved[1:]),
+				"the secret of a change that is not saved is not declared")
+			withoutFirst := `{"provider":{` + placeholders.Replace(second+","+limited) + `}}`
+			require.Empty(t, result.CheckSaved([]byte(withoutFirst), saved[:2]))
 		})
 	}
 }

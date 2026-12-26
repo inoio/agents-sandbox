@@ -147,10 +147,10 @@ func pathWithin(keyPath, prefix []string) bool {
 
 // WriteBack walks the session's unit through the strict boundary, merges it,
 // and compares the effect with the baseline. An unreviewed setting is never
-// written: it is left out of the effect, and named when the session changed it. A path the policy compares, or
-// one the user tier authorized, must equal the baseline: an addition, change,
-// removal, or reordering refuses unless the policy admits the addition with
-// consent.
+// written: it is left out of the effect, and named when the session changed it.
+// A path the policy compares, or one the user tier authorized, must equal the
+// baseline: an addition, change, removal, or reordering refuses unless the policy
+// admits the addition with consent.
 func WriteBack(req WriteBackRequest) WriteBackResult {
 	walked, refusals := walkUnit(req)
 	if len(refusals) > 0 {
@@ -179,8 +179,8 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		Effect: installed, Changes: changes,
 		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
-		Unreviewed: walked.unreviewed, LeftOut: displayNames(req.Policy, comparison.leftOut),
-		Dependent: displayNames(req.Policy, dependent), consentPaths: comparison.consents, request: req,
+		Unreviewed: walked.unreviewed, LeftOut: displayNames(comparison.leftOut),
+		Dependent: displayNames(dependent), consentPaths: comparison.consents, request: req,
 	}
 	for _, consent := range comparison.consents {
 		if !slices.Contains(result.Consents, consent.consent) {
