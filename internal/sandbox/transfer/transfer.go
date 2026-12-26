@@ -233,9 +233,10 @@ type WriteBackPolicy interface {
 	// ManagedFile is the unit member the launcher reconciles its managed
 	// config into, keeping the settings the agent writes there.
 	ManagedFile() string
-	// ProviderEntry is the path of a provider's entry, which a model target
-	// naming the provider needs no consent for once the baseline holds it.
-	ProviderEntry(provider string) []string
+	// ProviderEntries are the paths of a provider's entry, one per spelling,
+	// which a model target naming the provider needs no consent for once the
+	// baseline holds it.
+	ProviderEntries(provider string) [][]string
 }
 
 // WriteBackPolicyFor returns the harness's reviewed policy when it supports
@@ -493,9 +494,10 @@ func Transfer(req TransferRequest) TransferResult {
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)
+	// ReferenceNames does not know a bare variable name, such as codex's env_key
+	// or an opencode2 env list entry, as a reference.
 	for _, reference := range walk.references {
-		// ReferenceNames does not know a bare variable name as a reference.
-		if reference.Form == ReferenceVariable {
+		if reference.EnvVar != "" {
 			result.Dependencies = append(result.Dependencies, reference.EnvVar)
 		}
 	}

@@ -202,6 +202,7 @@ var opencode2Rows = func() []policyRow {
 			)
 		}
 	}
+	rows = append(rows, opencode2NativeProviderRows()...)
 	return append(
 		rows,
 		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
@@ -225,13 +226,68 @@ var opencode2Rows = func() []policyRow {
 	)
 }()
 
+// opencode2NativeProviderRows review the native providers.<id> form, whose
+// settings table takes the place of options and package that of npm. Checked
+// against the schema of v2.2.5. Header and body tables have no row, so the user
+// tier decides them.
+func opencode2NativeProviderRows() []policyRow {
+	provider := []segment{named(keyProviders), anyKey}
+	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
+	settings := under(provider, named(keySettings))
+	models := under(provider, named(keyModels))
+	model := under(models, anyKey)
+	capabilities := under(model, named(keyCapabilities))
+	cost := under(model, named(keyCost))
+	secretKey := matching(secretshape.NamesAStoredSecret)
+	price := numberRow(0, maxModelCost, false)
+	return []policyRow{
+		row(objectRow, named(keyProviders)).having(harmless),
+		row(opencode2Policy.providerIDOK, provider...).consenting(providerConsent).having(harmless).asOnePart(),
+		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
+			comparingExactly().having(harmless),
+		row(pathRow(displayNameAllowed), under(provider, named(keyName))...).having(harmless),
+		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
+			comparingExactly().consenting(apiKeyConsent).having(harmless),
+		row(objectRow, settings...).having(harmless),
+		row(opencode2Policy.nativeBaseURLAllowed, under(settings, named(keyBaseURL))...).
+			comparingExactly().having(harmless),
+		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
+			comparingExactly().consenting(apiKeyConsent).having(harmless),
+		row(
+			valueRow(providerTimeoutDecision),
+			under(settings, named("timeout", "headerTimeout", "chunkTimeout"))...).having(harmless),
+		row(inSetRow([]string{"zstd", "gzip", jsonNone}), under(settings, named("encoding"))...).having(harmless),
+		row(inSetRow([]string{"http", "websocket"}), under(settings, named("transport"))...).having(harmless),
+		rowAndBelow(excluded, under(settings, secretKey)...),
+		row(objectRow, models...).having(harmless),
+		row(pathRow(modelIDDecision), model...).having(harmless),
+		row(objectRow, under(model, named(keySettings))...).having(harmless),
+		rowAndBelow(excluded, under(model, named(keySettings), secretKey)...),
+		row(pathRow(displayNameAllowed), under(model, named(keyName))...).having(harmless),
+		row(matchingRow(opencode2ModelID), under(model, named("modelID"))...).having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).having(harmless),
+		row(boolRow, under(model, named("disabled"))...).having(harmless),
+		row(objectRow, under(model, named(keyLimit))...).having(harmless),
+		row(
+			numberRow(0, maxModelLimit, true),
+			under(model, named(keyLimit), named(opencode2LimitKeys...))...).having(harmless),
+		row(objectRow, capabilities...).having(harmless),
+		row(boolRow, under(capabilities, named("tools", "temperature"))...).having(harmless),
+		row(pathRow(modalityListDecision), under(capabilities, named(keyInput, keyOutput))...).having(harmless),
+		row(objectRow, cost...).having(harmless),
+		row(price, under(cost, named(keyInput, keyOutput))...).having(harmless),
+		row(objectRow, under(cost, named(keyCache))...).having(harmless),
+		row(price, under(cost, named(keyCache), named("read", "write"))...).having(harmless),
+	}
+}
+
 // table is the policy's rows with its catalogue as the decisions' receiver.
 func (p opencode2Policy) table() rowTable { return rowTable{rows: opencode2Rows, receiver: p} }
 
 // Decides finds the row that decides keyPath; a path in both spellings of a
 // pair the document carries is ambiguous whatever its row.
 func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if ambiguousSpelling(keyPath, ctx.Document) {
+	if ambiguousSpelling(keyPath, ctx.Document) || ambiguousProvider(keyPath, ctx.Document) {
 		return refuse(ReasonAmbiguousDocument)
 	}
 	return p.table().decide(keyPath, node, ctx)

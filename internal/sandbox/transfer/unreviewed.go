@@ -91,9 +91,9 @@ func (c *writeBackComparison) withoutDependent(changes [][]string) ([][]string, 
 	}
 	names := c.leftOutEntryNames()
 	for _, change := range targets {
-		target := c.policy.ProviderEntry(targetedProvider(c.policy, c.effect, change))
+		targeted := c.policy.ProviderEntries(targetedProvider(c.policy, c.effect, change))
 		// Among the reviewed settings, only a permission rule names a server.
-		if holdsPath(incomplete, target) ||
+		if slices.ContainsFunc(targeted, func(entry []string) bool { return holdsPath(incomplete, entry) }) ||
 			change[0] == keyPermissions && referencesAny(lookupMember(c.effect, change...), names) {
 			dependent = append(dependent, change)
 		} else {
@@ -148,8 +148,8 @@ func (c *writeBackComparison) leftOutEntryNames() []string {
 // dependsOnUnreviewed reports whether an unreviewed setting of document can give
 // change another meaning: it holds the change or lies in it, it lies in the
 // provider entry the change is in, which it can redirect, or it configures the
-// provider the change sets or targets under a spelling the policy does not know,
-// such as opencode2's native providers table. A file the transfer never copies is
+// provider the change sets or targets under a spelling the policy does not know.
+// A file the transfer never copies is
 // not reviewed at all, so any mention of the provider there counts.
 func dependsOnUnreviewed(
 	policy WriteBackPolicy, document *configdecode.TransferDocument, change []string, walked walkedUnit,
@@ -179,8 +179,10 @@ func namesMember(node *configdecode.TransferValue, name string) bool {
 // providerEntryOf is the provider entry keyPath names or lies in; nil outside one.
 func providerEntryOf(policy WriteBackPolicy, keyPath []string) []string {
 	for index := range keyPath {
-		if entry := policy.ProviderEntry(keyPath[index]); pathWithin(keyPath, entry) {
-			return entry
+		for _, entry := range policy.ProviderEntries(keyPath[index]) {
+			if pathWithin(keyPath, entry) {
+				return entry
+			}
 		}
 	}
 	return nil

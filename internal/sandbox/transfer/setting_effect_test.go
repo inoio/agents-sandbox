@@ -38,6 +38,8 @@ var refusingRows = map[string][]string{
 		"provider.*.models.*.options.*",
 		"permissions",
 		"permission",
+		"providers.*.settings.*",
+		"providers.*.models.*.settings.*",
 		"mcp.context7.environment",
 		"mcp.servers.context7.environment",
 		"mcp.github.environment",

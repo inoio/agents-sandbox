@@ -64,6 +64,12 @@ after a learning session. claude-code and [codex](#codex-config) have policies o
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
+A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
+`package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
+to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
+other `settings` keys (such as `resourceName` or `region`), and a `baseURL` with an unlisted path are refused unless you
+declare them in the import dialog; a credential in them is still refused.
+
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
 `cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values

@@ -130,7 +130,7 @@ structural and secrecy checks.
   `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
-  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
+  - an unreviewed setting has a member named like the provider it sets or targets, or an uncopied
     file (`config.json`) names that provider anywhere;
   - it targets a provider whose entry is not saved as the session left it;
   - it is a permission rule that names an MCP server that is left out.
@@ -277,6 +277,17 @@ different values or hosts refuse.
 A provider key is scoped to the host of its `baseURL`, which must be written with ASCII letters, digits, `.`, `-`, and `:`.
 A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
 endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
+
+### OpenCode 2 native providers
+
+`providers.<id>` follows the rules of `provider.<id>`, with `settings` in place of `options` and `package` in place of
+`npm` (schema read in v2.2.5). `package` is `aisdk:` plus the npm value `npm` admits, or
+`@opencode/ai/providers/openai-compatible` where that value is the OpenAI-compatible one. `settings.apiKey` is the
+provider key, and each `env` name is a reference like `{env:NAME}`, offered when undeclared. `providers.<id>.headers`,
+`body`, `canonical`, `identity`, `discovery` and every other setting stay unreviewed. A `baseURL` refused only for its
+path is left to the user tier. One provider under both spellings refuses as `ambiguous-document`, the renamed ids
+`azure-cognitive-services` and `google-vertex-anthropic` counting as `azure` and `google-vertex`; two members doing so
+split it.
 
 ### Provider key headers
 

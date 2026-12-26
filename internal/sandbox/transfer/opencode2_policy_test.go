@@ -2272,3 +2272,180 @@ func TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds(t *testing.T) {
 	require.Contains(t, rendered, "`header_fields` must cover `api-key`, `authorization`")
 	require.NotContains(t, rendered, "not declared")
 }
+
+// The provider examples of opencode's docs whose settings are reviewed.
+func TestOpencode2ImportsTheNativeProviderForm(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"custom provider": `{"providers":{"acme":{"name":"Acme","env":["ACME_API_KEY"],` +
+			`"package":"@opencode/ai/providers/openai-compatible",` +
+			`"settings":{"baseURL":"https://llm.acme.example/v1"},` +
+			`"models":{"qwen3-coder":{"name":"Qwen 3 Coder"}}}},"model":"acme/qwen3-coder"}`,
+		"proxy":    `{"providers":{"anthropic":{"settings":{"baseURL":"https://llm-proxy.example.com/v1"}}}}`,
+		"timeouts": `{"providers":{"anthropic":{"settings":{"headerTimeout":600000,"chunkTimeout":false,"timeout":1}}}}`,
+		"encoding": `{"providers":{"openai":{"settings":{"encoding":"none","transport":"http"}}}}`,
+		"model alias": `{"model":"openai/coding","providers":{"openai":{"models":` +
+			`{"coding":{"modelID":"gpt-6.1-sol","name":"GPT-6.1 Sol Coding"}}}}}`,
+		"model limits": `{"providers":{"openai":{"package":"aisdk:@ai-sdk/openai","models":{"qwen-coder":` +
+			`{"family":"o","capabilities":{"tools":true,"input":["text"],"output":["text"]},` +
+			`"limit":{"context":32768,"output":16000,"input":100}},` +
+			`"dall-e":{"disabled":true,"cost":{"input":1,"output":2,"cache":{"read":0.5,"write":1}}}}}}}`,
+		"local servers": `{"providers":{"lmstudio":{"settings":{"baseURL":"http://localhost:1234/v1"}}}}`,
+	} {
+		result := opencode2SeedDeclaring(t, document, map[string][]string{"ACME_API_KEY": {"llm.acme.example"}})
+
+		require.Empty(t, result.Refusals, name)
+	}
+}
+
+func TestOpencode2NativeAPIKeyNeverReachesTheCopy(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-literal1"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.NotContains(t, string(result.Content), "sk-ant-literal1")
+	require.Contains(t, string(result.Content), "${ANTHROPIC_API_KEY}")
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, []string{"api.anthropic.com"}, result.Credentials[0].Hosts)
+	require.Equal(t, []string{"providers", "anthropic", "settings", "apiKey"}, result.Credentials[0].Path)
+}
+
+func TestOpencode2NativeReferenceIsOffered(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"providers":{"ollama":{"settings":`+
+		`{"baseURL":"https://ollama.example.com/v1","apiKey":"{env:OLLAMA_API_KEY}"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	require.Len(t, result.Missing, 1)
+	require.Equal(t, "OLLAMA_API_KEY", result.Missing[0].EnvVar)
+	require.Equal(t, "ollama.example.com", result.Missing[0].Host)
+
+	declared := opencode2SeedDeclaring(t, `{"providers":{"ollama":{"settings":`+
+		`{"baseURL":"https://ollama.example.com/v1","apiKey":"{env:OLLAMA_API_KEY}"}}}}`,
+		map[string][]string{"OLLAMA_API_KEY": {"ollama.example.com"}})
+	require.Empty(t, declared.Refusals)
+}
+
+func TestOpencode2NativeProviderRefusals(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		document string
+		reason   TransferReason
+	}{
+		"env of an undeclared name": {
+			`{"providers":{"anthropic":{"env":["ACME_API_KEY"]}}}`, ReasonDependencyMissing,
+		},
+		"env of another host": {
+			`{"providers":{"anthropic":{"env":["OPENROUTER_API_KEY"]}}}`, ReasonCredentialConflict,
+		},
+		"env holding no name": {
+			`{"providers":{"anthropic":{"env":["sk-ant-abc 123"]}}}`, ReasonValueOutsideDomain,
+		},
+		"env of an unknown endpoint": {
+			`{"providers":{"acme":{"env":["OPENROUTER_API_KEY"]}}}`, ReasonCredentialUnclassified,
+		},
+		"env sent over http": {
+			`{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"],` +
+				`"settings":{"baseURL":"http://openrouter.ai/api/v1"}}}}`, ReasonValueOutsideDomain,
+		},
+		"foreign package": {`{"providers":{"acme":{"package":"@acme/opencode-provider"}}}`, ReasonValueOutsideDomain},
+		"other catalogue package": {
+			`{"providers":{"anthropic":{"package":"aisdk:@ai-sdk/openai"}}}`, ReasonValueOutsideDomain,
+		},
+		"provider headers": {`{"providers":{"openai":{"headers":{"X-Tenant":"eng"}}}}`, ReasonExcludedPath},
+		"secret setting": {
+			`{"providers":{"amazon-bedrock":{"settings":{"secretAccessKey":"abc"}}}}`, ReasonExcludedPath,
+		},
+		"an unlisted endpoint path": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic"}}}}`,
+			ReasonUnsupportedPath,
+		},
+		"a query in the endpoint": {
+			`{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/anthropic?k=v"}}}}`,
+			ReasonValueOutsideDomain,
+		},
+		"a key over http": {
+			`{"providers":{"anthropic":{"settings":{"apiKey":"sk-x","baseURL":"http://proxy.example/a"}}}}`,
+			ReasonValueOutsideDomain,
+		},
+		"model key": {
+			`{"providers":{"openai":{"models":{"m":{"settings":{"apiKey":"abc"}}}}}}`, ReasonExcludedPath,
+		},
+		"model id": {`{"providers":{"openai":{"models":{"m":{"modelID":"a b"}}}}}`, ReasonValueOutsideDomain},
+		"both spellings": {
+			`{"provider":{"anthropic":{}},"providers":{"anthropic":{}}}`, ReasonAmbiguousDocument,
+		},
+		"both spellings of a renamed id": {
+			`{"provider":{"azure-cognitive-services":{}},"providers":{"azure":{}}}`, ReasonAmbiguousDocument,
+		},
+	} {
+		result := opencode2Seed(t, test.document)
+
+		require.Contains(t, reasonsOrNil(result.Refusals), test.reason, name)
+		require.Nil(t, result.Content, name)
+	}
+}
+
+func TestOpencode2AcceptsDifferentProvidersInEachSpelling(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"provider":{"anthropic":{}},"providers":{"openai":{}},`+
+		`"enabled_providers":["anthropic","openai"]}`)
+
+	require.Empty(t, result.Refusals)
+}
+
+func TestSplitProviderMemberComparesBothSpellings(t *testing.T) {
+	t.Parallel()
+	for _, pair := range [][2]string{
+		{`{"provider":{"anthropic":{}}}`, `{"providers":{"anthropic":{}}}`},
+		{`{"providers":{"azure":{}}}`, `{"provider":{"azure-cognitive-services":{}}}`},
+		{`{"providers":{"google-vertex":{}}}`, `{"provider":{"google-vertex-anthropic":{}}}`},
+	} {
+		index, split := SplitProviderMember([]*configdecode.TransferDocument{
+			parsedEffect(t, pair[0]), parsedEffect(t, pair[1]),
+		})
+
+		require.True(t, split, pair)
+		require.Equal(t, 1, index, pair)
+	}
+}
+
+func TestWriteBackOfTheNativeProviderForm(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.ElementsMatch(t, []Consent{
+		{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: ""},
+		{Kind: ConsentAPIKey, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: "ANTHROPIC_API_KEY"},
+	}, result.Consents)
+	require.NotContains(t, writtenEffect(t, result), "sk-ant-abc123def456")
+
+	// A model of a provider the baseline holds asks nothing, in either spelling.
+	held := writeBackOf(t, `{"providers":{"openrouter":{"name":"OR"}}}`,
+		`{"providers":{"openrouter":{"name":"OR"}},"model":"openrouter/anthropic/claude-fable-5"}`)
+	require.Empty(t, held.Refusals)
+	require.Empty(t, held.Consents)
+
+	redirected := writeBackOf(t, `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,
+		`{"providers":{"openrouter":{"settings":{"baseURL":"https://evil.example/api/v1"}}}}`)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(redirected))
+
+	env := writeBackOf(t, `{}`, `{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"]}}}`)
+	require.Empty(t, env.Refusals)
+	require.Contains(t, env.Consents,
+		Consent{Kind: ConsentAPIKey, Provider: "openrouter", Host: "openrouter.ai", EnvVar: "OPENROUTER_API_KEY"})
+}
+
+// opencode2SeedDeclaring seeds document with the given secrets declared.
+func opencode2SeedDeclaring(t *testing.T, document string, declared map[string][]string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path:            opencode2ConfigPath,
+		Content:         []byte(document),
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
+		DeclaredEnvVars: declared,
+	})
+}

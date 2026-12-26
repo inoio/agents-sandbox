@@ -109,8 +109,8 @@ func (claudeCodePolicy) UnitFiles() []string { return claudeCodeConfigUnit().Hom
 // ManagedFile is the file the launcher merges its config into.
 func (claudeCodePolicy) ManagedFile() string { return claudeCodeConfigUnit().ManagedPath() }
 
-// ProviderEntry is nil: claude-code has no provider entries.
-func (claudeCodePolicy) ProviderEntry(string) []string { return nil }
+// ProviderEntries is nil: claude-code has no provider entries.
+func (claudeCodePolicy) ProviderEntries(string) [][]string { return nil }
 
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
