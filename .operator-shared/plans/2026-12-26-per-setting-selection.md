@@ -10,43 +10,29 @@ not checked against the harness. The text assumes the recommended answers to the
 
 ## Open questions
 
-**1. Which "ask me less" settings does an import recommend?** Your own `allow` rules and `acceptEdits` are taken over:
-they name what may run, or cover only file edits. The open part is the values that switch the question off altogether:
+**1. Can a session save a changed endpoint of a provider that has a key?** It sends your key to the new host.
+*Recommendation: offer it in step 8 like a new provider, off by default, with old and new host named.* Until then
+providers are not saved from a session.
 
-| Value | What the agent then does | Recommendation |
-|---|---|---|
-| claude-code `bypassPermissions` | Runs nearly everything without asking | leave out |
-| codex `approval_policy = "never"` | Never asks. The launcher's default turns codex's own command sandbox off, so everything runs | leave out, unless the config also sets `sandbox_mode = "read-only"` |
-| claude-code `auto` | A classifier decides instead of you | leave out, but see below |
+**2. Can an import take over a credential helper** (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`)? A session
+can save one, an import cannot: the strict walk refuses it. *Recommendation: keep it so.* A host helper usually calls a
+host password manager and prints an unscoped key into the VM.
 
-Why leave them out although there is a VM: it protects the host. It does not protect the workspace, which is your real
-checkout, nor the secrets the agent may use, nor the hosts it may reach. With `bypassPermissions`, a prompt-injected
-agent can delete uncommitted work or push with your token, and nobody is asked. "Leave out" is only the default; one
-key takes the value over.
+## Decisions
 
-`auto` is weaker ground: current claude-code releases start interactive sessions in `auto` when nothing is set
-([permission modes](https://code.claude.com/docs/en/permission-modes)). Leaving it out therefore usually changes
-nothing, and taking it over would be as good.
-
-`dontAsk` is not in this group. It denies whatever would prompt, so it restricts and is taken over.
-
-**2. Can a setting agents-sandbox does not know be saved from a session?** Example: the agent writes `hooks = true`
-under codex's `[features]`. It looks like a harmless switch, but turns on code configured elsewhere;
-`write_stdin_approval = false` may weaken a check. A number can be a credential. *Recommendation: no, whatever its type.*
-The dialog names the setting and the host file to add it to. This is as strict as today.
-
-**3. Is it enough, at first, to choose only where there is something to decide?** Example: `theme` and
-`permissions.deny` are listed as taken over, without a number to switch them off. What can be chosen is in
-[What can be chosen](#what-can-be-chosen). *Recommendation: yes.* Every removable setting needs its own check that
-removing it widens nothing. #1458 asks for a choice for every setting; more can follow when somebody misses one.
-
-**4. May the dialog describe an unknown value instead of showing it?** Example: `fooPolicy: a table with 1 entry,
-line 14`. #1458 asks for the value. *Recommendation: describe it.* An unknown value can hold a password that no pattern
-recognizes, and terminals get recorded and shared. Values of known settings are shown.
-
-Decided: a restriction agents-sandbox already covers is taken over with a note; only blocked hosts are translated to
-`network.egress-deny`; above five undecided settings, one separate answer leaves all of them out; a program missing in
-the image leads to a Dockerfile offer on import.
+- `bypassPermissions`, claude-code `auto` and codex `never` are left out by default. The VM protects the host, not the
+  workspace, the secrets the agent may use or the hosts it may reach. claude-code's accepted values include neither
+  `bypassPermissions` nor `auto` today.
+- The user decides about every setting. Recommendations are preselected.
+- A setting agents-sandbox does not know can be saved from a session: with a warning, never preselected, never part of
+  "accept".
+- A setting that runs a program (hooks, `notify`, the status line, MCP commands, helpers) can be saved from a session,
+  with a warning, never preselected, the command shown in full, and a Dockerfile offer for a missing program.
+- The value of an unknown setting is described, and shown on request. Recognised secrets stay hidden.
+- Your own `allow` rules, `acceptEdits` and `dontAsk` (it denies whatever would prompt) are taken over. A restriction
+  agents-sandbox already covers is taken over with a note. Only blocked hosts are translated to `network.egress-deny`.
+  Above five undecided settings, one separate answer leaves all of them out. A program missing in the image leads to a
+  Dockerfile offer on import.
 
 ## The idea
 
@@ -54,76 +40,93 @@ On import, the selection only **removes** settings from the candidate. What is l
 and is written whole or not at all, so a wrong recommendation cannot let a credential through. The dialog adds one
 thing, which exists today: consent to an unreviewed path (the declare offer).
 
-On save, the proposal is the managed config **plus the chosen reviewed changes**, not the session's file minus some.
+On save, the proposal is the managed config **plus the chosen changes**, not the session's file minus some.
 
 ## Import
 
-One summary per config unit replaces the omission and the declare question. Hooks, plugins and the secret offer keep
-their own questions.
+One summary per config unit replaces the omission and the declare question. Every setting has a number and can be
+switched. Hooks, plugins and the secret offer keep their own questions, which already ask entry by entry.
 
 ```
 Import `~/.claude/settings.json` into the sandbox?
 
 Take over:
-      permissions.deny         Read(./.env), Bash(rm -rf *)      restricts the agent
-      permissions.allow        Bash(npm test:*), Bash(git diff:*)
-      model, theme, verbose, cleanupPeriodDays                   harmless
-      ANTHROPIC_API_KEY        stored as a secret for api.anthropic.com
+   1  permissions.deny         Read(./.env), Bash(rm -rf *)      restricts the agent
+   2  permissions.allow        Bash(npm test:*), Bash(git diff:*)
+   3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com
+      harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
 
 Leave out:
-   1  permissions.defaultMode  bypassPermissions                 the agent then hardly ever asks
-   2  statusLine               line 9                            runs a program
+   8  permissions.defaultMode  bypassPermissions                 the agent then hardly ever asks
+   9  statusLine               line 9                            runs a program
       apiKeyHelper             line 3                            cannot be taken over: runs a program for a key
 
 You decide:
-   3  spinnerTips              false                             not reviewed
-   4  fooPolicy                a table with 1 entry, line 14     not reviewed
+  10  spinnerTips              false                             not reviewed
+  11  fooPolicy                a table with 1 entry, line 14     not reviewed
 
-  a) Accept (default) - as listed; 3 and 4 are asked next
-  c) Change           - enter the numbers to switch, such as `1 2`
+  a) Accept (default) - as listed; 10 and 11 are asked next
+  c) Change           - enter the numbers to switch, such as `1 5-7`
+  v) Show values      - also of the harmless settings
   n) Import nothing
 ```
 
-After `a`, each undecided setting is one question without a default:
+After `a`, each setting still undecided is one question without a default:
 
 ```
 `fooPolicy` (~/.claude/settings.json, line 14): agents-sandbox does not know this setting.
 If it restricts the agent, leaving it out removes that restriction in the sandbox.
   t) Take over
   l) Leave out
+  s) Show value (it may contain a password or token)
 ```
 
-- `c` reads the numbers with `Prompter.Input`, switches those settings and shows the summary again. `Select` returns an
-  empty default on Enter today; it needs a form that asks again.
+- `c` reads the numbers with `Prompter.Input`, switches those settings and shows the summary again; a switched
+  undecided setting is not asked again. `Select` returns an empty default on Enter today; it needs a form that asks
+  again.
 - With more than five undecided settings, a first question offers to leave out all of them, listed by name. It is a
   separate answer, never part of `a`.
-- Taking over what loosens or runs something is repeated in one line before writing.
-- When everything is reviewed and recommended for taking over, there is no question, as today.
-- Harmless settings collapse to their names. The whole summary, all groups included, is limited in lines and bytes;
-  above the limit the import is refused and names the file.
+- A choice that loosens, runs something or drops a restriction is repeated in one line, with its warning, before
+  writing.
+- When everything is reviewed and recommended for taking over, there is no question, as today. Changing a single setting
+  is then done in the managed config.
+- Only harmless settings collapse to their names. The whole summary is limited in lines and bytes; above the limit the
+  import is refused and names the file.
 - The report afterwards names what was left out. The host file is never edited.
 
-### What can be chosen
+### What one number stands for
 
-"Can be listed" is not "is safe to remove". A policy names each removable part explicitly:
+Every setting can be left out, except where the result would be invalid. A number covers the smallest part that is valid
+alone:
 
 | Part | Note |
 |---|---|
-| What `OmittableEntries` names today | Its exceptions stay: opencode2's `formatter` table with a `disabled` entry is not removable, because another layer could switch that formatter on |
+| A provider with its endpoint and key | One number: a key without its base URL would be scoped to the default host. Left out, the key is not stored |
+| claude-code `allow`, `ask` and `deny` lists | One number each |
+| opencode2's ordered permission blocks (`permissions`, `permission` and those per agent) | One number per block, since the order decides |
+| An MCP server | One number each |
 | An unreviewed setting | The topmost unreviewed path; taking it over needs the consent of today's declare offer |
-| A value that switches questions off (`bypassPermissions`, `auto`, codex `never`) | Without the line the launcher's or the harness's default applies, and the dialog names it |
+| Any other setting | Its reviewed path |
 
-- `bypassPermissions` and `auto` are outside the accepted values today, so the import refuses them. Leaving them out
-  comes with the summary; taking them over needs the wider value list of #1448.
-- Everything else is taken over: harmless settings, restrictions, opencode2's ordered permission blocks (`permissions`,
-  `permission` and those per agent), and a provider with its endpoint and key. Codex's `model_provider` belongs to
-  `model`, since it decides where the requests go.
+Where leaving a part out can have the opposite effect, the choice stays open and the line says why:
+
+| Left out | Warning |
+|---|---|
+| A restriction | It is then missing in the sandbox |
+| opencode2 `formatter` with a `disabled` entry | Another layer that switches formatters on would run that one again |
+| A plugin list with a disabling `-name` entry | A plugin switched off here can be on again |
+| A part another setting mentions, such as an MCP server in a `jira_*` pattern | Names both; the mention stays |
+
+- A setting that needs a part to be valid goes with it: a `model` or `model_provider` of a provider cannot stay without
+  that provider. The dialog names both and returns to the summary.
+- Without a line that loosens or restricts, the launcher's or the harness's default applies, and the dialog names it.
+- `bypassPermissions`, `auto` and codex `never` are outside the accepted values today. Leaving them out comes with the
+  summary; taking claude-code's two over needs the wider value list of #1448.
 - Removal happens in **all** files of the unit before any reference is resolved. Otherwise a `model` could be accepted
-  against a provider just removed from another file. If something still refers to a removed part, the dialog names both
-  and returns to the summary.
+  against a provider just removed from another file.
 - The answers hold for the files seen. If one changes or a new one appears before the lock, the import refuses.
-- Credentials cannot be chosen. A file that cannot be parsed, an ambiguous spelling, or a setting split across files
-  refuses the unit as today.
+- A credential is never copied as a plain value: it is stored as a secret or left out with its part. A file that cannot
+  be parsed, an ambiguous spelling, or a setting split across files refuses the unit as today.
 
 ### Settings that run a program
 
@@ -138,7 +141,7 @@ If the user takes one over and the image lacks the program, the import offers to
 - A program is not enough if the setting calls a host script such as `~/bin/status.sh`. Scripts are copied only from the
   directories the hook import reads; for any other the line says "its script is not copied" and cannot be taken over.
 
-On save this changes nothing: whatever runs a program is not saved from a session.
+The save makes the same offer for a program the user chose to save.
 
 ## Save after a session
 
@@ -150,36 +153,73 @@ Save changes to codex's config? They apply to every later sandbox of this reposi
 The agent can write this file, so check the values.
 
 Save:
-      model                    "gpt-5.5"  (was "gpt-5")
-      model_reasoning_effort   "high"
+   1  model                    "gpt-5.5"  (was "gpt-5")
+   2  model_reasoning_effort   "high"
 
 Not saved unless you choose it:
-   1  approval_policy          "on-request"  (was "untrusted")   the agent then asks less often
+   3  approval_policy          "on-request"  (was "untrusted")   the agent then asks less often
+   4  features.hooks           true or false, line 8             agents-sandbox does not know this setting
+   5  notify                   ["notify-send", "codex done"]     runs a program
 
 Not saved from here:
-      notify                   runs a program, and the agent could have written it
-      features.hooks           agents-sandbox does not know this setting
       model_providers.acme     base URL changed: your key would go to another host
-      To keep one of them, add it yourself to ~/.config/agents-sandbox/<repo>/codex/config.toml.
+      To keep it, add it yourself to ~/.config/agents-sandbox/<repo>/codex/config.toml.
 
-  a) Accept (default)   c) Change   n) Save nothing
+  a) Accept (default)   c) Change   v) Show values   n) Save nothing
+```
+
+Choosing a program or an unknown setting asks once more:
+
+```
+Save `features.hooks`? agents-sandbox does not know it. The agent wrote it, and it would apply to every later
+sandbox of this repository. It may run a program or weaken a check.
+  s) Save   n) Do not save   v) Show value (it may contain a password or token)
+
+Save `notify`? The agent wrote it. This command would run in every later sandbox of this repository, without
+asking again:
+  ["notify-send", "codex done"]
+`notify-send` is not in the image.
+  s) Save   n) Do not save
 ```
 
 | Group | Settings |
 |---|---|
-| Save | Reviewed and harmless; an added restriction (`ask`, `deny`) |
-| Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a changed permission mode |
-| Not saved from here, with the reason per line | Whatever runs a program; a changed endpoint of an existing provider; a removed `ask` or `deny` rule; everything unreviewed |
+| Save (preselected) | Reviewed and harmless; an added restriction (`ask`, `deny`) |
+| Not saved unless you choose it | A model that moves to another provider; an added `allow` rule, one line per rule; a changed permission mode; a removed `ask` or `deny` rule; a setting agents-sandbox does not know; whatever runs a program |
+| Not saved from here, with the reason per line | A changed endpoint of an existing provider ([open question 1](#open-questions)); a recognised secret as a plain value |
 
 - "Not saved from here" is a decision about the source, not a defect of the setting: the same line in a host file can be
   imported.
-- "Save all" takes only the first group; the second is still asked.
+- "Accept" saves only the preselected group.
+- Saving an unknown setting stores its value and declares no pattern, so a later change to it is offered again. A value
+  or table holding a recognised secret cannot be chosen. A credential no rule recognizes would be stored as written,
+  which the warning names.
 - What is not saved stays in the sandbox home for now. The next start applies the launcher's settings again and can
   replace it; the dialog says so.
 - A declined proposal is remembered as a whole, as today. Remembering single settings would also silence a value that
   returns in another context, such as with a different provider.
+- **First version:** programs are "not saved from here" until step 9.
 - **First version:** if the session added a provider with a key, an MCP server or a plugin, today's question about the
-  whole proposal stays. Providers follow in step 8; servers and plugins keep their own consent.
+  whole proposal stays. Providers follow in step 8; servers and plugins keep their own consent. Saving a provider waits
+  because secrets are saved today independently of the choice about their provider, and codex's rewrite of the token
+  setting breaks patching ([codex](#codex)).
+
+### Saving a program
+
+The command is shown in full. One that cannot be shown whole, or that holds a recognised secret, cannot be chosen. What
+the hook import would reject or warn about (a host path, a program or variable the sandbox lacks) is a warning here. A
+missing program leads to the [Dockerfile offer](#settings-that-run-a-program).
+
+The command may call a file, and where that file lives limits what saving it achieves:
+
+| Script | What a save does |
+|---|---|
+| In the harness's hooks directory in the sandbox home | It is read with the config, shown on request, and copied to the managed `hooks/` as the import does. A managed script with other content is never overwritten; the hook then cannot be chosen |
+| Elsewhere in the sandbox home | **Cannot be carried**: the file exists only in this sandbox's home volume. The command can still be saved, and the warning says that other sandboxes of the repository may lack the file, so a guarding hook would not guard there |
+| In `/workspace` | Nothing to copy. The warning says that the file can change after the save: consent covers the command, not the content |
+
+The save reads no scripts today, and codex writes nothing back for hooks: saving them means comparing `[hooks]` and
+`hooks.json` into the managed `codex/hooks.json`. Hook trust stays in the VM, so codex asks again in a new home.
 
 ## Classification
 
@@ -188,16 +228,17 @@ Each `policyRow` gets an effect next to its decision, comparison and consent, so
 | Effect | Import | Save |
 |---|---|---|
 | Harmless | take over | save |
-| Restricts | take over | save an added one; a removal is never saved |
+| Restricts | take over | save an added one; a removal is off by default |
 | Loosens | leave out; reviewed `allow` rules and `acceptEdits` take over | off by default |
-| Runs a program | leave out | never |
-| Undecided (zero value) | ask | never |
+| Runs a program | leave out | off by default |
+| Undecided (zero value) | ask | off by default |
 
 - A row nobody classified, and a path without a row, get no recommendation. A test requires an explicit effect on every
   row that admits a value.
 - The effect judges the change **including what applies without the setting**. Without `sandbox_mode`, codex gets the
-  launcher's `danger-full-access`; without `defaultMode`, claude-code gets the harness's default, often `auto`. So
-  `default`, `plan` and `dontAsk` restrict, and codex `never` depends on `sandbox_mode`.
+  launcher's `danger-full-access`; without `defaultMode`, claude-code gets the harness's default, often `auto`
+  ([permission modes](https://code.claude.com/docs/en/permission-modes)). So `default`, `plan` and `dontAsk` restrict,
+  and codex `never` restricts only beside `sandbox_mode = "read-only"`.
 - Every effect except harmless has a short reason. One function shared by all policies derives the recommendation.
 - Rows are checked against the pinned harness release before they get an effect.
 
@@ -234,8 +275,8 @@ Today `WriteBack` returns no result once a setting refuses, so "leave this one o
    from the sandbox (#1450).
 2. Add the chosen changes from the bytes the analysis read. The sandbox home is not read again.
 3. Validate the result as a whole: references, the model's provider, both spellings, ordered groups. An unreviewed part
-   that stays is exempt only from "is it reviewed", and only at its place in the managed file. If a chosen change refers
-   to it, that change is not saved.
+   that stays or was chosen is exempt only from "is it reviewed", and only at its own place. If a reviewed change
+   refers to an unreviewed part that was not chosen, that change is not saved.
 4. Check baseline and destination again at commit, as today.
 
 Without a managed snippet the whole effect is written, and the old value of a changed setting is unknown because the
@@ -246,9 +287,10 @@ store, also when their provider is not saved. Once providers can be chosen, valu
 from the same bytes as the provider line and are saved only with it. Other secret findings keep their own question.
 
 **What the dialog shows.** The policy supplies the text for each line: the value for a reviewed setting within its
-accepted values, true or false for a switch, otherwise name, type and line. For what is not saved, only name and reason.
-An unsafe name becomes "entry N". Credentials found in the original files are hidden in every line, also when their own
-setting was left out before. Everything is escaped; logs, warnings and refusals still carry no values.
+accepted values, true or false for a switch, a command in full, otherwise name, type and line. On request it shows the value of an unknown
+setting, with the note that it may contain credentials. For what is not saved from here, only name and reason. An unsafe
+name becomes "entry N". Recognised secrets are hidden in every line and on request, also when their own setting was left
+out before. Everything is escaped; logs, warnings and refusals still carry no values.
 
 **Without a terminal**, or with `--yes`, there is no selection. An import works if nothing needs a decision, else it is
 refused and names the settings. A save writes nothing.
@@ -265,10 +307,13 @@ that prepares the config and waits for Enter.
 |---|---|
 | Hide a setting among many | Only reviewed harmless settings and added restrictions are preselected. All groups count towards the display limit; above it nothing is offered |
 | Fake the dialog with control, bidi or line-break characters | Text is escaped; what cannot be shown whole cannot be chosen |
-| Use an unknown setting, a hook, an MCP command or a plugin to run code | Unknown settings and programs are never saved; reviewed servers and exact plugin versions keep today's consent and checks |
-| Redirect an existing key to another host | A changed endpoint is never saved |
+| Use an unknown setting to run code or weaken a check | Never preselected or part of "accept"; a second question names the risk. The user can still save it |
+| Use a hook, an MCP command or a helper to run code | Never preselected or part of "accept"; a second question shows the whole command and says where it will run. The user can still save it |
+| Use a plugin to run code | Exact plugin versions keep today's consent and checks |
+| Change a script after its command was saved | Managed scripts are copied from the bytes shown; a script in `/workspace` can change, which the warning says |
+| Redirect an existing key to another host | A changed endpoint is not saved |
 | Combine two harmless answers | The resulting config is validated as a whole, not each answer |
-| Remove a `deny` rule | Stays at the managed value, and is reported |
+| Remove a `deny` rule | Off by default, with a warning |
 | Change the file while the dialog is open | The content was read before; baseline and destination are checked again at commit |
 
 An agent that encodes data in a reviewed value, such as a model name, is outside what this boundary prevents, as today.
@@ -293,7 +338,7 @@ Each PR that changes behaviour brings its journey.
 
 | # | Content | Size | Issue | Before |
 |---|---|---|---|---|
-| 1 | Effects and removable parts on the import rows, checked against the pinned releases; `dontAsk` accepted on import | M | #1458 | opt-in |
+| 1 | Effects, parts and warnings on the import rows, checked against the pinned releases; `dontAsk` accepted on import | L | #1458 | opt-in |
 | 2 | Import summary for the omission and declare questions; removal across the whole unit; import journey | L | #1458 | opt-in |
 | 3 | Programs: status line and Dockerfile offer | M | #1458 | default |
 | 4 | claude-code rows for what it writes itself | S | #1451 | default |
@@ -301,10 +346,11 @@ Each PR that changes behaviour brings its journey.
 | 6 | Save summary for opencode2 and claude-code, reviewed settings without credentials, with an existing snippet; journey: save, restart, value is there; also "Save all", a declined provider key, and a refused edit beside an ordinary one | M | #1459 | default |
 | 7 | codex save for reviewed settings without credentials; journey | L, safety review | #1459 | default |
 | 8 | Providers with their key in the selection, codex included; journey | L, safety review | #1459 | default |
-| 9 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
+| 9 | Saving programs: hooks, `notify`, status line, MCP commands, helpers; scripts, codex `hooks.json`, Dockerfile offer; journey | L, safety review | #1459 | default |
+| 10 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
 
 #1452 (fixtures) comes first. #1448 shrinks to values that need a wider accepted range, `bypassPermissions` and `auto`
 among them, and #1449 to the refusals that remain.
 
-Not planned: a full-screen selection, choosing single `deny` rules, editing or loosening values in the dialog, a stored
+Not planned: a full-screen selection, choosing single rules on import, editing values in the dialog, a stored
 profile of choices, hooks and plugins inside the summary, and selection for harnesses without a policy.

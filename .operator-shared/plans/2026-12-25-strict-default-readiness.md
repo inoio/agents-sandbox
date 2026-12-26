@@ -50,8 +50,8 @@ Then release, announce the switch, and collect refusals from real use.
    (probed). This is the main risk for existing users. Needs a safety review.
 2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
    (probed), and no journey asserts the save.
-3. #1459, the save selection, then codex's write-back, then providers with their key. Needs #1450; the codex and
-   provider parts need a safety review.
+3. #1459, the save selection, then codex's write-back, then providers with their key and saving settings that run a
+   program. Needs #1450; the codex, provider and program parts need a safety review.
 4. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
    the default change, since the harness rule is kept until then.
 5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
