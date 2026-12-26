@@ -4,22 +4,22 @@ package transfer
 
 import "github.com/inoio/agents-sandbox/internal/configdecode"
 
-// effectKind is what a setting changes for the user, compared with what applies in
+// EffectKind is what a setting changes for the user, compared with what applies in
 // the sandbox without it.
-type effectKind int
+type EffectKind int
 
 const (
-	// effectUndecided marks a setting nobody classified.
-	effectUndecided effectKind = iota
-	// effectHarmless marks a setting that neither restricts nor loosens
+	// EffectUndecided marks a setting nobody classified.
+	EffectUndecided EffectKind = iota
+	// EffectHarmless marks a setting that neither restricts nor loosens
 	// anything and runs no program.
-	effectHarmless
-	// effectRestricts marks a setting that limits what the agent may do.
-	effectRestricts
-	// effectLoosens marks a setting that lets the agent do more, or ask less.
-	effectLoosens
-	// effectRunsProgram marks a setting that runs a program or loads code.
-	effectRunsProgram
+	EffectHarmless
+	// EffectRestricts marks a setting that limits what the agent may do.
+	EffectRestricts
+	// EffectLoosens marks a setting that lets the agent do more, or ask less.
+	EffectLoosens
+	// EffectRunsProgram marks a setting that runs a program or loads code.
+	EffectRunsProgram
 )
 
 // ImportAdvice is what an import suggests for a setting.
@@ -34,52 +34,59 @@ const (
 
 // settingEffect is the reviewed effect of one setting.
 type settingEffect struct {
-	kind effectKind
+	kind EffectKind
 	// reason says in a few words what the setting does; empty when harmless.
 	reason string
 	// ownChoice marks a loosening an import still takes over, since the user
 	// made it for exactly this purpose.
 	ownChoice bool
+	// without says what applies in the sandbox without the setting; empty when
+	// there is nothing to name.
+	without string
 }
 
 var (
-	undecided = settingEffect{kind: effectUndecided, reason: "", ownChoice: false}
-	harmless  = settingEffect{kind: effectHarmless, reason: "", ownChoice: false}
+	undecided = settingEffect{kind: EffectUndecided, reason: "", ownChoice: false, without: ""}
+	harmless  = settingEffect{kind: EffectHarmless, reason: "", ownChoice: false, without: ""}
 )
 
 func restricts(reason string) settingEffect {
-	return settingEffect{kind: effectRestricts, reason: reason, ownChoice: false}
+	return settingEffect{kind: EffectRestricts, reason: reason, ownChoice: false, without: ""}
 }
 
 func loosens(reason string) settingEffect {
-	return settingEffect{kind: effectLoosens, reason: reason, ownChoice: false}
+	return settingEffect{kind: EffectLoosens, reason: reason, ownChoice: false, without: ""}
 }
 
 // loosensByChoice is a loosening an import takes over.
 func loosensByChoice(reason string) settingEffect {
-	return settingEffect{kind: effectLoosens, reason: reason, ownChoice: true}
+	return settingEffect{kind: EffectLoosens, reason: reason, ownChoice: true, without: ""}
 }
 
 func runsProgram(reason string) settingEffect {
-	return settingEffect{kind: effectRunsProgram, reason: reason, ownChoice: false}
+	return settingEffect{kind: EffectRunsProgram, reason: reason, ownChoice: false, without: ""}
+}
+
+// otherwise returns the effect naming what applies without the setting.
+func (e settingEffect) otherwise(applies string) settingEffect {
+	e.without = applies
+	return e
 }
 
 // recommendation is what an import suggests for a setting with this effect, the
 // same for every policy.
-//
-//deadcode:ignore reason="the import summary dialog (#1458) shows it; until then only tests call it"
 func (e settingEffect) recommendation() ImportAdvice {
 	switch e.kind {
-	case effectHarmless, effectRestricts:
+	case EffectHarmless, EffectRestricts:
 		return AdviseTakeOver
-	case effectLoosens:
+	case EffectLoosens:
 		if e.ownChoice {
 			return AdviseTakeOver
 		}
 		return AdviseLeaveOut
-	case effectRunsProgram:
+	case EffectRunsProgram:
 		return AdviseLeaveOut
-	case effectUndecided:
+	case EffectUndecided:
 	}
 	// gomutants:disable-next-line RETURN_ZERO reason="AdviseNothing is the zero ImportAdvice"
 	return AdviseNothing
@@ -114,8 +121,6 @@ func (r policyRow) havingEffect(effect rowEffect) policyRow {
 
 // effectOf is the effect of the first row that matches keyPath; a path no row
 // matches, or whose row states none, is undecided.
-//
-//deadcode:ignore reason="the import summary dialog (#1458) shows it; until then only tests call it"
 func (t rowTable) effectOf(
 	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {

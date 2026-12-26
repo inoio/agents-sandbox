@@ -1,0 +1,206 @@
+package firstrun
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
+)
+
+// leaveOutSettings records each summary offered and takes over everything but
+// the named settings and what cannot be taken over.
+func leaveOutSettings(offers *[]SummaryOffer, names ...string) func(SummaryOffer) SummaryAnswer {
+	return func(offer SummaryOffer) SummaryAnswer {
+		*offers = append(*offers, offer)
+		answer := takeEverySetting(offer)
+		for index, setting := range offer.Review(nil).Settings {
+			if slices.Contains(names, setting.Name) && !slices.Contains(answer.LeftOut, index) {
+				answer.LeftOut = append(answer.LeftOut, index)
+			}
+		}
+		return answer
+	}
+}
+
+// offeredSettings names the settings a summary lists.
+func offeredSettings(offer SummaryOffer) []string {
+	var names []string
+	for index, setting := range offer.Review(nil).Settings {
+		if !offer.Hidden[index] {
+			names = append(names, setting.Name)
+		}
+	}
+	return names
+}
+
+const userAuthorizedMCP = "mcp.**"
+
+func omitTestPatterns(t *testing.T, raw ...string) []keypattern.Pattern {
+	t.Helper()
+	var compiled []keypattern.Pattern
+	for _, text := range raw {
+		pattern, err := keypattern.Compile(text)
+		require.NoError(t, err)
+		compiled = append(compiled, pattern)
+	}
+	return compiled
+}
+
+func TestSeedDoesNotListAPluginTheSeedAdmitsWithoutAsking(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, _, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"share":"manual","plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, []string{"share"}, offeredSettings(offers[0]))
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, "@fro.bot/opencode-plugin")
+}
+
+func TestSeedWithoutATerminalNamesTheSettingsThatNeedADecision(t *testing.T) {
+	slugDir, _, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"share":"manual","theme":"x"}`}, SeedOptions{})
+
+	require.ErrorContains(t, err, "your decision is needed on theme, and without a terminal nothing is asked")
+	require.ErrorContains(t, err, "--agent opencode2 --setup")
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedReportsTheSettingsTheAnswerLeftOutAndSavesThePatternsItTook(t *testing.T) {
+	var offers []SummaryOffer
+
+	_, result, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"share":"manual","theme":"x","layout":"y"}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "layout")})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"layout"}, result.LeftOutSettings)
+	require.False(t, result.ImportDeclined)
+	require.Equal(t, []string{"theme"}, savedOpencode2Patterns())
+}
+
+func TestSeedShowsNoSummaryForAConfigOfTheReviewedPluginAlone(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, _, err := opencode2Seed(t,
+		map[string]string{"opencode.jsonc": `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
+
+	require.NoError(t, err)
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+}
+
+func TestSeedShowsTheSplitServerOfTwoFilesBesideAnUnreviewedSetting(t *testing.T) {
+	const server = `{"theme":"x","mcp":{"servers":{"srv":{"type":"remote","url":"https://mcp.example.com/mcp"}}}}`
+
+	_, _, err := opencode2Seed(t,
+		map[string]string{"opencode.json": server, "opencode.jsonc": server}, SeedOptions{})
+
+	require.ErrorContains(t, err, "more than one config file gives an MCP server")
+}
+
+func TestSeedRefusesAConfigEditedWhileItWaitedForTheLockThoughNothingWasAsked(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var hostConfig string
+
+	slugDir, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(_ configpaths.ConfigPaths, dir string) {
+			hostConfig = dir
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				release, lockErr := acquire(slug, name, onWait)
+				writeHostFile(t, hostConfig, "opencode.jsonc",
+					`{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"formatter":true}`)
+				return release, lockErr
+			}
+		})
+
+	require.ErrorContains(t, err, "changed after the import read it")
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedInstallsNothingUnshownWhenAManagedCopyDisappearsBeforeTheLock(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var managedCopy string
+
+	slugDir, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"formatter":true}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(paths configpaths.ConfigPaths, _ string) {
+			dir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			writeHostFile(t, dir, "opencode.jsonc", `{}`)
+			managedCopy = filepath.Join(dir, "opencode.jsonc")
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				require.NoError(t, os.Remove(managedCopy))
+				return acquire(slug, name, onWait)
+			}
+		})
+
+	require.ErrorContains(t, err, "already exist")
+	require.Empty(t, offers)
+	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, ok)
+}
+
+func TestSeedDoesNotInstallBesideAManagedCopyThatAppearedAfterTheSummary(t *testing.T) {
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	var offers []SummaryOffer
+	var dir string
+
+	_, _, err := opencode2SeedAfter(t,
+		map[string]string{"opencode.jsonc": `{"formatter":true}`},
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)},
+		func(paths configpaths.ConfigPaths, _ string) {
+			dir = filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+			acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				writeHostFile(t, dir, "opencode.jsonc", `{}`)
+				return acquire(slug, name, onWait)
+			}
+		})
+
+	require.ErrorContains(t, err, "already exists")
+	require.Len(t, offers, 1)
+}
+
+func TestSeedSavesConsentForTheServerTakenNotItsTable(t *testing.T) {
+	var offers []SummaryOffer
+
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"mcpServers":{"docs":{"command":"npx"},"jira":{"command":"npx"}}}`,
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"mcpServers.jira"}, result.LeftOutSettings)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "docs")
+	require.NotContains(t, string(managed), "jira")
+	var saved []string
+	for _, pattern := range learnpatterns.Load(configpaths.Get(), "widget-abc", "claude-code").Patterns {
+		saved = append(saved, pattern.String())
+	}
+	require.Equal(t, []string{"mcpServers.docs.**"}, saved)
+}

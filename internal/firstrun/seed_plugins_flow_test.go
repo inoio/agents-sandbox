@@ -140,18 +140,18 @@ func TestSeedAsksForThePluginsOfEveryFile(t *testing.T) {
 }
 
 // The questions come although the file also needs a later offer.
-func TestSeedAsksPerPluginBesideAnOmission(t *testing.T) {
+func TestSeedAsksPerPluginBesideALeftOutSetting(t *testing.T) {
 	var asked []string
-	var offers []OmitOffer
+	var offers []SummaryOffer
 
 	_, result, err := opencode2Seed(t,
 		map[string]string{"opencode.jsonc": `{"plugins":["./a.ts"],"formatter":{"x":{"command":["x"]}}}`},
-		SeedOptions{SelectPlugin: decidePlugins(&asked, nil), OmitEntries: acceptOmissions(&offers)})
+		SeedOptions{SelectPlugin: decidePlugins(&asked, nil), ChooseSettings: leaveOutSettings(&offers)})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"./a.ts"}, asked)
 	require.Len(t, offers, 1)
-	require.Equal(t, [][]string{{"formatter"}}, result.OmittedEntries)
+	require.Equal(t, []string{"formatter"}, result.LeftOutSettings)
 	require.Equal(t, []string{"./a.ts"}, result.LeftOutPlugins)
 }
 
@@ -188,8 +188,7 @@ func TestSeedOffersNothingMoreOnceThePluginQuestionsStop(t *testing.T) {
 			}
 			return PluginStop
 		},
-		OmitEntries: func(OmitOffer) bool { later++; return true },
-		Declare:     func(DeclareOffer) ([]string, bool) { later++; return []string{"plugins.**"}, true },
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer { later++; return takeEverySetting(offer) },
 	})
 
 	require.ErrorContains(t, err, "The import stopped at the plugin `b`, which you neither imported nor left out.")
@@ -202,71 +201,20 @@ func TestSeedOffersNothingMoreOnceThePluginQuestionsStop(t *testing.T) {
 
 // A plugin name too long to show has no import answer; declining to leave it
 // out must not lead to an offer that installs it.
-func TestSeedNeverDeclaresAPluginItCouldNotShow(t *testing.T) {
+func TestSeedNeverTakesOverAPluginItCouldNotShow(t *testing.T) {
 	later := 0
 
 	slugDir, _, err := opencode2Seed(t,
 		map[string]string{"opencode.jsonc": `{"plugins":["` + strings.Repeat("a", 101) + `"]}`},
 		SeedOptions{
-			SelectPlugin: func(PluginOffer) PluginDecision { return PluginStop },
-			Declare:      func(DeclareOffer) ([]string, bool) { later++; return []string{"plugins.**"}, true },
+			SelectPlugin:   func(PluginOffer) PluginDecision { return PluginStop },
+			ChooseSettings: func(offer SummaryOffer) SummaryAnswer { later++; return takeEverySetting(offer) },
 		})
 
 	require.ErrorContains(t, err, "stopped at the plugin `entry 1 of plugins`")
 	require.Zero(t, later)
 	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.False(t, ok)
-}
-
-// Another file keeps the unit from importing, so no plugin question comes, and
-// the declare offer does not take its place; it still covers other settings.
-func TestSeedDeclaresNoPluginListItCouldAskAbout(t *testing.T) {
-	for name, testCase := range map[string]struct {
-		document string
-		declared int
-	}{
-		"a plugin list":                {document: `{"plugins":["a"]}`, declared: 0},
-		"a plugin list beside another": {document: `{"command":{"x":{"template":"y"}},"plugins":["a"]}`, declared: 0},
-		"a list with nothing to ask":   {document: `{"plugins":[]}`, declared: 1},
-		"another setting":              {document: `{"command":{"x":{"template":"y"}}}`, declared: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var asked []string
-			declared := 0
-
-			_, _, err := opencode2SeedInOrder(t, [][2]string{
-				{"opencode.json", `{"provider":{"p":{"options":{"apiKey":"${UNDECLARED}"}}}}`},
-				{"opencode.jsonc", testCase.document},
-			}, SeedOptions{
-				SelectPlugin: decidePlugins(&asked, nil),
-				Declare:      func(DeclareOffer) ([]string, bool) { declared++; return nil, false },
-			})
-
-			require.Error(t, err)
-			require.Empty(t, asked)
-			require.Equal(t, testCase.declared, declared)
-		})
-	}
-}
-
-func TestSeedDeclaresTheOtherFilesBesideAPluginListItCouldAskAbout(t *testing.T) {
-	var asked, declared []string
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"config.json", `{"permission":"allow"}`},
-		{"opencode.json", `{"plugins":["a"]}`},
-		{"opencode.jsonc", `{"command":{"x":{"template":"y"}}}`},
-	}, SeedOptions{
-		SelectPlugin: decidePlugins(&asked, nil),
-		Declare: func(offer DeclareOffer) ([]string, bool) {
-			declared = append(declared, filepath.Base(offer.HostPath))
-			return nil, false
-		},
-	})
-
-	require.Error(t, err)
-	require.Empty(t, asked)
-	require.Equal(t, []string{"opencode.jsonc"}, declared)
 }
 
 // The install refuses over an existing managed copy whatever the answers are.
@@ -285,15 +233,12 @@ func TestSeedAsksNoPluginQuestionWhenAManagedCopyExists(t *testing.T) {
 	require.Empty(t, asked)
 }
 
-func TestSeedDeclaresAnotherSettingBesideAKeptPlugin(t *testing.T) {
+func TestSeedTakesOverAnotherSettingBesideAKeptPlugin(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t,
 		map[string]string{"opencode.jsonc": `{"plugins":["a"],"command":{"x":{"template":"y"}}}`},
 		SeedOptions{
-			SelectPlugin: func(PluginOffer) PluginDecision { return PluginImport },
-			Declare: func(offer DeclareOffer) ([]string, bool) {
-				pattern, ok := offer.Pattern(0)
-				return []string{pattern}, ok
-			},
+			SelectPlugin:   func(PluginOffer) PluginDecision { return PluginImport },
+			ChooseSettings: takeEverySetting,
 		})
 
 	require.NoError(t, err)
@@ -371,7 +316,7 @@ func TestSeedRefusesAPluginThatAppearsAfterTheQuestions(t *testing.T) {
 				map[string]string{"opencode.jsonc": before}, `{"plugins":["late"]}`,
 				SeedOptions{
 					Patterns: omitTestPatterns(t, "plugins.**"), SelectPlugin: decidePlugins(&asked, nil),
-					Declare: func(DeclareOffer) ([]string, bool) { return []string{"plugins.**"}, true },
+					ChooseSettings: takeEverySetting,
 				})
 
 			require.ErrorContains(t, err, transfer.ReasonMeaning(transfer.ReasonOmittedEntryChanged))
@@ -393,12 +338,12 @@ func TestSeedDoesNotBlameTheKeptPluginsForAChangedList(t *testing.T) {
 }
 
 // An empty list has nothing to ask about, so the declare offer still covers it.
-func TestSeedImportsADeclaredEmptyPluginList(t *testing.T) {
+func TestSeedImportsATakenOverEmptyPluginList(t *testing.T) {
 	var asked []string
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"plugins":[]}`}, SeedOptions{
-		SelectPlugin: decidePlugins(&asked, nil),
-		Declare:      func(DeclareOffer) ([]string, bool) { return []string{"plugins.**"}, true },
+		SelectPlugin:   decidePlugins(&asked, nil),
+		ChooseSettings: takeEverySetting,
 	})
 
 	require.NoError(t, err)
@@ -427,21 +372,13 @@ func TestSeedSaysWhenTheKeptPluginsAreWhatRefusesTheImport(t *testing.T) {
 			},
 			kept: "a",
 		},
-		"one named after a server only an omission would clear": {
-			files: [][2]string{{
-				"opencode.jsonc",
-				`{"plugins":["opencode-jira"],"mcp":{"jira":{"type":"local","command":["x"],"environment":{"A":"b"}}}}`,
-			}},
-			kept: "opencode-jira",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			later := 0
 
 			slugDir, result, err := opencode2SeedInOrder(t, testCase.files, SeedOptions{
-				SelectPlugin: func(PluginOffer) PluginDecision { return PluginImport },
-				OmitEntries:  func(OmitOffer) bool { later++; return true },
-				Declare:      func(DeclareOffer) ([]string, bool) { later++; return nil, false },
+				SelectPlugin:   func(PluginOffer) PluginDecision { return PluginImport },
+				ChooseSettings: func(offer SummaryOffer) SummaryAnswer { later++; return takeEverySetting(offer) },
 			})
 
 			require.ErrorContains(t, err, strings.Replace(explanation, "%s", testCase.kept, 1))
@@ -460,8 +397,8 @@ func TestSeedDoesNotBlameThePluginsForAnotherRefusal(t *testing.T) {
 	_, _, err := opencode2Seed(t,
 		map[string]string{"opencode.jsonc": `{"plugins":["a"],"formatter":{"x":{"command":["x"]}}}`},
 		SeedOptions{
-			SelectPlugin: decidePlugins(&asked, map[string]PluginDecision{"a": PluginImport}),
-			OmitEntries:  func(OmitOffer) bool { return false },
+			SelectPlugin:   decidePlugins(&asked, map[string]PluginDecision{"a": PluginImport}),
+			ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{Refusal: "no summary"} },
 		})
 
 	require.Error(t, err)
@@ -470,19 +407,19 @@ func TestSeedDoesNotBlameThePluginsForAnotherRefusal(t *testing.T) {
 }
 
 func TestSeedKeepsAPluginNamedAfterFormattersWhileLeavingOutTheTable(t *testing.T) {
-	var offers []OmitOffer
+	var offers []SummaryOffer
 
 	slugDir, result, err := opencode2Seed(t,
 		map[string]string{
 			"opencode.jsonc": `{"plugins":["opencode-formatter@1.0.0"],"formatter":{"x":{"command":["x"]}}}`,
 		},
 		SeedOptions{
-			SelectPlugin: func(PluginOffer) PluginDecision { return PluginImport },
-			OmitEntries:  acceptOmissions(&offers),
+			SelectPlugin:   func(PluginOffer) PluginDecision { return PluginImport },
+			ChooseSettings: leaveOutSettings(&offers),
 		})
 
 	require.NoError(t, err)
-	require.Equal(t, [][]string{{"formatter"}}, result.OmittedEntries)
+	require.Equal(t, []string{"formatter"}, result.LeftOutSettings)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
 	require.Contains(t, managed, "opencode-formatter@1.0.0")

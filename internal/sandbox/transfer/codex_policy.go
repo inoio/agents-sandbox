@@ -193,15 +193,17 @@ var codexRows = func() []policyRow {
 		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")).having(harmless),
 		row(objectRow, named("features")).having(harmless),
 		row(switchRow, named("features"), named(codexShellTool)).
-			havingByValue(map[string]settingEffect{jsonFalse: restricts("the agent runs no commands")}, harmless),
+			havingByValue(map[string]settingEffect{
+				jsonFalse: restricts("the agent runs no commands").otherwise("the agent runs commands"),
+			}, harmless),
 		row(switchRow, named("features"), named(codexFeatures...)).having(harmless),
 		// "never" asks for nothing, so the user has to declare it.
 		row(reviewedScalarRow(configdecode.TransferString, "on-request", "untrusted"), named("approval_policy")).
 			havingEffect(codexApprovalEffect),
 		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
 			havingByValue(map[string]settingEffect{
-				codexReadOnly:     restricts("codex keeps its commands from writing"),
-				"workspace-write": restricts("codex limits where its commands write"),
+				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
+				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
 				codexFullAccess:   harmless,
 			}, undecided),
 
@@ -236,6 +238,14 @@ var codexRows = func() []policyRow {
 	}
 }()
 
+// What codex does without a setting of the user's, in the sandbox: its sandbox
+// is off by the launcher's system config, and the workspace it trusts asks on
+// request.
+const (
+	codexSandboxDefault  = "`danger-full-access`, set by agents-sandbox: the VM is the boundary"
+	codexApprovalDefault = "`on-request`"
+)
+
 // codexSandboxMode is the document's sandbox mode, or the launcher's default
 // from the system config when it sets none.
 func codexSandboxMode(document *configdecode.TransferDocument) string {
@@ -255,12 +265,12 @@ var codexApprovalEffect rowEffect = func(
 	case "on-request":
 		return harmless
 	case "untrusted":
-		return restricts("the agent asks before a command no rule allows")
+		return restricts("the agent asks before a command no rule allows").otherwise(codexApprovalDefault)
 	case "never":
 		if codexSandboxMode(document) == codexReadOnly {
-			return restricts("the agent cannot ask to leave its read-only sandbox")
+			return restricts("the agent cannot ask to leave its read-only sandbox").otherwise(codexApprovalDefault)
 		}
-		return loosens("the agent never asks")
+		return loosens("the agent never asks").otherwise(codexApprovalDefault)
 	}
 	return undecided
 }
@@ -272,19 +282,23 @@ var codexWebSearchEffect rowEffect = func(
 	node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
 	searchesLive := codexSandboxMode(document) == codexFullAccess
+	without := "cached search results"
+	if searchesLive {
+		without = "live web search"
+	}
 	switch node.Scalar {
 	case codexSearchOff:
-		return restricts("the agent cannot search the web")
+		return restricts("the agent cannot search the web").otherwise(without)
 	case "indexed":
 		if searchesLive {
-			return restricts("the agent searches an index, not the live web")
+			return restricts("the agent searches an index, not the live web").otherwise(without)
 		}
-		return loosens("the agent searches more than codex's cache")
+		return loosens("the agent searches more than codex's cache").otherwise(without)
 	case "live":
 		if searchesLive {
 			return harmless
 		}
-		return loosens("the agent searches the live web")
+		return loosens("the agent searches the live web").otherwise(without)
 	case "cached":
 		return harmless
 	}

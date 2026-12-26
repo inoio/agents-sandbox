@@ -125,3 +125,13 @@ func TestPatternPathNamesTheKeysWithoutTheSubtreeSegment(t *testing.T) {
 		}
 	}
 }
+
+func TestSetKnowsWhatPatternsLieBelowAPath(t *testing.T) {
+	t.Parallel()
+	set := NewSet([]Pattern{mustCompile(t, "mcp.srv.**"), mustCompile(t, "theme")})
+
+	require.True(t, set.Below([]string{"mcp"}))
+	require.False(t, set.Below([]string{"mcp", "srv"}))
+	require.False(t, set.Below([]string{"theme"}))
+	require.False(t, set.Below([]string{"other"}))
+}

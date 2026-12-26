@@ -48,110 +48,6 @@ func TestRunCommandHasNoOpenCodeVersionFlag(t *testing.T) {
 // bind set includes them, so binding would find a flag if one existed. Assert
 // the commands that consume them register none, so the keys cannot be set via a
 // CLI flag that would shadow the env/config value.
-// TestRunFirstRunSeedOffersToLeaveOutAnUnsupportedServer pins the offer: the
-// prompt names the entry and the reason, never a value, an accepted offer
-// imports the rest and reports the omission, and a declined one imports nothing.
-func TestRunFirstRunSeedOffersToLeaveOutAnUnsupportedServer(t *testing.T) {
-	for _, accept := range []bool{true, false} {
-		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
-			initTestProjectDir(t)
-			enableLearnMode(t)
-			enableStrictConfigTransfer(t)
-
-			captureSessionRun(t)
-			root, ui := setupRunMocks(
-				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
-			)
-			paths := configpaths.Get()
-			hostHome, err := paths.UserHomeDir()
-			if err != nil {
-				t.Fatalf("UserHomeDir: %v", err)
-			}
-			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
-			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
-				t.Fatalf("create host config dir: %v", err)
-			}
-			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
-				`{"share":"disabled","mcp":{"jira":{"type":"remote","url":"https://jira.example.com/m",`+
-					`"headers":{"Cookie":"session-AAAAAAAA"}}}}`)
-			config := paths.UserSlugConfigDir(effectiveConfigSlugForTest(t, mustIdentity(t, ".")))
-			if err := os.MkdirAll(config, 0o755); err != nil {
-				t.Fatalf("create slug config dir: %v", err)
-			}
-			testutil.WriteFile(t, config, "config.yaml", "learn:\n  safe-key-patterns:\n    - mcp.**\n")
-
-			ui.IsInteractiveResult = true
-			ui.ConfirmResult = accept
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
-			}
-			if err := root.Execute(); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-
-			if len(ui.ConfirmCalls) != 1 {
-				t.Fatalf("Confirm calls = %d, want the omission offer asked once", len(ui.ConfirmCalls))
-			}
-			prompt := ui.ConfirmCalls[0]
-			if !strings.Contains(prompt, "mcp.jira") || strings.Contains(prompt, "session-AAAAAAAA") {
-				t.Errorf("prompt = %q, want the entry named and no value", prompt)
-			}
-			managed, readErr := os.ReadFile(filepath.Join(config, "opencode2", "opencode.jsonc"))
-			if accept != (readErr == nil) {
-				t.Errorf("managed config present = %v, want %v", readErr == nil, accept)
-			}
-			if accept && (strings.Contains(string(managed), "jira") || !strings.Contains(string(managed), "share")) {
-				t.Errorf("managed config = %q, want the rest without the server", managed)
-			}
-			infos := strings.Join(ui.InfoCalls, "\n")
-			if accept != strings.Contains(infos, "left out mcp.jira of your host config") {
-				t.Errorf("info lines = %q, want the omission reported only on acceptance", infos)
-			}
-		})
-	}
-}
-
-func TestLeaveOutEntriesNamesEachEntryItsReasonAndTheKeptConfig(t *testing.T) {
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-
-	accepted := leaveOutEntries(ui, firstrun.OmitOffer{
-		Agent: "opencode2", HostPath: "/home/u/.config/opencode/opencode.jsonc",
-		Entries: []firstrun.OmittedEntry{
-			{Location: []string{"mcp", "servers", "jira"}, Reason: "header cannot be copied"},
-			{Location: []string{"mcp", "servers", "<key 1>"}, Reason: "other"},
-		},
-	})
-
-	if !accepted || len(ui.ConfirmCalls) != 1 {
-		t.Fatalf("accepted = %v, confirm calls = %d, want one accepted prompt", accepted, len(ui.ConfirmCalls))
-	}
-	prompt := ui.ConfirmCalls[0]
-	for _, want := range []string{
-		"opencode2 cannot import", "  mcp.servers.jira (header cannot be copied)\n",
-		"  mcp.servers.<key 1> (other)\n", "Import the rest without them? They stay in your host config and are not copied.",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
-		}
-	}
-}
-
-func TestLeaveOutEntriesSaysWhatALeftOutFormatterTableLoses(t *testing.T) {
-	const lost = "Your formatters do not run in the sandbox"
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
-
-	for _, location := range [][]string{{"mcp", "servers", "formatter"}, {"formatter"}} {
-		leaveOutEntries(ui, firstrun.OmitOffer{
-			Agent: "opencode2", HostPath: "x",
-			Entries: []firstrun.OmittedEntry{{Location: location, Reason: "other"}},
-		})
-	}
-
-	if strings.Contains(ui.ConfirmCalls[0], lost) || !strings.Contains(ui.ConfirmCalls[1], lost) {
-		t.Errorf("prompts = %q, want only the formatter table to say %q", ui.ConfirmCalls, lost)
-	}
-}
-
 func TestChoosePluginAsksToImportOrLeaveOutNamingTheLostCheck(t *testing.T) {
 	offer := firstrun.PluginOffer{
 		Agent: "opencode2", HostPath: "/h/opencode.jsonc", ScopeDir: "/s/opencode2",
@@ -236,14 +132,6 @@ func requireInPrompt(t *testing.T, prompt string, wants ...string) {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
 		}
-	}
-}
-
-func TestLeaveOutEntriesDeclinesWhenThePromptFails(t *testing.T) {
-	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
-
-	if leaveOutEntries(ui, firstrun.OmitOffer{Agent: "opencode2", HostPath: "x", Entries: nil}) {
-		t.Error("a failed prompt must decline")
 	}
 }
 
@@ -701,8 +589,16 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", source)
 	managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
 	ui.IsInteractiveResult = true
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-		return string(firstrun.ChoiceLearnFromHost), nil
+	// An edit while the summary is open refuses the import.
+	ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		if strings.HasPrefix(prompt, "Import `") {
+			content, err := os.ReadFile(filepath.Join(hostConfigDir, "opencode.jsonc"))
+			if err != nil {
+				return "", err
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", string(content)+" ")
+		}
+		return learnFromHostAndAccept(prompt, choices, defaultKey)
 	}
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
@@ -744,7 +640,10 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, independent, "opencode-extra.jsonc", `{"snapshot":false}`)
-	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+	ui.SelectFn = func(question string, choices []termio.Choice, defaultKey string) (string, error) {
+		if strings.HasPrefix(question, "Import `") {
+			return learnFromHostAndAccept(question, choices, defaultKey)
+		}
 		if !strings.Contains(question, "existing launcher configuration") {
 			t.Errorf("setup prompt does not explain existing config: %q", question)
 		}
@@ -1170,30 +1069,71 @@ func assertSetupOwnerAvailable(t *testing.T, key state.Key) {
 	release()
 }
 
-// declineLeavingOut answers the omission prompt no and every other confirmation
-// with answer, so a test of the declare offer is not swallowed by the omission
-// offer that comes first.
-func declineLeavingOut(answer bool) func(string) bool {
-	return func(prompt string) bool {
-		return answer && !strings.Contains(prompt, "cannot import:")
+// learnFromHostAndAccept answers the first-run menu with the host import, the
+// import summary with accept, and an unreviewed setting with take over.
+func learnFromHostAndAccept(prompt string, _ []termio.Choice, _ string) (string, error) {
+	switch {
+	case strings.HasPrefix(prompt, "Import `"):
+		return summaryAccept, nil
+	case strings.HasPrefix(prompt, "`"):
+		return settingTake, nil
+	}
+	return string(firstrun.ChoiceLearnFromHost), nil
+}
+
+// answerSeed answers the first-run menu with the host import, and each later
+// selection with the next of answers.
+func answerSeed(ui *termiotest.Mock, summaries *[]string, answers ...string) {
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.HasPrefix(prompt, "Import ") && !strings.HasPrefix(prompt, "`") {
+			return string(firstrun.ChoiceLearnFromHost), nil
+		}
+		*summaries = append(*summaries, prompt)
+		if len(answers) == 0 {
+			return "", errors.New("no answer left")
+		}
+		answer := answers[0]
+		answers = answers[1:]
+		return answer, nil
 	}
 }
 
-// declareOfferCalls returns the confirmation prompts that are not the omission offer.
-func declareOfferCalls(calls []string) []string {
-	return slices.DeleteFunc(slices.Clone(calls), func(prompt string) bool {
-		return strings.Contains(prompt, "cannot import:")
-	})
-}
-
-// TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
-// seed for opencode2 with a host config holding a local MCP server, an
-// unreviewed path: the interactive run offers it once, and accepting writes the
-// pattern to the per-slug scope and installs the managed config; declining
-// installs nothing.
-func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
-	for _, accept := range []bool{true, false} {
-		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
+// TestRunFirstRunSeedShowsTheImportSummary drives the production seed for
+// opencode2 through the import summary: it names every setting and no secret,
+// an accepted summary takes what is recommended, a switched program is saved as
+// a pattern, "import nothing" installs nothing, and the report says so.
+func TestRunFirstRunSeedShowsTheImportSummary(t *testing.T) {
+	const config = `{"share":"disabled","theme":"x","mcp":{"servers":{` +
+		`"jira":{"type":"remote","url":"https://jira.example.com/m","headers":{"Cookie":"session-AAAAAAAA"}},` +
+		`"docs":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+		`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}},` +
+		`"srv":{"type":"local","command":["npx","server"]}}}}`
+	for name, test := range map[string]struct {
+		answers     []string
+		numbers     string
+		wantManaged []string
+		wantAbsent  []string
+		wantSaved   []string
+		wantInfo    []string
+	}{
+		"accept": {
+			answers:     []string{"a", "l", "l"},
+			wantManaged: []string{"share"}, wantAbsent: []string{"jira", "srv", "theme"},
+			wantInfo: []string{"left out mcp.servers.jira of your host config", "left out mcp.servers.srv"},
+		},
+		"take everything": {
+			answers:     []string{"c", "a"},
+			numbers:     "2-4",
+			wantManaged: []string{"theme", "docs", "npx"}, wantAbsent: []string{"jira", "tok-AAAAAAAAAAAA"},
+			wantSaved: []string{"theme", "mcp.servers.srv.**"},
+			wantInfo:  []string{"stored the token of mcp.servers.docs.headers.Authorization as a secret for mcp.example.com"},
+		},
+		"nothing": {
+			answers:  []string{"n"},
+			wantInfo: []string{"imported nothing of your opencode2 config"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
 			initTestProjectDir(t)
 			enableLearnMode(t)
 			enableStrictConfigTransfer(t)
@@ -1211,34 +1151,55 @@ func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
 			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
 				t.Fatalf("create host config dir: %v", err)
 			}
-			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
-				`{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`)
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", config)
+			if err := os.MkdirAll(paths.UserConfigDir(), 0o755); err != nil {
+				t.Fatalf("create user config dir: %v", err)
+			}
+			testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml",
+				"learn:\n  safe-key-patterns:\n    opencode2: ['a/b']\n")
 			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
+			var summaries []string
 			ui.IsInteractiveResult = true
-			ui.ConfirmFn = declineLeavingOut(accept)
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
-			}
+			answerSeed(ui, &summaries, test.answers...)
+			ui.InputFn = func(string, string) (string, error) { return test.numbers, nil }
 			if err := root.Execute(); err != nil {
 				t.Fatalf("run: %v", err)
 			}
 
-			if len(declareOfferCalls(ui.ConfirmCalls)) != 1 {
-				t.Errorf(
-					"Confirm calls = %d, want the declare offer asked once",
-					len(declareOfferCalls(ui.ConfirmCalls)),
-				)
+			if len(summaries) == 0 {
+				t.Fatal("no summary asked")
 			}
-			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
-			_, statErr := os.Stat(managed)
-			if accept != (statErr == nil) {
-				t.Errorf("managed config present = %v, want %v", statErr == nil, accept)
+			requireInPrompt(t, summaries[0], "mcp.servers.jira", "mcp.servers.srv", "theme")
+			if strings.Contains(strings.Join(summaries, "\n"), "tok-AAAAAAAAAAAA") {
+				t.Errorf("summaries = %q, want no secret", summaries)
 			}
-			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
-			if accept != strings.Contains(string(config), "mcp.srv.**") {
-				t.Errorf("per-slug config = %q, want the pattern written only on acceptance", config)
+			managed, readErr := os.ReadFile(
+				filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc"))
+			if (readErr == nil) != (len(test.wantManaged) > 0) {
+				t.Errorf("managed config present = %v, want %v", readErr == nil, len(test.wantManaged) > 0)
 			}
+			for _, want := range test.wantManaged {
+				if !strings.Contains(string(managed), want) {
+					t.Errorf("managed config = %q, want %q", managed, want)
+				}
+			}
+			for _, absent := range test.wantAbsent {
+				if strings.Contains(string(managed), absent) {
+					t.Errorf("managed config = %q, want no %q", managed, absent)
+				}
+			}
+			saved, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
+			if len(test.wantSaved) == 0 && strings.Contains(string(saved), "safe-key-patterns") {
+				t.Errorf("per-slug config = %q, want no saved pattern", saved)
+			}
+			for _, want := range test.wantSaved {
+				if !strings.Contains(string(saved), want) {
+					t.Errorf("per-slug config = %q, want pattern %q", saved, want)
+				}
+			}
+			requireInPrompt(t, strings.Join(ui.InfoCalls, "\n"), test.wantInfo...)
+			requireInPrompt(t, strings.Join(ui.WarnCalls, "\n"), "learn.safe-key-patterns.opencode2 in the user config")
 		})
 	}
 }
@@ -1291,127 +1252,6 @@ func TestRunFirstRunSeedUsesTheHeuristicWithoutTheStrictSwitch(t *testing.T) {
 	config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
 	if strings.Contains(string(config), "safe-key-patterns") {
 		t.Errorf("per-slug config = %q, want no saved pattern", config)
-	}
-}
-
-// TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier pins the offer's
-// display and answer: each path shows as the pattern it saves (a container with
-// everything below it, a path no pattern names says so), an accepted offer is
-// saved only when the unit installs, an offer that names nothing asks nothing,
-// a failed confirmation saves nothing, and an unusable tier entry is reported
-// before the seed runs.
-func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) {
-	cases := map[string]struct {
-		document   string
-		confirmErr error
-		wantAsked  bool
-		wantSaved  bool
-		wantPrompt []string
-		wantInfo   string
-		wantAbsent string
-	}{
-		"every kind of path": {
-			// The path no pattern names keeps the unit from installing, so
-			// the accepted patterns are not saved.
-			document:  `{"**":1,"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`,
-			wantAsked: true, wantSaved: false,
-			wantPrompt: []string{
-				"holds settings outside the reviewed transfer policy for opencode2:\n",
-				"  <key 1> (cannot be named by a pattern)\n", "  mcp.srv and everything below it\n", "  theme\n",
-				"Allow these settings to be copied",
-			},
-		},
-		"every path nameable": {
-			document: `{"theme":"x"}`, wantAsked: true, wantSaved: true,
-			wantPrompt: []string{"  theme\n", "Allow these settings to be copied"},
-			wantAbsent: "Header tokens",
-		},
-		"a header token": {
-			document: `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
-				`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
-			wantAsked: true, wantSaved: true,
-			wantPrompt: []string{
-				"Header tokens are stored as secrets for this repository, sent only to the named host",
-				"  mcp.servers.jira.headers.Authorization -> mcp.example.com\n",
-			},
-			wantInfo: "stored the token of mcp.servers.jira.headers.Authorization as a secret for mcp.example.com",
-		},
-		"nothing nameable": {document: `{"**":1}`, wantAsked: false, wantSaved: false, wantPrompt: nil},
-		"confirmation fails": {
-			document: `{"theme":"x"}`, confirmErr: errors.New("terminal closed"),
-			wantAsked: true, wantSaved: false, wantPrompt: nil,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			initTestProjectDir(t)
-			enableLearnMode(t)
-			enableStrictConfigTransfer(t)
-
-			captureSessionRun(t)
-			root, ui := setupRunMocks(
-				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
-			)
-			paths := configpaths.Get()
-			hostHome, err := paths.UserHomeDir()
-			if err != nil {
-				t.Fatalf("UserHomeDir: %v", err)
-			}
-			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
-			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
-				t.Fatalf("create host config dir: %v", err)
-			}
-			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", tc.document)
-			if err := os.MkdirAll(paths.UserConfigDir(), 0o755); err != nil {
-				t.Fatalf("create user config dir: %v", err)
-			}
-			testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml",
-				"learn:\n  safe-key-patterns:\n    opencode2: ['a/b']\n")
-			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
-
-			ui.IsInteractiveResult = true
-			ui.ConfirmFn = declineLeavingOut(true)
-			ui.ConfirmErr = tc.confirmErr
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
-			}
-			if err := root.Execute(); err != nil {
-				t.Fatalf("run: %v", err)
-			}
-
-			if asked := len(declareOfferCalls(ui.ConfirmCalls)) == 1; asked != tc.wantAsked {
-				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
-			}
-			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
-			if saved := strings.Contains(string(config), "safe-key-patterns"); saved != tc.wantSaved {
-				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
-			}
-			prompt := strings.Join(declareOfferCalls(ui.ConfirmCalls), "\n")
-			if tc.wantAbsent != "" && strings.Contains(prompt, tc.wantAbsent) {
-				t.Errorf("confirmation prompt = %q, want no %q", prompt, tc.wantAbsent)
-			}
-			if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, tc.wantInfo) {
-				t.Errorf("info lines = %q, want them to contain %q", infos, tc.wantInfo)
-			}
-			for _, want := range tc.wantPrompt {
-				if !strings.Contains(prompt, want) {
-					t.Errorf("confirmation prompt = %q, want it to contain %q", prompt, want)
-				}
-			}
-			if infos := strings.Join(
-				ui.InfoCalls,
-				"\n",
-			); strings.Contains(
-				infos,
-				"outside the reviewed transfer policy",
-			) {
-				t.Errorf("info messages = %q, want the preview only in the prompt, which no log level hides", infos)
-			}
-			if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings,
-				"learn.safe-key-patterns.opencode2 in the user config") {
-				t.Errorf("warnings = %q, want the unusable tier entry reported", warnings)
-			}
-		})
 	}
 }
 
@@ -1627,9 +1467,9 @@ func TestRunFirstRunOffersTheStrictSeedBesideOnlyASecretDeclaration(t *testing.T
 	}
 	offered := false
 	ui.IsInteractiveResult = true
-	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+	ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
 		offered = true
-		return string(firstrun.ChoiceLearnFromHost), nil
+		return learnFromHostAndAccept(prompt, choices, defaultKey)
 	}
 
 	if err := root.Execute(); err != nil {
@@ -1687,9 +1527,7 @@ func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T)
 
 			ui.IsInteractiveResult = true
 			ui.ConfirmResult = accept
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
-			}
+			ui.SelectFn = learnFromHostAndAccept
 			if err := root.Execute(); err != nil {
 				t.Fatalf("run: %v", err)
 			}
@@ -2382,9 +2220,7 @@ func TestRunFirstRunSeedReportsTheStateItLeavesOut(t *testing.T) {
 			testutil.WriteFile(t, hostConfigDir, "config.toml",
 				"model = \"gpt-5\"\n"+state)
 			ui.IsInteractiveResult = true
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
-			}
+			ui.SelectFn = learnFromHostAndAccept
 
 			if err := root.Execute(); err != nil {
 				t.Fatalf("run: %v", err)

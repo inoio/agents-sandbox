@@ -48,26 +48,25 @@ type = "command"
 command = "echo finished"
 `
 
-func leaveOutEverything(offers *[]OmitOffer) func(OmitOffer) bool {
-	return func(offer OmitOffer) bool {
-		*offers = append(*offers, offer)
-		return true
-	}
-}
-
 func TestCodexSeedImportsARealisticConfigWithoutWhatTheUserLeavesOut(t *testing.T) {
 	host := newCodexHost(t, map[string]string{".codex/config.toml": codexRealisticConfig})
-	var omissions []OmitOffer
+	var summaries []SummaryOffer
 	var hooks []HookOffer
 
 	result, err := host.seed(t, true, SeedOptions{
-		OmitEntries: leaveOutEverything(&omissions), SelectHooks: recordOffers(&hooks),
+		ChooseSettings: leaveOutSettings(
+			&summaries,
+			"notify",
+			"mcp_servers.docs",
+			"mcp_servers.jira",
+		),
+		SelectHooks: recordOffers(&hooks),
 	})
 
 	require.NoError(t, err)
 	require.Len(t, hooks, 1, "the hooks are asked about once")
-	require.Len(t, omissions, 1)
-	require.Equal(t, [][]string{{"notify"}, {"mcp_servers", "docs"}, {"mcp_servers", "jira"}}, result.OmittedEntries)
+	require.Len(t, summaries, 1)
+	require.Equal(t, []string{"mcp_servers.docs", "mcp_servers.jira", "notify"}, result.LeftOutSettings)
 	require.Equal(t, []string{"projects", "notice", "tui.model_availability_nux"}, result.DroppedState)
 	require.Equal(t, 1, result.Secrets)
 	require.Equal(t, HookImport{Imported: 1}, result.CodexHooks)
@@ -77,7 +76,7 @@ func TestCodexSeedImportsARealisticConfigWithoutWhatTheUserLeavesOut(t *testing.
 	require.Equal(t, map[string]any{
 		"model": "gpt-5.5", "model_provider": "corp", "model_reasoning_effort": "high",
 		"approval_policy": "on-request", "tool_output_token_limit": int64(12000),
-		"tui": map[string]any{"theme": "nord"}, "mcp_servers": map[string]any{},
+		"tui": map[string]any{"theme": "nord"},
 		"model_providers": map[string]any{"corp": map[string]any{
 			"name": "Corp LLM", "base_url": "https://llm.corp.example/v1", "wire_api": "responses",
 			"env_key": "CORP_API_KEY",

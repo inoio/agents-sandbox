@@ -290,7 +290,7 @@ func TestReviewImportAuthorizesWhatIsNeededBesideARefusedSetting(t *testing.T) {
 		`{"mcpServers": {"ok": {"command": "npx"}, "bad": {"apiKey": "sample-secret"}}}`))
 
 	require.NotNil(t, namedSetting(t, result, "mcpServers.bad").Refusal)
-	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers"}, Container: true}},
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcpServers", "ok"}, Container: true}},
 		namedSetting(t, result, "mcpServers.ok").Consent)
 	require.Empty(t, namedSetting(t, result, "mcpServers.bad").Consent)
 }
@@ -344,4 +344,11 @@ func TestLineTextsHideNothingForAnEmptyStoredValue(t *testing.T) {
 
 	require.False(t, texts.hides("plain"))
 	require.True(t, texts.hides("tiny"))
+}
+
+func TestReviewImportNumbersANameWithATokenRun(t *testing.T) {
+	t.Parallel()
+	result := review(t, claudeCodeTransferPolicy(), claudeSettings(`{"q7rk2mzp9xlt4vbn8yhd": true}`))
+
+	require.Equal(t, "entry 1", result.Settings[0].Name)
 }

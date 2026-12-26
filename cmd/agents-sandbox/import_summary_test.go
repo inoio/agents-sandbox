@@ -1,0 +1,485 @@
+package main
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+)
+
+const summaryClaudeSettings = `{
+  "model": "opus",
+  "theme": "dark",
+  "verbose": true,
+  "cleanupPeriodDays": 30,
+  "permissions": {
+    "deny": ["Read(./.env)", "Bash(rm -rf *)"],
+    "allow": ["Bash(npm test:*)", "Bash(git diff:*)"],
+    "defaultMode": "bypassPermissions"
+  },
+  "env": {"ANTHROPIC_API_KEY": "sk-ant-api03-summarytestsecretvalue"},
+  "apiKeyHelper": "~/bin/key.sh",
+  "statusLine": {"type": "command", "command": "jq -r .model.display_name"},
+  "spinnerTips": true,
+  "fooPolicy": {"a": 1}
+}`
+
+// summaryOffer is the offer the seed would make for one host file.
+func summaryOffer(t *testing.T, agentName, path, content string) firstrun.SummaryOffer {
+	t.Helper()
+	policy, ok := transfer.PolicyFor(agentName)
+	require.True(t, ok)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed,
+		Files:  []transfer.UnitFile{{Path: path, Content: []byte(content)}},
+		Shared: transfer.TransferRequest{Direction: transfer.TransferSeed},
+	}
+	return firstrun.SummaryOffer{
+		Agent: agentName, HostPaths: []string{path}, Hidden: nil,
+		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+	}
+}
+
+func claudeOffer(t *testing.T, content string) firstrun.SummaryOffer {
+	t.Helper()
+	return summaryOffer(t, "claude-code", "/home/u/.claude/settings.json", content)
+}
+
+// dialog scripts the answers of one summary and records its questions.
+type dialog struct {
+	termiotest.Mock
+
+	answers, inputs []string
+	questions       []string
+}
+
+func scripted(answers ...string) *dialog {
+	d := &dialog{IsInteractiveResult: true, answers: answers}
+	d.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+		d.questions = append(d.questions, renderedChoices(prompt, choices, defaultKey))
+		if len(d.answers) == 0 {
+			return "", errors.New("no answer left")
+		}
+		answer := d.answers[0]
+		d.answers = d.answers[1:]
+		return answer, nil
+	}
+	d.InputFn = func(string, string) (string, error) {
+		if len(d.inputs) == 0 {
+			return "", errors.New("no input left")
+		}
+		input := d.inputs[0]
+		d.inputs = d.inputs[1:]
+		return input, nil
+	}
+	return d
+}
+
+func renderedChoices(prompt string, choices []termio.Choice, defaultKey string) string {
+	var lines strings.Builder
+	lines.WriteString(prompt)
+	for _, choice := range choices {
+		marker := ""
+		if choice.Key == defaultKey {
+			marker = " (default)"
+		}
+		lines.WriteString("\n  " + choice.Key + ") " + choice.Label + marker + " - " + choice.Description)
+	}
+	return lines.String()
+}
+
+func namesOf(offer firstrun.SummaryOffer, indexes []int) []string {
+	review := offer.Review(nil)
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		names = append(names, review.Settings[index].Name)
+	}
+	return names
+}
+
+func TestImportSummaryGroupsNumbersAndExplainsEverySetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "l", "t")
+	offer := claudeOffer(t, summaryClaudeSettings)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, `Import `+"`/home/u/.claude/settings.json`"+` into the sandbox?
+
+Take over:
+    1  permissions.deny         Read(./.env), Bash(rm -rf *)              restricts the agent
+    2  permissions.allow        Bash(npm test:*), Bash(git diff:*)        the agent does this without asking
+    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com
+       harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
+
+Leave out:
+    8  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
+       permissions.defaultMode  line 9                                    cannot be taken over: a value is outside `+
+		`what the transfer policy admits; without it: auto mode, or asking where auto mode is not available
+       apiKeyHelper             line 12                                   cannot be taken over: it holds a credential
+
+You decide:
+    9  spinnerTips              true or false, line 14                    not reviewed
+   10  fooPolicy                a table with 1 entry, line 15             not reviewed
+
+Taking over a setting that is `+"`not reviewed`"+` also saves its name to learn.safe-key-patterns for this repository.
+
+  a) Accept (default) - as listed; 9, 10 asked next
+  c) Change - enter the numbers to switch
+  v) Show values - unreviewed ones may contain a password or token
+  n) Import nothing - leave the config on your host`, ui.questions[0])
+	require.Contains(t, ui.questions[1], "`spinnerTips` (/home/u/.claude/settings.json, line 14): "+
+		"agents-sandbox has not reviewed this setting.\nLeft out: if it restricts the agent, that restriction is "+
+		"then missing in the sandbox.")
+	require.Equal(t, []string{"permissions.defaultMode", "apiKeyHelper", "statusLine", "spinnerTips"},
+		namesOf(offer, answer.LeftOut))
+	require.False(t, answer.ImportNothing)
+	require.Equal(t, []string{
+		"first-run setup: taking over permissions.allow: the agent does this without asking",
+		"first-run setup: leaving out spinnerTips: if it restricts the agent, that restriction is then missing in the sandbox",
+		"first-run setup: taking over fooPolicy: not reviewed",
+	}, ui.WarnCalls)
+}
+
+func TestImportSummaryAsksNothingMoreWhenEverythingIsRecommended(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"model":"opus"}`))
+
+	require.Equal(t, firstrun.SummaryAnswer{LeftOut: nil}, answer)
+	require.Len(t, ui.questions, 1)
+	require.Contains(t, ui.questions[0], "a) Accept (default) - as listed\n")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestImportSummarySwitchesTheNumbersEntered(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "c", "c", "a")
+	ui.inputs = []string{"nine", "1-2, 2", "2"}
+	offer := claudeOffer(t, `{"model":"opus","theme":"dark","permissions":{"deny":["a"]},"fooPolicy":true}`)
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[1], "Nothing was switched: enter numbers from 1 to 4, such as `1 5-7`.")
+	require.Contains(t, ui.questions[2], "Leave out:\n    1  permissions.deny")
+	require.Contains(t, ui.questions[2], "the restriction is then missing in the sandbox")
+	require.Contains(t, ui.questions[2], "harmless: 3 theme")
+	require.Contains(t, ui.questions[3], "harmless: 2 model, 3 theme")
+	// fooPolicy stays undecided and is asked, which the script cannot answer.
+	require.True(t, answer.ImportNothing)
+}
+
+func TestImportSummaryDoesNotAskAgainAboutASwitchedSetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1"}
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"fooPolicy":true}`))
+
+	require.Empty(t, answer.LeftOut)
+	require.False(t, answer.ImportNothing)
+	require.Len(t, ui.questions, 2)
+}
+
+func TestImportSummaryShowsValuesOnRequest(t *testing.T) {
+	t.Parallel()
+	ui := scripted("v", "a", "v", "l")
+
+	chooseImportSettings(ui, claudeOffer(t, `{"model":"opus","fooPolicy":{"a":1}}`))
+
+	require.NotContains(t, ui.questions[0], `"opus"`)
+	require.Contains(t, ui.questions[1], "Values:\n    1  model = \"opus\"\n    2  fooPolicy = {\"a\": 1}")
+	require.NotContains(t, ui.questions[1], "Values:\nValues")
+	require.NotContains(t, ui.questions[2], `{"a": 1}`)
+	require.Contains(t, ui.questions[3], "\n{\"a\": 1}\n")
+}
+
+func TestImportSummaryOffersToLeaveOutManyUndecidedSettings(t *testing.T) {
+	t.Parallel()
+	const six = `{"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1}`
+	for name, test := range map[string]struct {
+		leaveAll bool
+		answers  []string
+		leftOut  int
+		asked    int
+	}{
+		"leave all out": {true, []string{"a"}, 6, 1},
+		"ask each":      {false, []string{"a", "t", "t", "t", "t", "t", "l"}, 1, 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted(test.answers...)
+			ui.ConfirmResult = test.leaveAll
+
+			answer := chooseImportSettings(ui, claudeOffer(t, six))
+
+			require.Len(t, ui.ConfirmCalls, 1)
+			require.Contains(t, ui.ConfirmCalls[0], "6 settings have no recommendation:\n  a1\n  a2\n")
+			require.Len(t, answer.LeftOut, test.leftOut)
+			require.Len(t, ui.questions, test.asked)
+		})
+	}
+}
+
+func TestImportSummaryAsksFiveUndecidedSettingsOneByOne(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t", "t", "t", "t", "t")
+
+	chooseImportSettings(ui, claudeOffer(t, `{"a1":1,"a2":1,"a3":1,"a4":1,"a5":1}`))
+
+	require.Empty(t, ui.ConfirmCalls)
+	require.Len(t, ui.questions, 6)
+}
+
+func TestImportSummaryImportsNothingWhenAQuestionFails(t *testing.T) {
+	t.Parallel()
+	const six = `{"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1}`
+	for name, test := range map[string]struct {
+		content    string
+		answers    []string
+		confirmErr error
+	}{
+		"nothing chosen":    {`{"model":"opus"}`, []string{"n"}, nil},
+		"the summary":       {`{"model":"opus"}`, nil, nil},
+		"the numbers":       {`{"model":"opus"}`, []string{"c"}, nil},
+		"one setting":       {`{"fooPolicy":1}`, []string{"a"}, nil},
+		"leave all of them": {six, []string{"a"}, errors.New("closed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted(test.answers...)
+			ui.ConfirmErr = test.confirmErr
+
+			require.Equal(t, firstrun.SummaryAnswer{ImportNothing: true},
+				chooseImportSettings(ui, claudeOffer(t, test.content)))
+		})
+	}
+}
+
+func TestImportSummaryLeavesOutWhatCannotStayAlone(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a", "a")
+	// The provider is the second setting listed.
+	ui.inputs = []string{"2"}
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"model = \"m\"\nmodel_provider = \"acme\"\n[model_providers.acme]\nbase_url = \"https://llm.example.com\"\n")
+
+	ui.inputs = []string{"3"}
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[1],
+		"`model_provider` cannot stay without `model_providers.acme`, so it is left out too.")
+	require.Equal(t, []string{"model_provider", "model_providers.acme"}, namesOf(offer, answer.LeftOut))
+}
+
+func TestImportSummaryListsWhatCannotBeTakenOverWithoutANumber(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := claudeOffer(t, `{"model":"opus","theme":"dark"}`)
+	review := offer.Review
+	offer.Hidden = map[int]bool{1: true}
+	offer.Review = func(leftOut []int) transfer.ImportReview {
+		result := review(leftOut)
+		result.Settings[0].Missing = []transfer.MissingSecret{{EnvVar: "ACME_KEY"}}
+		return result
+	}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(
+		t,
+		ui.questions[0],
+		"Leave out:\n       model  opus  cannot be taken over: needs the secret ACME_KEY, "+
+			"which is not declared",
+	)
+	require.NotContains(t, ui.questions[0], "theme")
+	require.True(t, slices.Equal([]int{0}, answer.LeftOut))
+}
+
+func TestImportSummarySaysWhatALeftOutFormatterTableLoses(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+
+	chooseImportSettings(ui, summaryOffer(t, "opencode2", "/h/opencode.jsonc",
+		`{"formatter":{"x":{"command":["x"],"environment":{"A":"b"}}}}`))
+
+	require.Contains(t, ui.questions[0], "; your formatters do not run in the sandbox")
+}
+
+func TestImportSummaryShowsLongValuesWithoutRefusingTheImport(t *testing.T) {
+	t.Parallel()
+	var settings []string
+	for _, name := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		settings = append(settings, `"`+name+`":"`+strings.Repeat("word ", 700)+`"`)
+	}
+	ui := scripted("v", "a", "l", "l", "l", "l", "l")
+
+	answer := chooseImportSettings(ui, claudeOffer(t, "{"+strings.Join(settings, ",")+"}"))
+
+	require.Empty(t, answer.Refusal)
+	require.Len(t, answer.LeftOut, 5)
+}
+
+func TestImportSummaryRefusesWhatIsTooLongToRead(t *testing.T) {
+	t.Parallel()
+	var settings []string
+	for index := range maxSummaryLines {
+		settings = append(settings, `"setting`+strings.Repeat("x", index%40)+string(rune('a'+index/40))+`":1`)
+	}
+
+	answer := chooseImportSettings(scripted("a"), claudeOffer(t, "{"+strings.Join(settings, ",")+"}"))
+
+	require.Contains(t, answer.Refusal, "`/home/u/.claude/settings.json` are too many to show")
+}
+
+func TestParseNumbers(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]int{"1 5-7": {1, 5, 6, 7}, "2,2": {2}, "": nil} {
+		numbers, ok := parseNumbers(text, 7)
+		require.True(t, ok, text)
+		require.Equal(t, want, numbers, text)
+	}
+	for _, text := range []string{"0", "8", "7-6", "x", "1-", "-1"} {
+		_, ok := parseNumbers(text, 7)
+		require.False(t, ok, text)
+	}
+}
+
+// opencode2Offer is the offer for host files of one opencode2 unit, given as
+// path and content pairs.
+func opencode2Offer(t *testing.T, pathsAndContents ...string) firstrun.SummaryOffer {
+	t.Helper()
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	request := transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed, Files: nil,
+		Shared: transfer.TransferRequest{Direction: transfer.TransferSeed},
+	}
+	var paths []string
+	for index := 0; index < len(pathsAndContents); index += 2 {
+		paths = append(paths, pathsAndContents[index])
+		request.Files = append(request.Files, transfer.UnitFile{
+			Path: pathsAndContents[index], Content: []byte(pathsAndContents[index+1]),
+		})
+	}
+	return firstrun.SummaryOffer{
+		Agent: "opencode2", HostPaths: paths, Hidden: nil,
+		Review: func(leftOut []int) transfer.ImportReview { return transfer.ReviewImport(request, leftOut) },
+	}
+}
+
+func TestImportSummaryNamesTheFileOfEachSettingOfTwoFiles(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, opencode2Offer(t,
+		"/home/u/.config/opencode/opencode.json", `{"model":"anthropic/claude-sonnet-4-5"}`,
+		"/home/u/.config/opencode/opencode.jsonc", `{"username":"u"}`))
+
+	require.Contains(t, ui.questions[0], "in opencode.json")
+	require.Contains(t, ui.questions[0], "in opencode.jsonc")
+}
+
+func TestImportSummaryNamesWhatStillMentionsALeftOutServer(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, opencode2Offer(t, "/home/u/.config/opencode/opencode.json",
+		`{"mcp":{"jira":{"type":"local","command":["jira-mcp"]}},"username":"jira"}`))
+
+	require.Contains(t, ui.questions[0], "mentions it and keeps the mention")
+}
+
+func TestImportSummarySaysWhatAppliesWithoutASetting(t *testing.T) {
+	t.Parallel()
+	ui := scripted("n")
+
+	chooseImportSettings(ui, claudeOffer(t, `{"permissions":{"defaultMode":"plan"}}`))
+
+	require.Contains(t, ui.questions[0], "without it: ")
+}
+
+func TestImportSummarySaysWhenNothingCanBeImportedAsChosen(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "l", "n")
+
+	answer := chooseImportSettings(ui, claudeOffer(t,
+		`{"permissions":{"allow":["Bash(echo q7Rk2mZp9xLt4vBn)"]},"fooPolicy":{"apiKey":"q7Rk2mZp9xLt4vBn"}}`))
+
+	require.True(t, answer.ImportNothing)
+	require.Contains(t, ui.questions[len(ui.questions)-1], "As chosen, nothing can be imported: ")
+}
+
+func TestImportSummaryNamesASettingThatFailsForNoSingleLeftOutOne(t *testing.T) {
+	t.Parallel()
+	summary := newImportSummary(claudeOffer(t, `{"model":"opus"}`))
+	setting := summary.review.Settings[0]
+	setting.Invalid = &transfer.TransferRefusal{Reason: transfer.ReasonAmbiguousDocument}
+
+	require.Equal(t, "`model` is left out too: "+setting.Invalid.Explanation()+".", summary.dependsNote(setting))
+}
+
+func TestImportSummaryTakesOverWhatTheQuestionIsAnsweredWith(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a", "t")
+
+	answer := chooseImportSettings(ui, claudeOffer(t, `{"fooPolicy":true}`))
+
+	require.Empty(t, answer.LeftOut)
+	require.Equal(t, []string{"first-run setup: taking over fooPolicy: not reviewed"}, ui.WarnCalls)
+}
+
+func TestReportLeftOutSettingsHintsAtTheSetupOnlyOutsideIt(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		setup bool
+		hint  bool
+	}{"first run": {false, true}, "setup": {true, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := &termiotest.Mock{}
+
+			reportLeftOutSettings(ui, "codex", test.setup, firstrun.SeedResult{ImportDeclined: true})
+
+			require.Contains(t, ui.InfoCalls[0], "imported nothing of your codex config")
+			require.Equal(t, test.hint,
+				slices.Contains(ui.InfoCalls,
+					"first-run setup: to import it later, run: agents-sandbox run --agent codex --setup"))
+		})
+	}
+}
+
+func TestImportSummaryFollowsTheAdviceThatASwitchChanges(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1"}
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"sandbox_mode = \"read-only\"\nweb_search = \"indexed\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Contains(t, ui.questions[0], "Take over:\n    1  sandbox_mode")
+	require.Contains(t, ui.questions[0], "Leave out:\n    2  web_search")
+	require.Contains(t, ui.questions[1], "Take over:\n    2  web_search")
+	require.Equal(t, []string{"sandbox_mode"}, namesOf(offer, answer.LeftOut))
+}
+
+func TestImportSummaryKeepsASwitchedSettingWhenItsAdviceChanges(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "c", "a")
+	ui.inputs = []string{"2", "1 2"}
+	offer := summaryOffer(t, "codex", "/home/u/.codex/config.toml",
+		"sandbox_mode = \"read-only\"\nweb_search = \"indexed\"\n")
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Equal(t, []string{"sandbox_mode", "web_search"}, namesOf(offer, answer.LeftOut))
+}

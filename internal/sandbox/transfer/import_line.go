@@ -1,4 +1,3 @@
-//deadcode:ignore reason="the import summary dialog (#1458) shows these; until then only tests read them"
 package transfer
 
 import (
@@ -54,6 +53,7 @@ func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
 	for file, document := range documents {
 		texts.secrets = append(texts.secrets, credentialsAt(document, paths[file])...)
 	}
+	texts.secrets = append(texts.secrets, walk.checkedOnlyCredentials()...)
 	for _, member := range walk.Copied() {
 		texts.stored[member.File.Path] = member.Result.stored
 		// An empty value would hide every text.
@@ -89,7 +89,7 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 func (t *lineTexts) name(path []string) string {
 	segments := make([]string, 0, len(path))
 	for _, segment := range path {
-		if !SafeEntryName(segment) || t.hides(segment) {
+		if !PrintableName(segment) || t.hides(segment) {
 			t.unnamed++
 			segment = "entry " + strconv.Itoa(t.unnamed)
 		}
@@ -122,7 +122,7 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 		switch {
 		case t.isStored(setting.file, setting.part.paths[index]):
 			continue
-		case setting.part.effect.kind == effectRunsProgram:
+		case setting.part.effect.kind == EffectRunsProgram:
 			text, whole = t.command(node)
 		case reviewed:
 			text, whole = t.plain(node)

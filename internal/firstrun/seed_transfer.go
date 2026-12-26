@@ -1,7 +1,9 @@
 package firstrun
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,54 +15,17 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
-// DeclareOffer asks the user to authorize the unreviewed paths that refused
-// one host file, so the next walk can transfer them.
-type DeclareOffer struct {
-	Agent    string
-	HostPath string
-	// Paths are display-only: the declarable refusals' rendered locations,
-	// e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to append.
-	Paths   [][]string
-	decoded []transfer.DeclarablePath
-	// HeaderSecrets are the header tokens that accepting the offer stores as
-	// secrets, from every member of the unit.
-	HeaderSecrets []transfer.HeaderSecret
-}
-
-// Pattern returns the dot-joined key pattern the Paths entry at index would
-// append, built from the decoded path; a container's pattern also names its
-// descendants. ok is false for an out-of-range index and for a path with a
-// key no pattern can spell (keypattern.Nameable), such as one holding "/".
-func (o DeclareOffer) Pattern(index int) (string, bool) {
-	if index < 0 || index >= len(o.decoded) {
-		return "", false
-	}
-	declarable := o.decoded[index]
-	if slices.ContainsFunc(declarable.Path, func(key string) bool { return !keypattern.Nameable(key) }) {
-		return "", false
-	}
-	pattern := strings.Join(declarable.Path, ".")
-	if declarable.Container {
-		pattern += ".**"
-	}
-	return pattern, true
-}
-
-// SeedOptions are the user path tier the seed applies and its declare offer.
+// SeedOptions are the user path tier the seed applies and its questions.
 type SeedOptions struct {
 	Patterns []keypattern.Pattern
-	// Declare runs the point-of-refusal offer and returns the offered
-	// patterns (from offer.Pattern) the user accepted. nil means
-	// non-interactive: it writes no pattern and does not re-walk.
-	Declare func(DeclareOffer) (raw []string, accepted bool)
+	// ChooseSettings shows the import summary of the config unit and returns
+	// what the user chose. nil is non-interactive: the unit is imported only when
+	// every setting is recommended for taking over.
+	ChooseSettings func(SummaryOffer) SummaryAnswer
 	// OnLockWait is called once before the seed waits for the per-slug lock
 	// another launcher holds, which a learn review may hold across its prompt;
 	// nil waits silently.
 	OnLockWait func()
-	// OmitEntries offers to leave out whole entries (MCP servers, the formatter table) that refuse
-	// an otherwise importable file, and reports whether the user accepted. nil
-	// is non-interactive: nothing is left out.
-	OmitEntries func(OmitOffer) bool
 	// SelectHooks offers to import the hooks that can run in the sandbox and
 	// leave out the rest. It returns those of the offer's Runnable the user
 	// selected, and whether the user accepted; accepting also authorizes the
@@ -93,11 +58,10 @@ type transferredFile struct {
 
 // transferUnit is the outcome of the strict seed's unit pass.
 type transferUnit struct {
-	declared     envsecret.TransferDeclarations
-	installs     []transferredFile
-	refusals     []string
-	undeclarable int
-	unsaved      bool
+	declared envsecret.TransferDeclarations
+	installs []transferredFile
+	refusals []string
+	unsaved  bool
 	// unconfirmed is true when the accepted patterns were saved but the save
 	// could not be confirmed durable.
 	unconfirmed bool
@@ -111,24 +75,33 @@ type transferUnit struct {
 	acceptedPatterns []string
 }
 
-// declarations is what the declare offers produced before the seed takes its
-// lock: the patterns the user accepted.
+// declarations is what the questions produced before the seed takes its
+// lock.
 type declarations struct {
-	// omit are the entries the accepted offers leave out, per host file;
-	// omitted names them with their rendered locations.
-	omit    map[string][]transfer.OmitEntry
-	omitted []omittedEntry
+	// leftOut are the settings the import summary leaves out, per host file, and
+	// leftOutNames what the report calls them.
+	leftOut      map[string][][]string
+	leftOutNames []string
+	// seen fingerprints the unit's files as the questions read them, nil when the
+	// import stopped before the settings.
+	seen map[string][sha256.Size]byte
+	// existingCopy is a managed copy that kept the settings from being asked
+	// about, empty when there was none.
+	existingCopy string
+	// importNothing is true when the user chose to import nothing.
+	importNothing bool
+	// refusal is why the unit is not imported without asking the user.
+	refusal string
 	// hooks are the hooks the user agreed to import, per host file;
 	// leftOutHooks names those that cannot run.
 	hooks        map[string]hookSelection
 	leftOutHooks []transfer.Hook
-	// declinedHooks marks the host files whose hooks the user turned down: no
-	// later question may authorize them.
-	declinedHooks map[string]bool
 	// plugins pin the plugin lists reviewed and name the entries to leave out,
 	// per host file; leftOutPlugins names those.
 	plugins        map[string]transfer.PluginSelection
 	leftOutPlugins []string
+	// askedPlugins are the plugin lists asked about, per host file.
+	askedPlugins map[string][]string
 	// refusingPlugins names the plugins the user kept when the unit would
 	// import without them but not with them.
 	refusingPlugins []string
@@ -142,16 +115,29 @@ type declarations struct {
 	// created are the secrets the accepted offer names; their values are read
 	// from the host environment under the lock.
 	created []transfer.MissingSecret
-	// headerSecrets are the header tokens the accepted offers named.
+	// unitRefusals refuse the unit as a whole, so no summary was shown.
+	unitRefusals []transfer.UnitRefusal
+	// headerSecrets are the header tokens the summary named.
 	headerSecrets []transfer.HeaderSecret
 	raw           []string
 	patterns      []keypattern.Pattern
-	undeclarable  int
 }
 
-// collectDeclarations walks every member once and runs the declare offer for
-// each whose every refusal is an unreviewed path. It writes nothing: the seed
-// revalidates the accepted patterns under its lock.
+// authorize accepts the unreviewed path pattern raw for this import.
+func (collected *declarations) authorize(raw ...string) {
+	for _, pattern := range raw {
+		if slices.Contains(collected.raw, pattern) {
+			continue
+		}
+		// Callers pass patterns built from nameable paths and list keys.
+		compiled, _ := keypattern.Compile(pattern)
+		collected.raw = append(collected.raw, pattern)
+		collected.patterns = append(collected.patterns, compiled)
+	}
+}
+
+// collectDeclarations asks the seed's questions. It writes nothing: the seed
+// revalidates what was accepted under its lock.
 func (run seedRun) collectDeclarations(
 	policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) declarations {
@@ -166,7 +152,7 @@ func (run seedRun) collectDeclarations(
 	return collected
 }
 
-// offerLaterDeclarations runs the omission and declare offers on top of the
+// offerLaterDeclarations asks about hooks, plugins, and settings on top of the
 // secrets already in collected.created.
 func (run seedRun) offerLaterDeclarations(
 	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
@@ -180,61 +166,11 @@ func (run seedRun) offerLaterDeclarations(
 		run.offerPlugins(collected, policy, members, declared, opts)
 	}
 	run.plugins = collected.plugins
-	if collected.stoppedAtPlugin != "" || len(collected.refusingPlugins) > 0 {
+	if collected.importNothing || collected.stoppedAtPlugin != "" || len(collected.refusingPlugins) > 0 {
 		// No later answer could make the unit import.
 		return
 	}
-	if opts.OmitEntries != nil {
-		collected.omit, collected.omitted = run.offerOmissions(policy, members, declared, opts)
-		run.omit = collected.omit
-	}
-	if opts.Declare != nil {
-		run.offerDeclarations(collected, policy, members, declared, opts)
-	}
-}
-
-// offerDeclarations runs the declare offer for each member whose every refusal
-// is an unreviewed path and records what the user accepted in collected.
-func (run seedRun) offerDeclarations(
-	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate,
-	declared envsecret.TransferDeclarations, opts SeedOptions,
-) {
-	for _, member := range members {
-		// A passing or unreadable member has no declarable refusal, so the
-		// offer below skips it.
-		file := run.transferMember(
-			policy, members, member, slices.Concat(opts.Patterns, collected.patterns), declared)
-		if refusesOverPlugins(policy, file) {
-			continue
-		}
-		offer, offered, undeclarable, ok := run.declareOffer(file)
-		collected.undeclarable += undeclarable
-		if !ok || collected.declinedHooks[member.hostPath] && declaresHooks(file) {
-			continue
-		}
-		patterns := slices.Concat(opts.Patterns, collected.patterns)
-		for _, candidate := range offered {
-			compiled, _ := keypattern.Compile(candidate.pattern)
-			patterns = append(patterns, compiled)
-		}
-		offer.HeaderSecrets = run.headerSecrets(policy, members, patterns, declared)
-		raw, accepted := opts.Declare(offer)
-		if !accepted {
-			continue
-		}
-		collected.headerSecrets = append(collected.headerSecrets, offer.HeaderSecrets...)
-		for _, candidate := range offered {
-			// A later member's walk applies the patterns accepted so far, so it
-			// never offers one of them again.
-			if !slices.Contains(raw, candidate.pattern) {
-				continue
-			}
-			// Every offered pattern compiles: Pattern checked it.
-			compiled, _ := keypattern.Compile(candidate.pattern)
-			collected.raw = append(collected.raw, candidate.pattern)
-			collected.patterns = append(collected.patterns, compiled)
-		}
-	}
+	run.offerSettings(collected, policy, members, declared, opts)
 }
 
 // dryRunInstall reports what the seed would install, and whether it would, if
@@ -268,65 +204,18 @@ func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]stri
 	return setupSeedSnippets(run.profile, configpaths.ConfigScopes(run.paths, run.slug), policy)
 }
 
-// acceptEveryLaterOffer answers the plugin, omission and declare offers the way
-// a user who accepts all of them would, and makes no secret offer.
+// acceptEveryLaterOffer answers the plugin and settings offers the way a user
+// who accepts all of them would, and makes no secret offer.
 func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
 	// No policy offers both secrets and hooks, so a dry run selects none.
 	opts.CreateSecrets, opts.SelectHooks = nil, nil
 	if opts.SelectPlugin != nil {
 		opts.SelectPlugin = leaveOutPlugin
 	}
-	if opts.OmitEntries != nil {
-		opts.OmitEntries = func(OmitOffer) bool { return true }
-	}
-	if opts.Declare != nil {
-		opts.Declare = func(offer DeclareOffer) ([]string, bool) {
-			var patterns []string
-			for index := range offer.Paths {
-				if pattern, ok := offer.Pattern(index); ok {
-					patterns = append(patterns, pattern)
-				}
-			}
-			return patterns, true
-		}
+	if opts.ChooseSettings != nil {
+		opts.ChooseSettings = takeEverySetting
 	}
 	return opts
-}
-
-// offeredPattern is the pattern an offer makes for its Paths entry at index.
-type offeredPattern struct {
-	index   int
-	pattern string
-}
-
-// declareOffer builds the offer for a member whose every refusal is an
-// unreviewed path: the offered pattern of each representable path, and the
-// count of paths no pattern could represent. ok is false when the member is
-// not declarable.
-func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPattern, int, bool) {
-	// Only an unreviewed-path refusal is declarable, so equal counts mean every
-	// refusal is one; a refusal no walk produced has neither.
-	if len(file.result.Declarable) == 0 || len(file.result.Declarable) != len(file.result.Refusals) {
-		return DeclareOffer{}, nil, 0, false
-	}
-	offer := DeclareOffer{
-		Agent:         run.agentName,
-		HostPath:      file.hostPath,
-		Paths:         nil,
-		decoded:       file.result.Declarable,
-		HeaderSecrets: nil,
-	}
-	var offered []offeredPattern
-	undeclarable := 0
-	for index, refused := range file.result.Refusals {
-		offer.Paths = append(offer.Paths, refused.Location)
-		if pattern, ok := offer.Pattern(index); ok {
-			offered = append(offered, offeredPattern{index: index, pattern: pattern})
-		} else {
-			undeclarable++
-		}
-	}
-	return offer, offered, undeclarable, true
 }
 
 // transferSeedUnit walks every member of the harness's transfer unit through
@@ -336,11 +225,14 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	run.omit, run.hooks, run.plugins = decl.omit, decl.hooks, decl.plugins
+	run.leftOut, run.hooks, run.plugins = decl.leftOut, decl.hooks, decl.plugins
 	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
-		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
+		declared: declared, installs: nil, refusals: nil,
 		unsaved: false, unconfirmed: false, checkedOnly: nil, droppedState: nil, acceptedPatterns: nil,
+	}
+	if decl.importNothing {
+		return unit
 	}
 	if decl.stoppedAtPlugin != "" {
 		unit.refusals = append(unit.refusals, fmt.Sprintf(
@@ -359,6 +251,7 @@ func (run seedRun) transferSeedUnit(
 		kept.Members = append(kept.Members, result.walked)
 	}
 	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, kept, decl)...)
+	unit.refusals = append(summaryRefusals(policy.Name(), decl, results, unit.refusals), unit.refusals...)
 	if len(unit.refusals) > 0 {
 		if len(decl.refusingPlugins) > 0 && !changedSinceQuestions(results) {
 			unit.refusals = append([]string{fmt.Sprintf(
@@ -421,6 +314,8 @@ func changedSinceQuestions(results []seedMemberWalk) bool {
 // seedMemberWalk is one member's outcome of the unit walk.
 type seedMemberWalk struct {
 	file transferredFile
+	// digest fingerprints the content read, zero for an unreadable member.
+	digest [sha256.Size]byte
 	// walked is the shared walk's member; zero for a member that was unreadable.
 	walked transfer.WalkedMember
 	// refusal is the member's rendered refusal text, empty when it passes.
@@ -435,43 +330,8 @@ func (run seedRun) walkSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
 	declared envsecret.TransferDeclarations,
 ) []seedMemberWalk {
-	results := make([]seedMemberWalk, len(members))
-	var files []transfer.UnitFile
-	var readable []int
-	for index, member := range members {
-		results[index].file = transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
-		content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
-		if !ok {
-			// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
-			results[index].refusal = fmt.Sprintf(
-				"Did not copy `%s`: it is unreadable or over the %d-byte cap.",
-				member.hostPath,
-				readback.MaxHashedBytes,
-			)
-			continue
-		}
-		// The host path names the member: the relative path is not unique, and
-		// the policy reads only its base name.
-		files = append(files, transfer.UnitFile{Path: member.hostPath, Content: content})
-		readable = append(readable, index)
-	}
-	walk := transfer.WalkUnit(transfer.UnitWalkRequest{
-		Policy: policy, Direction: transfer.TransferSeed, Files: files,
-		Shared: transfer.TransferRequest{
-			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
-			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
-			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
-			OmitPaths: omittedPaths(run.omit), PruneHooks: "", KeptHooks: nil,
-			HookScripts:  run.hookScripts.check,
-			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
-		},
-		Adjust: func(position int, request *transfer.TransferRequest) {
-			request.Omit = run.omit[members[readable[position]].hostPath]
-			selection := run.hooks[members[readable[position]].hostPath]
-			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
-			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
-		},
-	})
+	request, results, readable := run.unitRequest(policy, members, patterns, declared)
+	walk := transfer.WalkUnit(request)
 	for position, walked := range walk.Members {
 		index := readable[position]
 		results[index].walked = walked
@@ -493,6 +353,54 @@ func (run seedRun) walkSeedUnit(
 		}
 	}
 	return results
+}
+
+// unitRequest reads every member and returns the unit walk's request over the
+// readable ones, each member's outcome so far, and the member index of each
+// requested file.
+func (run seedRun) unitRequest(
+	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations,
+) (transfer.UnitWalkRequest, []seedMemberWalk, []int) {
+	results := make([]seedMemberWalk, len(members))
+	var files []transfer.UnitFile
+	var readable []int
+	for index, member := range members {
+		results[index].file = transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
+		content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
+		if !ok {
+			// gomutants:disable-next-line RETURN_ZERO reason="an unreadable member's empty result has nothing a unit check reads"
+			results[index].refusal = fmt.Sprintf(
+				"Did not copy `%s`: it is unreadable or over the %d-byte cap.",
+				member.hostPath,
+				readback.MaxHashedBytes,
+			)
+			continue
+		}
+		results[index].digest = sha256.Sum256(content)
+		// The host path names the member: the relative path is not unique, and
+		// the policy reads only its base name.
+		files = append(files, transfer.UnitFile{Path: member.hostPath, Content: content})
+		readable = append(readable, index)
+	}
+	return transfer.UnitWalkRequest{
+		Policy: policy, Direction: transfer.TransferSeed, Files: files, LeftOut: run.leftOut,
+		Shared: transfer.TransferRequest{
+			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
+			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
+			OmitPaths: nil, PruneHooks: "", KeptHooks: nil,
+			HookScripts:  run.hookScripts.check,
+			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
+			// The walk sets LeftOut for each file.
+			LeftOut: nil, SetAsideUnreviewed: false,
+		},
+		Adjust: func(position int, request *transfer.TransferRequest) {
+			selection := run.hooks[members[readable[position]].hostPath]
+			request.PruneHooks, request.KeptHooks = selection.fingerprint, selection.kept
+			request.PrunePlugins = run.plugins[members[readable[position]].hostPath]
+		},
+	}, results, readable
 }
 
 // transferMember returns one member's outcome of the unit walk.
@@ -533,6 +441,37 @@ func renderUnitRefusal(agentName string, refusal *transfer.UnitRefusal) string {
 		transfer.TransferSeed,
 		[]transfer.TransferRefusal{refusal.Refusal},
 	)
+}
+
+// summaryRefusals are the refusals the questions add to the walk's: why nothing
+// was asked, an edit made while the summary was open, and a split the summary
+// was not shown for. They come first, since they explain the walk's.
+func summaryRefusals(agentName string, decl declarations, results []seedMemberWalk, walked []string) []string {
+	var refusals []string
+	if decl.refusal != "" {
+		refusals = append(refusals, decl.refusal)
+	}
+	if decl.seen != nil && !maps.Equal(decl.seen, unitFingerprints(results)) {
+		refusals = append(refusals, "Your config changed after the import read it, so what was asked and "+
+			"checked no longer holds. Run it again.")
+	}
+	return append(refusals, splitRefusals(agentName, decl.unitRefusals, walked)...)
+}
+
+// splitRefusals renders the refusals of a setting split across the files, which
+// the walk does not show beside an unauthorized path, without those in known.
+func splitRefusals(agentName string, unitRefusals []transfer.UnitRefusal, known []string) []string {
+	var refusals []string
+	for _, refusal := range unitRefusals {
+		reason := refusal.Refusal.Reason
+		if reason != transfer.ReasonAmbiguousDocument && reason != transfer.ReasonSplitMCPServer {
+			continue
+		}
+		if rendered := renderUnitRefusal(agentName, &refusal); !slices.Contains(known, rendered) {
+			refusals = append(refusals, rendered)
+		}
+	}
+	return refusals
 }
 
 // crossMemberRefusals are the refusals that only the walked members together

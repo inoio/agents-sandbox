@@ -343,7 +343,7 @@ func TestSeedRefusesWhenTheProjectDeclaresTheNameAfterTheOffer(t *testing.T) {
 func TestSeedOffersTheSecretAndTheDeclarationOfOneFileTogether(t *testing.T) {
 	var secretOffers []SecretOffer
 	var promptOrder []string
-	declareOffers := 0
+	summaryOffers := 0
 	document := `{"theme":"x","provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
@@ -354,17 +354,16 @@ func TestSeedOffersTheSecretAndTheDeclarationOfOneFileTogether(t *testing.T) {
 			return true
 		},
 		LookupEnv: hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		Declare: func(offer DeclareOffer) ([]string, bool) {
-			promptOrder = append(promptOrder, "declare")
-			declareOffers++
-			pattern, _ := offer.Pattern(0)
-			return []string{pattern}, true
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			promptOrder = append(promptOrder, "summary")
+			summaryOffers++
+			return takeEverySetting(offer)
 		},
 	})
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"secret", "declare"}, promptOrder)
-	require.Equal(t, 1, declareOffers)
+	require.Equal(t, []string{"secret", "summary"}, promptOrder)
+	require.Equal(t, 1, summaryOffers)
 	require.Len(t, secretOffers, 1)
 	require.Equal(t, []string{"P_API_KEY"}, result.CreatedSecrets)
 	_, ok := managedOpencode2(slugDir, "opencode.jsonc")
@@ -374,18 +373,18 @@ func TestSeedOffersTheSecretAndTheDeclarationOfOneFileTogether(t *testing.T) {
 	require.Contains(t, string(secrets), "P_API_KEY")
 }
 
-// Declining the declaration after accepting the secret stores no secret.
-func TestSeedStoresNoSecretWhenTheDeclarationIsDeclined(t *testing.T) {
+// Importing nothing after accepting the secret stores no secret.
+func TestSeedStoresNoSecretWhenTheImportIsDeclined(t *testing.T) {
 	document := `{"theme":"x","provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		CreateSecrets: func(SecretOffer) bool { return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		Declare:       func(DeclareOffer) ([]string, bool) { return nil, false },
+		CreateSecrets:  func(SecretOffer) bool { return true },
+		LookupEnv:      hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{ImportNothing: true} },
 	})
 
-	require.ErrorContains(t, err, "outside the reviewed transfer policy")
+	require.NoError(t, err)
 	_, statErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
@@ -496,9 +495,11 @@ func TestSeedOffersTheSecretAndTheDeclarationOfAReferenceUnderAnUnreviewedPath(t
 				SeedOptions{
 					CreateSecrets: acceptSecretOffers(&secretOffers),
 					LookupEnv:     hostEnvironment(map[string]string{"JIRA_TOKEN": hostSecretValue}),
-					Declare: func(offer DeclareOffer) ([]string, bool) {
-						pattern, _ := offer.Pattern(0)
-						return []string{pattern}, declare
+					ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+						if !declare {
+							return SummaryAnswer{ImportNothing: true}
+						}
+						return takeEverySetting(offer)
 					},
 				},
 			)
@@ -511,7 +512,7 @@ func TestSeedOffersTheSecretAndTheDeclarationOfAReferenceUnderAnUnreviewedPath(t
 				require.NoError(t, statErr)
 				return
 			}
-			require.ErrorContains(t, err, "outside the reviewed transfer policy")
+			require.NoError(t, err)
 			require.ErrorIs(t, statErr, os.ErrNotExist)
 		})
 	}
@@ -712,10 +713,10 @@ func TestSeedReportsNoCreatedSecretWhenACompatibleDeclarationAppearsDuringTheDia
 // A file with an unsupported MCP server and a provider key that lacks its secret
 // gets both offers: the secret is created from the host variable, the server is
 // left out, and the config keeps the reference.
-func TestSeedOffersTheSecretAndTheOmissionOfOneFileTogether(t *testing.T) {
+func TestSeedOffersTheSecretAndTheSummaryOfOneFileTogether(t *testing.T) {
 	var promptOrder []string
 	var secretOffers []SecretOffer
-	var omitOffers []OmitOffer
+	var summaries []SummaryOffer
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
@@ -728,19 +729,19 @@ func TestSeedOffersTheSecretAndTheOmissionOfOneFileTogether(t *testing.T) {
 			return true
 		},
 		LookupEnv: hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		OmitEntries: func(offer OmitOffer) bool {
-			promptOrder = append(promptOrder, "omit")
-			omitOffers = append(omitOffers, offer)
-			return true
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			promptOrder = append(promptOrder, "summary")
+			summaries = append(summaries, offer)
+			return takeEverySetting(offer)
 		},
 	})
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"secret", "omit"}, promptOrder)
+	require.Equal(t, []string{"secret", "summary"}, promptOrder)
 	require.Len(t, secretOffers, 1)
-	require.Len(t, omitOffers, 1)
+	require.Len(t, summaries, 1)
 	require.Equal(t, []string{"P_API_KEY"}, result.CreatedSecrets)
-	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
+	require.Equal(t, []string{"mcp.servers.jira"}, result.LeftOutSettings)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
 	require.Contains(t, managed, "{env:P_API_KEY}")
@@ -748,25 +749,26 @@ func TestSeedOffersTheSecretAndTheOmissionOfOneFileTogether(t *testing.T) {
 	require.NotContains(t, managed, hostSecretValue)
 }
 
-// Declining the secret leaves the reference refused, so the omission is not enough
-// to import the file and no omission is offered for it.
-func TestSeedOffersNoOmissionWhenTheDeclinedSecretStillRefusesTheFile(t *testing.T) {
-	omitOffered := false
+// Declining the secret leaves the setting that needs it out of the import.
+func TestSeedLeavesOutTheSettingWhoseSecretOfferWasDeclined(t *testing.T) {
+	summarized := false
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
-	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { return false },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { omitOffered = true; return true },
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
+		CreateSecrets:  func(SecretOffer) bool { return false },
+		LookupEnv:      hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer { summarized = true; return takeEverySetting(offer) },
 	})
 
-	require.ErrorContains(t, err, "not declared")
-	require.False(t, omitOffered)
+	require.NoError(t, err)
+	require.True(t, summarized)
 	require.Empty(t, result.CreatedSecrets)
-	require.Empty(t, result.OmittedEntries)
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+	managed, _ := managedOpencode2(slugDir, "opencode.jsonc")
+	require.NotContains(t, managed, "P_API_KEY")
 }
 
 // A secret that only an entry the omission leaves out references is not offered:
@@ -777,16 +779,16 @@ func TestSeedOffersNoSecretThatOnlyAnOmittedEntryReferences(t *testing.T) {
 		`"headers":{"Cookie":"session=abc","X-API-Key":"{env:JIRA_KEY}"}}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
-		LookupEnv:     hostEnvironment(map[string]string{"JIRA_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { return true },
+		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
+		CreateSecrets:  func(SecretOffer) bool { offered = true; return true },
+		LookupEnv:      hostEnvironment(map[string]string{"JIRA_KEY": hostSecretValue}),
+		ChooseSettings: takeEverySetting,
 	})
 
 	require.False(t, offered)
 	require.NoError(t, err)
 	require.Empty(t, result.CreatedSecrets)
-	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
+	require.Equal(t, []string{"mcp.servers.jira"}, result.LeftOutSettings)
 	_, statErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
 }
@@ -893,24 +895,26 @@ func TestSeedOffersNoSecretForAnOmittableRefusalWhenNoOmissionOfferRuns(t *testi
 	require.Empty(t, result.CreatedSecrets)
 }
 
-// An omission clears only the entry it leaves out: a second reference the seed
-// cannot satisfy still refuses the file, so no secret is offered.
-func TestSeedOffersNoSecretWhenAnOmissionLeavesAnotherReferenceUnsatisfied(t *testing.T) {
-	offered := false
+// A setting whose reference the seed cannot satisfy is left out; the secret of
+// another one is still offered.
+func TestSeedOffersTheSecretBesideASettingThatStaysUnsatisfied(t *testing.T) {
+	var offers []SecretOffer
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc"}}}},"provider":{` +
 		`"a":{"options":{"baseURL":"https://x.example.com/v1","apiKey":"{env:P_API_KEY}"}},` +
 		`"b":{"options":{"baseURL":"https://y.example.com/v1","apiKey":"{env:UNSET_KEY}"}}}}`
 
 	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { return true },
+		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
+		CreateSecrets:  acceptSecretOffers(&offers),
+		LookupEnv:      hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		ChooseSettings: takeEverySetting,
 	})
 
-	require.False(t, offered)
-	require.ErrorContains(t, err, "not declared")
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].Secrets, 1)
+	require.Equal(t, "P_API_KEY", offers[0].Secrets[0].EnvVar)
 }
 
 // Residue is judged on the secrets the unit would still create: a value held
@@ -928,7 +932,7 @@ func TestSeedOffersTheRetainedSecretWhenAnOmittedSecretsValueAppearsInTheConfig(
 		LookupEnv: hostEnvironment(map[string]string{
 			"JIRA_KEY": "acme-blue", "P_API_KEY": hostSecretValue,
 		}),
-		OmitEntries: func(OmitOffer) bool { return true },
+		ChooseSettings: takeEverySetting,
 	})
 
 	require.NoError(t, err)
@@ -948,26 +952,6 @@ func TestSeedOffersNoSecretWhoseValueAppearsInAMemberAwaitingADeclaration(t *tes
 	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
 		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": "acme-blue"}),
-		Declare:       func(DeclareOffer) ([]string, bool) { return nil, false },
-	})
-
-	require.False(t, offered)
-	require.ErrorContains(t, err, "not declared")
-}
-
-// An entry the omission leaves behind with a refusal only a declaration clears
-// needs the declare offer to run.
-func TestSeedOffersNoSecretWhenAnOmissionLeavesADeclarablePathAndNoDeclareOfferRuns(t *testing.T) {
-	offered := false
-	document := `{"theme":"x","mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
-		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
-		`"apiKey":"{env:P_API_KEY}"}}}}`
-
-	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { return true },
 	})
 
 	require.False(t, offered)
@@ -1012,21 +996,20 @@ func TestSeedOffersNoSecretWhenASecretFileIsInvalid(t *testing.T) {
 	require.Error(t, err)
 }
 
-// Consenting to the secret and then declining the omission leaves the unit
-// refused: nothing is created or reported.
-func TestSeedCreatesNothingWhenTheOmissionIsDeclinedAfterTheSecretIsAccepted(t *testing.T) {
+// Consenting to the secret and then then importing nothing: nothing is created or reported.
+func TestSeedCreatesNothingWhenTheImportIsDeclinedAfterTheSecretIsAccepted(t *testing.T) {
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"Cookie":"session=abc"}}}},"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { return true },
-		LookupEnv:     hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { return false },
+		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
+		CreateSecrets:  func(SecretOffer) bool { return true },
+		LookupEnv:      hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
+		ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{ImportNothing: true} },
 	})
 
-	require.Error(t, err)
+	require.NoError(t, err)
 	require.Empty(t, result.CreatedSecrets)
 	_, statErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)
@@ -1041,37 +1024,38 @@ func TestSeedOffersNoRetainedSecretWhoseValueTheConfigHoldsAfterAnOmissionDropsA
 		`"provider":{"p":{"name":"acme-blue","options":{"baseURL":"https://api.example.com/v1",` +
 		`"apiKey":"{env:P_API_KEY}"}}}}`
 
-	_, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
+	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
 		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
 		CreateSecrets: func(SecretOffer) bool { offered = true; return true },
 		LookupEnv: hostEnvironment(map[string]string{
 			"JIRA_KEY": hostSecretValue, "P_API_KEY": "acme-blue",
 		}),
-		OmitEntries: func(OmitOffer) bool { return true },
+		ChooseSettings: takeEverySetting,
 	})
 
 	require.False(t, offered)
-	require.ErrorContains(t, err, "not declared")
+	require.NoError(t, err)
+	require.Empty(t, result.CreatedSecrets)
 }
 
 // Declining the secret does not refuse a file whose only unsatisfied reference
 // sits in an omittable entry: the omission offer then leaves that entry out.
 func TestSeedLeavesOutTheEntryWhoseOnlySecretOfferWasDeclined(t *testing.T) {
-	omitOffered := false
+	summarized := false
 	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://jira.example.com/m",` +
 		`"headers":{"X-API-Key":"{env:JIRA_KEY}"}}}}}`
 
 	_, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": document}, SeedOptions{
-		Patterns:      omitTestPatterns(t, userAuthorizedMCP),
-		CreateSecrets: func(SecretOffer) bool { return false },
-		LookupEnv:     hostEnvironment(map[string]string{"JIRA_KEY": hostSecretValue}),
-		OmitEntries:   func(OmitOffer) bool { omitOffered = true; return true },
+		Patterns:       omitTestPatterns(t, userAuthorizedMCP),
+		CreateSecrets:  func(SecretOffer) bool { return false },
+		LookupEnv:      hostEnvironment(map[string]string{"JIRA_KEY": hostSecretValue}),
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer { summarized = true; return takeEverySetting(offer) },
 	})
 
 	require.NoError(t, err)
-	require.True(t, omitOffered)
+	require.True(t, summarized)
 	require.Empty(t, result.CreatedSecrets)
-	require.Equal(t, [][]string{{"mcp", "servers", "jira"}}, result.OmittedEntries)
+	require.Equal(t, []string{"mcp.servers.jira"}, result.LeftOutSettings)
 }
 
 // A reopened setup joins the existing agent config files, so a host config that

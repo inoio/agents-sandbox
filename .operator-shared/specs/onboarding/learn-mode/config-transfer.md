@@ -266,9 +266,9 @@ names the next step: remove or correct the header and, for a credential header o
 
 A server two unit members both give a `type` or `url` refuses the unit (`split-mcp-server`) in the seed and the write-back alike: no write-back could merge them. When the two members spell the server's key differently the unit refuses as `ambiguous-document`, the spelling split being checked first.
 
-The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
-header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
-pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers,
+The server itself stays an unevaluated path, so the user tier has to authorize it. The import summary names the
+host whose token taking a server over would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
+pattern accepted in this run that the dialog did not name refuses the unit. A server a saved pattern already covers,
 and a reviewed server whose row admits its token header (GitHub), are not asked about again, as a provider key is moved
 without a question: the seed stores the scoped token and reports it afterwards. The installed value uses `${NAME}`, the secret's placeholder, which
 OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
@@ -360,8 +360,8 @@ unrestricted identifiers, prompts, commands, permission resources, package selec
 ### Effect of a setting
 
 Every policy row that admits a value states what the setting does for the user (`setting_effect.go`): harmless,
-restricts, loosens or runs a program, each but the first with a short reason. Nothing reads the effects yet; the import
-selection (#1458) will.
+restricts, loosens or runs a program, each but the first with a short reason. The import summary shows them
+([import review](#import-review)).
 
 - The effect is judged against what applies in the sandbox without the setting: the harness's default, or the launcher's
   where it sets one (codex's `danger-full-access`). It can depend on another setting: codex's `never` restricts only
@@ -380,7 +380,7 @@ selection (#1458) will.
 
 ### Parts of a config
 
-A part is what the import selection (#1458) will take over or leave out as a whole, the smallest piece that is valid
+A part is what the import summary takes over or leaves out as a whole, the smallest piece that is valid
 alone (`setting_part.go`). The rows divide a file: a table with rows below it is divided further, anything else is one
 part at its reviewed path or its topmost unreviewed one. Rows state the exceptions:
 
@@ -401,8 +401,8 @@ such as a `model` of a provider left out, is the walk's to decide.
 
 ### Import review
 
-`ReviewImport` (`import_review.go`) is what the import summary (#1458) shows for one choice of settings to leave out.
-Nothing in production reads it yet.
+`ReviewImport` (`import_review.go`) is what the import summary shows for one choice of settings to leave out. Its
+consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents-sandbox/import_summary.go`).
 
 - A setting the walk refuses even with every unreviewed path authorized is refused in any case and always left out. A
   refused entry inside a part, such as a provider's `headers`, refuses the whole part. A missing secret the import can
@@ -413,11 +413,11 @@ Nothing in production reads it yet.
 - A setting that stays but refuses without the left-out ones names those it cannot stay without: each without which
   alone it refuses, since a list can need several.
 - Effect, advice and warning are judged on the file without the other left-out parts. A part with a path the user has to
-  authorize is not recommended for taking over; the user decides.
+  authorize is not recommended for taking over; the user decides. A saved pattern that covers it makes an undecided one
+  recommended, and never overrides advice to leave a part out: what it does or runs may have changed since.
 - A mention of a left-out server is named only for settings that stay.
 - The walk removes the left-out parts (`UnitWalkRequest.LeftOut`), with the tables that empties, from every file before
-  any reference is resolved. A remaining setting may mention a left-out server, unlike with
-  [entry omission](entry-omission.md).
+  any reference is resolved. A remaining setting may mention a left-out server; the dialog names both.
 - A setting with a path no pattern can name is refused in any case, since no consent could authorize it.
 
 What a line carries (`import_line.go`), for a setting that is not refused; a refused one has name and line only:
@@ -427,20 +427,48 @@ What a line carries (`import_line.go`), for a setting that is not refused; a ref
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
   bytes.
-- The values taking it over stores as secrets, and the unreviewed paths it authorizes.
+- The values taking it over stores as secrets, and the unreviewed paths it authorizes: never a table above the
+  setting, so consent for one server does not cover another. The walk then reads that table member by member.
 
 A value that becomes a secret, of any length, has a credential shape, or holds a possible credential of any setting of
-the unit, left out or not, is never in a name, a line or the value on request. A command's arguments are quoted so that
+the unit, left out or not, or of a checked-only file, is never in a name, a line or the value on request. A command's arguments are quoted so that
 different argument lists read differently. What a setting authorizes is judged without the refused settings, which would
 otherwise hide what stands beside them.
+
+### Import summary
+
+One summary per unit, on the strict host seed only, after the secret, hook and plugin questions
+(`SeedOptions.ChooseSettings`). It is shown even when everything is recommended.
+
+- **What it does not list.** A hook table the hook question decided (declined hooks are pruned), a plugin list the plugin
+  questions cover, and a plugin list the policy admits without a question.
+- **No summary.** Nothing to list, a managed copy that exists, or a refusal of the unit as a whole. The walk reports
+  that refusal; a split across files is reported ahead of it, since an unauthorized path would hide it.
+- **Choice.** Numbers are stable. `c` switches numbers and ranges; an undecided setting switched is not asked about
+  again. A setting the user has not chosen follows its recommendation when another choice changes it, and the summary
+  is shown again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
+  all out. A setting that cannot stay without a left-out one is left out with a note naming both, and the summary
+  returns. A setting refused in any case or with an undeclared secret has no number.
+- **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
+  warning, is repeated in one warning line.
+- **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.
+- **Consent.** A taken unreviewed setting saves its exact path, with `.**` for a container, to `learn.safe-key-patterns`
+  when the unit installs.
+- **Files seen.** Each member is fingerprinted when the questions read it, also when no summary is shown; a changed or
+  new file at the locked walk refuses the unit.
+- **Without `ChooseSettings`.** The CLI's setup menu needs a terminal, so only another caller omits it. The unit
+  installs only when every listed setting is recommended for taking over; otherwise the
+  refusal names the others and `--setup`.
+- **Dry runs.** The dry run before the secret, hook and plugin questions answers the summary with everything that can be
+  taken over (`takeEverySetting`).
 
 ### Removed credentials
 
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
-possible credential of it stands in a copied setting. It reads the removed values by key and shape
+possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
 (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, and any entry of an env, header or query table its rule does not
-clear. Values below 8 characters never count, since they stand in any config.
+a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
+entry of an env, header or query table its rule does not clear. Values below 8 characters never count, since they stand in any config.
 
 ### claude-code `settings.json`
 
@@ -462,12 +490,8 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
   local-gateway route. A value that holds a reference refuses as unauthorized: claude-code has no reference form.
 - **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
-  unit (`excluded-path`); the policy lists them as omittable entries, so an interactive seed may offer to leave them
-  out and import the rest. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
-  included, are unreviewed: refused unless the user declares them. `hooks`, `statusLine` and each `mcpServers` entry are
-  also omittable, offered before the declare offer, so the user chooses between leaving the entry out and authorizing
-  it (`specs/onboarding/learn-mode/entry-omission.md`). The unit installs whole or not at all, so any other unreviewed
-  path holds back the plain settings too. A permission rule that assigns a long token (`NAME=<20+ characters>`)
+  setting (`excluded-path`); the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
+  included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
   `ReviewHooks`): one question naming every handler and asking for all, none (the default), or hook by hook. The
@@ -501,8 +525,8 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   written the unit is refused, and a failed install removes the scripts it created. It is not part of the write-back. Accepting prunes every handler that was not selected before the walk
   (`TransferRequest.PruneHooks` and `KeptHooks`, refused as `omitted-entry-changed` when the table changed since the
   offer or a selected handler can no longer run). Write-back and later runs read only the managed copy, so a partial selection is held like any pruned table.
-  Declining or a table of an unknown shape leaves the
-  entry offers below; after a declined selection no declare offer may authorize `hooks`. The offer is made only when the install would then succeed, by the same dry run as the
+  A declined selection prunes every handler; where none can run, declining imports nothing. A table of an unknown shape
+  is left to the import summary. The offer is made only when the install would then succeed, by the same dry run as the
   secret offer (`dryRunInstall`, `installPreconditionsHold`). `strict-claude-seed` imports the
   runnable hooks and shows in a later session that claude-code runs them without asking: a formatter on `PostToolUse`,
   a command guard on `PreToolUse` that blocks, a context hook on `SessionStart` and `notify-send` on `Stop`. A
@@ -574,8 +598,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   own use (`codexState`). They are removed before the walk and reported in one line. Dropping a trust entry widens
   nothing: codex asks for a folder it does not know. `[hooks]` is removed with them and has its own import (below).
   A file with nothing left installs and refuses nothing.
-- **Left out on request.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>`
-  ([entry omission](entry-omission.md)).
+- **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>` are taken over or
+  left out in the [import summary](#import-summary).
 - **No write-back.** The policy is no `WriteBackPolicy`, and an agent with such a policy gets no managed-config finding
   and no heuristic fallback (`analyser.seedOnlyPolicy`). The next run re-applies launcher keys; other settings stay in
   the project's home volume. When a
@@ -673,7 +697,7 @@ in this contract still applies to what it authorizes.
   user pattern authorizes its path.
 - **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
   and a value-outside-domain refusal is not declarable, nor is a container one of whose members would still
-  refuse once the container is authorized. The interactive declare offer runs on the host seed
+  refuse once the container is authorized. The import summary runs on the host seed
   only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
   to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked

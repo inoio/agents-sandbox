@@ -49,8 +49,9 @@ type documentedConfig struct {
 	// refused are the settings the policy does not take by itself, as
 	// "<setting>: <reason>".
 	refused []string
-	// asked are the questions put to the user, who accepts all of them and
-	// imports each plugin entry that can be imported.
+	// asked are the questions put to the user and the settings of the import
+	// summary that are not recommended to take over. The user accepts all of
+	// them and imports each plugin entry that can be imported.
 	asked []string
 	// takes are the settings of the managed config the seed writes.
 	takes []string
@@ -94,7 +95,7 @@ var documentedConfigs = []documentedConfig{
 			"effortLevel: unsupported-path",
 		},
 		asked: []string{
-			"declare effortLevel",
+			"decide effortLevel",
 		},
 		takes: []string{
 			"effortLevel",
@@ -109,8 +110,8 @@ var documentedConfigs = []documentedConfig{
 			"env.BASH_DEFAULT_TIMEOUT_MS: unsupported-path",
 		},
 		asked: []string{
-			"declare env.API_TIMEOUT_MS",
-			"declare env.BASH_DEFAULT_TIMEOUT_MS",
+			"decide env.API_TIMEOUT_MS",
+			"decide env.BASH_DEFAULT_TIMEOUT_MS",
 		},
 		takes: []string{
 			"env.API_TIMEOUT_MS",
@@ -162,9 +163,16 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "claude-code/permission-rules.json",
 		source:  "https://code.claude.com/docs/en/settings",
-		outcome: documentedRefused,
+		outcome: documentedAsked,
 		refused: []string{
 			"$schema: unsupported-path",
+		},
+		asked: []string{
+			"leave out entry 1",
+		},
+		takes: []string{
+			"permissions.allow",
+			"permissions.deny",
 		},
 	},
 	{
@@ -180,12 +188,12 @@ var documentedConfigs = []documentedConfig{
 			"autoUpdatesChannel: unsupported-path",
 		},
 		asked: []string{
-			"leave out statusLine",
-			"declare modelSettings.**",
-			"declare editorMode",
-			"declare spinnerTipsEnabled",
-			"declare preferredNotifChannel",
-			"declare autoUpdatesChannel",
+			"decide modelSettings",
+			"decide editorMode",
+			"decide statusLine",
+			"decide spinnerTipsEnabled",
+			"decide preferredNotifChannel",
+			"decide autoUpdatesChannel",
 		},
 		takes: []string{
 			"autoUpdatesChannel",
@@ -196,6 +204,9 @@ var documentedConfigs = []documentedConfig{
 			"permissions.allow",
 			"preferredNotifChannel",
 			"spinnerTipsEnabled",
+			"statusLine.command",
+			"statusLine.padding",
+			"statusLine.type",
 			"theme",
 		},
 	},
@@ -207,7 +218,12 @@ var documentedConfigs = []documentedConfig{
 			"statusLine: unsupported-path",
 		},
 		asked: []string{
-			"leave out statusLine",
+			"decide statusLine",
+		},
+		takes: []string{
+			"statusLine.command",
+			"statusLine.padding",
+			"statusLine.type",
 		},
 	},
 	{
@@ -223,10 +239,10 @@ var documentedConfigs = []documentedConfig{
 		},
 		asked: []string{
 			"leave out blocked hook PreToolUse",
-			"declare extraKnownMarketplaces.**",
-			"declare enabledPlugins.**",
-			"declare sandbox.**",
-			"declare plansDirectory",
+			"decide extraKnownMarketplaces",
+			"decide enabledPlugins",
+			"decide sandbox",
+			"decide plansDirectory",
 		},
 		takes: []string{
 			"enabledPlugins.code-formatter@acme-tools",
@@ -254,9 +270,9 @@ var documentedConfigs = []documentedConfig{
 			"sandbox_workspace_write: unsupported-path",
 		},
 		asked: []string{
-			"declare allow_login_shell",
-			"declare approvals_reviewer",
-			"declare sandbox_workspace_write.**",
+			"decide allow_login_shell",
+			"decide approvals_reviewer",
+			"decide sandbox_workspace_write",
 		},
 		takes: []string{
 			"allow_login_shell",
@@ -272,19 +288,25 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "codex/azure-provider.toml",
 		source:  "https://learn.chatgpt.com/docs/config-file/config-advanced",
-		outcome: documentedRefused,
+		outcome: documentedAsked,
 		refused: []string{
 			"model_providers.azure.base_url: value-outside-domain",
 			"model_providers.azure.env_key: credential-unclassified",
 			"model_providers.azure.query_params: value-outside-domain",
 		},
+		asked: []string{
+			"leave out model_providers.azure",
+		},
 	},
 	{
 		fixture: "codex/command-auth-provider.toml",
 		source:  "https://learn.chatgpt.com/docs/config-file/config-advanced",
-		outcome: documentedRefused,
+		outcome: documentedAsked,
 		refused: []string{
 			"model_providers.proxy.auth: value-outside-domain",
+		},
+		asked: []string{
+			"leave out model_providers.proxy",
 		},
 	},
 	{
@@ -326,7 +348,10 @@ var documentedConfigs = []documentedConfig{
 			"notify: unsupported-path",
 		},
 		asked: []string{
-			"leave out notify",
+			"decide notify",
+		},
+		takes: []string{
+			"notify",
 		},
 	},
 	{
@@ -337,7 +362,12 @@ var documentedConfigs = []documentedConfig{
 			"otel: unsupported-path",
 		},
 		asked: []string{
-			"leave out otel",
+			"decide otel",
+		},
+		takes: []string{
+			"otel.environment",
+			"otel.exporter",
+			"otel.log_user_prompt",
 		},
 	},
 	{
@@ -348,7 +378,7 @@ var documentedConfigs = []documentedConfig{
 			"personality: unsupported-path",
 		},
 		asked: []string{
-			"declare personality",
+			"decide personality",
 		},
 		takes: []string{
 			"personality",
@@ -357,11 +387,21 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "codex/proxy-providers.toml",
 		source:  "https://learn.chatgpt.com/docs/config-file/config-advanced",
-		outcome: documentedRefused,
+		outcome: documentedAsked,
 		refused: []string{
 			"model_providers.mistral.env_key: dependency-missing",
 			"model_providers.proxy.base_url: value-outside-domain",
 			"model_providers.proxy.env_key: credential-unclassified",
+		},
+		asked: []string{
+			"leave out model_provider",
+			"leave out model_providers.mistral",
+			"leave out model_providers.proxy",
+		},
+		takes: []string{
+			"model",
+			"model_providers.local_ollama.base_url",
+			"model_providers.local_ollama.name",
 		},
 	},
 	{
@@ -382,7 +422,7 @@ var documentedConfigs = []documentedConfig{
 			"shell_environment_policy: unsupported-path",
 		},
 		asked: []string{
-			"declare shell_environment_policy.**",
+			"decide shell_environment_policy",
 		},
 		takes: []string{
 			"shell_environment_policy.filters.AWS_*",
@@ -400,7 +440,7 @@ var documentedConfigs = []documentedConfig{
 			"agents: unsupported-path",
 		},
 		asked: []string{
-			"declare agents.**",
+			"decide agents",
 		},
 		takes: []string{
 			"$schema",
@@ -413,10 +453,18 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "opencode2/api-key-env-reference.jsonc",
 		source:  "https://opencode.ai/docs/config",
-		outcome: documentedRefused,
+		outcome: documentedAsked,
 		refused: []string{
 			"model: unauthorized-reference",
 			"providers.anthropic.settings.apiKey: dependency-missing",
+		},
+		asked: []string{
+			"create secret ANTHROPIC_API_KEY for api.anthropic.com",
+			"leave out model",
+		},
+		takes: []string{
+			"$schema",
+			"providers.anthropic.settings.apiKey",
 		},
 	},
 	{
@@ -427,7 +475,7 @@ var documentedConfigs = []documentedConfig{
 			"commands: unsupported-path",
 		},
 		asked: []string{
-			"declare commands.**",
+			"decide commands",
 		},
 		takes: []string{
 			"$schema",
@@ -457,7 +505,10 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "opencode2/formatter.jsonc",
 		source:  "https://opencode.ai/docs/formatters",
-		outcome: documentedImported,
+		outcome: documentedAsked,
+		asked: []string{
+			"decide formatter",
+		},
 		takes: []string{
 			"$schema",
 			"formatter",
@@ -485,10 +536,15 @@ var documentedConfigs = []documentedConfig{
 			"mcp.servers.context7.headers.CONTEXT7_API_KEY: dependency-missing",
 		},
 		asked: []string{
-			"leave out mcp.servers.context7",
+			"create secret CONTEXT7_API_KEY for mcp.context7.com",
+			"decide mcp.servers.context7",
 		},
 		takes: []string{
 			"$schema",
+			"mcp.servers.context7.headers.CONTEXT7_API_KEY",
+			"mcp.servers.context7.oauth",
+			"mcp.servers.context7.type",
+			"mcp.servers.context7.url",
 		},
 	},
 	{
@@ -533,7 +589,7 @@ var documentedConfigs = []documentedConfig{
 			"providers.anthropic.settings.baseURL: unsupported-path",
 		},
 		asked: []string{
-			"declare providers.anthropic.settings.baseURL",
+			"decide providers.anthropic",
 		},
 		takes: []string{
 			"$schema",
@@ -711,22 +767,19 @@ func acceptingEveryQuestion(asked *[]string) SeedOptions {
 			}
 			return true
 		},
-		OmitEntries: func(offer OmitOffer) bool {
-			for _, entry := range offer.Entries {
-				record("leave out", strings.Join(entry.Location, "."))
-			}
-			return true
-		},
-		Declare: func(offer DeclareOffer) ([]string, bool) {
-			var patterns []string
-			for index := range offer.Paths {
-				pattern, ok := offer.Pattern(index)
-				if ok {
-					record("declare", pattern)
-					patterns = append(patterns, pattern)
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			answer := takeEverySetting(offer)
+			review := offer.Review(answer.LeftOut)
+			for index, setting := range review.Settings {
+				switch {
+				case offer.Hidden[index]:
+				case leftOutOf(review, setting):
+					record("leave out", setting.Name)
+				case setting.Advice != transfer.AdviseTakeOver:
+					record("decide", setting.Name)
 				}
 			}
-			return patterns, true
+			return answer
 		},
 		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
 			for _, hook := range offer.Runnable {

@@ -186,10 +186,7 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
 			strings.Join(secret.Path, "."), secret.Host)
 	}
-	for _, location := range seeded.OmittedEntries {
-		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
-			strings.Join(location, "."))
-	}
+	reportLeftOutSettings(ui, facts.Agent, opts.Setup, seeded)
 	if len(seeded.DroppedState) > 0 {
 		ui.Infof("first-run setup: left out what %s recorded about its own use on your host: %s",
 			facts.Agent, strings.Join(seeded.DroppedState, ", "))
@@ -228,6 +225,19 @@ func seedSetupFromHost(
 		opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
 }
 
+// reportLeftOutSettings names what of the host config the user left out.
+func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seeded firstrun.SeedResult) {
+	for _, setting := range seeded.LeftOutSettings {
+		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import", setting)
+	}
+	if seeded.ImportDeclined {
+		ui.Infof("first-run setup: imported nothing of your %s config; it stays on your host", agentName)
+		if !setup {
+			ui.Infof("first-run setup: to import it later, run: agents-sandbox run --agent %s --setup", agentName)
+		}
+	}
+}
+
 func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {
 	for _, problem := range hooks.Problems {
 		ui.Warnf("first-run setup: %s", termio.EscapeControl(problem))
@@ -244,8 +254,7 @@ func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {
 }
 
 // seedOptions loads the user path tier the first-run seed applies and, on an
-// interactive terminal, offers to authorize the unreviewed paths that refuse a
-// host file. A tier entry that authorizes nothing is reported by scope.
+// interactive terminal, its questions. A tier entry that authorizes nothing is reported by scope.
 func seedOptions(
 	ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string, node *nodeAddition,
 ) firstrun.SeedOptions {
@@ -255,8 +264,7 @@ func seedOptions(
 	}
 	options := firstrun.SeedOptions{
 		Patterns:        tier.Patterns,
-		Declare:         nil,
-		OmitEntries:     nil,
+		ChooseSettings:  nil,
 		SelectHooks:     nil,
 		ImportNodeHooks: nil,
 		CreateSecrets:   nil,
@@ -265,11 +273,8 @@ func seedOptions(
 		OnLockWait:      func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
-		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
-			return declareUnreviewedPaths(ui, offer)
-		}
-		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
-			return leaveOutEntries(ui, offer)
+		options.ChooseSettings = func(offer firstrun.SummaryOffer) firstrun.SummaryAnswer {
+			return chooseImportSettings(ui, offer)
 		}
 		options.ImportNodeHooks = func(hooks []transfer.Hook) bool {
 			return node.offer(ui, hooks)
@@ -285,28 +290,6 @@ func seedOptions(
 		}
 	}
 	return options
-}
-
-// leaveOutEntries asks, in one confirmation prompt, whether to import a host
-// file without the whole entries that refuse it. The prompt names each entry and
-// the reason, never a value; the entries stay in the host config.
-func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
-	lines := []string{fmt.Sprintf("`%s` holds entries %s cannot import:", offer.HostPath, offer.Agent)}
-	for _, entry := range offer.Entries {
-		lines = append(lines, "  "+strings.Join(entry.Location, ".")+" ("+entry.Reason+")")
-	}
-	if slices.ContainsFunc(offer.Entries, func(entry firstrun.OmittedEntry) bool {
-		return slices.Equal(entry.Location, []string{"formatter"})
-	}) {
-		lines = append(
-			lines,
-			"Your formatters do not run in the sandbox, so the agent's edits are not formatted by them.",
-		)
-	}
-	lines = append(lines,
-		"Import the rest without them? They stay in your host config and are not copied.")
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	return err == nil && accepted
 }
 
 // choosePlugin asks about one plugin of a host file: whether to import it
@@ -572,45 +555,6 @@ func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bo
 			"placeholder. Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
-}
-
-// declareUnreviewedPaths asks, in one confirmation prompt, whether to save
-// each refused path as the pattern that would be saved for it, naming a path
-// no pattern can name by its rendered location. The preview is part of the
-// prompt, so a log level that hides info messages never hides what is saved.
-// On confirmation it returns the patterns.
-func declareUnreviewedPaths(ui termio.Confirmer, offer firstrun.DeclareOffer) ([]string, bool) {
-	var patterns []string
-	lines := []string{fmt.Sprintf("`%s` holds settings outside the reviewed transfer policy for %s:",
-		offer.HostPath, offer.Agent)}
-	for index, location := range offer.Paths {
-		pattern, ok := offer.Pattern(index)
-		if !ok {
-			lines = append(lines, "  "+strings.Join(location, ".")+" (cannot be named by a pattern)")
-			continue
-		}
-		// The pattern is what gets saved, so it is what the user confirms.
-		if container, isContainer := strings.CutSuffix(pattern, ".**"); isContainer {
-			lines = append(lines, "  "+container+" and everything below it")
-		} else {
-			lines = append(lines, "  "+pattern)
-		}
-		patterns = append(patterns, pattern)
-	}
-	if len(patterns) == 0 {
-		// gomutants:disable-next-line RETURN_TRUE reason="accepting no patterns saves nothing"
-		return nil, false
-	}
-	if secrets := offer.HeaderSecrets; len(secrets) > 0 {
-		lines = append(lines, "Header tokens are stored as secrets for this repository, sent only to the named host"+
-			" and never copied into the VM:")
-		for _, secret := range secrets {
-			lines = append(lines, "  "+strings.Join(secret.Path, ".")+" -> "+secret.Host)
-		}
-	}
-	lines = append(lines, "Allow these settings to be copied for this repository (saved to learn.safe-key-patterns)?")
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	return patterns, err == nil && accepted
 }
 
 // sessionRun is the session-start seam: a variable so a cmd test can capture the

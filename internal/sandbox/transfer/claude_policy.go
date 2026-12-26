@@ -173,15 +173,19 @@ var claudeCodeRows = []policyRow{
 }
 
 // claudeDefaultModeEffects judges a mode against claude-code's own default,
-// which is auto in a terminal (since v2.1.283).
-var claudeDefaultModeEffects = map[string]settingEffect{
-	claudeDefaultMode:       restricts("the agent asks before it edits files or runs commands"),
-	claudeStrictDefaultMode: restricts("the agent plans before it changes anything"),
-	claudeDontAskMode:       restricts("whatever would ask is denied"),
-	"acceptEdits":           loosensByChoice("the agent edits files without asking"),
-	"auto":                  loosens("the agent hardly ever asks"),
-	"bypassPermissions":     loosens("the agent hardly ever asks"),
-}
+// which is auto in a terminal (since v2.1.283) and Manual where auto is not
+// available.
+var claudeDefaultModeEffects = func() map[string]settingEffect {
+	const without = "auto mode, or asking where auto mode is not available"
+	return map[string]settingEffect{
+		claudeDefaultMode:       restricts("the agent asks before it edits files or runs commands").otherwise(without),
+		claudeStrictDefaultMode: restricts("the agent plans before it changes anything").otherwise(without),
+		claudeDontAskMode:       restricts("whatever would ask is denied").otherwise(without),
+		"acceptEdits":           loosensByChoice("the agent edits files without asking").otherwise(without),
+		"auto":                  loosens("the agent hardly ever asks").otherwise(without),
+		"bypassPermissions":     loosens("the agent hardly ever asks").otherwise(without),
+	}
+}()
 
 // claudeAllowRuleConsent is the consent a rule added to the allow list needs.
 func claudeAllowRuleConsent(

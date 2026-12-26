@@ -1,4 +1,3 @@
-//deadcode:ignore reason="the import summary dialog (#1458) reads the review; until then only tests do"
 package transfer
 
 import (
@@ -28,6 +27,11 @@ type ImportSetting struct {
 	// Consent are the unreviewed paths taking the setting over authorizes.
 	Consent []DeclarablePath
 	Advice  ImportAdvice
+	// Effect is what the setting does for the user.
+	Effect EffectKind
+	// Default says what applies in the sandbox without a setting that loosens or
+	// restricts; empty when there is nothing to name.
+	Default string
 	// Reason says in a few words what the setting does; empty when harmless or
 	// undecided.
 	Reason string
@@ -128,17 +132,18 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 	for index, setting := range unit.settings {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
-		// What the user has to authorize is theirs to decide.
-		if advice == AdviseTakeOver && slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+		if slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+			// gomutants:disable-next-line RETURN_TRUE reason="every undecided setting is the user tier's, so it is among the approved paths, and authorized changes no other advice without consent"
 			return overlaps(path, setting.part.paths)
 		}) {
-			advice = AdviseNothing
+			advice = authorized(advice, consent[index])
 		}
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
 			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
-			Advice: advice, Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
+			Advice: advice, Effect: judged.effect.kind, Default: judged.effect.without,
+			Reason: judged.effect.reason, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
 			Refusal:     refused[index], Missing: unit.missing[index], Invalid: nil, Needs: nil,
 		}
@@ -149,6 +154,21 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		review.Settings[index] = line
 	}
 	return review
+}
+
+// authorized is the advice for a setting with a path the user tier has to
+// authorize. One that still needs consent is theirs to decide; one their saved
+// patterns cover is decided already. A saved pattern never overrides advice to
+// leave a setting out: what it now does may differ from when it was saved.
+func authorized(advice ImportAdvice, consent []DeclarablePath) ImportAdvice {
+	switch {
+	case len(consent) == 0 && advice == AdviseNothing:
+		return AdviseTakeOver
+	case len(consent) > 0 && advice == AdviseTakeOver:
+		return AdviseNothing
+	default:
+		return advice
+	}
 }
 
 func indexSet(indexes []int) map[int]bool {
@@ -168,8 +188,8 @@ func declarablePaths(walk UnitWalk) map[string][]DeclarablePath {
 	return declarable
 }
 
-// consent returns what each setting needs authorized. It refuses the settings
-// that hold a path no pattern can name.
+// consent returns what each setting needs authorized, never more than the
+// setting itself. It refuses the settings that hold a path no pattern can name.
 func (u *importUnit) consent(
 	declarable map[string][]DeclarablePath, refused map[int]*TransferRefusal,
 ) map[int][]DeclarablePath {
@@ -178,12 +198,7 @@ func (u *importUnit) consent(
 		if refused[index] != nil {
 			continue
 		}
-		var needed []DeclarablePath
-		for _, path := range declarable[setting.file] {
-			if overlaps(path.Path, setting.part.paths) {
-				needed = append(needed, path)
-			}
-		}
+		needed := setting.needed(declarable[setting.file])
 		switch {
 		case unnameable(needed):
 			refusal := FileRefusal(ReasonUnsupportedPath)
@@ -194,6 +209,29 @@ func (u *importUnit) consent(
 		}
 	}
 	return consent
+}
+
+// needed is what of declarable the setting needs authorized. Where a whole table
+// above the setting is declarable, only the setting's own members are named, so
+// that consent for one does not cover its siblings.
+func (s unitSetting) needed(declarable []DeclarablePath) []DeclarablePath {
+	var needed []DeclarablePath
+	for _, path := range declarable {
+		for _, own := range s.part.paths {
+			if !overlaps(path.Path, [][]string{own}) {
+				continue
+			}
+			if len(path.Path) >= len(own) {
+				needed = append(needed, path)
+				continue
+			}
+			kind := lookupMember(s.document, own...).Kind
+			needed = append(needed, DeclarablePath{
+				Path: own, Container: kind == configdecode.TransferObject || kind == configdecode.TransferArray,
+			})
+		}
+	}
+	return needed
 }
 
 // divide collects the settings of the walked members and returns the refusal of

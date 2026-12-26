@@ -10,9 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/firstrun"
 	msbtest "github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -50,10 +48,12 @@ func TestRunFirstRunSeedWarnsThatTheHostConfigIsCopiedUnchanged(t *testing.T) {
 				`{"share":"disabled","mcp":{"jira":{"type":"remote","url":"https://jira.example.com/m",`+
 					`"headers":{"Cookie":"session-AAAAAAAA"}}}}`)
 			ui.IsInteractiveResult = true
-			ui.ConfirmResult = test.leaveOut
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-				return string(firstrun.ChoiceLearnFromHost), nil
+			var summaries []string
+			answer := "n"
+			if test.leaveOut {
+				answer = "a"
 			}
+			answerSeed(ui, &summaries, answer)
 
 			if err := root.Execute(); err != nil {
 				t.Fatalf("run: %v", err)

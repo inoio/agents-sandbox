@@ -13,20 +13,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
-// headerSecrets walks every member with patterns, so a token a pattern covers in
-// a later member is named too.
-func (run seedRun) headerSecrets(
-	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
-	declared envsecret.TransferDeclarations,
-) []transfer.HeaderSecret {
-	var secrets []transfer.HeaderSecret
-	for _, member := range members {
-		file := run.transferMember(policy, members, member, patterns, declared)
-		secrets = append(secrets, headerSecretsOf(file)...)
-	}
-	return secrets
-}
-
 // headerSecretsOfAdmitted returns the header tokens an install of admitted stores.
 func headerSecretsOfAdmitted(admitted []admittedTransfer) []transfer.HeaderSecret {
 	var secrets []transfer.HeaderSecret
@@ -109,7 +95,7 @@ func (run seedRun) installableWith(
 		if len(referenced) == len(offerable) {
 			return offerable, true
 		}
-		// An omission left a secret unreferenced: judge the unit on the rest.
+		// A left-out setting left a secret unreferenced: judge the unit on the rest.
 		offerable = referenced
 	}
 	return nil, false

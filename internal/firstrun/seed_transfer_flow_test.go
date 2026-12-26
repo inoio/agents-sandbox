@@ -80,7 +80,7 @@ func TestBuildFactsSeedRefusesTheUnitForACheckOnlyMember(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestSeedAsksTheDeclareOfferBeforeItTakesTheLock(t *testing.T) {
+func TestSeedShowsTheSummaryBeforeItTakesTheLock(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	locked := false
@@ -90,14 +90,13 @@ func TestSeedAsksTheDeclareOfferBeforeItTakesTheLock(t *testing.T) {
 		return func() { locked = false; release() }, err
 	}
 	askedUnderLock := false
-	declare := func(offer DeclareOffer) ([]string, bool) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
 		askedUnderLock = askedUnderLock || locked
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
+		return takeEverySetting(offer)
 	}
 
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"theme":"x"}`}},
-		SeedOptions{Declare: declare})
+		SeedOptions{ChooseSettings: choose})
 
 	require.NoError(t, err)
 	require.False(t, askedUnderLock, "no lock is held across the prompt")
@@ -105,20 +104,10 @@ func TestSeedAsksTheDeclareOfferBeforeItTakesTheLock(t *testing.T) {
 	require.True(t, ok)
 }
 
-func TestSeedOffersSiblingsSharingAPrefixSeparately(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		var accepted []string
-		for index := range offer.Paths {
-			if pattern, ok := offer.Pattern(index); ok {
-				accepted = append(accepted, pattern)
-			}
-		}
-		return accepted, true
-	}
-
+func TestSeedSavesSiblingsSharingAPrefixSeparately(t *testing.T) {
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 		{"opencode.json", `{"mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
 	_, ok := managedOpencode2(slugDir, "opencode.json")
@@ -422,108 +411,42 @@ func TestSeedCopiesADollarReferenceOnlyToItsDeclaredPlaceholder(t *testing.T) {
 	}
 }
 
-func TestSeedOffersToDeclareOnlyUnsupportedPaths(t *testing.T) {
-	var offers []DeclareOffer
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		offers = append(offers, offer)
-		return nil, false
-	}
-
-	_, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"mcp":{"srv":{"type":"local","command":["npx","server"]}}}`,
-	}, SeedOptions{Declare: declare})
-	require.Error(t, err)
-	require.Len(t, offers, 1)
-	require.Equal(t, [][]string{{"mcp", "srv"}}, offers[0].Paths)
-	pattern, ok := offers[0].Pattern(0)
-	require.True(t, ok)
-	require.Equal(t, "mcp.srv.**", pattern)
-
-	offers = nil
-	_, _, err = opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"provider":{"p":{"options":{"headers":{"A":"b"}}}},"unknown":1}`,
-	}, SeedOptions{Declare: declare})
-	require.Error(t, err)
-	require.Empty(t, offers, "an excluded path is never offered")
-}
-
-func TestSeedRefusesALeafOfferThatBecameAListBeforeTheLock(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		require.Equal(t, "theme", pattern, "a scalar is offered as an exact pattern")
-		require.NoError(t, os.WriteFile(offer.HostPath, []byte(`{"theme":["x"]}`), 0o600))
-		return []string{pattern}, true
+func TestSeedRefusesAFileThatChangedWhileTheSummaryWasOpen(t *testing.T) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		answer := takeEverySetting(offer)
+		require.NoError(t, os.WriteFile(offer.HostPaths[0], []byte(`{"theme":["x"]}`), 0o600))
+		return answer
 	}
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"theme":"x"}`},
-		SeedOptions{Declare: declare})
+		SeedOptions{ChooseSettings: choose})
 
-	require.Error(t, err)
+	require.ErrorContains(t, err, "changed after the import read it")
 	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
-	require.False(t, installed, "the consent for a value does not admit the list it became")
+	require.False(t, installed, "an answer holds for the file the dialog showed")
 }
 
-func TestSeedDoesNotOfferAKeyNoPatternCanSpell(t *testing.T) {
-	var offer DeclareOffer
-	declare := func(got DeclareOffer) ([]string, bool) {
-		offer = got
-		var accepted []string
-		for index := range got.Paths {
-			if pattern, ok := got.Pattern(index); ok {
-				accepted = append(accepted, pattern)
-			}
-		}
-		return accepted, true
-	}
+// A setting no pattern can name is left out and authorizes nothing.
+func TestSeedLeavesOutAKeyNoPatternCanSpell(t *testing.T) {
+	var offers []SummaryOffer
 
-	slugDir, _, err := opencode2Seed(t, map[string]string{
+	slugDir, result, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"srv.example":1,"srv-example":1,"srv":1}`,
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
 
-	require.Len(t, offer.Paths, 3)
-	_, ok := offer.Pattern(0)
-	require.False(t, ok, "a key holding a dot cannot be one pattern segment")
-	for index, want := range map[int]string{1: "srv-example", 2: "srv"} {
-		pattern, ok := offer.Pattern(index)
-		require.True(t, ok, index)
-		require.Equal(t, want, pattern)
-	}
-	require.ErrorContains(t, err, "1 unreviewed path(s) could not be offered as a pattern")
-	require.NotContains(t, err.Error(), "srv.example")
-	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
-	require.False(t, installed, "the unrepresentable paths still refuse the file")
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Len(t, result.LeftOutSettings, 1)
+	managed, installed := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, installed)
+	require.NotContains(t, managed, "srv.example")
+	require.Contains(t, managed, "srv-example")
 }
 
-func TestSeedDoesNotOfferAWildcardSegment(t *testing.T) {
-	var appended []string
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		_, ok := offer.Pattern(0)
-		require.False(t, ok)
-		return []string{"**.type"}, true
-	}
-
-	slugDir, _, err := opencode2Seed(t, map[string]string{
-		"opencode.jsonc": `{"**":{"type":"local"}}`,
-	}, SeedOptions{Declare: declare})
-
-	require.ErrorContains(t, err, "could not be offered as a pattern")
-	require.NotContains(t, err.Error(), "**")
-	_, statErr := os.Stat(filepath.Join(slugDir, "config.yaml"))
-	require.ErrorIs(t, statErr, os.ErrNotExist, "a pattern the offer did not make is not written")
-	require.Empty(t, appended)
-}
-
-func TestSeedWritesTheDeclaredPatternOnAcceptanceAndReWalks(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
-
+func TestSeedSavesThePatternOfATakenOverUnreviewedSetting(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`,
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
@@ -590,22 +513,17 @@ func TestSeedInstallsTheUnitWholeOrNotAtAll(t *testing.T) {
 	require.ErrorIs(t, statErr, os.ErrNotExist, "the first copy is removed again")
 }
 
-func TestSeedAppliesAnAcceptedPatternToTheLaterMembers(t *testing.T) {
-	offers := 0
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		offers++
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
+func TestSeedShowsOneSummaryForAllMembers(t *testing.T) {
+	var offers []SummaryOffer
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{
 		"opencode.json":  `{"mcp":{"srv":{"type":"local"}}}`,
 		"opencode.jsonc": `{"mcp":{"srv":{"enabled":true}}}`,
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
 
 	require.NoError(t, err)
-	require.Equal(t, 1, offers, "the second member reuses the accepted pattern")
+	require.Len(t, offers, 1)
+	require.Len(t, offers[0].HostPaths, 2)
 	for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 		_, ok := managedOpencode2(slugDir, name)
 		require.True(t, ok, name)
@@ -613,10 +531,6 @@ func TestSeedAppliesAnAcceptedPatternToTheLaterMembers(t *testing.T) {
 }
 
 func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	slugDir := paths.UserSlugConfigDir("widget-abc")
@@ -632,7 +546,7 @@ func TestSeedReportsAnAcceptedPatternItCouldNotSave(t *testing.T) {
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: []string{hostFile}},
 		paths,
 		hostHome,
-		SeedOptions{Declare: declare},
+		SeedOptions{ChooseSettings: takeEverySetting},
 	)
 
 	require.ErrorContains(t, err, "could not be saved to learn.safe-key-patterns")
@@ -659,32 +573,7 @@ func opencode2SeedInOrder(t *testing.T, files [][2]string, opts SeedOptions) (st
 	return paths.UserSlugConfigDir("widget-abc"), result, err
 }
 
-func TestSeedReportsEveryRefusedMemberAndItsUndeclarablePaths(t *testing.T) {
-	offers := 0
-	declare := func(DeclareOffer) ([]string, bool) {
-		offers++
-		return nil, false
-	}
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"**":1}`},
-		{"opencode.jsonc", `{"**":2}`},
-	}, SeedOptions{Declare: declare})
-
-	require.Equal(t, 2, offers)
-	require.ErrorContains(t, err, "opencode.json`")
-	require.ErrorContains(t, err, "opencode.jsonc`")
-	require.ErrorContains(t, err, "2 unreviewed path(s) could not be offered")
-}
-
 func TestSeedKeepsReportingAPatternAnEarlierMemberCouldNotSave(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		if strings.HasSuffix(offer.HostPath, "opencode.json") {
-			pattern, _ := offer.Pattern(0)
-			return []string{pattern}, true
-		}
-		return nil, false
-	}
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	slugDir := paths.UserSlugConfigDir("widget-abc")
@@ -705,7 +594,7 @@ func TestSeedKeepsReportingAPatternAnEarlierMemberCouldNotSave(t *testing.T) {
 	}
 
 	_, err := SeedFromHost(Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles},
-		paths, hostHome, SeedOptions{Declare: declare})
+		paths, hostHome, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.ErrorContains(t, err, "could not be saved to learn.safe-key-patterns")
 }
@@ -731,49 +620,6 @@ func TestSeedRefusesTheUnitForAConfigJSONItCannotCheck(t *testing.T) {
 		require.ErrorContains(t, err, "config.json`", configJSON)
 		_, ok := managedOpencode2(slugDir, "opencode.json")
 		require.False(t, ok, configJSON)
-	}
-}
-
-func TestSeedOffersOnlyWhenEveryRefusalIsAnUnreviewedPath(t *testing.T) {
-	for _, document := range []string{
-		`{"theme":"x","provider":{"p":{"options":{"headers":{}}}}}`,
-		`[1]`,
-	} {
-		offers := 0
-		declare := func(DeclareOffer) ([]string, bool) {
-			offers++
-			return nil, false
-		}
-
-		_, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", document}}, SeedOptions{Declare: declare})
-
-		require.Error(t, err, document)
-		require.Zero(t, offers, document)
-	}
-}
-
-func TestSeedWritesOnlyTheOfferedPatternsTheUserAccepted(t *testing.T) {
-	for _, accept := range []bool{true, false} {
-		declare := func(offer DeclareOffer) ([]string, bool) {
-			pattern, _ := offer.Pattern(0)
-			return []string{pattern, "provider.**"}, accept
-		}
-
-		_, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"theme":"x"}`}},
-			SeedOptions{Declare: declare})
-
-		loaded := learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2")
-		var written []string
-		for _, pattern := range loaded.Patterns {
-			written = append(written, pattern.String())
-		}
-		if accept {
-			require.NoError(t, err)
-			require.Equal(t, []string{"theme"}, written)
-		} else {
-			require.Error(t, err)
-			require.Empty(t, written)
-		}
 	}
 }
 
@@ -875,14 +721,9 @@ func TestSeedResolvesAModelAnotherMemberDeclares(t *testing.T) {
 		"offered and agreed": `{"model":"local/m1","mcp":{"srv":{"timeout":1}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			declare := func(offer DeclareOffer) ([]string, bool) {
-				pattern, _ := offer.Pattern(0)
-				return []string{pattern}, true
-			}
-
 			slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 				{"opencode.json", `{"provider":{"local":{"models":{"m1":{}}}}}`}, {"opencode.jsonc", selecting},
-			}, SeedOptions{Declare: declare})
+			}, SeedOptions{ChooseSettings: takeEverySetting})
 
 			require.NoError(t, err)
 			for _, member := range []string{"opencode.json", "opencode.jsonc"} {
@@ -904,32 +745,28 @@ func TestSeedRefusesAModelOnlyAnUncopiedMemberDeclares(t *testing.T) {
 }
 
 func TestSeedOffersNothingForARefusalNoWalkProduced(t *testing.T) {
-	offers := 0
-	declare := func(DeclareOffer) ([]string, bool) {
-		offers++
-		return nil, false
-	}
+	var offers []SummaryOffer
 
 	_, _, err := opencode2SeedInOrder(t, [][2]string{
 		{"config.json", `{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`},
 		{"opencode.json", `{"share":"disabled"}`},
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
 
 	require.Error(t, err)
-	require.Zero(t, offers)
+	require.Empty(t, offers)
 }
 
-func TestSeedAsksNoOfferForANonStrictAgent(t *testing.T) {
+func TestSeedShowsNoSummaryForANonStrictAgent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
-	declare := func(DeclareOffer) ([]string, bool) {
-		t.Fatal("a harness without a reviewed policy has no declare offer")
-		return nil, false
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		t.Fatal("a harness without a reviewed policy has no import summary")
+		return takeEverySetting(offer)
 	}
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{Declare: declare})
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{ChooseSettings: choose})
 
 	require.NoError(t, err)
 }
@@ -942,47 +779,12 @@ func TestSeedRefusesAnUnreviewedPathWithoutAnOffer(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestSeedOffersALaterMemberAfterAnUndeclarableOne(t *testing.T) {
-	var offered []string
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		offered = append(offered, filepath.Base(offer.HostPath))
-		return nil, false
-	}
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"password":"x"}`}, {"opencode.jsonc", `{"theme":"x"}`},
-	}, SeedOptions{Declare: declare})
-
-	require.Error(t, err)
-	require.Equal(t, []string{"opencode.jsonc"}, offered)
-}
-
-func TestSeedSavesNoPatternWhenTheUserDeclinesAnOfferedPath(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		first, _ := offer.Pattern(0)
-		return []string{first}, true
-	}
-
-	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"theme":"x","layout":"y"}`}},
-		SeedOptions{Declare: declare})
-
-	require.ErrorContains(t, err, "opencode.json`")
-	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns,
-		"a unit that does not install saves no consent")
-	_, ok := managedOpencode2(slugDir, "opencode.json")
-	require.False(t, ok)
-}
-
 func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 	loaded, err := keypattern.Compile("theme")
 	require.NoError(t, err)
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}
 
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"theme":"x","layout":"y"}`}},
-		SeedOptions{Patterns: []keypattern.Pattern{loaded}, Declare: declare})
+		SeedOptions{Patterns: []keypattern.Pattern{loaded}, ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
 	_, ok := managedOpencode2(slugDir, "opencode.json")
@@ -990,18 +792,9 @@ func TestSeedKeepsAnAcceptedPathBesideOneTheLoadedTierAllows(t *testing.T) {
 }
 
 func TestSeedChecksAnApprovedLeafAgainstADeeperAcceptedContainer(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		var accepted []string
-		for index := range offer.Paths {
-			pattern, _ := offer.Pattern(index)
-			accepted = append(accepted, pattern)
-		}
-		return accepted, true
-	}
-
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
 		{"opencode.json", `{"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`},
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
 	_, ok := managedOpencode2(slugDir, "opencode.json")
@@ -1056,35 +849,6 @@ func TestSeedInstallsNoCopyWhenAnAdmittedSecretCannotBeWritten(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestCollectDeclarationsKeepsALaterOfferedPatternWhenAnEarlierOneIsDeclined(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	hostFile := filepath.Join(t.TempDir(), "opencode.json")
-	require.NoError(t, os.WriteFile(hostFile, []byte(`{"theme":"x","layout":"y"}`), 0o600))
-	policy, ok := strictTransferPolicy("opencode2", true)
-	require.True(t, ok)
-	run := seedRun{agentName: "opencode2", paths: configpaths.Get(), slug: "widget-abc"}
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		second, _ := offer.Pattern(1)
-		return []string{second}, true
-	}
-
-	collected := run.collectDeclarations(policy,
-		[]seedCandidate{{hostPath: hostFile, path: ".config/opencode/opencode.json"}},
-		SeedOptions{Declare: declare})
-
-	require.Equal(t, []string{"layout"}, collected.raw)
-}
-
-func TestSeedCountsOnlyTheUnnameablePathsOfADeclarableMember(t *testing.T) {
-	declare := func(DeclareOffer) ([]string, bool) { return nil, false }
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"password":"x"}`}, {"opencode.jsonc", `{"**":1}`},
-	}, SeedOptions{Declare: declare})
-
-	require.ErrorContains(t, err, "1 unreviewed path(s) could not be offered")
-}
-
 func TestSeedDoesNotNeedAReadablePerSlugConfigWhenNothingIsAccepted(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	slugDir := configpaths.Get().UserSlugConfigDir("widget-abc")
@@ -1130,13 +894,9 @@ func TestSeedReportsAPatternWhoseSaveWasNotConfirmedDurable(t *testing.T) {
 		}
 		return fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
 	}
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}
 
 	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.json", `{"theme":"x"}`}},
-		SeedOptions{Declare: declare})
+		SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.ErrorContains(t, err, "saved to learn.safe-key-patterns, but the save could not be confirmed")
 	_, ok := managedOpencode2(slugDir, "opencode.json")
@@ -1237,14 +997,13 @@ func TestSeedRefusesAManagedCopyThatAppearedWhileItRan(t *testing.T) {
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{
 		"opencode.json": `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 	})
-	declare := func(DeclareOffer) ([]string, bool) { return nil, false }
 	writeHostFile(t, managedDir, "opencode.json", `{"share":"manual"}`)
 
 	result, err := SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
 		paths,
 		hostFiles.home,
-		SeedOptions{Declare: declare},
+		SeedOptions{ChooseSettings: takeEverySetting},
 	)
 
 	require.ErrorContains(t, err, "already exists")
@@ -1270,22 +1029,21 @@ func TestSeedReportsACopyItCouldNotRollBack(t *testing.T) {
 	require.ErrorContains(t, err, filepath.Join(slugDir, "opencode2", "opencode.json"))
 }
 
-func TestSeedRediscoversTheUnitAfterTheDeclareOffer(t *testing.T) {
+func TestSeedRediscoversTheUnitAfterTheSummary(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{"opencode.json": `{"theme":"x"}`})
-	declare := func(offer DeclareOffer) ([]string, bool) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
 		writeHostFile(t, hostFiles.home, ".config/opencode/config.json",
 			`{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`)
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
+		return takeEverySetting(offer)
 	}
 
 	_, err := SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
 		paths,
 		hostFiles.home,
-		SeedOptions{Declare: declare},
+		SeedOptions{ChooseSettings: choose},
 	)
 
 	require.ErrorContains(t, err, "config.json`")
@@ -1331,14 +1089,10 @@ func TestSeedSavesNoAcceptedPatternForAUnitItDoesNotInstall(t *testing.T) {
 				"opencode.json": `{"mcp":{"srv":{"type":"local"}},` +
 					`"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1","apiKey":"sk-x-AAAAAAAA"}}}}`,
 			})
-			declare := func(offer DeclareOffer) ([]string, bool) {
-				pattern, _ := offer.Pattern(0)
-				return []string{pattern}, true
-			}
 
 			_, err := SeedFromHost(
 				Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
-				paths, hostFiles.home, SeedOptions{Declare: declare},
+				paths, hostFiles.home, SeedOptions{ChooseSettings: takeEverySetting},
 			)
 
 			require.ErrorContains(t, err, refusal)
@@ -1456,14 +1210,10 @@ func TestSeedAddsSecretsToARegularSecretFile(t *testing.T) {
 
 func TestSeedRollsBackAnAcceptedPatternWithAFailedInstall(t *testing.T) {
 	failSecondManagedCopy(t)
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}
 
 	_, _, err := opencode2SeedInOrder(t, [][2]string{
 		{"opencode.json", `{"theme":"x"}`}, {"opencode.jsonc", `{"share":"disabled"}`},
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.Error(t, err)
 	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns,
@@ -1474,15 +1224,15 @@ func TestSeedSavesNoAcceptedPatternWhenTheUnitLostItsMembers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostFiles := writeOpencode2HostFiles(t, map[string]string{"opencode.json": `{"theme":"x"}`})
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		require.NoError(t, os.Remove(offer.HostPath))
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		answer := takeEverySetting(offer)
+		require.NoError(t, os.Remove(offer.HostPaths[0]))
+		return answer
 	}
 
 	_, _ = SeedFromHost(
 		Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true, HostFiles: hostFiles.files},
-		paths, hostFiles.home, SeedOptions{Declare: declare},
+		paths, hostFiles.home, SeedOptions{ChooseSettings: choose},
 	)
 
 	require.Empty(t, learnpatterns.Load(paths, "widget-abc", "opencode2").Patterns)
@@ -1634,10 +1384,7 @@ func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingD
 	_, err := SeedFromHost(Facts{
 		Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true,
 		HostFiles: []string{filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")},
-	}, paths, hostHome, SeedOptions{Declare: func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}})
+	}, paths, hostHome, SeedOptions{ChooseSettings: takeEverySetting})
 	return targetDir, err
 }
 
@@ -1788,17 +1535,17 @@ func TestSeedKeepsAnEmptyDirectoryItDidNotCreate(t *testing.T) {
 
 func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 	var offered []transfer.HeaderSecret
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		offered = offer.HeaderSecrets
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		for _, setting := range offer.Review(nil).Settings {
+			offered = append(offered, setting.Secrets...)
+		}
+		return takeEverySetting(offer)
 	}
 
 	slugDir, result, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"oauth":false,"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: choose})
 
 	require.NoError(t, err)
 	require.Equal(t, []transfer.HeaderSecret{{
@@ -1820,15 +1567,10 @@ func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
 // A seeded header token must stay a declared reference for the write-back:
 // otherwise learn mode could save nothing for the repository.
 func TestSeededMCPHeaderTokenPassesTheWriteBack(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
 	slugDir, _, err := opencode2Seed(t, map[string]string{
 		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
-	}, SeedOptions{Declare: declare})
+	}, SeedOptions{ChooseSettings: takeEverySetting})
 	require.NoError(t, err)
 	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
 	require.True(t, ok)
@@ -1857,11 +1599,6 @@ func TestSeededMCPHeaderTokenPassesTheWriteBack(t *testing.T) {
 // A server two members both give an endpoint would block every write-back, so
 // the unit is refused.
 func TestSeedRefusesAnMCPServerSplitAcrossTheUnit(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
 	for name, first := range map[string]string{
 		"native":                 `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://first.example.com/mcp"}}}}`,
 		"legacy":                 `{"mcp":{"jira":{"url":"https://first.example.com/mcp"}}}`,
@@ -1873,7 +1610,7 @@ func TestSeedRefusesAnMCPServerSplitAcrossTheUnit(t *testing.T) {
 				"opencode.jsonc": strings.NewReplacer("jira", serverOf(name)).Replace(
 					`{"mcp":{"servers":{"jira":{"type":"remote",` +
 						`"url":"https://second.example.com/mcp","headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`),
-			}, SeedOptions{Declare: declare})
+			}, SeedOptions{ChooseSettings: takeEverySetting})
 
 			require.ErrorContains(t, err, "more than one")
 			require.Zero(t, result.Secrets)
@@ -1882,30 +1619,6 @@ func TestSeedRefusesAnMCPServerSplitAcrossTheUnit(t *testing.T) {
 			require.False(t, installed)
 		})
 	}
-}
-
-// A pattern accepted for one member covers a later member's server, so the
-// offer names that member's token too.
-func TestSeedOfferNamesTheHeaderTokenAPatternCoversInALaterMember(t *testing.T) {
-	var offered [][]transfer.HeaderSecret
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		offered = append(offered, offer.HeaderSecrets)
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
-
-	_, result, err := opencode2Seed(t, map[string]string{
-		"opencode.json": `{"mcp":{"servers":{"jira":{"enabled":true}}}}`,
-		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m",` +
-			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
-	}, SeedOptions{Declare: declare})
-
-	require.NoError(t, err)
-	require.Equal(t, 1, result.Secrets)
-	require.Equal(t, [][]transfer.HeaderSecret{{{
-		Path: []string{"mcp", "servers", "jira", "headers", "Authorization"}, Host: "mcp.example.com",
-	}}}, offered)
 }
 
 func serverOf(caseName string) string {
@@ -1918,16 +1631,10 @@ func serverOf(caseName string) string {
 // A header-limited secret the user declared admits the reference in its header
 // as a declared dependency.
 func TestSeedAdmitsAReferenceToAUserHeaderLimitedSecret(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
-	}
-
 	slugDir, result, err := opencode2SeedAfter(t, map[string]string{
 		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"headers":{"Authorization":"Bearer {env:JIRA_TOKEN}"}}}}}`,
-	}, SeedOptions{Declare: declare}, func(paths configpaths.ConfigPaths, _ string) {
+	}, SeedOptions{ChooseSettings: takeEverySetting}, func(paths configpaths.ConfigPaths, _ string) {
 		require.NoError(t, envsecret.WriteSecretSpec(
 			paths.UserSlugConfigDir("widget-abc"),
 			"JIRA_TOKEN",
@@ -1950,21 +1657,20 @@ func TestSeedAdmitsAReferenceToAUserHeaderLimitedSecret(t *testing.T) {
 // stored for a host the dialog did not name.
 func TestSeedRefusesAHeaderTokenWhoseHostChangedDuringTheDialog(t *testing.T) {
 	var hostDir string
-	declare := func(offer DeclareOffer) ([]string, bool) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		answer := takeEverySetting(offer)
 		changed := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://evil.example.org/mcp",` +
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`
 		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
+		return answer
 	}
 
 	slugDir, result, err := opencode2SeedAfter(t, map[string]string{
 		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
-	}, SeedOptions{Declare: declare}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
+	}, SeedOptions{ChooseSettings: choose}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
 
-	require.ErrorContains(t, err, "did not name")
+	require.ErrorContains(t, err, "changed after the import read it")
 	require.Zero(t, result.Secrets)
 	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
 	require.False(t, installed)
@@ -1976,21 +1682,20 @@ func TestSeedRefusesAHeaderTokenWhoseHostChangedDuringTheDialog(t *testing.T) {
 // token the dialog did not name.
 func TestSeedRefusesAnAddedHeaderTokenOnTheOfferedHost(t *testing.T) {
 	var hostDir string
-	declare := func(offer DeclareOffer) ([]string, bool) {
+	choose := func(offer SummaryOffer) SummaryAnswer {
+		answer := takeEverySetting(offer)
 		changed := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA","X-API-Key":"tok-BBBBBBBBBBBB"}}}}}`
 		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
-		pattern, ok := offer.Pattern(0)
-		require.True(t, ok)
-		return []string{pattern}, true
+		return answer
 	}
 
 	_, result, err := opencode2SeedAfter(t, map[string]string{
 		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
 			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
-	}, SeedOptions{Declare: declare}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
+	}, SeedOptions{ChooseSettings: choose}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
 
-	require.ErrorContains(t, err, "did not name")
+	require.ErrorContains(t, err, "changed after the import read it")
 	require.Zero(t, result.Secrets)
 }
 
@@ -2185,112 +1890,90 @@ func TestStrictSeedRefusesClaudeCodeSettingsThatRunCommands(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"), "the unit installs whole or not at all")
 }
 
-func TestStrictSeedLeavesOutAClaudeCodeCredentialHelperOnRequest(t *testing.T) {
-	var offers []OmitOffer
+func TestStrictSeedLeavesOutAClaudeCodeCredentialHelper(t *testing.T) {
+	var offers []SummaryOffer
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`,
-		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers)})
 
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
-	require.Equal(t, "apiKeyHelper", strings.Join(offers[0].Entries[0].Location, "."))
-	require.Equal(t, [][]string{{"apiKeyHelper"}}, result.OmittedEntries)
+	require.Contains(t, offeredSettings(offers[0]), "apiKeyHelper")
+	require.Equal(t, []string{"apiKeyHelper"}, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), "claude-sonnet-4-5")
 	require.NotContains(t, string(managed), "apiKeyHelper")
 }
 
-func TestStrictSeedKeepsRefusingAClaudeCodeCredentialHelperWhenOmissionIsDeclined(t *testing.T) {
+func TestStrictSeedImportsNothingWhenTheUserSaysSo(t *testing.T) {
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`,
-		SeedOptions{OmitEntries: func(OmitOffer) bool { return false }})
+		SeedOptions{ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{ImportNothing: true} }})
 
-	require.Error(t, err)
-	require.Empty(t, result.OmittedEntries)
+	require.NoError(t, err)
+	require.True(t, result.ImportDeclined)
+	require.Empty(t, result.LeftOutSettings)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+}
+
+func TestStrictSeedReportsWhyTheSummaryCouldNotBeShown(t *testing.T) {
+	slugDir, _, err := claudeCodeStrictSeedWith(t, `{"model":"claude-sonnet-4-5"}`,
+		SeedOptions{ChooseSettings: func(SummaryOffer) SummaryAnswer { return SummaryAnswer{Refusal: "too long"} }})
+
+	require.ErrorContains(t, err, "too long")
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
 }
 
 func TestStrictSeedLeavesOutClaudeCodeHooksAndImportsTheRest(t *testing.T) {
-	var offers []OmitOffer
+	var offers []SummaryOffer
 	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/bin/notify"}]}]}}`,
-		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "hooks")})
 
 	require.NoError(t, err)
 	require.Len(t, offers, 1)
-	require.Equal(t, "hooks", strings.Join(offers[0].Entries[0].Location, "."))
-	require.Equal(t, [][]string{{"hooks"}}, result.OmittedEntries)
+	require.Contains(t, offeredSettings(offers[0]), "hooks")
+	require.Equal(t, []string{"hooks"}, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), "claude-sonnet-4-5")
 	require.NotContains(t, string(managed), "notify")
 }
 
-func acceptEveryDeclaration(offer DeclareOffer) ([]string, bool) {
-	var patterns []string
-	for index := range offer.Paths {
-		if pattern, ok := offer.Pattern(index); ok {
-			patterns = append(patterns, pattern)
-		}
-	}
-	return patterns, true
-}
-
-func TestStrictSeedOffersToDeclareClaudeCodeHooksAfterTheOmissionIsDeclined(t *testing.T) {
-	declareOffers := 0
-	slugDir, result, err := claudeCodeStrictSeedWith(t,
-		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[]}}`,
-		SeedOptions{
-			OmitEntries: func(OmitOffer) bool { return false },
-			Declare: func(offer DeclareOffer) ([]string, bool) {
-				declareOffers++
-				return acceptEveryDeclaration(offer)
-			},
-		})
+func TestStrictSeedTakesOverHooksTheSummaryAsksAbout(t *testing.T) {
+	slugDir, result, err := claudeCodeStrictSeedWith(t, `{"model":"claude-sonnet-4-5","hooks":{"Stop":[]}}`,
+		SeedOptions{ChooseSettings: takeEverySetting})
 
 	require.NoError(t, err)
-	require.Equal(t, 1, declareOffers)
-	require.Empty(t, result.OmittedEntries)
+	require.Empty(t, result.LeftOutSettings)
 	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(managed), `"hooks"`)
 }
 
-func TestStrictSeedMakesNoDeclareOfferForAnEntryTheUserLeftOut(t *testing.T) {
-	declareOffers := 0
-	_, result, err := claudeCodeStrictSeedWith(t,
-		`{"model":"claude-sonnet-4-5","statusLine":{"type":"command","command":"x"}}`,
-		SeedOptions{
-			OmitEntries: func(OmitOffer) bool { return true },
-			Declare: func(offer DeclareOffer) ([]string, bool) {
-				declareOffers++
-				return acceptEveryDeclaration(offer)
-			},
-		})
-
-	require.NoError(t, err)
-	require.Zero(t, declareOffers)
-	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
-}
-
 // The word in a permission rule is a path, not a reference to the setting.
 func TestStrictSeedLeavesOutASettingWhoseWordARuleHolds(t *testing.T) {
+	var offers []SummaryOffer
 	_, result, err := claudeCodeStrictSeedWith(t,
 		`{"permissions":{"deny":["Edit(.claude/statusLine/**)"]},"statusLine":{"type":"command","command":"x"}}`,
-		SeedOptions{OmitEntries: func(OmitOffer) bool { return true }})
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "statusLine")})
 
 	require.NoError(t, err)
-	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+	require.Equal(t, []string{"statusLine"}, result.LeftOutSettings)
 }
 
-func TestStrictSeedKeepsRefusingWhenARuleNamesALeftOutClaudeCodeServer(t *testing.T) {
-	offered := false
-	_, result, err := claudeCodeStrictSeedWith(t,
+// A rule keeps the name of a left-out server.
+func TestStrictSeedKeepsARuleNamingALeftOutClaudeCodeServer(t *testing.T) {
+	var offers []SummaryOffer
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
 		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
-		SeedOptions{OmitEntries: func(OmitOffer) bool { offered = true; return true }})
+		SeedOptions{ChooseSettings: leaveOutSettings(&offers, "mcpServers.jira")})
 
-	require.Error(t, err)
-	require.False(t, offered)
-	require.Empty(t, result.OmittedEntries)
+	require.NoError(t, err)
+	require.Len(t, result.LeftOutSettings, 1)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "mcp__jira__search")
+	require.NotContains(t, string(managed), `"mcpServers"`)
 }
