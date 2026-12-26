@@ -1,5 +1,7 @@
 package transfer
 
+// gomutants:disable-regexp ^\s*return\sundecided$ RETURN_ZERO reason="undecided is the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+
 import "github.com/inoio/agents-sandbox/internal/configdecode"
 
 // effectKind is what a setting changes for the user, compared with what applies in

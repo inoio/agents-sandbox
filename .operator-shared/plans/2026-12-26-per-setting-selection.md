@@ -350,7 +350,8 @@ Each PR that changes behaviour brings its journey.
 
 | # | Content | Size | Issue | Before |
 |---|---|---|---|---|
-| 1 | Effects, parts and warnings on the import rows, checked against the pinned releases; `dontAsk` accepted on import | L | #1458 | opt-in |
+| 1a | Done. Effects on the import rows, checked against the pinned releases (claude-code: its documentation); `dontAsk` accepted on import ([contract](../specs/onboarding/learn-mode/config-transfer.md#effect-of-a-setting)) | M | #1458 | opt-in |
+| 1b | Parts and the warnings for leaving one out, including the effect of an MCP server by whether its entry runs a program, and of an ordered permission block as a whole | M | #1458 | opt-in |
 | 2 | Import summary for the omission and declare questions; removal across the whole unit; import journey | L | #1458 | opt-in |
 | 3 | Import of programs: status line and Dockerfile offer | M | #1458 | default |
 | 4 | claude-code rows for what it writes itself | S | #1451 | default |
@@ -361,7 +362,7 @@ Each PR that changes behaviour brings its journey.
 | 9 | Saving programs: hooks, `notify`, status line, MCP commands; scripts, codex `hooks.json`, Dockerfile offer; journey | L, safety review | #1459 | default |
 | 10 | Blocked hosts to `egress-deny`; needs the evidence above | L | #1458 | later |
 
-#1452 (fixtures) comes first. Step 2 needs step 1. Step 6 needs 2, 4 and 5, and steps 7 and 8 build on it; the codex
+#1452 (fixtures) comes first. Step 2 needs steps 1a and 1b. Step 6 needs 2, 4 and 5, and steps 7 and 8 build on it; the codex
 part of 8 needs 7. Step 9 needs 3, 6 and 7. #1448 shrinks to values that need a wider accepted range, `bypassPermissions`
 and `auto` among them, and #1449 to the refusals that remain.
 

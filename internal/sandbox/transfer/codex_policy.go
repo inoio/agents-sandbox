@@ -1,6 +1,6 @@
 package transfer
 
-// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone|undecided)$ RETURN_ZERO reason="allow() is the zero Decision, CompareNone the zero CompareMode and undecided the zero settingEffect, so RETURN_ZERO compiles to the identical value"
 
 import (
 	"net/url"
