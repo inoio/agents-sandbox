@@ -514,22 +514,22 @@ func unitShapeRefusals(policy transfer.TransferPolicy, kept transfer.UnitWalk) [
 	var refusals []string
 	split := transfer.SplitRefusal(policy, kept.Documents())
 	if split != nil {
-		refusals = append(refusals, renderUnitRefusal(split))
+		refusals = append(refusals, renderUnitRefusal(policy.Name(), split))
 	}
 	if _, refusal := transfer.MergeUnit(policy, kept.Originals()); refusal != nil {
 		// The merge repeats a split the first check already named, possibly
 		// against another member.
 		if split == nil || split.Refusal.Reason != refusal.Refusal.Reason {
-			refusals = append(refusals, renderUnitRefusal(refusal))
+			refusals = append(refusals, renderUnitRefusal(policy.Name(), refusal))
 		}
 	}
 	return refusals
 }
 
-func renderUnitRefusal(refusal *transfer.UnitRefusal) string {
+func renderUnitRefusal(agentName string, refusal *transfer.UnitRefusal) string {
 	return transfer.Render(
 		refusal.File,
-		"",
+		agentName,
 		transfer.TransferSeed,
 		[]transfer.TransferRefusal{refusal.Refusal},
 	)
@@ -544,7 +544,7 @@ func crossMemberRefusals(
 	refusals := unitShapeRefusals(policy, kept)
 	residue := ""
 	if refusal := kept.Residue(); refusal != nil {
-		residue = renderUnitRefusal(refusal)
+		residue = renderUnitRefusal(policy.Name(), refusal)
 	}
 	for _, refusal := range []string{unofferedHeaderSecretRefusal(walked, decl), residue} {
 		if refusal != "" {
