@@ -280,6 +280,18 @@ var safeQueryNames = []string{"api-version", "version", "format"}
 var safeHeaderNames = []string{
 	"accept", "accept-encoding", "accept-language", "content-type", "user-agent", "anthropic-beta",
 	"anthropic-version", "openai-beta", "x-request-id", "cache-control", "content-length",
+	"content-encoding", "content-language", "accept-charset", "connection", "pragma",
+}
+
+// IsPlainHeaderName reports whether a header is known to carry no credential.
+func IsPlainHeaderName(name string) bool {
+	return keyIsOneOf(name, safeHeaderNames)
+}
+
+// IsConfigEnvEntry reports whether an env-table entry is configuration rather
+// than a credential, by the env-table rule.
+func IsConfigEnvEntry(key, value string) bool {
+	return envEntryIsSafe(key, value)
 }
 
 func keyIsOneOf(key string, names []string) bool {
@@ -411,6 +423,18 @@ func isFilesystemPath(value string) bool {
 }
 
 var filesystemPathChars = regexp.MustCompile(`^[A-Za-z0-9._~/-]+$`)
+
+// longTokenRun matches a run of token characters that counts as a literal
+// secret even without a digit.
+var longTokenRun = regexp.MustCompile(`[A-Za-z0-9_-]{` + strconv.Itoa(literalSecretLength) + `,}`)
+
+// IsPlainPathTail reports whether text continues a path below a directory
+// ("/projects"): path characters only, no digit, and no run long enough to be a
+// token.
+func IsPlainPathTail(text string) bool {
+	return strings.HasPrefix(text, "/") && filesystemPathChars.MatchString(text) &&
+		!strings.ContainsAny(text, "0123456789") && !longTokenRun.MatchString(text)
+}
 
 // IsNonSecretScalar reports whether value is a number or a boolean word, which
 // config files hold as strings (Claude Code requires env values to be strings).

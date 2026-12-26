@@ -646,7 +646,7 @@ func ClassifyConfigContent(
 	if !ok {
 		return nil, nil, fmt.Errorf("classify config %s: unsupported extension %q", path, filepath.Ext(path))
 	}
-	if _, err := configdecode.Decode(format, content); err != nil {
+	if _, err := configdecode.Decode(format, withoutByteOrderMark(path, content)); err != nil {
 		return nil, nil, fmt.Errorf("classify config %s: %w", path, err)
 	}
 	return withoutCredentialValues(InlineCredentialsIn(path, content)), nil, nil
@@ -675,10 +675,37 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if !ok {
 		return nil
 	}
-	document, err := configdecode.Decode(format, data)
+	document, err := configdecode.Decode(format, withoutByteOrderMark(source, data))
 	if err != nil {
 		return nil
 	}
+	file, isPiFamily := piFamilyFileFor(source)
+	if !isPiFamily {
+		return providerWalkCredentials(document, source)
+	}
+	found := piFamilyCredentials(file, source, document)
+	if file.keepsProviderWalk {
+		found = appendUnclassifiedPaths(found, providerWalkCredentials(document, source))
+	}
+	return found
+}
+
+// appendUnclassifiedPaths adds the credentials at paths found has none for.
+func appendUnclassifiedPaths(found, more []Credential) []Credential {
+	for _, credential := range more {
+		if !slices.ContainsFunc(
+			found,
+			func(known Credential) bool { return slices.Equal(known.Path, credential.Path) },
+		) {
+			found = append(found, credential)
+		}
+	}
+	return found
+}
+
+// providerWalkCredentials returns what the provider entries and env tables of a
+// decoded config document hold.
+func providerWalkCredentials(document map[string]any, source string) []Credential {
 	var credentials []Credential
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
@@ -898,15 +925,20 @@ func inlineCredentialValue(raw any) (string, bool) {
 // when its entry names none: <PROVIDER>_API_KEY, uppercased with
 // non-alphanumerics folded to '_'.
 func DerivedEnvVarName(provider string) string {
+	return envVarSegment(provider) + "_API_KEY"
+}
+
+// envVarSegment uppercases text for an env-var name, folding what is neither a
+// letter nor a digit to '_'.
+func envVarSegment(text string) string {
 	var name strings.Builder
-	for _, r := range strings.ToUpper(provider) {
+	for _, r := range strings.ToUpper(text) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			name.WriteRune(r)
 			continue
 		}
 		name.WriteRune('_')
 	}
-	name.WriteString("_API_KEY")
 	return name.String()
 }
 
