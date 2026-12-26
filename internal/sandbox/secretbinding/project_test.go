@@ -1,6 +1,7 @@
 package secretbinding
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,8 @@ func TestProjectWarningReportsAnUncheckedHomeSource(t *testing.T) {
 
 		require.Contains(t, warning, "Could not check")
 		require.Contains(t, warning, source)
+		_, err := projectMentions(paths, "KEY")
+		require.ErrorIs(t, err, os.ErrPermission)
 	})
 	t.Run("not statable", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
@@ -214,4 +217,26 @@ func TestProjectWarningVerifiesTheApprovedProjectFiles(t *testing.T) {
 		require.Contains(t, ProjectWarning(paths, testSlug, "KEY"), "Could not check")
 		require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
 	})
+}
+
+func TestDecideStopsAtTheFirstReferencingHomeSource(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	dir := paths.UserSlugConfigDir(testSlug)
+	writeFile(t, filepath.Join(dir, "config.yaml"), "home:\n  .a.env: a.env\n  .b.env: b.env\n")
+	writeFile(t, filepath.Join(dir, "a.env"), "A=$KEY\n")
+	writeFile(t, filepath.Join(dir, "b.env"), "B=$KEY\n")
+	var opened []string
+	restore := openFile
+	openFile = func(path string) (io.ReadCloser, error) {
+		opened = append(opened, filepath.Base(path))
+		return restore(path)
+	}
+	t.Cleanup(func() { openFile = restore })
+
+	decision, err := Decide(request(paths))
+
+	require.NoError(t, err)
+	require.Equal(t, Conflict, decision.Outcome)
+	require.Equal(t, []string{"a.env"}, opened)
 }
