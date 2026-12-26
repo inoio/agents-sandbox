@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // besideUnreviewedMeaning explains a save refused because a saved setting would
@@ -34,7 +35,7 @@ func (r WriteBackResult) CheckSaved(managed []byte, changes [][]string) []UnitRe
 		return []UnitRefusal{*refusal}
 	}
 	if slices.ContainsFunc(changes, func(change []string) bool {
-		return dependsOnUnreviewed(req.Policy, saved, change, walked.unreviewed)
+		return dependsOnUnreviewed(req.Policy, saved, change, walked)
 	}) {
 		refusal := FileRefusal(ReasonUnsupportedPath)
 		refusal.Meaning = besideUnreviewedMeaning
@@ -76,7 +77,7 @@ func (req WriteBackRequest) saving(managed []byte, result WriteBackResult, chang
 func (c *writeBackComparison) withoutDependent(changes [][]string) ([][]string, [][]string) {
 	var kept, dependent, targets [][]string
 	for _, change := range changes {
-		if dependsOnUnreviewed(c.policy, c.effect, change, c.walked.unreviewed) {
+		if dependsOnUnreviewed(c.policy, c.effect, change, c.walked) {
 			dependent = append(dependent, change)
 		} else {
 			targets = append(targets, change)
@@ -91,7 +92,9 @@ func (c *writeBackComparison) withoutDependent(changes [][]string) ([][]string, 
 	names := c.leftOutEntryNames()
 	for _, change := range targets {
 		target := c.policy.ProviderEntry(targetedProvider(c.policy, c.effect, change))
-		if holdsPath(incomplete, target) || referencesAny(lookupMember(c.effect, change...), names) {
+		// Among the reviewed settings, only a permission rule names a server.
+		if holdsPath(incomplete, target) ||
+			change[0] == keyPermissions && referencesAny(lookupMember(c.effect, change...), names) {
 			dependent = append(dependent, change)
 		} else {
 			kept = append(kept, change)
@@ -113,6 +116,59 @@ func targetedProvider(policy WriteBackPolicy, document *configdecode.TransferDoc
 	return consent.Provider
 }
 
+// SetsOrTargetsProvider reports whether a change lies in a provider entry or
+// names a provider, as a model does.
+func (r WriteBackResult) SetsOrTargetsProvider(change []string) bool {
+	return providerOf(r.request.Policy, r.Effect, change) != ""
+}
+
+// providerOf is the id of the provider a change lies in the entry of, or
+// targets; empty for any other change.
+func providerOf(policy WriteBackPolicy, document *configdecode.TransferDocument, change []string) string {
+	if entry := providerEntryOf(policy, change); entry != nil {
+		return entry[len(entry)-1]
+	}
+	return targetedProvider(policy, document, change)
+}
+
+// refusedInLeftOut refuses each setting the policy refuses by name or value
+// inside an unreviewed one the session added or changed: leaving a setting out
+// does not excuse what is in it.
+func (c *writeBackComparison) refusedInLeftOut(req WriteBackRequest) []UnitRefusal {
+	context := &PolicyContext{
+		Direction: TransferWriteBack, Document: c.effect, DeclaredEnvVars: req.DeclaredEnvVars,
+		HeaderScopes: req.HeaderScopes, LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: nil,
+	}
+	var refusals []UnitRefusal
+	for _, path := range c.leftOut {
+		refusals = append(refusals, c.refusedBelow(path, lookupMember(c.effect, path...), context)...)
+	}
+	return refusals
+}
+
+func (c *writeBackComparison) refusedBelow(
+	keyPath []string, node *configdecode.TransferValue, context *PolicyContext,
+) []UnitRefusal {
+	var refusals []UnitRefusal
+	visit := func(childPath []string, child *configdecode.TransferValue) {
+		decision := c.policy.Decides(childPath, child, context)
+		if decision.Disposition != Refuse {
+			refusals = append(refusals, c.refusedBelow(childPath, child, context)...)
+			return
+		}
+		refusal := c.refusal(childPath)
+		refusal.Refusal.Reason, refusal.Refusal.Meaning = decision.Reason, decision.Meaning
+		refusals = append(refusals, refusal)
+	}
+	for _, member := range node.Members {
+		visit(append(slices.Clone(keyPath), member.Key), member.Value)
+	}
+	for _, element := range node.Elements {
+		visit(keyPath, element)
+	}
+	return refusals
+}
+
 // leftOutEntryNames are the ids of the entries, such as MCP servers, the session
 // added or changed inside an unreviewed setting.
 func (c *writeBackComparison) leftOutEntryNames() []string {
@@ -131,16 +187,19 @@ func (c *writeBackComparison) leftOutEntryNames() []string {
 // change another meaning: it holds the change or lies in it, it lies in the
 // provider entry the change is in, which it can redirect, or it configures the
 // provider the change sets or targets under a spelling the policy does not know,
-// such as opencode2's native providers table.
+// such as opencode2's native providers table. A file the transfer never copies is
+// not reviewed at all, so any mention of the provider there counts.
 func dependsOnUnreviewed(
-	policy WriteBackPolicy, document *configdecode.TransferDocument, change []string, unreviewed [][]string,
+	policy WriteBackPolicy, document *configdecode.TransferDocument, change []string, walked walkedUnit,
 ) bool {
-	provider := targetedProvider(policy, document, change)
+	provider := providerOf(policy, document, change)
 	entry := providerEntryOf(policy, change)
-	if entry != nil {
-		provider = entry[len(entry)-1]
+	if provider != "" && slices.ContainsFunc(walked.walk.Members, func(member WalkedMember) bool {
+		return member.Document != nil && namesMember(member.Document.Root, provider)
+	}) {
+		return true
 	}
-	return slices.ContainsFunc(unreviewed, func(path []string) bool {
+	return slices.ContainsFunc(walked.unreviewed, func(path []string) bool {
 		return pathWithin(path, change) || pathWithin(change, path) || entry != nil && pathWithin(path, entry) ||
 			provider != "" && namesMember(lookupMember(document, path...), provider)
 	})
@@ -186,15 +245,15 @@ func removeMembers(document *configdecode.TransferDocument, paths [][]string) {
 }
 
 // displayNames renders each path for a message. A segment is agent-writable, so
-// it shows only when it is a plain name that does not read as a secret; any other
-// is numbered.
-func displayNames(paths [][]string) []string {
+// it shows only when it is a plain name that neither reads as a secret nor holds
+// one of the unit's credentials; any other is numbered.
+func (unit walkedUnit) displayNames(paths [][]string) []string {
 	var names []string
 	unnamed := 0
 	for _, path := range paths {
 		segments := slices.Clone(path)
 		for index, segment := range path {
-			if !SafeEntryName(segment) {
+			if !SafeEntryName(segment) || unit.holdsCredential(segment) {
 				unnamed++
 				segments[index] = "<key " + strconv.Itoa(unnamed) + ">"
 			}
@@ -202,4 +261,12 @@ func displayNames(paths [][]string) []string {
 		names = append(names, strings.Join(segments, "."))
 	}
 	return names
+}
+
+// holdsCredential reports whether name contains a literal the unit's walk
+// classified as a credential.
+func (unit walkedUnit) holdsCredential(name string) bool {
+	return slices.ContainsFunc(unit.credentials, func(credential readback.Credential) bool {
+		return strings.Contains(name, credential.Value)
+	})
 }

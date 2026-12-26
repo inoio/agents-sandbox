@@ -175,12 +175,15 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		return refusedWriteBack(refusals)
 	}
 	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
+	if refusals := comparison.refusedInLeftOut(req); len(refusals) > 0 {
+		return refusedWriteBack(refusals)
+	}
 	result := WriteBackResult{
 		Effect: installed, Changes: changes,
 		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
-		Unreviewed: walked.unreviewed, LeftOut: displayNames(comparison.leftOut),
-		Dependent: displayNames(dependent), consentPaths: comparison.consents, request: req,
+		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
+		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
 	}
 	for _, consent := range comparison.consents {
 		if !slices.Contains(result.Consents, consent.consent) {
@@ -510,7 +513,8 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
-		if c.policy.StaticSegment(keyPath[:index+1]) || shownSegment(c.policy, keyPath[:index+1]) {
+		if c.policy.StaticSegment(keyPath[:index+1]) ||
+			shownSegment(c.policy, keyPath[:index+1]) && !c.walked.holdsCredential(segment) {
 			location = append(location, segment)
 			continue
 		}

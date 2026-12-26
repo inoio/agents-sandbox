@@ -85,7 +85,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0) {
 		return nil, nil
 	}
-	if f.refusesWholeEffect(result, layers, others) {
+	if f.refusesRestoredProvider(policy, result, missing, changes) || f.refusesWholeEffect(result, layers, others) {
 		return nil, nil
 	}
 	var write *strictWrite
@@ -189,6 +189,7 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
+	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
 	if !ok {

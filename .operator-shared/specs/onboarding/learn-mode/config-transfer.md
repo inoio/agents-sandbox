@@ -123,16 +123,22 @@ structural and secrecy checks.
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
-  aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
-  its own. One whose value differs from the baseline is named in a warning; a segment that is no plain name, or reads as a
-  secret, shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
+  aside at its topmost path, so its content is never copied, and the managed file keeps its own. One whose value differs
+  from the baseline is named in a warning; a segment that is no plain name, reads as a secret, or holds a credential of
+  the unit shows as `<key N>`. A setting the policy refuses inside a changed one, such as `oauth: true` of an MCP server,
+  still refuses the unit; inside an unchanged one it does not. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses, such as
   `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
-  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`);
+  - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
+    file (`config.json`) names that provider anywhere;
   - it targets a provider whose entry is not saved as the session left it;
-  - it names an MCP server that is left out, as a permission rule does.
+  - it is a permission rule that names an MCP server that is left out.
+
+  A change that sets or targets a provider refuses the write when the session also edited or deleted another provisioned
+  member: the next start writes that member again, and the digest baseline cannot tell what it holds. A plain value that
+  would replace an object of a snippet is withheld, since the object can hold unreviewed settings.
 
   Without a snippet the whole effect would replace the drop-in, so an unreviewed or withheld setting in the managed file
   refuses the write and names the per-slug file to create.

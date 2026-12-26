@@ -1,6 +1,7 @@
 package analyser
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -148,4 +149,75 @@ func TestWarnLeftOutSaysNothingWithoutASettingLeftOut(t *testing.T) {
 	ManagedConfigFacts{Logger: ui}.warnLeftOut(transfer.WriteBackResult{})
 
 	require.Empty(t, ui.WarnCalls)
+}
+
+// Provisioning writes its own copy of the other file again, so a provider saved
+// against the session's copy would mean something else at the next start.
+func TestStrictWriteBackRefusesAProviderChangeBesideAnEditedProvisionedFile(t *testing.T) {
+	const sibling = ".config/opencode/opencode.json"
+	const model, compaction = `{"model":"openai/gpt-4o"}`, `{"compaction":{"auto":true}}`
+	for name, tc := range map[string]struct {
+		candidate   string
+		edited      bool
+		deleted     bool
+		provisioned []string
+		snippet     bool
+		saved       bool
+	}{
+		"edited":                       {candidate: model, edited: true, provisioned: []string{sibling}, snippet: true},
+		"edited without a snippet":     {candidate: model, edited: true, provisioned: []string{sibling}},
+		"deleted":                      {candidate: model, deleted: true, provisioned: []string{sibling}, snippet: true},
+		"unchanged":                    {candidate: model, provisioned: []string{sibling}, snippet: true, saved: true},
+		"edited but not provisioned":   {candidate: model, edited: true, snippet: true, saved: true},
+		"edited beside another change": {candidate: compaction, edited: true, provisioned: []string{sibling}, snippet: true, saved: true},
+		"only the managed file edited": {candidate: model, provisioned: []string{managedConfigTestPath}, snippet: true, saved: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, tc.candidate)
+			facts.BaselineMembers = tc.provisioned
+			if !tc.deleted {
+				writeManagedConfig(t, facts.Home, sibling, `{}`)
+			}
+			if tc.edited {
+				facts.ReadBack.Changed = append(facts.ReadBack.Changed, sibling)
+			}
+			if tc.snippet {
+				writePerSlugConfig(t, facts.Paths, `{}`)
+			}
+
+			findings := managedConfigFindings(t, facts)
+
+			if tc.saved {
+				require.JSONEq(t, tc.candidate, managedContent(t, findings))
+				require.Empty(t, ui.WarnCalls)
+				return
+			}
+			require.Empty(t, findings)
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "`"+sibling+"`")
+		})
+	}
+}
+
+func TestStrictWriteBackKeepsASettingWithMembersASavedValueWouldReplace(t *testing.T) {
+	const config = `{"provider":{"openrouter":{"models":{"m":{"interleaved":%s}}}}`
+	custom := fmt.Sprintf(config, `{"field":"reasoning_content","custom":true}`)
+	for name, inPerSlug := range map[string]bool{"in the per-slug file": true, "in another snippet": false} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, custom+`}`, fmt.Sprintf(config, `true`)+`,"compaction":{"auto":true}}`)
+			want := `{"compaction":{"auto":true}}`
+			if inPerSlug {
+				writePerSlugConfig(t, facts.Paths, custom+`}`)
+				want = custom + `,"compaction":{"auto":true}}`
+			} else {
+				genericSnippet(t, facts, "opencode.jsonc", custom+`}`)
+			}
+
+			findings := managedConfigFindings(t, facts)
+
+			require.JSONEq(t, want, managedContent(t, findings))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "`provider.openrouter.models.m.interleaved`")
+		})
+	}
 }

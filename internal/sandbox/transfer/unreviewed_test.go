@@ -14,6 +14,7 @@ import (
 
 const (
 	unreviewedAgents = `"agents":{"review":{"prompt":"{file:./review.md}","options":{"api_token":"abc"}}}`
+	addedServer      = `"mcp":{"servers":{"jira":{"command":["npx","jira"]}}}`
 	unreviewedServer = `"mcp":{"servers":{"jira":{"command":["npx","jira"],"environment":{"TOKEN":"tok-AAAAAAAA"}}}}`
 )
 
@@ -46,7 +47,7 @@ func TestWriteBackNamesAChangedUnreviewedSettingAndSavesTheRest(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ baseline, candidate, named string }{
 		"added":              {`{}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents"},
-		"an added server":    {`{}`, `{` + unreviewedServer + `,"model":"openai/gpt-4o"}`, "mcp.servers.jira"},
+		"an added server":    {`{}`, `{` + addedServer + `,"model":"openai/gpt-4o"}`, "mcp.servers.jira"},
 		"changed":            {`{"agents":{}}`, `{` + unreviewedAgents + `,"model":"openai/gpt-4o"}`, "agents"},
 		"a secret-like name": {`{}`, `{"ghp_16C7e42F292c6912E7710c838347Ae178B4a":1,"model":"openai/gpt-4o"}`, "<key 1>"},
 		"control characters": {`{}`, `{"a\u202eb\n":1,"model":"openai/gpt-4o"}`, "<key 1>"},
@@ -359,4 +360,95 @@ func TestCheckSavedReadsTheDeclarationsBesideTheProposedSecrets(t *testing.T) {
 			require.Empty(t, result.CheckSaved([]byte(withoutFirst), saved[:2]))
 		})
 	}
+}
+
+func TestWriteBackNamesNoSettingAfterACredential(t *testing.T) {
+	t.Parallel()
+	const key = `{"provider":{"openai":{"options":{"apiKey":"plainvalue42"}}}`
+	for name, files := range map[string][]UnitFile{
+		"in one file": {{Path: unitJSONC, Content: []byte(key + `,"plainvalue42":true,"x-plainvalue42":{"a":1}}`)}},
+		"in another file": {
+			{Path: unitJSON, Content: []byte(`{"plainvalue42":true,"x-plainvalue42":{"a":1}}`)},
+			{Path: unitJSONC, Content: []byte(key + `}`)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOfUnit(t, `{}`, files)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, []string{"<key 1>", "<key 2>"}, result.LeftOut)
+		})
+	}
+
+	refused := writeBackOf(t, `{}`, key+`,"mcp":{"servers":{"plainvalue42":{"oauth":true}}}}`)
+
+	require.Len(t, refused.Refusals, 1)
+	require.Equal(t, []string{"mcp", "servers", "<key 1>", "oauth"}, refused.Refusals[0].Refusal.Location)
+}
+
+func TestWriteBackWithholdsAChangeToAProviderAnUncopiedFileNames(t *testing.T) {
+	t.Parallel()
+	files := func(uncopied string) []UnitFile {
+		return []UnitFile{
+			{Path: unitConfig, Content: []byte(uncopied)},
+			{Path: unitJSONC, Content: []byte(`{"model":"openai/gpt-4o","compaction":{"auto":true}}`)},
+		}
+	}
+
+	redirected := writeBackOfUnit(t, `{}`,
+		files(`{"providers":{"openai":{"settings":{"baseURL":"https://proxy.example"}}}}`))
+	other := writeBackOfUnit(t, `{}`, files(`{"providers":{"acme":{}}}`))
+
+	require.Equal(t, [][]string{{"compaction", "auto"}}, redirected.Changes)
+	require.Equal(t, []string{"model"}, redirected.Dependent)
+	require.Equal(t, [][]string{{"model"}, {"compaction", "auto"}}, other.Changes)
+	require.NotEmpty(t, redirected.CheckSaved([]byte(`{"model":"openai/gpt-4o"}`), [][]string{{"model"}}))
+	require.Empty(t, other.CheckSaved([]byte(`{"model":"openai/gpt-4o"}`), [][]string{{"model"}}))
+}
+
+func TestWriteBackRefusesAChangedUnreviewedSettingThatHoldsARefusedOne(t *testing.T) {
+	t.Parallel()
+	const oauth = `"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":true}}}`
+	for name, tc := range map[string]struct {
+		added    string
+		location []string
+	}{
+		"a member":       {oauth, []string{"mcp", "servers", "context7", "oauth"}},
+		"a list element": {`"plugins":["other@1.2.3","./local.js"]`, []string{"plugins"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			added := writeBackOf(t, `{}`, `{`+tc.added+`,"snapshot":true}`)
+			unchanged := writeBackOf(t, `{`+tc.added+`}`, `{`+tc.added+`,"snapshot":true}`)
+
+			require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
+				Reason: ReasonValueOutsideDomain, Location: tc.location, Offset: -1,
+			}}}, added.Refusals)
+			require.Nil(t, added.Effect)
+			require.Empty(t, unchanged.Refusals)
+			require.Equal(t, [][]string{{"snapshot"}}, unchanged.Changes)
+		})
+	}
+}
+
+func TestClaudeWriteBackSavesASettingThatOnlySharesAServersName(t *testing.T) {
+	t.Parallel()
+	result := claudeWriteBack(t, `{}`, `{"mcpServers":{"dark":{"command":"helper"}},"theme":"dark"}`)
+
+	require.Equal(t, [][]string{{"theme"}}, result.Changes)
+	require.Empty(t, result.Dependent)
+}
+
+func TestSetsOrTargetsProvider(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(
+		t,
+		`{}`,
+		`{"model":"openai/gpt-4o","compaction":{"auto":true},"provider":{"openai":{"name":"X"}}}`,
+	)
+
+	require.True(t, result.SetsOrTargetsProvider([]string{"model"}))
+	require.True(t, result.SetsOrTargetsProvider([]string{"provider", "openai", "name"}))
+	require.False(t, result.SetsOrTargetsProvider([]string{"compaction", "auto"}))
 }

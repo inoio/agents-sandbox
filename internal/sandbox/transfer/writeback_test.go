@@ -145,7 +145,6 @@ func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) 
 	for _, tc := range []struct{ fields, location, reason string }{
 		{`"oauth":true`, "oauth", "a value is outside what the transfer policy admits"},
 		{`"oauth":"false"`, "oauth", "a value is outside what the transfer policy admits"},
-		{`"oauth":false,"command":["npx","--access-token","sensitive-value"]`, "command", "it holds a credential"},
 		{`"oauth":{"client_secret":"sensitive-value"}`, "oauth", "it holds a credential"},
 	} {
 		candidate := `{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",` + tc.fields +
@@ -153,14 +152,35 @@ func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) 
 		seed := opencode2Seed(t, candidate)
 		require.Empty(t, seed.Content)
 		writeBack := writeBackOf(t, `{}`, candidate)
-		require.Empty(t, writeBack.Refusals)
-		require.Equal(t, []string{"mcp.servers.context7"}, writeBack.LeftOut)
-		require.Equal(t, [][]string{{"plugins"}}, writeBack.Changes)
-		require.Nil(t, lookupMember(writeBack.Effect, "mcp", "servers", "context7"))
-		text := Render(unitJSONC, "opencode2", TransferSeed, seed.Refusals)
-		require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
-		require.NotContains(t, text, "sensitive-value")
+		require.Nil(t, writeBack.Effect)
+		require.Empty(t, writeBack.Consents)
+		require.Len(t, writeBack.Refusals, 1)
+		for direction, refusals := range map[Direction][]TransferRefusal{
+			TransferSeed: seed.Refusals, TransferWriteBack: {writeBack.Refusals[0].Refusal},
+		} {
+			text := Render(unitJSONC, "opencode2", direction, refusals)
+			require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
+			require.NotContains(t, text, "sensitive-value")
+		}
 	}
+}
+
+// No row refuses a server's command: the write-back leaves the server out, the
+// credential in it included.
+func TestReviewedMCPServerWithACredentialInItsCommandIsLeftOut(t *testing.T) {
+	t.Parallel()
+	const candidate = `{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",` +
+		`"oauth":false,"command":["npx","--access-token","sensitive-value"]}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+
+	seed := Render(unitJSONC, "opencode2", TransferSeed, opencode2Seed(t, candidate).Refusals)
+	writeBack := writeBackOf(t, `{}`, candidate)
+
+	require.Contains(t, seed, "it holds a credential (at `mcp.servers.context7.command`)")
+	require.NotContains(t, seed, "sensitive-value")
+	require.Empty(t, writeBack.Refusals)
+	require.Equal(t, []string{"mcp.servers.context7"}, writeBack.LeftOut)
+	require.Equal(t, [][]string{{"plugins"}}, writeBack.Changes)
+	require.NotContains(t, writtenEffect(t, writeBack), "sensitive-value")
 }
 
 // A Context7 entry other than the reviewed one is an unreviewed path: refused

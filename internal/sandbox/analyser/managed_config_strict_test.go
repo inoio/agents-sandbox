@@ -688,13 +688,6 @@ func TestStrictWriteBackReplacesAPerSlugValueTheSessionChanged(t *testing.T) {
 	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, managedContent(t, managedConfigFindings(t, facts)))
 }
 
-func TestStrictWriteBackReplacesAPerSlugObjectWithTheSessionsValue(t *testing.T) {
-	facts, _ := strictFacts(t, `{}`, `{"model":"anthropic/claude-fable-5"}`)
-	writePerSlugConfig(t, facts.Paths, `{"model":{"a":1}}`)
-
-	require.JSONEq(t, `{"model":"anthropic/claude-fable-5"}`, managedContent(t, managedConfigFindings(t, facts)))
-}
-
 func TestStrictWriteBackBuildsTheObjectsAboveANewEmptyObject(t *testing.T) {
 	facts, _ := strictFacts(t, `{"provider":{"openrouter":{"name":"OR"}}}`,
 		`{"provider":{"openrouter":{"name":"OR","models":{}}}}`)

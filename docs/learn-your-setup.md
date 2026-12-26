@@ -468,7 +468,8 @@ so every clone of it shares the same settings. It proposes:
 
   Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
   or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
-  opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
+  opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
+  another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
   configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
   plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
@@ -501,7 +502,8 @@ so every clone of it shares the same settings. It proposes:
 
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
-  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
+  one, a warning names it and the other settings are still saved, unless it holds a value the policy refuses, such as an
+  opencode2 MCP server with an `environment`: then nothing is saved. Settings that depend on it are not saved either: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
   for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
   you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
