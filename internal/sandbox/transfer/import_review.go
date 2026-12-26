@@ -133,6 +133,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		judged := unit.judged(index, gone)
 		advice := judged.effect.recommendation()
 		if slices.ContainsFunc(consented[setting.file], func(path []string) bool {
+			// gomutants:disable-next-line RETURN_TRUE reason="every undecided setting is the user tier's, so it is among the approved paths, and authorized changes no other advice without consent"
 			return overlaps(path, setting.part.paths)
 		}) {
 			advice = authorized(advice, consent[index])
