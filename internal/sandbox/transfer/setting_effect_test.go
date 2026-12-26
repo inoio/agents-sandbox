@@ -184,6 +184,12 @@ func TestSettingsStateTheirEffectAndRecommendation(t *testing.T) {
 			[]string{"approval_policy"},
 			effectUndecided, adviseNothing,
 		},
+		"codex unknown web search mode": {
+			codexPolicyName, `{"web_search":"someday"}`, []string{"web_search"}, effectUndecided, adviseNothing,
+		},
+		"codex unknown sandbox mode": {
+			codexPolicyName, `{"sandbox_mode":"someday"}`, []string{"sandbox_mode"}, effectUndecided, adviseNothing,
+		},
 		"codex without its shell tool": {
 			codexPolicyName, `{"features":{"shell_tool":false}}`,
 			[]string{"features", "shell_tool"},
