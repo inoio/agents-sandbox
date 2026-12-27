@@ -147,7 +147,9 @@ the background choice is omitted so you are never promised a second build.
 A current image that lacks the guest helper capability this release requires (filesystem verbs and Unix-socket HTTP
 probes) cannot be kept: fresh-home prefill or rootless Docker setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
 reuse with rebuild guidance); background is ineligible and skip is not offered, including in the upgrade dialog. A
-retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance.
+retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance. A retained
+VM whose helper predates Unix-socket HTTP probes stops Docker setup with recreation guidance instead of stopping its
+working engine.
 
 The `image.rebuild` setting controls stale-image causes:
 

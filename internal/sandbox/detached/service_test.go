@@ -92,6 +92,48 @@ func TestEnsureDetachedServiceKillsStaleThenLaunchesAndAwaits(t *testing.T) {
 	}
 }
 
+// TestEnsureDetachedServicePreCheckErrorAbortsWithoutStopping pins that a
+// pre-check refusal (such as an incompatible helper) returns before preparing,
+// killing, cleaning up, or replacing the running service.
+func TestEnsureDetachedServicePreCheckErrorAbortsWithoutStopping(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantErr := errors.New("unsupported helper")
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
+	cleanupCalled := false
+	sb := &msbtest.MockSandbox{
+		ExecDetachedCalls: calls,
+		Jobs:              []msb.JobInfo{{ID: "stale", Command: []string{"dockerd"}}},
+		GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+	}
+	service := testDetachedService()
+	service.preCheckProbe = func(context.Context) (bool, string, error) {
+		return false, "", wantErr
+	}
+	service.launchArgs = func(context.Context) ([]string, string, error) {
+		t.Fatal("a pre-check refusal must not prepare a launch")
+		return nil, "", nil
+	}
+	service.cleanup = func(context.Context) error {
+		cleanupCalled = true
+		return nil
+	}
+
+	err := ensureDetachedService(context.Background(), sb, &ui, service)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ensureDetachedService() = %v, want %v", err, wantErr)
+	}
+	if stale.DidKill {
+		t.Error("a pre-check refusal must not kill the running service")
+	}
+	if cleanupCalled {
+		t.Error("a pre-check refusal must not clean up the running service")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want none", *calls)
+	}
+}
+
 // TestEnsureDetachedServiceSkipPreCheckForcesLaunch pins the daemon's force
 // path: with the pre-check skipped, an already-healthy probe must not stop the
 // restart.

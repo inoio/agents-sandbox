@@ -935,7 +935,10 @@ func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
 		},
 	}
 
-	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, time.Second, time.Millisecond)
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second, time.Millisecond)
+	if err != nil {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	}
 	if healthy {
 		t.Error("healthy = true, want unhealthy")
 	}
@@ -944,6 +947,42 @@ func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
 	}
 	if sb.calls != 1 {
 		t.Errorf("probes = %d, want no retry after a non-timeout failure", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket pins that a retained
+// VM whose guest helper rejects --unix-socket fails with recreation guidance
+// before its dockerd job is stopped or replaced.
+func TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			ExecDetachedCalls: calls,
+			Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+			GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+		},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+	}
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if !errors.Is(err, guesthelper.ErrUsage) {
+		t.Fatalf("StartDockerdIfPresent() error = %v, want ErrUsage", err)
+	}
+	if !strings.Contains(err.Error(), "recreate the VM") {
+		t.Errorf("error = %v, want recreation guidance", err)
+	}
+	if stale.DidKill {
+		t.Error("an incompatible helper must not stop the running dockerd job")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want no replacement launch", *calls)
 	}
 }
 
@@ -957,7 +996,10 @@ func TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow(t *testing.T) {
 		},
 	}
 
-	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond, time.Millisecond)
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond, time.Millisecond)
+	if err != nil {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	}
 	if healthy {
 		t.Error("healthy = true, want unhealthy when the window expires")
 	}
@@ -979,7 +1021,10 @@ func TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow(t *testing.T) {
 		},
 	}
 
-	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, 0, time.Millisecond)
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 0, time.Millisecond)
+	if err != nil {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	}
 	if healthy || detail != "" {
 		t.Errorf("probe = (%v, %q), want unhealthy with no detail", healthy, detail)
 	}
@@ -1071,7 +1116,10 @@ func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	healthy, detail := probeDockerdReadyForReuse(ctx, sb, time.Second, time.Hour)
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second, time.Hour)
+	if err != nil {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	}
 	if healthy {
 		t.Error("healthy = true, want unhealthy after the canceled retry wait")
 	}

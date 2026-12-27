@@ -349,7 +349,7 @@ the exit-code constants, and the stdlib-only
 flags deterministically (`--method`, `--unix-socket`, headers sorted by name with each value, `--timeout`, `--fail-on-status`,
 `--include`, `--body-stdin`, URL last), calls `sb.Exec(ctx, guest.HelperPath, argv, msb.ExecRequest{StdinBytes: req.Body})`,
 and returns stdout bytes. A non-zero exit maps to sentinel errors `ErrConnect` (3), `ErrTimeout` (4), `ErrHTTPStatus` (5),
-or `ErrFailed` (1, 2, a nil exec result, and unknown codes), wrapping only the trimmed helper stderr. `OpenStream(ctx, sb, req)` builds the
+`ErrUsage` (2, which also matches `ErrFailed`), or `ErrFailed` (1, a nil exec result, and unknown codes), wrapping only the trimmed helper stderr. `OpenStream(ctx, sb, req)` builds the
 `sse` argv and calls `sb.ExecStream` with no stdin. `msb.ExecRequest.StdinBytes` is projected to
 `msbSdk.WithExecStdinBytes`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
 `WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option).

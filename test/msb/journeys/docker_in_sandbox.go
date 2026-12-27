@@ -35,7 +35,7 @@ case "$1" in
   ps)
     for arg in "$@"; do
       case "$arg" in
-        -q|--quiet|-[!-]*q*) probe=1 ;;
+        -q*|--quiet|-[!-]*q*) probe=1 ;;
       esac
     done
     ;;
@@ -51,18 +51,16 @@ exec ` + shellQuote(realDockerPath) + ` "$@"
 // dockerProbeShadowDockerfile embeds the shim as one printf line per script
 // line so the Dockerfile stays a single portable RUN instruction.
 func dockerProbeShadowDockerfile(realDockerPath, logPath string) []byte {
-	var commands strings.Builder
-	for line := range strings.SplitSeq(strings.TrimSuffix(dockerProbeShadowScript(realDockerPath, logPath), "\n"), "\n") {
-		if commands.Len() > 0 {
-			commands.WriteString(" ")
-		}
-		commands.WriteString(shellQuote(line))
+	scriptLines := strings.Split(strings.TrimSuffix(dockerProbeShadowScript(realDockerPath, logPath), "\n"), "\n")
+	quotedLines := make([]string, len(scriptLines))
+	for index, line := range scriptLines {
+		quotedLines[index] = shellQuote(line)
 	}
 	return []byte(
 		"FROM agents-sandbox/runner-base-docker:latest\n" +
 			"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue + "\n" +
 			"USER root\n" +
-			"RUN printf '%s\\n' " + commands.String() +
+			"RUN printf '%s\\n' " + strings.Join(quotedLines, " ") +
 			" > /usr/local/bin/docker && chmod 0755 /usr/local/bin/docker\n",
 	)
 }
@@ -104,9 +102,13 @@ func StepAssertDockerCLINotProbed() Step {
 	return AsCheck(Step{
 		Name: "the launcher never ran the guest docker CLI for its probes",
 		Run: func(c *Context) error {
-			logPath := filepath.Join(c.ProjectDir(), dockerCLIProbeLogFile)
-			//testenv:allow the host reads the probe log its project bind mount exposes
-			data, err := os.ReadFile(logPath)
+			//testenv:allow the host reads a bounded probe log from its project bind mount
+			data, _, err := readProjectFixture(
+				c.Root,
+				c.ProjectDir(),
+				dockerCLIProbeLogFile,
+				projectFixtureReadLimit,
+			)
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}

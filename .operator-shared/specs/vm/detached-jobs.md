@@ -31,7 +31,9 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   dockerd reuse pre-check retries a timed-out `GET /_ping` at a 2 s per-probe bound within the readiness window,
   deriving one deadline context for both the request and the retry wait so no probe starts after the window expires (a
   connection or HTTP-status failure confirms the engine is unhealthy and replaces immediately), so a transient slow
-  answer does not kill a working engine. Before (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
+  answer does not kill a working engine. A helper usage error (exit 2, `guesthelper.ErrUsage` — a retained VM's older
+  `filesystem` helper rejecting `--unix-socket`) refuses the pre-check with recreation guidance before the engine is
+  stopped or replaced. Before (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
   the id, the recorded command, and the process state, nothing naming a helper — so identity is the launched binary: a
   helper launches directly as `<binary> <args…>`, and rediscovery matches `JobInfo.Command[0]` against the helper's
   launch or legacy binary (the default `ListJobs` → `GetJob(id)` → `Kill`). Matching the binary rather than the full

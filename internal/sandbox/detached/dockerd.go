@@ -254,7 +254,7 @@ func StartDockerdIfPresent(
 		probe: func(probeCtx context.Context) (bool, string) {
 			return probeDockerdReady(probeCtx, sb, resolvedTimeout)
 		},
-		preCheckProbe: func(probeCtx context.Context) (bool, string) {
+		preCheckProbe: func(probeCtx context.Context) (bool, string, error) {
 			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout, dockerdPollInterval)
 		},
 		onUnhealthy: func(detail string) {
@@ -321,29 +321,37 @@ func probeDockerdReady(
 // probeDockerdReadyForReuse is the idempotency pre-check: the short per-probe
 // bound means one timeout can be transient, so retry timed-out probes within
 // the readiness window. A connection or HTTP-status failure confirms the
-// engine is not serving and lets the caller replace it.
+// engine is not serving and lets the caller replace it. A retained VM whose
+// guest helper predates --unix-socket is refused with recreation guidance
+// rather than treated as unhealthy, so a working engine is never stopped.
 func probeDockerdReadyForReuse(
 	ctx context.Context,
 	sb msb.Sandbox,
 	timeout, pollInterval time.Duration,
-) (bool, string) {
+) (bool, string, error) {
 	deadline := time.Now().Add(timeout)
 	readyCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	var detail string
 	for {
 		if !time.Now().Before(deadline) {
-			return false, detail
+			return false, detail, nil
 		}
 		_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(dockerdReadyProbeTimeout))
+		if errors.Is(err, guesthelper.ErrUsage) {
+			return false, "", fmt.Errorf(
+				"project VM's guest helper lacks Unix-socket probe support; "+
+					"recreate the VM to adopt the current runner image: %w", err,
+			)
+		}
 		var healthy bool
 		healthy, detail = classifyDockerdProbe(err)
 		if !errors.Is(err, guesthelper.ErrTimeout) {
-			return healthy, detail
+			return healthy, detail, nil
 		}
 		select {
 		case <-readyCtx.Done():
-			return false, detail
+			return false, detail, nil
 		case <-time.After(pollInterval):
 		}
 	}

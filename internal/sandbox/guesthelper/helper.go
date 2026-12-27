@@ -17,13 +17,14 @@ import (
 )
 
 // Sentinel errors classify guest helper failures. Helper exit codes map as
-// follows: 3 to ErrConnect, 4 to ErrTimeout, 5 to ErrHTTPStatus, and 1, 2, or
-// any unknown code to ErrFailed.
+// follows: 3 to ErrConnect, 4 to ErrTimeout, 5 to ErrHTTPStatus, 2 to ErrUsage
+// (which also matches ErrFailed), and 1 or any unknown code to ErrFailed.
 var (
 	ErrConnect       = errors.New("guest helper connect failed")
 	ErrTimeout       = errors.New("guest helper timed out")
 	ErrHTTPStatus    = errors.New("guest helper rejected HTTP status")
 	ErrFailed        = errors.New("guest helper failed")
+	ErrUsage         = fmt.Errorf("%w: usage error", ErrFailed)
 	ErrHelperMissing = errors.New("guest helper missing")
 )
 
@@ -436,6 +437,8 @@ func sentinelForExitCode(exitCode int) error {
 		return ErrTimeout
 	case guest.ExitHTTPStatus:
 		return ErrHTTPStatus
+	case guest.ExitUsage:
+		return ErrUsage
 	default:
 		return ErrFailed
 	}

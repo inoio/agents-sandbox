@@ -230,7 +230,7 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 		{name: "connect", exitCode: guest.ExitConnect, want: guesthelper.ErrConnect},
 		{name: "timeout", exitCode: guest.ExitTimeout, want: guesthelper.ErrTimeout},
 		{name: "http status", exitCode: guest.ExitHTTPStatus, want: guesthelper.ErrHTTPStatus},
-		{name: "usage", exitCode: guest.ExitUsage, want: guesthelper.ErrFailed},
+		{name: "usage", exitCode: guest.ExitUsage, want: guesthelper.ErrUsage},
 		{name: "failure", exitCode: guest.ExitFailure, want: guesthelper.ErrFailed},
 	}
 
@@ -262,6 +262,9 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 			}
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Do() error = %v, want errors.Is %v", err, tc.want)
+			}
+			if tc.exitCode == guest.ExitUsage && !errors.Is(err, guesthelper.ErrFailed) {
+				t.Fatalf("Do() error = %v, want usage error to also match ErrFailed", err)
 			}
 			if !strings.Contains(err.Error(), reason) {
 				t.Fatalf("Do() error = %q, want trimmed stderr reason %q", err, reason)

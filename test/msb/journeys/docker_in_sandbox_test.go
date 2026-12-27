@@ -484,18 +484,61 @@ func TestStepAssertDockerCLINotProbed(t *testing.T) {
 	}
 }
 
-func TestStepAssertDockerCLINotProbedReportsReadFailures(t *testing.T) {
+func TestStepAssertDockerCLINotProbedRejectsNonRegularLogs(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, logPath string)
+	}{
+		{
+			name: "directory",
+			setup: func(t *testing.T, logPath string) {
+				t.Helper()
+				if err := os.Mkdir(logPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink",
+			setup: func(t *testing.T, logPath string) {
+				t.Helper()
+				target := filepath.Join(t.TempDir(), "outside")
+				if err := os.WriteFile(target, []byte("info\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, logPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			ctx := &Context{TB: t, Root: project, Project: project}
+			test.setup(t, filepath.Join(project, dockerCLIProbeLogFile))
+			err := StepAssertDockerCLINotProbed().Run(ctx)
+			if err == nil ||
+				!strings.Contains(err.Error(), "read the docker CLI probe log") ||
+				!strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("probe log error = %v, want a non-regular rejection", err)
+			}
+		})
+	}
+}
+
+func TestStepAssertDockerCLINotProbedRejectsOversizedLog(t *testing.T) {
 	project := t.TempDir()
 	ctx := &Context{TB: t, Root: project, Project: project}
-	if err := os.Mkdir(filepath.Join(project, dockerCLIProbeLogFile), 0o700); err != nil {
+	logPath := filepath.Join(project, dockerCLIProbeLogFile)
+	oversized := strings.Repeat("x", projectFixtureReadLimit+1)
+	if err := os.WriteFile(logPath, []byte(oversized), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	err := StepAssertDockerCLINotProbed().Run(ctx)
-	if err == nil || !strings.Contains(err.Error(), "read the docker CLI probe log") {
-		t.Fatalf("probe log read error = %v, want the read failure", err)
-	}
-	if _, ok := errors.AsType[*fs.PathError](err); !ok {
-		t.Errorf("probe log read error = %v, want the read cause preserved", err)
+	if err == nil ||
+		!strings.Contains(err.Error(), "read the docker CLI probe log") ||
+		!strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("probe log error = %v, want the size-limit refusal", err)
 	}
 }
 
@@ -504,7 +547,8 @@ func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing
 	for _, want := range []string{
 		"FROM agents-sandbox/runner-base-docker:latest",
 		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue,
-		"-q|--quiet|-[!-]*q*)",
+		"-q*|--quiet|-[!-]*q*)",
+		"RUN printf '%s\\n' '#!/bin/sh' 'probe=' ",
 		"> /usr/local/bin/docker",
 	} {
 		if !strings.Contains(dockerfile, want) {
@@ -546,6 +590,8 @@ func TestDockerProbeShadowScriptRecordsEquivalentProbeShapes(t *testing.T) {
 		{name: "ps short quiet", args: []string{"ps", "-q"}, wantLog: "ps -q", wantExit: 97},
 		{name: "ps long quiet", args: []string{"ps", "--quiet"}, wantLog: "ps --quiet", wantExit: 97},
 		{name: "ps combined quiet", args: []string{"ps", "-aq"}, wantLog: "ps -aq", wantExit: 97},
+		{name: "ps combined quiet first", args: []string{"ps", "-qa"}, wantLog: "ps -qa", wantExit: 97},
+		{name: "ps combined quiet first long", args: []string{"ps", "-qal"}, wantLog: "ps -qal", wantExit: 97},
 		{name: "ps unquiet passes through", args: []string{"ps", "-a"}, wantStdout: "real:ps -a\n"},
 		{name: "build passes through", args: []string{"build", "-t", "x", "."}, wantStdout: "real:build -t x .\n"},
 	} {
