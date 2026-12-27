@@ -199,6 +199,216 @@ func TestRunWaitForChecksEnvErrors(t *testing.T) {
 	}
 }
 
+func TestParseWaitForChecksArgs(t *testing.T) {
+	defaults := waitForChecksArgs{TimeoutSeconds: 3600, IntervalSeconds: 30}
+	overflowPR := strings.Repeat("9", 400)
+	cases := []struct {
+		name        string
+		args        []string
+		want        waitForChecksArgs
+		wantOutcome prReviewParseOutcome
+		wantMessage string
+	}{
+		{
+			"short help",
+			[]string{"-h"},
+			defaults,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"long help",
+			[]string{"--help"},
+			defaults,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"duplicate required",
+			[]string{"42", waitForChecksTestHead, "--required", "--required"},
+			waitForChecksArgs{RequiredOnly: true, TimeoutSeconds: 3600, IntervalSeconds: 30},
+			prReviewParseError,
+			"--required given more than once",
+		},
+		{
+			"missing timeout value",
+			[]string{"--timeout"},
+			defaults,
+			prReviewParseError,
+			"--timeout needs a number of seconds",
+		},
+		{
+			"missing interval value",
+			[]string{"--interval"},
+			defaults,
+			prReviewParseError,
+			"--interval needs a number of seconds",
+		},
+		{
+			"unknown option",
+			[]string{"--fast"},
+			defaults,
+			prReviewParseError,
+			"unknown option --fast",
+		},
+		{
+			"extra argument",
+			[]string{"42", waitForChecksTestHead, "extra"},
+			defaults,
+			prReviewParseError,
+			"expected a pull request number and head SHA",
+		},
+		{
+			"bad pull request",
+			[]string{"zero", waitForChecksTestHead},
+			defaults,
+			prReviewParseError,
+			"expected a pull request number, not 'zero'",
+		},
+		{
+			"overflow pull request",
+			[]string{overflowPR, waitForChecksTestHead},
+			defaults,
+			prReviewParseError,
+			"expected a pull request number, not '" + overflowPR + "'",
+		},
+		{
+			"bad head",
+			[]string{"42", "abc123"},
+			waitForChecksArgs{PullRequest: 42, TimeoutSeconds: 3600, IntervalSeconds: 30},
+			prReviewParseError,
+			"expected a 40-character hex head SHA, not 'abc123'",
+		},
+		{
+			"bad timeout",
+			[]string{"42", waitForChecksTestHead, "--timeout", "0"},
+			waitForChecksArgs{
+				PullRequest: 42, HeadSHA: waitForChecksTestHead,
+				TimeoutSeconds: 3600, IntervalSeconds: 30,
+			},
+			prReviewParseError,
+			"--timeout must be a positive number of seconds",
+		},
+		{
+			"bad interval",
+			[]string{"42", waitForChecksTestHead, "--interval", "0"},
+			waitForChecksArgs{
+				PullRequest: 42, HeadSHA: waitForChecksTestHead,
+				TimeoutSeconds: 3600, IntervalSeconds: 30,
+			},
+			prReviewParseError,
+			"--interval must be a positive number of seconds",
+		},
+		{
+			"success",
+			[]string{
+				"42", strings.ToUpper(waitForChecksTestHead),
+				"--required", "--timeout", "10", "--interval", "2",
+			},
+			waitForChecksArgs{
+				PullRequest: 42, HeadSHA: waitForChecksTestHead,
+				RequiredOnly: true, TimeoutSeconds: 10, IntervalSeconds: 2,
+			},
+			prReviewParseOK,
+			"",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, outcome, message := parseWaitForChecksArgs(testCase.args)
+			if got != testCase.want ||
+				outcome != testCase.wantOutcome ||
+				message != testCase.wantMessage {
+				t.Fatalf(
+					"parseWaitForChecksArgs(%v) = (%+v, %d, %q), want (%+v, %d, %q)",
+					testCase.args, got, outcome, message,
+					testCase.want, testCase.wantOutcome, testCase.wantMessage,
+				)
+			}
+		})
+	}
+}
+
+func TestIsPositiveWholeNumber(t *testing.T) {
+	for _, value := range []string{"1", "9", "10", "19", "123", "9223372036"} {
+		if !isPositiveWholeNumber(value) {
+			t.Errorf("isPositiveWholeNumber(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"", "0", "01", "a", "a1", "1a", "12a", "1/", "1:", "-1", "+1", "1.5", "1 ",
+	} {
+		if isPositiveWholeNumber(value) {
+			t.Errorf("isPositiveWholeNumber(%q) = true, want false", value)
+		}
+	}
+}
+
+func TestParsePositiveWholeSeconds(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  int64
+	}{
+		{"1", 1},
+		{"30", 30},
+		{"9223372036", 9223372036},
+	} {
+		got, ok := parsePositiveWholeSeconds(testCase.value)
+		if !ok || got != testCase.want {
+			t.Errorf(
+				"parsePositiveWholeSeconds(%q) = (%d, %v), want (%d, true)",
+				testCase.value, got, ok, testCase.want,
+			)
+		}
+	}
+	for _, value := range []string{
+		"", "0", "08", "abc", "-1", "+1", "1.5", "1a", "9223372037",
+		strings.Repeat("9", 400),
+	} {
+		got, ok := parsePositiveWholeSeconds(value)
+		if ok || got != 0 {
+			t.Errorf(
+				"parsePositiveWholeSeconds(%q) = (%d, %v), want (0, false)",
+				value, got, ok,
+			)
+		}
+	}
+}
+
+func TestIsHeadSHA(t *testing.T) {
+	for _, value := range []string{
+		strings.Repeat("0", 40),
+		strings.Repeat("9", 40),
+		strings.Repeat("a", 40),
+		strings.Repeat("f", 40),
+		strings.Repeat("A", 40),
+		strings.Repeat("F", 40),
+		"0123456789abcdefABCDEF0123456789abcdefAB",
+	} {
+		if !isHeadSHA(value) {
+			t.Errorf("isHeadSHA(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"",
+		"abc",
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		strings.Repeat("g", 40),
+		strings.Repeat("G", 40),
+		strings.Repeat(":", 40),
+		strings.Repeat("!", 40),
+		strings.Repeat("/", 40),
+		strings.Repeat("a", 39) + "g",
+		strings.Repeat("a", 39) + ":",
+		strings.Repeat("a", 19) + "/" + strings.Repeat("a", 20),
+	} {
+		if isHeadSHA(value) {
+			t.Errorf("isHeadSHA(%q) = true, want false", value)
+		}
+	}
+}
+
 func TestRunWaitForChecksUsageErrors(t *testing.T) {
 	cases := map[string][]string{
 		"no arguments":      {},
