@@ -80,9 +80,7 @@ func (run seedRun) checkScript(check *ProgramCheck, command string, call hookche
 	nodeInImage := run.profile.ImageSpec().RequiresNode
 	if problem := run.scriptProblem(call); problem != "" {
 		// What the script needs is unknown: it is not the one that runs.
-		runsWithNode := call.Interpreter == hookcheck.Node ||
-			call.Direct && run.hookScripts.nodeRunsFileThere(call.Path)
-		check.NeedsNode = check.NeedsNode || !nodeInImage && runsWithNode
+		check.NeedsNode = check.NeedsNode || !nodeInImage && call.Interpreter == hookcheck.Node
 		if run.hookScripts.occupied(call.Path) {
 			problem += runsPresentNote
 		}
