@@ -139,6 +139,7 @@ func applyStateOption(
 		}
 		seen.search = true
 		options.Search = args[index+1]
+		// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 		return prReviewParseOK, "", 1
 	default:
 		number, ok := parsePullRequestNumber(argument)

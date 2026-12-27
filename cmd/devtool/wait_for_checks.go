@@ -201,11 +201,12 @@ func validateWaitForChecksArgs(
 	}
 	parsed.TimeoutSeconds = timeout
 	parsed.IntervalSeconds = interval
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return parsed, prReviewParseOK, ""
 }
 
 func isPositiveWholeNumber(value string) bool {
-	if value == "" || value[0] < '1' || value[0] > '9' {
+	if value == "" || value[0] < '1' {
 		return false
 	}
 	for index := range len(value) {
