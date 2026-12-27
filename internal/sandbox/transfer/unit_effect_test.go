@@ -132,6 +132,13 @@ func TestUnitEffectRefusalDoesNotShowUserChosenMapKeys(t *testing.T) {
 	}
 }
 
+func TestKnownSpellingPathStopsBeforeCandidateControlledSegment(t *testing.T) {
+	t.Parallel()
+	got := knownSpellingPath(opencode2TransferPolicy(), []string{"provider", "quiet-river-amber", "options"})
+
+	require.Equal(t, []string{"provider"}, got)
+}
+
 func TestUnitEffectRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
 	t.Parallel()
 	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{

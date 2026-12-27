@@ -273,6 +273,19 @@ func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T)
 	}
 }
 
+func TestRenderUnitRefusalForSpellingWithoutBothKnownPartsStillNamesFiles(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{
+		File:            unitJSONC,
+		ConflictingFile: unitJSON,
+		Refusal:         FileRefusal(ReasonAmbiguousDocument),
+		OtherSpelling:   []string{"permission"},
+	}
+
+	require.Equal(t, "the setting has conflicting spellings in `"+unitJSONC+"` and `"+unitJSON+
+		"`; remove one spelling so it has one definition.", RenderUnitRefusal(refusal))
+}
+
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
 	t.Parallel()
 	result := Transfer(TransferRequest{
