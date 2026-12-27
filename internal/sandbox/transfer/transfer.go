@@ -92,7 +92,8 @@ type Decision struct {
 	//exhaustruct:optional
 	Meaning string
 	// CredentialHelper marks a refused command that yields a credential. A
-	// write-back leaves it out instead of refusing: it is never saved.
+	// write-back never saves it: it leaves it out, and refuses only a changed one
+	// that a user pattern covers.
 	//exhaustruct:optional
 	CredentialHelper bool
 }
@@ -409,8 +410,6 @@ type TransferResult struct {
 	// TransferRequest.SetAsideUnreviewed, and of each credential helper.
 	// Original still holds them; Installed and Content never do.
 	SetAside [][]string
-	// setAsideHelpers are the paths of SetAside left out for a credential helper.
-	setAsideHelpers [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -465,8 +464,6 @@ type transferWalk struct {
 	missing      []MissingSecret
 	droppedState [][]string
 	setAside     [][]string
-	// setAsideHelpers is TransferResult.setAsideHelpers.
-	setAsideHelpers [][]string
 	// keys are the member names the walk visited, in document order.
 	keys []walkedKey
 }
@@ -500,9 +497,8 @@ func Transfer(req TransferRequest) TransferResult {
 		Missing:    walk.missing,
 		Automatic:  walk.automatic,
 
-		DroppedState:    walk.droppedState,
-		SetAside:        walk.setAside,
-		setAsideHelpers: walk.setAsideHelpers,
+		DroppedState: walk.droppedState,
+		SetAside:     walk.setAside,
 	}
 	for _, static := range walk.statics {
 		result.storedValues = append(result.storedValues, static.value)
@@ -808,7 +804,7 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
 		if decision.CredentialHelper && v.setAsideUnreviewed {
-			v.setAsideHelper(decoded)
+			v.setAsideHelper(decoded, container)
 			return
 		}
 		v.refuse(decision.Reason, rendered, node.Offset)
@@ -899,11 +895,12 @@ func (v *transferVisitor) setsAside(
 }
 
 // setAsideHelper leaves the credential helper at the decoded path out. A helper
-// inside a list has no path of its own, so the whole list is left out.
-func (v *transferVisitor) setAsideHelper(decoded []string) {
+// inside a list has no path of its own, so the whole list is left out. One a
+// user pattern covers is approved too, so the write-back holds it fixed.
+func (v *transferVisitor) setAsideHelper(decoded []string, container bool) {
 	path := slices.Clone(removablePath(v.context.Document, decoded))
 	v.walk.setAside = append(v.walk.setAside, path)
-	v.walk.setAsideHelpers = append(v.walk.setAsideHelpers, path)
+	v.approve(path, v.userAuthorized(decoded, container))
 }
 
 // removablePath is decoded, a path the walk visited, cut at the first list on it.

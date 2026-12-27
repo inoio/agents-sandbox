@@ -150,8 +150,9 @@ structural and secrecy checks.
   its own. A table that only held such settings goes with them. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
   secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses still refuses
-  the unit, and so does a changed path a user pattern covers. A credential helper is the exception: the write-back leaves
-  it out and names it like an unreviewed setting, also under a user pattern, and a list holding one is left out whole. Equal bytes do not prove equal
+  the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
+  it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
+  pattern it is fixed like every covered path, so a changed, added or removed one refuses. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
   - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied

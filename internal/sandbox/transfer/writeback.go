@@ -205,8 +205,6 @@ type walkedUnit struct {
 	approved    [][]string
 	// unreviewed are the topmost paths of the unreviewed settings.
 	unreviewed [][]string
-	// helpers are the paths of unreviewed left out for a credential helper.
-	helpers [][]string
 	// documentValues are every value of the unit that may be a credential,
 	// collected when a name is first printed.
 	documentValues []string
@@ -236,7 +234,6 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		references:     nil,
 		approved:       nil,
 		unreviewed:     nil,
-		helpers:        nil,
 		documentValues: nil,
 	}
 	var refusals []UnitRefusal
@@ -249,7 +246,6 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		unit.references = append(unit.references, member.Result.References...)
 		unit.approved = append(unit.approved, member.Result.Approved...)
 		unit.unreviewed = append(unit.unreviewed, member.Result.SetAside...)
-		unit.helpers = append(unit.helpers, member.Result.setAsideHelpers...)
 	}
 	if refusal := SplitRefusal(req.Policy, walk.Documents()); refusal != nil {
 		refusals = append(refusals, *refusal)
@@ -435,11 +431,6 @@ func (unit walkedUnit) envVarAt(keyPath []string) string {
 func (c *writeBackComparison) integrity() []UnitRefusal {
 	refusals := c.comparedPaths(nil, c.effect.Root)
 	for _, approved := range c.walked.approved {
-		// A table or list holding a left-out helper is judged by the members
-		// approved in it, since the helper is never saved.
-		if holdsPathBelow(c.walked.helpers, approved) {
-			continue
-		}
 		comparison, _ := c.baseline.Compare(approved, lookupMember(c.effect, approved...))
 		if comparison != NodeEqual {
 			refusals = append(refusals, c.refusal(approved))

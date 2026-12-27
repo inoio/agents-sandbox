@@ -92,7 +92,8 @@ credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcp
 `customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
 `extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
 telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
-it names a changed one and saves the other settings. What Claude Code saves itself is
+it names a changed one and saves the other settings, or refuses the save when one of your saved patterns covers the
+changed helper. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
 `modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the

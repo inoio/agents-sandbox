@@ -671,10 +671,9 @@ func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *test
 	}
 }
 
-// claudeHelperSettings holds each credential helper on its own, with the path a
-// write-back names when the session changes it and the pattern a user could
-// have saved for it.
-var claudeHelperSettings = map[string]struct{ before, after, pattern, leftOut string }{
+// claudeHelperSettings holds each credential helper on its own, with the pattern
+// a user could have saved for it and the path a refused write-back names.
+var claudeHelperSettings = map[string]struct{ before, after, pattern, path string }{
 	"apiKeyHelper":        claudeTopLevelHelper("apiKeyHelper"),
 	"awsAuthRefresh":      claudeTopLevelHelper("awsAuthRefresh"),
 	"awsCredentialExport": claudeTopLevelHelper("awsCredentialExport"),
@@ -705,8 +704,8 @@ var claudeHelperSettings = map[string]struct{ before, after, pattern, leftOut st
 	},
 }
 
-func claudeTopLevelHelper(name string) struct{ before, after, pattern, leftOut string } {
-	return struct{ before, after, pattern, leftOut string }{
+func claudeTopLevelHelper(name string) struct{ before, after, pattern, path string } {
+	return struct{ before, after, pattern, path string }{
 		`"` + name + `":"/bin/old"`, `"` + name + `":"/bin/new"`, name, name,
 	}
 }
@@ -761,19 +760,44 @@ func TestClaudeWriteBackLeavesOutAndNamesAChangedCredentialHelper(t *testing.T) 
 			baseline := `{"model":"sonnet",` + helper.before + `}`
 			candidate := `{"model":"opus",` + helper.after + `}`
 
-			held := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+			result := claudeWriteBack(t, baseline, candidate)
 
-			require.Empty(t, held.Refusals)
-			require.Equal(t, [][]string{{"model"}}, held.Changes)
-			require.Equal(t, []string{helper.leftOut}, held.LeftOut)
-			require.NotContains(t, savedEffect(t, held), "/bin/new")
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.LeftOut, 1)
+			require.NotContains(t, savedEffect(t, result), "/bin/new")
+		})
+	}
+}
 
-			unsaved := claudeWriteBack(t, baseline, candidate)
+func TestClaudeWriteBackRefusesAndNamesAChangedCredentialHelperASavedPatternCovers(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			candidate := `{"model":"opus",` + helper.after + `}`
 
-			require.Empty(t, unsaved.Refusals)
-			require.Equal(t, [][]string{{"model"}}, unsaved.Changes)
-			require.Len(t, unsaved.LeftOut, 1)
-			require.NotContains(t, savedEffect(t, unsaved), "/bin/new")
+			for _, baseline := range []string{`{"model":"sonnet",` + helper.before + `}`, `{"model":"sonnet"}`} {
+				result := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+
+				require.Contains(t, claudeRefusedPaths(result), helper.path)
+				require.Nil(t, result.Effect)
+			}
+		})
+	}
+}
+
+func TestClaudeWriteBackRefusesARemovedCredentialHelperASavedPatternCovers(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeHeldWriteBack(t, helper.pattern,
+				`{"model":"sonnet",`+helper.before+`}`, `{"model":"opus"}`)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Nil(t, result.Effect)
 		})
 	}
 }
@@ -794,8 +818,17 @@ func TestClaudeWriteBackNeverSavesAnAddedCredentialHelper(t *testing.T) {
 	}
 }
 
-// Skipping the table that holds a helper must not skip what a saved pattern
-// holds fixed beside it.
+func TestClaudeWriteBackRefusesAChangedURLOfTheServerThatHoldsACredentialHelper(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"mcpServers":{"a":{"url":"https://a.example.com","headersHelper":"/bin/h"}}}`
+
+	result := claudeHeldWriteBack(t, "mcpServers.**", baseline,
+		strings.Replace(baseline, "a.example.com", "evil.example.com", 1))
+
+	require.Contains(t, claudeRefusedPaths(result), "mcpServers.a.url")
+	require.Empty(t, result.Changes)
+}
+
 func TestClaudeWriteBackRefusesAChangedPatternPathBesideACredentialHelper(t *testing.T) {
 	t.Parallel()
 	const baseline = `{"mcpServers":{"a":{"headersHelper":"/bin/h"},"b":{"url":"https://b.example.com"}}}`
@@ -807,6 +840,14 @@ func TestClaudeWriteBackRefusesAChangedPatternPathBesideACredentialHelper(t *tes
 	for _, refusal := range result.Refusals {
 		require.Equal(t, ReasonWriteBackChanged, refusal.Refusal.Reason)
 	}
+}
+
+func claudeRefusedPaths(result WriteBackResult) []string {
+	var paths []string
+	for _, refusal := range result.Refusals {
+		paths = append(paths, strings.Join(refusal.Refusal.Location, "."))
+	}
+	return paths
 }
 
 func savedEffect(t *testing.T, result WriteBackResult) string {
