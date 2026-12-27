@@ -590,6 +590,7 @@ func inlineConfigFinding(
 		Summary: "static secret " + credential.EnvVar + " is inline in the managed agent config " +
 			credential.Source,
 		Destinations: hosts,
+		HeaderFields: credential.HeaderFields,
 		Channel:      evidenceChannelConfig,
 	}
 	if declared[credential.EnvVar] {
@@ -601,13 +602,14 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
-	//exhaustruct:ignore // an inline credential names no header fields and never removes; its target is set below
+	//exhaustruct:ignore // an inline credential never removes; its target is set below
 	inlineSecret := &SecretWrite{
-		EnvVar:      credential.EnvVar,
-		Provider:    credential.Provider,
-		Hosts:       hosts,
-		Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
-		Source:      credential.Source,
+		EnvVar:       credential.EnvVar,
+		Provider:     credential.Provider,
+		Hosts:        hosts,
+		HeaderFields: credential.HeaderFields,
+		Placeholder:  prominentPlaceholder(scopes, credential.EnvVar, logger),
+		Source:       credential.Source,
 	}
 	inlineSecret.Target = secretWriteToken(inlineSecret)
 	secretWrite := Write{

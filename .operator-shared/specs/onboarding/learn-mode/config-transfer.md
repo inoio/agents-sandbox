@@ -355,7 +355,13 @@ header. A config provider id is in the catalogue only when spelled exactly; an i
 
 The list applies to those two only: opencode2's strict seed (`experimental.strict-config-transfer`) and the moved login
 keys. An MCP header token, claude-code's key and codex's provider token are limited to the one header each is sent in
-(codex: `authorization`). The default config copy adds no limit. Otherwise learn mode limits a new secret to the headers it observed or knows for the key, if any, and `config harden` keeps a secret's list.
+(codex: `authorization`).
+
+The default (heuristic) copy, learn read-back and `config harden`'s inline move see arbitrary providers, so they apply
+the list only to a provider the catalogue lists (`ListedKeyHeadersFor`), and only to that provider's own key: a
+credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Every other secret
+keeps all headers, and learn mode's observed headers or a dotenv key's header hint win over the list. A declaration
+already saved without a limit is reused as it is, not migrated; `config harden` keeps a declared secret's list.
 
 ## Authorization
 

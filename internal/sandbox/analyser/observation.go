@@ -764,7 +764,11 @@ func credentialHosts(
 	if len(headerSets) == 1 {
 		return slices.Sorted(maps.Keys(headersByHost)), headerSets[0], true
 	}
-	return sortedUnique(credential.Hosts), headerFieldNames(credential.Field), false
+	headerNames := headerFieldNames(credential.Field)
+	if len(headerNames) == 0 {
+		headerNames = credential.HeaderFields
+	}
+	return sortedUnique(credential.Hosts), headerNames, false
 }
 
 // secretFinding builds the per-slug secret write and its evidence. The evidence

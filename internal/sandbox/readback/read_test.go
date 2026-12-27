@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 )
 
 func TestReadClassifiesStaticAndLogin(t *testing.T) {
@@ -1859,5 +1861,56 @@ func TestReadCappedFileRefusesANonRegularFileWithoutBlocking(t *testing.T) {
 		require.False(t, ok, "a FIFO is not a config file")
 	case <-time.After(5 * time.Second):
 		t.Fatal("ReadCappedFile blocked on a FIFO with no writer")
+	}
+}
+
+// TestInlineCredentialsInLimitsAKnownProvidersKeyToItsHeaders pins that only a
+// key the catalogue's provider sends itself is limited; any other secret, and
+// any other provider's key, keeps every header.
+func TestInlineCredentialsInLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
+	t.Parallel()
+	limited := modelsdev.KeyHeaders()
+	for name, test := range map[string]struct {
+		path, document string
+		headerFields   []string
+	}{
+		"options key": {
+			"opencode.jsonc", `{"provider":{"openai":{"options":{"apiKey":"sk-inline"}}}}`, limited,
+		},
+		"env entry named after the provider": {
+			"opencode.jsonc", `{"provider":{"openai":{"env":{"OPENAI_API_KEY":"sk-inline"}}}}`, limited,
+		},
+		"env entry under another name": {
+			"opencode.jsonc", `{"provider":{"openai":{"env":{"GATEWAY_TOKEN":"sk-inline"}}}}`, nil,
+		},
+		"unlisted provider": {
+			"opencode.jsonc", `{"provider":{"corp":{"options":{"apiKey":"sk-inline"}}}}`, nil,
+		},
+		"env table bound to a listed provider": {
+			".qwen/settings.json",
+			`{"modelProviders":{"openai":[{"envKey":"CORP_API_KEY","baseUrl":"https://llm.example/v1"}]},"env":{"CORP_API_KEY":"sk-inline"}}`,
+			limited,
+		},
+		"env table also bound to an unlisted provider": {
+			".qwen/settings.json",
+			`{"modelProviders":{"openai":[{"envKey":"CORP_API_KEY","baseUrl":"https://llm.example/v1"}],"zz-corp":[{"envKey":"CORP_API_KEY","baseUrl":"https://llm.example/v1"}]},` +
+				`"env":{"CORP_API_KEY":"sk-inline"}}`,
+			nil,
+		},
+		"unbound env table": {
+			".qwen/settings.json", `{"env":{"OPENAI_API_KEY":"sk-inline"}}`, nil,
+		},
+		"pi models file": {
+			".pi/agent/models.json", `{"providers":{"openai":{"apiKey":"sk-inline-abcdefgh1234"}}}`, limited,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			credentials := InlineCredentialsIn(test.path, []byte(test.document))
+
+			require.Len(t, credentials, 1)
+			require.Equal(t, test.headerFields, credentials[0].HeaderFields)
+		})
 	}
 }

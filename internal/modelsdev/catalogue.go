@@ -109,6 +109,19 @@ func (c *Catalogue) KeyHeadersFor(provider string) []string {
 	return KeyHeaders()
 }
 
+// ListedKeyHeadersFor is KeyHeadersFor for a provider the catalogue lists, and
+// nil for any other: an unlisted provider may send its key in a header of its
+// own.
+func (c *Catalogue) ListedKeyHeadersFor(provider string) []string {
+	wanted := secretshape.NormalizeToken(provider)
+	for id := range c.Providers {
+		if secretshape.NormalizeToken(id) == wanted {
+			return c.KeyHeadersFor(provider)
+		}
+	}
+	return nil
+}
+
 // ProviderFor returns the provider with id.
 func (c *Catalogue) ProviderFor(id string) (Provider, bool) {
 	provider, ok := c.Providers[id]

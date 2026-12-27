@@ -1355,3 +1355,19 @@ func TestWriteSeedSecretNamesTheSecretItCouldNotWrite(t *testing.T) {
 
 	require.ErrorContains(t, err, "firstrun: write secret X_API_KEY")
 }
+
+// TestSeedFromHostLimitsAKnownProvidersKeyToItsHeaders pins that the heuristic
+// seed limits a listed provider's key to the headers it is sent in.
+func TestSeedFromHostLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml",
+		"model:\n  provider: openai\n  base_url: https://api.openai.com/v1\n  api_key: sk-inline\n")
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
+	require.Equal(t, modelsdev.KeyHeaders(), secrets["OPENAI_API_KEY"].HeaderFields)
+}

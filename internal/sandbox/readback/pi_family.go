@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -136,6 +137,8 @@ type credentialSite struct {
 	name  string
 	hosts []string
 	path  []string
+	// headerFields are the headers a listed provider's own key is sent in.
+	headerFields []string
 }
 
 // add records the literal in value as a credential of site, if it holds one. A
@@ -171,14 +174,15 @@ func (w piFamilyWalk) isInterpolated(literal string) bool {
 // record appends value as a credential of site.
 func (w piFamilyWalk) record(site credentialSite, value string) {
 	*w.found = append(*w.found, Credential{
-		Kind:     CredentialStatic,
-		Source:   w.source,
-		Provider: secretshape.NormalizeToken(site.provider),
-		EnvVar:   site.envVar,
-		Field:    site.field,
-		Hosts:    site.hosts,
-		Value:    value,
-		Path:     site.path,
+		Kind:         CredentialStatic,
+		Source:       w.source,
+		Provider:     secretshape.NormalizeToken(site.provider),
+		EnvVar:       site.envVar,
+		Field:        site.field,
+		HeaderFields: site.headerFields,
+		Hosts:        site.hosts,
+		Value:        value,
+		Path:         site.path,
 	})
 }
 
@@ -315,7 +319,7 @@ func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []stri
 			looksSecret(provider, "", value) {
 			w.add(credentialSite{
 				provider: provider, envVar: DerivedEnvVarName(provider), field: "", name: key,
-				hosts: hosts, path: childPath,
+				hosts: hosts, path: childPath, headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
 			}, value)
 		}
 	}
@@ -342,7 +346,7 @@ func (w piFamilyWalk) headers(provider, owner string, hosts []string, table map[
 		}
 		site := credentialSite{
 			provider: provider, envVar: "", field: "", name: name, hosts: hosts,
-			path: appendPathSegment(path, name),
+			path: appendPathSegment(path, name), headerFields: nil,
 		}
 		if headerName.MatchString(name) {
 			site.envVar = envVarSegment(owner) + "_" + envVarSegment(name)
@@ -378,7 +382,7 @@ func (w piFamilyWalk) mcpServers(document map[string]any) {
 			// copies.
 			w.add(credentialSite{
 				provider: provider, envVar: "", field: "", name: "clientSecret", hosts: hosts,
-				path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"),
+				path: appendPathSegment(appendPathSegment(path, "oauth"), "clientSecret"), headerFields: nil,
 			}, secret)
 		}
 	}
@@ -393,7 +397,7 @@ func (w piFamilyWalk) env(provider, owner string, hosts []string, table map[stri
 		literal := w.literalPart(value)
 		site := credentialSite{
 			provider: provider, envVar: "", field: "", name: key, hosts: hosts,
-			path: appendPathSegment(path, key),
+			path: appendPathSegment(path, key), headerFields: nil,
 		}
 		if envVarName.MatchString(key) {
 			site.envVar = key

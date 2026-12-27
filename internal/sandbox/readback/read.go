@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -718,6 +719,8 @@ func providerWalkCredentials(document map[string]any, source string) []Credentia
 type envKeyBinding struct {
 	provider string
 	hosts    []string
+	// headerFields is the limit every naming entry's provider agrees on.
+	headerFields []string
 }
 
 // envKeyDestinations maps an environment-variable name to the provider and
@@ -741,8 +744,9 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 			return
 		}
 		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
-			provider: secretshape.NormalizeToken(provider),
-			hosts:    hosts,
+			provider:     secretshape.NormalizeToken(provider),
+			hosts:        hosts,
+			headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
 		})
 	})
 	destinations := make(map[string]envKeyBinding, len(bindingsByName))
@@ -764,6 +768,9 @@ func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
 		if !slices.Equal(other.hosts, first.hosts) {
 			// gomutants:disable-next-line RETURN_TRUE reason="returning the zero binding with ok=true is equivalent: envKeyDestinations then maps the name to an empty provider and no hosts, which documentEnvCredentials leaves hostless just as an absent entry does"
 			return envKeyBinding{}, false
+		}
+		if !slices.Equal(other.headerFields, first.headerFields) {
+			first.headerFields = nil
 		}
 	}
 	return first, true
@@ -794,13 +801,14 @@ func documentEnvCredentials(
 		}
 		destination := destinations[key]
 		credentials = append(credentials, Credential{
-			Kind:     CredentialStatic,
-			Source:   source,
-			Provider: destination.provider,
-			EnvVar:   key,
-			Hosts:    destination.hosts,
-			Value:    value,
-			Path:     []string{secretshape.EnvTableKey, key},
+			Kind:         CredentialStatic,
+			Source:       source,
+			Provider:     destination.provider,
+			EnvVar:       key,
+			HeaderFields: destination.headerFields,
+			Hosts:        destination.hosts,
+			Value:        value,
+			Path:         []string{secretshape.EnvTableKey, key},
 		})
 	}
 	return credentials
@@ -862,16 +870,23 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 			continue
 		}
 		if value, ok := inlineCredentialValue(env[key]); ok {
+			// Only the provider's own key variable is known to be sent in its
+			// key headers.
+			var headerFields []string
+			if key == DerivedEnvVarName(provider) {
+				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider)
+			}
 			credentials = append(credentials, Credential{
 				Kind:     CredentialStatic,
 				Source:   source,
 				Provider: normalizedProvider,
 				// A key the entry declares is the env-var name it scopes by,
 				// and it wins over the derived one.
-				EnvVar: key,
-				Hosts:  hosts,
-				Value:  value,
-				Path:   appendPathSegment(appendPathSegment(path, "env"), key),
+				EnvVar:       key,
+				HeaderFields: headerFields,
+				Hosts:        hosts,
+				Value:        value,
+				Path:         appendPathSegment(appendPathSegment(path, "env"), key),
 			})
 		}
 	}
@@ -896,13 +911,14 @@ func inlineKeyCredentials(
 		}
 		if value, ok := inlineCredentialValue(node[key]); ok {
 			credentials = append(credentials, Credential{
-				Kind:     CredentialStatic,
-				Source:   source,
-				Provider: normalizedProvider,
-				EnvVar:   DerivedEnvVarName(provider),
-				Hosts:    hosts,
-				Value:    value,
-				Path:     appendPathSegment(path, key),
+				Kind:         CredentialStatic,
+				Source:       source,
+				Provider:     normalizedProvider,
+				EnvVar:       DerivedEnvVarName(provider),
+				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
+				Hosts:        hosts,
+				Value:        value,
+				Path:         appendPathSegment(path, key),
 			})
 		}
 	}

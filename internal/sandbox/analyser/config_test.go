@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -395,6 +396,8 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 	reference := referenceWrite(t, finding)
 	require.Contains(t, reference.Text, "${OPENAI_API_KEY}")
 	require.Equal(t, "OPENAI_API_KEY", reference.Reference().EnvVar)
+	require.Equal(t, modelsdev.KeyHeaders(), secret.Secret().HeaderFields)
+	require.Equal(t, modelsdev.KeyHeaders(), finding.Evidence.HeaderFields)
 }
 
 // TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one

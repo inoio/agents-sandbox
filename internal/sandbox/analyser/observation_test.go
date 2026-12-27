@@ -1779,3 +1779,27 @@ func TestShadowingKeys(t *testing.T) {
 		ShadowingKeys("agents.codex.network.egress-allow"))
 	require.Equal(t, []string{"network.profile"}, ShadowingKeys("network.profile"))
 }
+
+// TestSecretFindingsKeepTheCredentialsHeaderLimit pins that a finding the
+// session observed no header for proposes the headers the read-back limits the
+// key to.
+func TestSecretFindingsKeepTheCredentialsHeaderLimit(t *testing.T) {
+	headers := []string{"api-key", "authorization"}
+	s := SessionFacts{
+		Current: narrowNone(),
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind:         readback.CredentialStatic,
+			EnvVar:       "OPENAI_API_KEY",
+			Provider:     "openai",
+			Hosts:        []string{"api.example"},
+			HeaderFields: headers,
+			Value:        "sk-scoped",
+		}}},
+	}
+
+	findings := ObservationFindings(s)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, headers, findings[0].Writes[0].Secret().HeaderFields)
+	require.Equal(t, headers, findings[0].Evidence.HeaderFields)
+}

@@ -168,3 +168,15 @@ func TestKeyHeadersForCoversOnlyReviewedPackages(t *testing.T) {
 		require.Empty(t, catalogue.KeyHeadersFor(provider), provider)
 	}
 }
+
+func TestListedKeyHeadersForLeavesAnUnlistedProviderUnlimited(t *testing.T) {
+	t.Parallel()
+	catalogue := Pin()
+
+	for _, provider := range []string{"openai", "anthropic", "google"} {
+		require.Equal(t, KeyHeaders(), catalogue.ListedKeyHeadersFor(provider), provider)
+	}
+	for _, provider := range []string{"amazon-bedrock", "corp", "local", "custom", ""} {
+		require.Empty(t, catalogue.ListedKeyHeadersFor(provider), provider)
+	}
+}
