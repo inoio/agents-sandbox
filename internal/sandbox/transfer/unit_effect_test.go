@@ -71,6 +71,23 @@ func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
 func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) {
 	t.Parallel()
 	members := []UnitDocument{
+		parsedUnitMember(t, "first.json", `{"theme":"dark"}`),
+		parsedUnitMember(t, "second.json", `{"share":"manual"}`),
+		parsedUnitMember(t, "third.json", `{"share":"auto"}`),
+	}
+
+	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
+
+	require.Equal(t, &UnitRefusal{
+		File:            "third.json",
+		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"share"}, Offset: -1},
+		ConflictingFile: "second.json",
+	}, refusal)
+}
+
+func TestMergeUnitOverlapAdviceCoversMoreThanTheKnownPair(t *testing.T) {
+	t.Parallel()
+	members := []UnitDocument{
 		parsedUnitMember(t, "first.json", `{"share":"manual"}`),
 		parsedUnitMember(t, "second.json", `{"share":"auto"}`),
 		parsedUnitMember(t, "third.json", `{"share":"always"}`),
@@ -78,11 +95,6 @@ func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) 
 
 	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
 
-	require.Equal(t, &UnitRefusal{
-		File:            "second.json",
-		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"share"}, Offset: -1},
-		ConflictingFile: "first.json",
-	}, refusal)
 	text := RenderUnitRefusal(*refusal)
 	require.Equal(t, "the setting under `share` is set in more than one config file: `first.json` and `second.json`. "+
 		"Keep it (under either spelling) in only one of the config files, then start a new learning session to record a "+
