@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 type fakeResult struct {
@@ -1187,6 +1188,26 @@ func TestRunValidation(t *testing.T) {
 			Mode: Mode(99), PullRequests: []int{42}, Force: false, RetryDelay: 0, PollDelay: 0,
 			SettleDelay: 0, AdmitPolls: 0, APIVersion: "", GateDeps: prreview.Deps{},
 		},
+		"non-positive admit polls": func() Options {
+			options := testOptions(42)
+			options.AdmitPolls = 0
+			return options
+		}(),
+		"negative retry delay": func() Options {
+			options := testOptions(42)
+			options.RetryDelay = -time.Second
+			return options
+		}(),
+		"negative poll delay": func() Options {
+			options := testOptions(42)
+			options.PollDelay = -time.Second
+			return options
+		}(),
+		"negative settle delay": func() Options {
+			options := testOptions(42)
+			options.SettleDelay = -time.Second
+			return options
+		}(),
 	}
 	for name, options := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1230,9 +1251,7 @@ func TestRunCancellationTearsDownBlockingGHChild(t *testing.T) {
 		"(while true; do echo child >> \"$ENQUEUE_PR_TEST_TICKS\"; sleep 0.05; done) &\n" +
 		"while true; do echo parent >> \"$ENQUEUE_PR_TEST_TICKS\"; sleep 0.05; done\n"
 	ghPath := filepath.Join(binDir, "gh")
-	if err := os.WriteFile(ghPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake gh: %v", err)
-	}
+	testutil.WriteExecutable(t, ghPath, []byte(script))
 	t.Setenv(
 		"PATH",
 		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),

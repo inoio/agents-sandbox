@@ -446,6 +446,24 @@ func sweepTriggerComment(login, body string, at time.Time) gh.IssueComment {
 	}
 }
 
+func TestRequestCoderabbitReviewValidation(t *testing.T) {
+	t.Run("negative settle window is a usage error", func(t *testing.T) {
+		h := newSweepHarness(t)
+
+		status := h.run(RequestReviewOptions{SettleWindow: -time.Second})
+
+		if status != 2 {
+			t.Fatalf("status = %d, want 2; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stderr.String(), "settle window must not be negative") {
+			t.Errorf("stderr = %q, want settle-window diagnostic", h.stderr.String())
+		}
+		if len(h.fake.recordedCalls()) != 0 {
+			t.Errorf("calls = %v, want none", h.fake.recordedCalls())
+		}
+	})
+}
+
 func TestRequestCoderabbitReviewAllowance(t *testing.T) {
 	t.Run("spent allowance is a no-op with --once", func(t *testing.T) {
 		h := newSweepHarness(t)

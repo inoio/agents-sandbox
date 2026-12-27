@@ -651,7 +651,7 @@ request-coderabbit-test:
 request-coderabbit-review-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestRequestCoderabbitReview
 
-# Test the bounded wait for a pull request's checks, including retry and backoff.
+# Test the bounded wait for a pull request's checks, including retries, head binding, and deadline teardown.
 wait-for-checks-test:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForChecks
 

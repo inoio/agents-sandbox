@@ -89,6 +89,14 @@ func RequestReview(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if options.SettleWindow < 0 {
+		fmt.Fprintf(
+			stderr,
+			"request-coderabbit-review: settle window must not be negative: %s\n",
+			options.SettleWindow,
+		)
+		return 2
+	}
 	deps = deps.withDefaults()
 	run := &sweepRun{
 		ctx:           ctx,

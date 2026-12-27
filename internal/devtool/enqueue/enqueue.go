@@ -168,6 +168,18 @@ func validateOptions(options Options) error {
 			return fmt.Errorf("expected a pull request number: %d", pullRequest)
 		}
 	}
+	if options.AdmitPolls <= 0 {
+		return fmt.Errorf("admit polls must be positive")
+	}
+	if options.RetryDelay < 0 {
+		return fmt.Errorf("retry delay must not be negative")
+	}
+	if options.PollDelay < 0 {
+		return fmt.Errorf("poll delay must not be negative")
+	}
+	if options.SettleDelay < 0 {
+		return fmt.Errorf("settle delay must not be negative")
+	}
 	return nil
 }
 
