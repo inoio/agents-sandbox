@@ -132,7 +132,7 @@ func TestClassifyChangesFileErrors(t *testing.T) {
 		root := writeClassifierScript(t, "printf 'code=true\\n'")
 		previous := createClassifierTemp
 		createClassifierTemp = func(string, string) (*os.File, error) {
-			file, err := os.CreateTemp("", "classifier-closed-*")
+			file, err := os.CreateTemp(t.TempDir(), "classifier-closed-*")
 			if err != nil {
 				return nil, err
 			}

@@ -825,7 +825,15 @@ func TestWaitDefaults(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 	var stdout, stderr bytes.Buffer
-	status := Wait(nil, Options{PullRequest: 42, HeadSHA: testHead, Timeout: 0}, nil, nil, nil, &stdout, &stderr)
+	status := Wait(
+		nil, //nolint:staticcheck // nil context exercises the default-seam branch
+		Options{PullRequest: 42, HeadSHA: testHead, Timeout: 0},
+		nil,
+		nil,
+		nil,
+		&stdout,
+		&stderr,
+	)
 	if status != 1 {
 		t.Fatalf("status = %d, want 1", status)
 	}

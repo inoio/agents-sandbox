@@ -404,7 +404,7 @@ func TestRecordBodyReadAndWriteFailures(t *testing.T) {
 	t.Run("body write failure", func(t *testing.T) {
 		previous := createRecordTemp
 		createRecordTemp = func(string, string) (*os.File, error) {
-			file, err := os.CreateTemp("", "record-closed-*")
+			file, err := os.CreateTemp(t.TempDir(), "record-closed-*")
 			if err != nil {
 				return nil, err
 			}

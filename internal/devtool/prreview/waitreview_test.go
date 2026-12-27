@@ -1171,7 +1171,14 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 	t.Run("nil context and nil gate defaults", func(t *testing.T) {
 		h := newWaitHarness(t, waitFailReply("no-review"))
 		var stdout, stderr bytes.Buffer
-		status := WaitReview(nil, h.options, h.gate.evaluate, waitHarnessDeps(h), &stdout, &stderr)
+		status := WaitReview(
+			nil, //nolint:staticcheck // nil context exercises the default-seam branch
+			h.options,
+			h.gate.evaluate,
+			waitHarnessDeps(h),
+			&stdout,
+			&stderr,
+		)
 		if status != 1 {
 			t.Fatalf("nil ctx status = %d, want 1", status)
 		}

@@ -1574,6 +1574,7 @@ func TestGateEdgeCases(t *testing.T) {
 	t.Parallel()
 
 	t.Run("classify uses the repository classifier when no seam is injected", func(t *testing.T) {
+		t.Parallel()
 		run := &gateRun{
 			ctx:  context.Background(),
 			deps: Deps{RepoRoot: t.TempDir(), Classifier: nil},
@@ -1585,6 +1586,7 @@ func TestGateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("missing collaborator permission is treated as none", func(t *testing.T) {
+		t.Parallel()
 		ghFake := newFakeGateGH()
 		delete(ghFake.permissions, "stranger")
 		run := &gateRun{
@@ -1599,6 +1601,7 @@ func TestGateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("resolveBase reuses a cached base", func(t *testing.T) {
+		t.Parallel()
 		run := &gateRun{baseCommit: "abc123"}
 		if err := run.resolveBase(); err != nil {
 			t.Fatalf("resolveBase cached err = %v", err)
@@ -1606,12 +1609,14 @@ func TestGateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("firstLineGitError falls back to err.Error", func(t *testing.T) {
+		t.Parallel()
 		if got := firstLineGitError(errors.New("plain failure\nsecond line")); got != "plain failure" {
 			t.Fatalf("firstLineGitError = %q, want plain failure", got)
 		}
 	})
 
 	t.Run("reviewed commit stays absent after a successful fetch", func(t *testing.T) {
+		t.Parallel()
 		f := newGateFixture()
 		f.setCopiedReviewTrees()
 		delete(f.git.commits, gateReviewedSHA)
@@ -1621,6 +1626,7 @@ func TestGateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("comparison paths toplevel failure fails closed", func(t *testing.T) {
+		t.Parallel()
 		f := newGateFixture()
 		f.setCopiedReviewTrees()
 		f.git.toplevelError = errors.New("no checkout")
@@ -1635,6 +1641,7 @@ func TestGateEdgeCases(t *testing.T) {
 			"head":     gateBaseSHA + ".." + gateHeadSHA,
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				f := newGateFixture()
 				f.setCopiedReviewTrees()
 				f.git.diffErrors[key] = &git.CommandError{Stderr: "fatal: diff failed\n", ExitCode: 128}
@@ -1648,6 +1655,7 @@ func TestGateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("merge-tree failure on the reviewed commit fails closed", func(t *testing.T) {
+		t.Parallel()
 		f := newGateFixture()
 		f.setCopiedReviewTrees()
 		f.git.mergeErrors[gateReviewedSHA] = &git.CommandError{Stderr: "reviewed merge failed\n", ExitCode: 128}

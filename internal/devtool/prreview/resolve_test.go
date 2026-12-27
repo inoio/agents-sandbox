@@ -462,6 +462,7 @@ func TestResolveUsageValidation(t *testing.T) {
 func TestResolveScopeAndReplyEdges(t *testing.T) {
 	t.Parallel()
 	t.Run("threadScopeDetails handles missing node and pull request", func(t *testing.T) {
+		t.Parallel()
 		if owner, number, path := threadScopeDetails(threadScopeResponse{}); owner != "" || number != "" || path != "" {
 			t.Fatalf("nil node = %q %q %q", owner, number, path)
 		}
@@ -481,6 +482,7 @@ func TestResolveScopeAndReplyEdges(t *testing.T) {
 	})
 
 	t.Run("unknown repository and pull request display", func(t *testing.T) {
+		t.Parallel()
 		ghFake := newFakeResolveGH()
 		ghFake.scopeJSON = `{"data":{"node":{"path":"docs/x.md","pullRequest":{}}}}`
 		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
@@ -493,6 +495,7 @@ func TestResolveScopeAndReplyEdges(t *testing.T) {
 	})
 
 	t.Run("reply post failure reports the thread", func(t *testing.T) {
+		t.Parallel()
 		ghFake := newFakeResolveGH()
 		ghFake.replyErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
 		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
