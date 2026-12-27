@@ -74,6 +74,7 @@ func NamedCredentials(path string, content []byte) []string {
 	}
 	var found removedValues
 	found.collect(namedCredential, "", "", document.Root)
+	found.addNested("", document.Root)
 	return slices.DeleteFunc(found, isProgramPath)
 }
 
@@ -112,6 +113,33 @@ func (v *removedValues) collect(rule credentialRule, table, key string, node *co
 			v.add(words[len(words)-1])
 		}
 		v.addPairValues(node.Scalar)
+		for _, value := range secretshape.SecretFlagValues(node.Scalar) {
+			v.add(value)
+		}
+	}
+}
+
+// describingKeys are the members that say what a credential is for or where it
+// comes from, so their value is none.
+var describingKeys = []string{"env", "file", "name", "provider", "source", "type", "url"}
+
+// addNested adds the values below a member whose name is that of a stored
+// secret; under is that name, and empty outside such a member.
+func (v *removedValues) addNested(under string, node *configdecode.TransferValue) {
+	for _, member := range node.Members {
+		name := under
+		if name == "" && secretshape.NamesAStoredSecret(member.Key) {
+			name = member.Key
+		} else if name != "" && slices.Contains(describingKeys, member.Key) {
+			continue
+		}
+		v.addNested(name, member.Value)
+	}
+	for _, element := range node.Elements {
+		v.addNested(under, element)
+	}
+	if under != "" && secretshape.EntryLeaksValue(under, node.Scalar) {
+		v.add(node.Scalar)
 	}
 }
 

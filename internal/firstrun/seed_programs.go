@@ -77,15 +77,18 @@ func (run seedRun) checkCommand(check *ProgramCheck, command string, copies bool
 // checkScript adds to check what copying the script command calls comes to, and
 // returns the programs the copied script needs that the image lacks.
 func (run seedRun) checkScript(check *ProgramCheck, command string, call hookcheck.ScriptCall) []string {
-	check.NeedsNode = check.NeedsNode || !run.profile.ImageSpec().RequiresNode &&
-		len(run.hookScripts.needingNode([]transfer.Hook{scriptHook(command, call)})) > 0
+	nodeInImage := run.profile.ImageSpec().RequiresNode
 	if problem := run.scriptProblem(call); problem != "" {
+		// What the script needs is unknown: it is not the one that runs.
+		check.NeedsNode = check.NeedsNode || !nodeInImage && call.Interpreter == hookcheck.Node
 		if run.hookScripts.occupied(call.Path) {
 			problem += runsPresentNote
 		}
 		check.Notes = append(check.Notes, "its script is not copied: "+problem)
 		return nil
 	}
+	check.NeedsNode = check.NeedsNode || !nodeInImage &&
+		len(run.hookScripts.needingNode([]transfer.Hook{scriptHook(command, call)})) > 0
 	agent := run.hookScripts.agent
 	check.Scripts = append(check.Scripts, call.Path)
 	check.Notes = append(check.Notes, "copies its script ~/"+agent.ScriptsDir+"/"+call.Path)

@@ -1,6 +1,9 @@
 package secretshape
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ArgumentsLeakValue reports whether a list of command arguments passes a
 // literal credential, by the same rule as a command string (commandLeaks). A
@@ -24,6 +27,56 @@ func takesSecretValue(element any) bool {
 	flag, _ := element.(string)
 	name, _, joined := strings.Cut(strings.TrimLeft(flag, "-"), "=")
 	return strings.HasPrefix(flag, "-") && !joined && flagNamesASecret(name)
+}
+
+// SecretFlagValues are the literal values a command string passes through a
+// flag that names a secret, also in a command it quotes or substitutes. They are
+// sorted.
+func SecretFlagValues(command string) []string {
+	values := secretFlagValues(joinContinuedLines(command), quotedCommandDepth)
+	slices.Sort(values)
+	return slices.Compact(values)
+}
+
+func secretFlagValues(text string, depth int) []string {
+	words, embedded := splitCommandLine(text)
+	var values []string
+	for index, word := range words {
+		name, value, joined := strings.Cut(strings.TrimLeft(word.value, "-"), "=")
+		if !strings.HasPrefix(word.value, "-") || !flagNamesASecret(name) {
+			continue
+		}
+		if !joined {
+			// What begins like a flag is the next flag, not this one's value.
+			if word.endsCommand || index+1 == len(words) || strings.HasPrefix(words[index+1].value, "-") {
+				continue
+			}
+			value = words[index+1].value
+		}
+		if literalCredential(value) && !readsVariableOrCommand(value) {
+			values = append(values, value)
+		}
+	}
+	if depth == 0 {
+		return values
+	}
+	for _, word := range words {
+		// A word without a space holds no command with a flag and its value.
+		if strings.ContainsAny(word.value, " \t\n") {
+			embedded = append(embedded, word.value)
+		}
+	}
+	for _, inner := range embedded {
+		values = append(values, secretFlagValues(inner, depth-1)...)
+	}
+	return values
+}
+
+// readsVariableOrCommand reports whether value is a shell variable or begins as
+// a command substitution, which a script may well spell without holding a
+// secret.
+func readsVariableOrCommand(value string) bool {
+	return bareVariable.MatchString(value) || strings.HasPrefix(value, "$(") || strings.HasPrefix(value, "`")
 }
 
 // commandStringLeaksValue reports whether a command string passes a literal

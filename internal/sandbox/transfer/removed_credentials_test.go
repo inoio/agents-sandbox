@@ -46,3 +46,38 @@ func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {
 	}
 	require.Empty(t, NamedCredentials(unitJSON, []byte(`{`)))
 }
+
+func TestNamedCredentialsIncludeTheFlagValuesInsideACommandString(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "command": "tool --api-key value-of-a-flag --verbose",
+  "args": ["-c", "sh -c 'tool --token \"value-of-a-quoted-flag\" --quiet'"],
+  "helper": "tool --password --non-interactive --secret $FROM_ENVIRONMENT --password-stdin plain-word-after end"
+}`))
+
+	require.Subset(t, found, []string{"value-of-a-flag", "value-of-a-quoted-flag"})
+	for _, plain := range []string{"--non-interactive", "$FROM_ENVIRONMENT", "plain-word-after"} {
+		require.NotContains(t, found, plain)
+	}
+}
+
+func TestNamedCredentialsIncludeTheValuesNestedUnderASecretName(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "apiKey": {"primary": "value-of-a-primary", "more": [{"backup": "value-of-a-backup"}]},
+  "credentials": {"type": "service_account", "url": "https://example.com/token", "env": "ACME_API_KEY",
+    "file": "keys/acme.json", "provider": "acme-provider", "source": "environment", "name": "acme-account"},
+  "maxTokens": {"default": "value-of-a-count"},
+  "keybinds": {"submit": "shift+enter"}
+}`))
+
+	require.Subset(t, found, []string{"value-of-a-primary", "value-of-a-backup"})
+	for _, plain := range []string{
+		"service_account", "https://example.com/token", "ACME_API_KEY", "keys/acme.json", "acme-provider",
+		"environment", "acme-account", "value-of-a-count", "shift+enter",
+	} {
+		require.NotContains(t, found, plain)
+	}
+}

@@ -313,3 +313,24 @@ func TestCommandStringLeaksValueScalesWithManyReferences(t *testing.T) {
 	command := "curl alice:" + strings.Repeat(`$X""`, 40000) + "@example.com"
 	require.NotPanics(t, func() { _ = commandStringLeaksValue(command) })
 }
+
+func TestSecretFlagValuesAreTheLiteralsPassedThroughSecretFlags(t *testing.T) {
+	t.Parallel()
+
+	for command, want := range map[string][]string{
+		"tool --api-key first-value --verbose":      {"first-value"},
+		"tool --api-key=joined-value":               {"joined-value"},
+		"tool --token; other plain-word":            nil,
+		"tool --token":                              nil,
+		"tool --password --non-interactive":         nil,
+		"tool --password-stdin plain-word":          nil,
+		"tool --name plain-word":                    nil,
+		"tool plain-word --verbose":                 nil,
+		`tool --token $TOKEN --secret "$(cat key)"`: nil,
+		"tool --token `cat key` done":               nil,
+		`sh -c 'tool --token quoted-value'`:         {"quoted-value"},
+		"tool $(other --token substituted-value)":   {"substituted-value"},
+	} {
+		require.Equal(t, want, SecretFlagValues(command), command)
+	}
+}

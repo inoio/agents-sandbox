@@ -508,8 +508,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   [hook script checks](#claude-code-settingsjson); no other command's script is copied. A script that is not copied
   leaves the setting choosable, with the reason, and says so when the command then runs a managed, project or `home:`
   file already at that path. Settings that need Node are asked about after the summary
-  (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile; "no" leaves them out
-  with what cannot stay without them.
+  (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile and the hook question
+  has not asked already, whose answer then applies to them; "no" leaves them out with what cannot stay without them.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.

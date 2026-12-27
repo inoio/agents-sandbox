@@ -399,3 +399,25 @@ func TestSeedReadsNoShellSyntaxInTheArgumentsOfAServer(t *testing.T) {
 	require.Equal(t, ProgramCheck{Notes: nil, Scripts: nil, NeedsNode: false},
 		programCheck(t, offers, "mcpServers.tool"))
 }
+
+func TestARejectedScriptCopyNeedsNodeOnlyWhereTheCommandCallsIt(t *testing.T) {
+	for command, needed := range map[string]bool{
+		"~/.claude/hooks/s.js":      false,
+		"node ~/.claude/hooks/s.js": true,
+	} {
+		t.Run(command, func(t *testing.T) {
+			scopeDir := t.TempDir()
+			scopes := []configpaths.ConfigScope{{Kind: configpaths.ScopeProject, Dir: scopeDir}}
+			writeScriptFile(t, filepath.Join(scopes[0].AgentConfigDir("claude"), "hooks", "s.js"), "#!/bin/sh\n")
+			home := scriptsHome(t, map[string]string{"s.js": "#!/usr/bin/env node\n"})
+			run := programRun(t, "claude-code")
+			run.hookScripts = newHookScripts(home, filepath.Join(t.TempDir(), "claude"), scopes)
+			var check ProgramCheck
+
+			run.checkCommand(&check, command, true)
+
+			require.Empty(t, check.Scripts)
+			require.Equal(t, needed, check.NeedsNode)
+		})
+	}
+}
