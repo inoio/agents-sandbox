@@ -23,10 +23,11 @@ import (
 const defaultSandboxUser = "dev"
 
 // Provision reconciles the agent's main config with the launcher's content
-// (reconcileMainConfig), and writes each home file (but a keep-login target
-// holding a renewing login), the drop-in copy, and the mirror into the
-// sandbox. For that it creates parent directories as
-// needed, removes the marked stale paths, then chowns every written path and
+// (reconcileMainConfig), and writes the drop-in copy and the mirror into the
+// sandbox. It writes each home file (but a keep-login target holding a
+// renewing login) only until it has written them once since the VM started;
+// after that it names the ones changed on the host instead
+// (ForgetWrittenHomeFiles). It creates parent directories as needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and home hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is
@@ -35,6 +36,7 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	fs := sb.FS()
 	paths := make([]string, 0)
 	reconciled := false
+	var homeFileRecord []byte
 	// Chown runs as a finalizer (try/finally): it executes whether the writes
 	// succeed or fail, so partially-provisioned root-owned paths are still
 	// reclaimed. Both the primary error and a chown error are joined so neither
@@ -43,6 +45,12 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 		if len(paths) > 0 {
 			if err := chownPaths(ctx, sb, paths); err != nil {
 				retErr = errors.Join(retErr, err)
+			}
+		}
+		// Recorded last, so a failed provisioning is retried by the next run.
+		if retErr == nil && homeFileRecord != nil {
+			if err := fs.Write(ctx, writtenHomeFilesPath, homeFileRecord); err != nil {
+				retErr = fmt.Errorf("record the written home files: %w", err)
 			}
 		}
 		cf.homeProvisioned = retErr == nil && reconciled
@@ -64,11 +72,13 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	if reconcileErr != nil {
 		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
 	}
+	homeFiles, record := homeFilesForThisRun(store.read, cf, ui)
+	homeFileRecord = record
 	groups := []struct {
 		files map[string][]byte
 		kind  string
 	}{
-		{homeFilesToWrite(store.read, cf.HomeFiles, cf.KeepLogin), "home file"},
+		{homeFiles, "home file"},
 		{cf.filesBesideMainConfig(cf.Provisioned), "provisioned file"},
 		{cf.Mirror, "mirror file"},
 	}

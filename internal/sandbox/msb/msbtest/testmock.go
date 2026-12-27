@@ -1195,6 +1195,7 @@ func (t *TestFS) List(_ context.Context, path string) ([]msb.FsEntry, error) {
 
 func (t *TestFS) Remove(_ context.Context, path string) error {
 	t.Removed = append(t.Removed, path)
+	delete(t.Contents, path)
 	return nil
 }
 

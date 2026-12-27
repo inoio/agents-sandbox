@@ -391,6 +391,15 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	ui := setup.UI
 	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
 
+	// A run that owes the boot hooks writes their scripts again, whatever an
+	// interrupted setup or the agent left on the VM's /tmp.
+	dropSupersededPending(ui, &setup)
+	if owesBootHooks(setup) {
+		if err := reprovision.ForgetWrittenHomeFiles(ctx, setup.Sandbox); err != nil {
+			return "", err
+		}
+	}
+
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the
 	// daemon is restarted to pick the config up is decided separately (the
@@ -415,20 +424,8 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 		recordImageProvenance(ctx, setup.Key, setup.Agent, setup.Sandbox, setup.ImageDigest, ui)
 	}
 
-	// A pending live record belongs to this launch only while the persisted
-	// record still carries its kind and token. A later launch may have replaced
-	// or completed it, so a stale launch must not force-restart the daemon or run
-	// the pending-record follow-up for configuration it no longer owns. A mount
-	// record's replacement reruns boot-scoped setup, so a started mount launch
-	// yields those phases; an env record's replacement only restarts the daemon,
-	// so a launch that started the VM keeps the boot pipeline it already owes.
-	if setup.Pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, setup.Pending) {
-		setup.Restart = false
-		if setup.Pending.Kind == LiveModifyMounts && setup.Boot == VMBootStarted {
-			setup.Boot = VMBootConnected
-		}
-		setup.Pending = LiveModifyPending{}
-	}
+	// A later launch may have taken the pending record while this one provisioned.
+	dropSupersededPending(ui, &setup)
 
 	// A restart applies to a daemon that is already running on stale provisioned
 	// config. A VM this run booted, or one carrying a pending mount record, owes
@@ -440,6 +437,30 @@ func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	}
 
 	return runBootPipeline(ctx, setup, provisioned)
+}
+
+// dropSupersededPending clears a pending live record this launch no longer
+// owns. The record belongs to it only while the persisted one still carries its
+// kind and token: a later launch may have replaced or completed it, so a stale
+// launch must not force-restart the daemon or run the pending-record follow-up
+// for configuration it no longer owns. A mount record's replacement reruns
+// boot-scoped setup, so a started mount launch yields those phases; an env
+// record's replacement only restarts the daemon, so a launch that started the
+// VM keeps the boot pipeline it already owes.
+func dropSupersededPending(ui termio.Logger, setup *SandboxSetup) {
+	if setup.Pending.Kind == LiveModifyNone || pendingLiveModifyStillOwned(ui, setup.Pending) {
+		return
+	}
+	setup.Restart = false
+	if setup.Pending.Kind == LiveModifyMounts && setup.Boot == VMBootStarted {
+		setup.Boot = VMBootConnected
+	}
+	setup.Pending = LiveModifyPending{}
+}
+
+// owesBootHooks reports whether this run executes the boot-scoped setup.
+func owesBootHooks(setup SandboxSetup) bool {
+	return setup.Boot.Booted() || setup.Pending.Kind == LiveModifyMounts
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
@@ -535,7 +556,7 @@ func finishInPlaceRestart(ctx context.Context, setup SandboxSetup, provisioned b
 // succeed.
 func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) (string, error) {
 	ui := setup.UI
-	bootScoped := setup.Boot.Booted() || setup.Pending.Kind == LiveModifyMounts
+	bootScoped := owesBootHooks(setup)
 	// A booted env launch owns its boot phases even if a later launch takes
 	// over the env record; a mount record's replacement reruns them via that
 	// record instead.
