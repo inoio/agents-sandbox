@@ -181,9 +181,13 @@ structural and secrecy checks.
   or a written change that depends on an unreviewed setting there, for example one added to the host config since the
   launch, refuses the write. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
-  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
-   finding names them with their hosts in one question it asks even under `Save all`. It also names each
-   reviewed integration the write will add, as specified below.
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
+  small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
+  final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
+  Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
+  names its known, checked host. The
+  finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
+  will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
   managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
   one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole

@@ -547,9 +547,9 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	for keyPath, want := range map[string]Consent{
 		"provider.local":                {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
 		"provider.local.options.apiKey": {Kind: ConsentAPIKey, Provider: "local", Host: "models.example.com"},
-		"model":                         {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
-		"small_model":                   {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
-		"websearch.provider":            {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
+		"model":                         {Kind: ConsentProvider, Provider: "openrouter"},
+		"small_model":                   {Kind: ConsentProvider, Provider: "local"},
+		"websearch.provider":            {Kind: ConsentProvider, Provider: "openrouter"},
 	} {
 		got, ok := consent(strings.Split(keyPath, ".")...)
 		require.True(t, ok, keyPath)
