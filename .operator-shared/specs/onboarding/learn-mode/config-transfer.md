@@ -124,7 +124,11 @@ structural and secrecy checks.
   special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
   decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
-  heuristic fallback. The comparison runs on every strict analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
+  heuristic fallback. When baseline capture refuses because two unit members set the same setting, the launch warning
+  names the setting path and both member files and tells the user to remove it from either file; it never prints config
+  values. If after-run finds a changed unit member without a baseline, its message tells the user to resolve the cause
+  shown in the launch or provisioning warning before starting another learning run. The comparison runs on every strict
+  analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
   generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
   the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run
   as in `config learn`, when a session record points to the capture, so the review can be retried. The analysis

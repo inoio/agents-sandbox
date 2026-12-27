@@ -629,8 +629,9 @@ so every clone of it shares the same settings. It proposes:
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
-  session's changes were saved, it saves nothing and asks you to start the agent again with learn mode; that start
-  warns when it happens.
+  session's changes were saved, it saves nothing. When two config files set the same setting, the launch warning names
+  the setting and both files and tells you to remove it from one. The after-run message tells you to resolve the problem
+  shown in the launch or provisioning warning before starting again with learn mode.
 
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -22,6 +23,10 @@ type UnitFile struct {
 type UnitRefusal struct {
 	File    string
 	Refusal TransferRefusal
+	// ConflictingFile is the other unit member that sets the refused location.
+	// It is empty when the refusal is not an overlap between members.
+	//exhaustruct:optional
+	ConflictingFile string
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
@@ -67,9 +72,11 @@ func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.Tra
 			Kind: configdecode.TransferObject, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: -1,
 		},
 	}
-	for _, member := range members {
-		if !mergeDisjoint(policy, effect.Root, member.Document.Root, nil) {
-			return nil, &UnitRefusal{File: member.File, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+	for index, member := range members {
+		conflictPath, disjoint := mergeDisjoint(policy, effect.Root, member.Document.Root, nil)
+		if !disjoint {
+			conflictingFile := memberHoldingPath(members[:index], conflictPath)
+			return nil, unitOverlapRefusal(policy, members, conflictingFile, member.File, conflictPath)
 		}
 	}
 	if refusal := splitSpelling(policy, members); refusal != nil {
@@ -80,7 +87,9 @@ func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.Tra
 
 // mergeDisjoint merges source's members into target, recursing into objects
 // both hold, and reports false when both hold one value or one ordered group.
-func mergeDisjoint(policy TransferPolicy, target, source *configdecode.TransferValue, keyPath []string) bool {
+func mergeDisjoint(
+	policy TransferPolicy, target, source *configdecode.TransferValue, keyPath []string,
+) ([]string, bool) {
 	for _, member := range source.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
 		index := slices.IndexFunc(target.Members, func(existing configdecode.TransferMember) bool {
@@ -95,13 +104,51 @@ func mergeDisjoint(policy TransferPolicy, target, source *configdecode.TransferV
 		existing := target.Members[index].Value
 		if existing.Kind != configdecode.TransferObject || member.Value.Kind != configdecode.TransferObject ||
 			policy.Compare(memberPath) == CompareOrderedGroup {
-			return false
+			return memberPath, false
 		}
-		if !mergeDisjoint(policy, existing, member.Value, memberPath) {
-			return false
+		if conflictPath, disjoint := mergeDisjoint(policy, existing, member.Value, memberPath); !disjoint {
+			return conflictPath, false
 		}
 	}
-	return true
+	return nil, true
+}
+
+// memberHoldingPath finds the prior member that contributed a path already held in the merged target.
+func memberHoldingPath(members []UnitDocument, keyPath []string) string {
+	index := slices.IndexFunc(members, func(member UnitDocument) bool {
+		return lookupMember(member.Document, keyPath...) != nil
+	})
+	return members[index].File
+}
+
+func unitOverlapRefusal(
+	policy TransferPolicy, members []UnitDocument, conflictingFile, file string, keyPath []string,
+) *UnitRefusal {
+	refusal := FileRefusal(ReasonAmbiguousDocument)
+	refusal.Location = renderUnitLocation(policy, members, keyPath)
+	return &UnitRefusal{File: file, Refusal: refusal, ConflictingFile: conflictingFile}
+}
+
+func renderUnitLocation(policy TransferPolicy, members []UnitDocument, keyPath []string) []string {
+	var credentials []string
+	for _, member := range members {
+		credentials = append(credentials, documentCredentials(member.Document)...)
+	}
+
+	location := make([]string, 0, len(keyPath))
+	unnamed := 0
+	for index, segment := range keyPath {
+		segmentPath := keyPath[:index+1]
+		if policy.StaticSegment(segmentPath) ||
+			((shownSegment(policy, segmentPath) && !holdsOpaqueRun(segment) || PrintableName(segment)) &&
+				!holdsAny(segment, credentials)) {
+			location = append(location, segment)
+			continue
+		}
+		unnamed++
+		location = append(location, "<key "+strconv.Itoa(unnamed)+">")
+	}
+	return location
 }
 
 // HoldsComparedPath reports whether any path in the tree is one the policy's

@@ -104,7 +104,7 @@ var reasonFixes = map[TransferReason]string{
 	ReasonWriteBackChanged: "undo that change, or make it yourself: set a new value in the project's " +
 		"`.agents-sandbox/" + userDirPlaceholder + "/` directory, or delete a removed setting from the " +
 		"agents-sandbox config that sets it",
-	ReasonBaselineMissing: "start the agent with learn mode to record a baseline",
+	ReasonBaselineMissing: "resolve the problem shown in the launch or provisioning warning before starting the agent again with learn mode",
 }
 
 // userConfigDir is the name of the agent's directory in the user config.
@@ -294,7 +294,8 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 	switch reason {
 	case ReasonBaselineMissing:
 		return "Did not update " + agentName + "'s managed config: the launch baseline was not recorded, so no " +
-			"new managed version is installed. Start " + agentName + " again with learn mode to record one."
+			"new managed version is installed. Resolve the problem shown in the launch or provisioning warning before " +
+			"starting " + agentName + " again with learn mode."
 	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
 		ReasonSplitMCPServer,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
@@ -303,6 +304,16 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 		ReasonOmittedEntryChanged, ReasonCredentialEndpointPort:
 	}
 	return ""
+}
+
+// RenderUnitRefusal gives a cross-file setting overlap an actionable, value-free
+// explanation. Other refusals keep the file and reason form used for diagnostics.
+func RenderUnitRefusal(refusal UnitRefusal) string {
+	if refusal.ConflictingFile == "" || len(refusal.Refusal.Location) == 0 {
+		return refusal.File + ": " + string(refusal.Refusal.Reason)
+	}
+	return "the setting `" + strings.Join(refusal.Refusal.Location, ".") + "` is set in both `" +
+		refusal.ConflictingFile + "` and `" + refusal.File + "`; remove it from either file so only one sets it."
 }
 
 // locationClause renders " (at `a.<key 1>`)", or nothing for no location.

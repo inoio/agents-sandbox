@@ -223,9 +223,55 @@ func TestRenderBaselineOncePerAgent(t *testing.T) {
 	missing := RenderBaseline("opencode2", ReasonBaselineMissing)
 
 	require.Contains(t, missing, "launch baseline was not recorded")
-	require.Contains(t, missing, "with learn mode")
+	require.Contains(t, missing, "Resolve the problem shown in the launch or provisioning warning")
+	require.Contains(t, missing, "before starting opencode2 again with learn mode")
 	require.NotContains(t, missing, "(at ")
 	require.Empty(t, RenderBaseline("opencode2", ReasonUnsupportedPath))
+}
+
+func TestRenderUnitRefusalWithoutAnOverlapKeepsItsFileAndReason(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{File: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+
+	require.Equal(t, unitJSON+": ambiguous-document", RenderUnitRefusal(refusal))
+}
+
+func TestRenderUnitRefusalForAnOverlapNamesTheSettingAndBothFiles(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{
+		File:            unitJSONC,
+		ConflictingFile: unitJSON,
+		Refusal: TransferRefusal{
+			Reason:   ReasonAmbiguousDocument,
+			Location: []string{"provider", "<key 1>", "options", "apiKey"},
+		},
+	}
+
+	require.Equal(t, "the setting `provider.<key 1>.options.apiKey` is set in both `"+unitJSON+
+		"` and `"+unitJSONC+"`; remove it from either file so only one sets it.", RenderUnitRefusal(refusal))
+}
+
+func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]UnitRefusal{
+		"missing conflicting file": {
+			File: unitJSON,
+			Refusal: TransferRefusal{
+				Reason:   ReasonAmbiguousDocument,
+				Location: []string{"share"},
+			},
+		},
+		"missing setting": {
+			File:            unitJSONC,
+			ConflictingFile: unitJSON,
+			Refusal:         FileRefusal(ReasonAmbiguousDocument),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, refusal.File+": ambiguous-document", RenderUnitRefusal(refusal))
+		})
+	}
 }
 
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
@@ -368,8 +414,8 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 				"directory, or delete a removed setting from the agents-sandbox config that sets it",
 		},
 		ReasonBaselineMissing: {
-			"Start the agent with learn mode to record a baseline, then import again.",
-			"start the agent with learn mode to record a baseline",
+			"Resolve the problem shown in the launch or provisioning warning before starting the agent again with learn mode, then import again.",
+			"resolve the problem shown in the launch or provisioning warning before starting the agent again with learn mode",
 		},
 	}
 	require.Len(t, steps, len(refusalRank))

@@ -600,6 +600,59 @@ func TestRunRecordsNoBaselineForAConfigItCannotCompare(t *testing.T) {
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }
 
+func TestRunExplainsAnOverlappingConfigSettingWithoutPrintingValues(t *testing.T) {
+	for name, tc := range map[string]struct {
+		firstFile   string
+		first       string
+		second      string
+		setting     string
+		configValue string
+	}{
+		"same setting": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"share":"manual"}`,
+			second:      `{"share":"auto"}`,
+			setting:     "`share`",
+			configValue: "manual",
+		},
+		"same provider setting": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+			second:      `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+			setting:     "`provider.openai.options.baseURL`",
+			configValue: "https://api.openai.com/v1",
+		},
+		"credential-bearing provider id": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"provider":{"secret-provider-value":{"name":"first"}}}`,
+			second:      `{"provider":{"secret-provider-value":{"name":"first","options":{"apiKey":"secret-provider-value"}}}}`,
+			setting:     "`provider.<key 1>.name`",
+			configValue: "secret-provider-value",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			//exhaustruct:ignore // a run that has not continued a session
+			run := &Run{}
+
+			err := run.RecordManagedBaseline(k, map[string][]byte{
+				tc.firstFile:    []byte(tc.first),
+				provisionedPath: []byte(tc.second),
+			}, true, drawGeneration(t, k), opencode2WriteBack(t), nil)
+
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.setting)
+			require.Contains(t, err.Error(), ".config/opencode/opencode.json` and `.config/opencode/opencode.jsonc")
+			require.Contains(t, err.Error(), "remove it from either file")
+			require.NotContains(t, err.Error(), "ambiguous-document")
+			require.NotContains(t, err.Error(), tc.configValue)
+			_, err = ReadManagedBaseline(k)
+			require.ErrorIs(t, err, ErrManagedBaselineMissing)
+		})
+	}
+}
+
 func opencode2WriteBack(t *testing.T) transfer.WriteBackPolicy {
 	t.Helper()
 	policy, ok := transfer.WriteBackPolicyFor("opencode2")

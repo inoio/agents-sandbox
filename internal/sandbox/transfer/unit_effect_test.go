@@ -68,6 +68,84 @@ func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
 	}
 }
 
+func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) {
+	t.Parallel()
+	members := []UnitDocument{
+		parsedUnitMember(t, "first.json", `{"theme":"dark"}`),
+		parsedUnitMember(t, "second.json", `{"share":"manual"}`),
+		parsedUnitMember(t, "third.json", `{"share":"auto"}`),
+	}
+
+	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
+
+	require.Equal(t, &UnitRefusal{
+		File:            "third.json",
+		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"share"}, Offset: -1},
+		ConflictingFile: "second.json",
+	}, refusal)
+}
+
+func TestUnitEffectRefusalPathHidesCredentialsFromEveryMember(t *testing.T) {
+	t.Parallel()
+	const credential = "secret-provider-value"
+	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{
+			Path:    unitJSON,
+			Content: []byte(`{"provider":{"` + credential + `":{"name":"first"}}}`),
+		},
+		{
+			Path: unitJSONC,
+			Content: []byte(`{"provider":{"` + credential + `":{"name":"first","options":{"apiKey":"` +
+				credential + `"}}}}`),
+		},
+	})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, []string{"provider", "<key 1>", "name"}, refusal.Refusal.Location)
+	require.NotContains(t, RenderUnitRefusal(*refusal), credential)
+}
+
+func TestRenderUnitLocationKeepsOnlySafeSettingSegments(t *testing.T) {
+	t.Parallel()
+	const credential = "secret-provider-value"
+	members := []UnitDocument{
+		parsedUnitMember(t, "config.json", `{"provider":{"`+credential+`":{"options":{"apiKey":"`+credential+`"}}}}`),
+	}
+	for name, tc := range map[string]struct {
+		path []string
+		want []string
+	}{
+		"static path segment": {
+			path: []string{"$schema"}, want: []string{"$schema"},
+		},
+		"printable provider id": {
+			path: []string{"provider", "openai", "options", "baseURL"},
+			want: []string{"provider", "openai", "options", "baseURL"},
+		},
+		"reviewed header token": {
+			path: []string{"mcp", "servers", "context7", "headers", "X-Trace.ID"},
+			want: []string{"mcp", "servers", "context7", "headers", "X-Trace.ID"},
+		},
+		"opaque reviewed header token": {
+			path: []string{"mcp", "servers", "context7", "headers", "abcdefghijklmnop"},
+			want: []string{"mcp", "servers", "context7", "headers", "<key 1>"},
+		},
+		"unreviewed punctuation": {
+			path: []string{"provider", "openai", "options", "custom!"},
+			want: []string{"provider", "openai", "options", "<key 1>"},
+		},
+		"credential in multiple path segments": {
+			path: []string{"provider", credential, "options", credential},
+			want: []string{"provider", "<key 1>", "options", "<key 2>"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, renderUnitLocation(opencode2TransferPolicy(), members, tc.path))
+		})
+	}
+}
+
 func TestUnitEffectRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
 	t.Parallel()
 	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
@@ -162,7 +240,11 @@ func TestUnitEffectRefusesAnObjectOverAnotherMembersValue(t *testing.T) {
 		{Path: unitJSONC, Content: []byte(`{"compaction":{"auto":true}}`)},
 	})
 
-	require.Equal(t, &UnitRefusal{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}, refusal)
+	require.Equal(t, &UnitRefusal{
+		File:            unitJSONC,
+		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"compaction"}, Offset: -1},
+		ConflictingFile: unitJSON,
+	}, refusal)
 }
 
 func writeHome(t *testing.T, home, rel, content string) {
