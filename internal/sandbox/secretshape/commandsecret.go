@@ -187,11 +187,12 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 // joined one, or else the next word of the same command, or else an empty one.
 func flagAndValue(flag shellWord, following []shellWord) (string, shellWord) {
 	name, _, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
+	value := flag.suffix(len(flag.value))
 	switch {
 	case joined:
-		return name, flag.suffix(strings.IndexByte(flag.value, '=') + 1)
+		value = flag.suffix(strings.IndexByte(flag.value, '=') + 1)
 	case !flag.endsCommand && len(following) > 0:
-		return name, following[0]
+		value = following[0]
 	}
-	return name, flag.suffix(len(flag.value))
+	return name, value
 }

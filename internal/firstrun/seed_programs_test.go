@@ -426,6 +426,7 @@ func TestARefusedDirectScriptCopyNeedsNodeWhereNodeRunsTheFileAlreadyThere(t *te
 	const nodeScript, shellScript = "#!/usr/bin/env node\n", "#!/bin/sh\n"
 	for name, test := range map[string]struct {
 		agent, managed, project, home string
+		interpreter                   string
 		needed                        bool
 	}{
 		"a project node script":   {agent: "claude-code", project: nodeScript, needed: true},
@@ -433,6 +434,7 @@ func TestARefusedDirectScriptCopyNeedsNodeWhereNodeRunsTheFileAlreadyThere(t *te
 		"a managed copy":          {agent: "claude-code", managed: nodeScript, needed: true},
 		"a shadowed managed copy": {agent: "claude-code", managed: nodeScript, project: shellScript},
 		"node in the image":       {agent: "pi", managed: nodeScript},
+		"run by a shell":          {agent: "claude-code", managed: nodeScript, interpreter: "bash "},
 		"nothing there":           {agent: "claude-code"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -453,7 +455,7 @@ func TestARefusedDirectScriptCopyNeedsNodeWhereNodeRunsTheFileAlreadyThere(t *te
 			run.hookScripts = newHookScripts(scriptsHome(t, nil), targetDir, scopes)
 			var check ProgramCheck
 
-			run.checkCommand(&check, "~/.claude/hooks/s", true)
+			run.checkCommand(&check, test.interpreter+"~/.claude/hooks/s", true)
 
 			require.Empty(t, check.Scripts)
 			require.Equal(t, test.needed, check.NeedsNode)

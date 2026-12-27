@@ -337,6 +337,7 @@ func TestSecretFlagValuesAreTheLiteralsPassedThroughSecretFlags(t *testing.T) {
 		`tool --token='$(joined-value)'`:                     {"$(joined-value)"},
 		"tool --token '`backtick-value`'":                    {"`backtick-value`"},
 		`tool --token '$plainvariable'`:                      nil,
+		`tool --token "\$(escaped-value)"`:                   {"$(escaped-value)"},
 		`sh -c 'tool --token quoted-value'`:                  {"quoted-value"},
 		"tool $(other --token substituted-value)":            {"substituted-value"},
 	} {
