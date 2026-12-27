@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
-	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -40,7 +39,6 @@ func TestTransferReplacesAStaticKeyAtItsLocation(t *testing.T) {
 	require.Equal(t, []readback.Credential{{
 		Kind: readback.CredentialStatic, Source: opencode2ConfigPath, Provider: "x", EnvVar: "X_API_KEY",
 		Hosts: []string{"api.x.example"}, Value: tokenShapedKey, Path: []string{"provider", "x", "options", "apiKey"},
-		HeaderFields: modelsdev.KeyHeaders(),
 	}}, result.Credentials)
 	content := string(result.Content)
 	require.NotContains(t, content, tokenShapedKey)
@@ -89,7 +87,6 @@ func TestTransferAcceptsADeclaredReferenceOnlyAtAPIKey(t *testing.T) {
 		require.Equal(t, []CredentialReference{{
 			Path: []string{"provider", "x", "options", "apiKey"}, Provider: "x", EnvVar: "X_API_KEY",
 			Hosts: []string{"api.x.example"}, Host: "api.x.example", Form: form,
-			HeaderFields: modelsdev.KeyHeaders(),
 		}}, result.References, reference)
 		require.Empty(t, result.Credentials)
 

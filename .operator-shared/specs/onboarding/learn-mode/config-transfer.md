@@ -347,26 +347,25 @@ table names is withheld, and removing a provisioned native path the policy compa
 ### Provider key headers
 
 A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-key`, `x-goog-api-key`
-(`modelsdev.KeyHeaders`), when the provider's package is one reviewed to send its key in one of them
-(`reviewedKeyPackages`, checked against opencode2's reviewed release) or the provider is outside the catalogue. Any
-other package keeps an unlimited secret; the import is not refused. One list, not one header per provider: a provider's
-models may use different packages against one host, and opencode2 remaps some packages to clients that send another
-header. A config provider id is in the catalogue only when spelled exactly; an id read from a login store may omit
-`-` and `_`. The login keys `learn` moves out of codex's and claude-code's stores take the same list.
+(`modelsdev.KeyHeaders`), when the catalogue lists the provider, its package is one reviewed to send its key in one of
+them (`reviewedKeyPackages`, checked against opencode2's reviewed release), and every host of the secret is that
+provider's own (the catalogue's API host, else the reviewed SDK default host) (`Catalogue.OwnHost`,
+`ListedKeyHeadersFor`). This comparison ignores one trailing DNS dot.
+This rule applies to opencode2's strict seed (`experimental.strict-config-transfer`), the
+default (heuristic) copy, learn read-back, `config harden`'s inline move, and the login keys `learn` moves out of
+codex's and claude-code's stores. An opencode2 provider key is limited only when it is that provider's own key: a
+credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Any other package, a
+provider without a fixed host, an unlisted provider and a gateway under a listed id keep an unlimited secret; a
+gateway may take the key in a header of its own. The import is not refused. One list, not one header per provider: a
+provider's models may use different packages against one host, and opencode2 remaps some packages to clients that send
+another header. A config provider id is in the catalogue only when spelled exactly; an id read from a
+login store may omit `-` and `_`. An MCP header token, claude-code's key and codex's provider token are limited to the
+one header each is sent in (codex: `authorization`).
 
-The list applies to those two only: opencode2's strict seed (`experimental.strict-config-transfer`) and the moved login
-keys. An MCP header token, claude-code's key and codex's provider token are limited to the one header each is sent in
-(codex: `authorization`).
-
-The default (heuristic) copy, learn read-back and `config harden`'s inline move see arbitrary providers, so they apply
-the list only to a provider the catalogue lists, only when every host of the secret is that provider's own (the
-catalogue's API host, else the reviewed SDK default host) (`ListedKeyHeadersFor`), and only to that provider's own key:
-a credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Every other secret
-keeps all headers: a gateway under a listed id may take the key in a header of its own. Credentials that share a variable
-name but not a limit are written without one. Learn mode's observed headers
-win over the list when every observed host received the key in the same headers; otherwise the config entry's hosts
-apply, with a dotenv key's header hint or the list. A declaration
-already saved without a limit is reused as it is, not migrated; `config harden` keeps a declared secret's list.
+Credentials that share a variable name but not a limit are written without one. Learn mode's observed headers win over
+the list when every observed host received the key in the same headers; otherwise the config entry's hosts apply, with
+a dotenv key's header hint or the list. A declaration already saved without a limit is reused as it is, not migrated;
+`config harden` keeps a declared secret's list.
 
 ## Authorization
 
