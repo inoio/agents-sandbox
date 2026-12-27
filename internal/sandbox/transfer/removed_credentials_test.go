@@ -70,13 +70,15 @@ func TestNamedCredentialsIncludeTheValuesNestedUnderASecretName(t *testing.T) {
   "credentials": {"type": "service_account", "url": "https://example.com/token", "env": "ACME_API_KEY",
     "file": "keys/acme.json", "provider": "acme-provider", "source": "environment", "name": "acme-account"},
   "maxTokens": {"default": "value-of-a-count"},
+  "source": {"clientSecret": {"type": "service_account", "value": "value-after-a-type"}},
+  "token": {"primary": "${ACME_NESTED_TOKEN}"},
   "keybinds": {"submit": "shift+enter"}
 }`))
 
-	require.Subset(t, found, []string{"value-of-a-primary", "value-of-a-backup"})
+	require.Subset(t, found, []string{"value-of-a-primary", "value-of-a-backup", "value-after-a-type"})
 	for _, plain := range []string{
 		"service_account", "https://example.com/token", "ACME_API_KEY", "keys/acme.json", "acme-provider",
-		"environment", "acme-account", "value-of-a-count", "shift+enter",
+		"environment", "acme-account", "value-of-a-count", "shift+enter", "${ACME_NESTED_TOKEN}",
 	} {
 		require.NotContains(t, found, plain)
 	}

@@ -1,6 +1,7 @@
 package secretshape
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -319,6 +320,8 @@ func TestSecretFlagValuesAreTheLiteralsPassedThroughSecretFlags(t *testing.T) {
 
 	for command, want := range map[string][]string{
 		"tool --api-key first-value --verbose":      {"first-value"},
+		"tool --token zz-value --secret aa-value":   {"aa-value", "zz-value"},
+		"tool --token /etc/keys/token":              nil,
 		"tool --api-key=joined-value":               {"joined-value"},
 		"tool --token; other plain-word":            nil,
 		"tool --token":                              nil,
@@ -333,4 +336,15 @@ func TestSecretFlagValuesAreTheLiteralsPassedThroughSecretFlags(t *testing.T) {
 	} {
 		require.Equal(t, want, SecretFlagValues(command), command)
 	}
+}
+
+func TestSecretFlagValuesAreReadAsDeepAsCommandsAreQuoted(t *testing.T) {
+	t.Parallel()
+	command := "tool --token deep-value"
+	for range quotedCommandDepth {
+		command = "sh -c " + strconv.Quote(command)
+	}
+
+	require.Equal(t, []string{"deep-value"}, SecretFlagValues(command))
+	require.Empty(t, SecretFlagValues("sh -c "+strconv.Quote(command)))
 }

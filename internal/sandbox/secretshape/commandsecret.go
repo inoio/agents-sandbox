@@ -42,18 +42,9 @@ func secretFlagValues(text string, depth int) []string {
 	words, embedded := splitCommandLine(text)
 	var values []string
 	for index, word := range words {
-		name, value, joined := strings.Cut(strings.TrimLeft(word.value, "-"), "=")
-		if !strings.HasPrefix(word.value, "-") || !flagNamesASecret(name) {
-			continue
-		}
-		if !joined {
-			// What begins like a flag is the next flag, not this one's value.
-			if word.endsCommand || index+1 == len(words) || strings.HasPrefix(words[index+1].value, "-") {
-				continue
-			}
-			value = words[index+1].value
-		}
-		if literalCredential(value) && !readsVariableOrCommand(value) {
+		name, value := flagAndValue(word, words[index+1:])
+		if strings.HasPrefix(word.value, "-") && flagNamesASecret(name) &&
+			literalCredential(value) && !readsVariableOrCommand(value) {
 			values = append(values, value)
 		}
 	}
@@ -181,14 +172,7 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 	if !strings.HasPrefix(flag.value, "-") {
 		return false
 	}
-	name, assigned, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
-	next := ""
-	if !flag.endsCommand && len(following) > 0 {
-		next = following[0].value
-	}
-	if !joined {
-		assigned = next
-	}
+	name, assigned := flagAndValue(flag, following)
 	switch {
 	case flagNamesASecret(name):
 		return literalCredential(assigned)
@@ -196,4 +180,14 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 		return AssignmentLeaksValue(assigned)
 	}
 	return false
+}
+
+// flagAndValue is the name of a flag word and the value passed through it: the
+// joined one, or else the next word of the same command.
+func flagAndValue(flag shellWord, following []shellWord) (string, string) {
+	name, value, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
+	if !joined && !flag.endsCommand && len(following) > 0 {
+		value = following[0].value
+	}
+	return name, value
 }

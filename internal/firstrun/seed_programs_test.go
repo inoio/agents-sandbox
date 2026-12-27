@@ -421,3 +421,27 @@ func TestARejectedScriptCopyNeedsNodeOnlyWhereTheCommandCallsIt(t *testing.T) {
 		})
 	}
 }
+
+func TestACopiedScriptNeedsNodeOnlyWhereNodeRunsItAndTheImageLacksIt(t *testing.T) {
+	for name, test := range map[string]struct {
+		agent, script string
+		before, want  bool
+	}{
+		"a node script":            {agent: "claude-code", script: "#!/usr/bin/env node\n", want: true},
+		"a shell script":           {agent: "claude-code", script: "#!/bin/sh\n"},
+		"node in the image":        {agent: "pi", script: "#!/usr/bin/env node\n"},
+		"needed by an earlier one": {agent: "claude-code", script: "#!/bin/sh\n", before: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := programRun(t, test.agent)
+			run.hookScripts = newHookScripts(
+				scriptsHome(t, map[string]string{"s": test.script}), t.TempDir(), nil)
+			check := ProgramCheck{Notes: nil, Scripts: nil, NeedsNode: test.before}
+
+			run.checkCommand(&check, "~/.claude/hooks/s", true)
+
+			require.Equal(t, []string{"s"}, check.Scripts)
+			require.Equal(t, test.want, check.NeedsNode)
+		})
+	}
+}

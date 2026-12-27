@@ -127,18 +127,20 @@ var describingKeys = []string{"env", "file", "name", "provider", "source", "type
 // secret; under is that name, and empty outside such a member.
 func (v *removedValues) addNested(under string, node *configdecode.TransferValue) {
 	for _, member := range node.Members {
-		name := under
-		if name == "" && secretshape.NamesAStoredSecret(member.Key) {
-			name = member.Key
-		} else if name != "" && slices.Contains(describingKeys, member.Key) {
+		if under != "" && slices.Contains(describingKeys, member.Key) {
 			continue
+		}
+		name := under
+		if secretshape.NamesAStoredSecret(member.Key) {
+			name = member.Key
 		}
 		v.addNested(name, member.Value)
 	}
 	for _, element := range node.Elements {
 		v.addNested(under, element)
 	}
-	if under != "" && secretshape.EntryLeaksValue(under, node.Scalar) {
+	// Outside such a member only a value's shape counts, which collect reads too.
+	if secretshape.EntryLeaksValue(under, node.Scalar) {
 		v.add(node.Scalar)
 	}
 }
