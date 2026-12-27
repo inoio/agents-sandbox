@@ -361,7 +361,8 @@ The default (heuristic) copy, learn read-back and `config harden`'s inline move 
 the list only to a provider the catalogue lists, only when every host of the secret is that provider's own (the
 catalogue's API host, else the reviewed SDK default host) (`ListedKeyHeadersFor`), and only to that provider's own key:
 a credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Every other secret
-keeps all headers: a gateway under a listed id may take the key in a header of its own. Learn mode's observed headers
+keeps all headers: a gateway under a listed id may take the key in a header of its own. Credentials that share a variable
+name but not a limit are written without one. Learn mode's observed headers
 win over the list when every observed host received the key in the same headers; otherwise the config entry's hosts
 apply, with a dotenv key's header hint or the list. A declaration
 already saved without a limit is reused as it is, not migrated; `config harden` keeps a declared secret's list.

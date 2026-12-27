@@ -115,20 +115,16 @@ func (c *Catalogue) KeyHeadersFor(provider string) []string {
 // that provider's own host receives, and nil otherwise: an unlisted provider or
 // a gateway may take the key in a header of its own.
 func (c *Catalogue) ListedKeyHeadersFor(provider string, hosts []string) []string {
-	wanted := secretshape.NormalizeToken(provider)
-	for id := range c.Providers {
-		if secretshape.NormalizeToken(id) != wanted {
-			continue
-		}
-		// A provider without a fixed host has no own host, so every host is foreign.
-		own, _ := c.OwnHost(id)
-		isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
-		if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
-			return nil
-		}
-		return c.KeyHeadersFor(provider)
+	if _, listed := c.ProviderFor(provider); !listed {
+		return nil
 	}
-	return nil
+	// A provider without a fixed host has no own host, so every host is foreign.
+	own, _ := c.OwnHost(provider)
+	isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
+	if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
+		return nil
+	}
+	return c.KeyHeadersFor(provider)
 }
 
 // OwnHost returns the reviewed host of a provider without a base URL: the

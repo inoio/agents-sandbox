@@ -1304,6 +1304,29 @@ func staticCredential(value string, hosts ...string) readback.Credential {
 	}
 }
 
+// TestObservationSecretIsUnlimitedWhenItsHeaderLimitsDiffer: two credentials of
+// one name whose header limits differ yield an unlimited secret, in any order.
+func TestObservationSecretIsUnlimitedWhenItsHeaderLimitsDiffer(t *testing.T) {
+	limited := staticCredential("sk-same", "api.openai.com")
+	limited.Field, limited.HeaderFields = "", []string{"authorization", "x-api-key"}
+	unlimited := limited
+	unlimited.HeaderFields = nil
+	for _, static := range [][]readback.Credential{
+		{limited, unlimited},
+		{unlimited, limited},
+		{limited, unlimited, limited},
+	} {
+		findings := ObservationFindings(SessionFacts{
+			Current:  narrowNone(),
+			ReadBack: readback.ReadBack{Static: static},
+		})
+
+		require.Len(t, findings, 1)
+		require.Empty(t, findings[0].Writes[0].Secret().HeaderFields)
+		require.Empty(t, findings[0].Evidence.HeaderFields)
+	}
+}
+
 // TestObservationSecretRefusesAValueOnlyConflict: a pair with the same host
 // scope but different values is still ambiguous — the value alone decides it, so
 // a differing value must not be hidden behind an agreeing host set.

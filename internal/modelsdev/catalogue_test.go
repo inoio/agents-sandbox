@@ -189,6 +189,7 @@ func TestListedKeyHeadersForLimitsAProviderAtItsOwnHostOnly(t *testing.T) {
 		"no host":                {"openai", nil},
 		"no fixed host":          {"azure", []string{"corp.openai.azure.com"}},
 		"unlisted":               {"corp", []string{"api.openai.com"}},
+		"not spelled as listed":  {"open-ai", []string{"api.openai.com"}},
 		"no provider":            {"", []string{"api.openai.com"}},
 	} {
 		require.Empty(t, catalogue.ListedKeyHeadersFor(test.provider, test.hosts), name)

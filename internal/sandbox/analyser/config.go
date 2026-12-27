@@ -411,7 +411,38 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 			)
 		}
 	}
+	dropDisagreeingHeaderLimits(findings)
 	return findings
+}
+
+// dropDisagreeingHeaderLimits leaves a secret unlimited when the writes of its
+// name carry different header limits: the applier keeps one write per name, and
+// either limit could break the other credential's login.
+func dropDisagreeingHeaderLimits(findings []Finding) {
+	first := map[string][]string{}
+	disagreeing := map[string]bool{}
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			secret := write.Secret()
+			if secret == nil {
+				continue
+			}
+			limit, seen := first[secret.EnvVar]
+			if !seen {
+				first[secret.EnvVar] = secret.HeaderFields
+			} else if !slices.Equal(limit, secret.HeaderFields) {
+				disagreeing[secret.EnvVar] = true
+			}
+		}
+	}
+	for i := range findings {
+		for _, write := range findings[i].Writes {
+			if secret := write.Secret(); secret != nil && disagreeing[secret.EnvVar] {
+				secret.HeaderFields = nil
+				findings[i].Evidence.HeaderFields = nil
+			}
+		}
+	}
 }
 
 // perSlugSecretEnvVars are the env vars the per-slug user scope already
