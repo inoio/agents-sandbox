@@ -168,9 +168,13 @@ chmod +x "$out"
 	started := filepath.Join(root, "started")
 	signaled := filepath.Join(root, "signaled")
 	cmd := scriptCommand(t, checkout, map[string]string{
-		"DEVTOOL":               "",
-		"DEVTOOL_REPO_ROOT":     "",
-		"PATH":                  binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"DEVTOOL":           "",
+		"DEVTOOL_REPO_ROOT": "",
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the launcher build invokes go from PATH
 		"LAUNCHER_TEST_STARTED": started,
 		"LAUNCHER_TEST_SIGNAL":  signaled,
 	}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
