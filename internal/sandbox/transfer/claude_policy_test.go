@@ -747,7 +747,11 @@ func TestClaudeWriteBackSavesBesideAnUnchangedCredentialHelper(t *testing.T) {
 				require.Equal(t, [][]string{{"model"}}, result.Changes)
 				require.Empty(t, result.LeftOut)
 				require.Empty(t, result.CheckSaved([]byte(candidate), result.Changes))
+				require.NotContains(t, savedEffect(t, result), "/bin/old")
 			}
+			held := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+			require.Len(t, held.Unreviewed, 1)
+			require.Equal(t, helper.path, strings.Join(held.Unreviewed[0], "."))
 		})
 	}
 }
