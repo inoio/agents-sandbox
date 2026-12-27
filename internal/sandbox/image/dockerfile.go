@@ -122,6 +122,10 @@ const (
 
 var hostOpenerShimAliases = []string{"x-www-browser", "sensible-browser"}
 
+// hostNotifyShimDest is the in-VM notify-send: the guest helper under that name
+// forwards the notification to the host.
+const hostNotifyShimDest = "/usr/local/bin/notify-send"
+
 // hostOpenerBlock links the xdg-open shim names to the guest helper and points
 // BROWSER at xdg-open. claude-code consults BROWSER before its headless check,
 // which otherwise refuses to open anything when DISPLAY is unset; codex's
@@ -138,6 +142,7 @@ func hostOpenerBlock() string {
 			path.Join(path.Dir(hostOpenerShimDest), alias),
 		))
 	}
+	links = append(links, fmt.Sprintf("%s ln %s %s", guest.HelperPath, hostOpenerShimTarget, hostNotifyShimDest))
 	fmt.Fprintf(&block, "RUN %s\n", strings.Join(links, " && "))
 	block.WriteString("ENV BROWSER=\"xdg-open\"\n")
 	return block.String()
@@ -655,8 +660,8 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 		guestHelperCopyBlock(),
 		guestHelperAncestorBlock(),
 		agentAdoptionBlock(a),
-		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
+		hookBlock(a.Profile),
 		finalizationBlock(),
 		runtimeLibsBlock(a.Profile),
 		launcherToolsBlock(),
@@ -976,19 +981,6 @@ func runtimeLibsBlock(a agent.Agent) string {
       done; \
     fi
 `, a.Name(), strings.Join(libs, " "), a.Name())
-}
-
-// agentRunnerCommandBlock runs the agent's ImageSpec RunnerCommand in the
-// final runner stage. It is emitted here, not in the agent stage, because the
-// runner copies only the agent's tool tree out of that stage and Docker drops a
-// file written outside the copied tree. Agents that declare no command produce
-// no block.
-func agentRunnerCommandBlock(a agent.Agent) string {
-	command := a.ImageSpec().RunnerCommand
-	if command == "" {
-		return ""
-	}
-	return fmt.Sprintf("RUN %s\n", command)
 }
 
 // agentImageConfigBlock renders the sorted ENV lines for the agent's ImageSpec

@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -3574,6 +3575,27 @@ func TestApplyReusesTheSameUserSecret(t *testing.T) {
 		readFile(t, filepath.Join(scopeDir, "env.secret.yaml")),
 		"the declaration is reused as it is",
 	)
+	require.FileExists(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyReusesAKeyHeaderLimitedSecret: a secret an import limited to the key
+// headers serves a learned key of a reviewed provider that names none.
+func TestApplyReusesAKeyHeaderLimitedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	scopeDir := cp.UserSlugConfigDir(testSlug)
+	testutil.WriteFile(t, scopeDir, "env.secret.yaml",
+		"OPENAI_API_KEY:\n  value: sk-learned\n  hosts: [api.openai.com]\n  placeholder: ${OPENAI_API_KEY}\n"+
+			"  header_fields: ["+strings.Join(modelsdev.KeyHeaders(), ", ")+"]\n")
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Writes = append(
+		finding.Writes,
+		managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`).Writes...)
+	ui, _ := interactiveUI()
+
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.FileExists(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
 }
 

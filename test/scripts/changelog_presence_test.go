@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestChangelogPresenceTarget drives `make changelog-presence` against fixture
@@ -151,9 +153,7 @@ func newChangelogPresenceRepo(t *testing.T) *Repo {
 		if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
 			t.Fatalf("create %s: %v", filepath.Dir(destination), err)
 		}
-		if err := os.WriteFile(destination, data, 0o755); err != nil {
-			t.Fatalf("write %s: %v", destination, err)
-		}
+		testutil.WriteExecutable(t, destination, data)
 	}
 	return repo
 }
@@ -165,9 +165,7 @@ func fakePRNumberGh(t *testing.T, number string) string {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "gh")
 	source := "#!/bin/sh\nprintf '%s\\n' " + number + "\n"
-	if err := os.WriteFile(script, []byte(source), 0o755); err != nil {
-		t.Fatalf("write fake gh: %v", err)
-	}
+	testutil.WriteExecutable(t, script, []byte(source))
 	return dir
 }
 

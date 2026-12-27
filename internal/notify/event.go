@@ -14,6 +14,16 @@ import (
 // read the same.
 const messagePrefix = "agents-sandbox: "
 
+// The titles of a request for input and of a failed turn, and the bodies used
+// when the session has no known title.
+const (
+	inputTitle = messagePrefix + "input requested"
+	errorTitle = messagePrefix + "session error"
+	doneBody   = "The agent finished."
+	inputBody  = "The agent is waiting for your input."
+	errorBody  = "The session reported an error."
+)
+
 // Tracker derives notification transitions from a stream of events, tracking
 // each session independently plus the parent links, titles, and running
 // background shells the subtree-aware done model needs.
@@ -116,7 +126,7 @@ func (t *Tracker) Handle(e agent.StreamEvent) *Notification {
 		if st == stateBusy || st == stateAwaitingInput {
 			t.states[e.SessionID] = stateIdle
 			if !t.isChild(e.SessionID) {
-				return t.doneNotification(e.SessionID)
+				return t.sessionDone(e.SessionID)
 			}
 		}
 	case eventTypeIn(e.Type, t.spec.ErrorEvents):
@@ -126,14 +136,7 @@ func (t *Tracker) Handle(e agent.StreamEvent) *Notification {
 			t.states[e.SessionID] = stateIdle
 		}
 		if !t.isChild(e.SessionID) {
-			return &Notification{
-				SessionID:   e.SessionID,
-				Trigger:     TriggerError,
-				EventID:     "",
-				Title:       messagePrefix + "session error",
-				Body:        t.body(e.SessionID, "The session reported an error."),
-				DoneReasons: nil,
-			}
+			return t.named(errorNotification(), e.SessionID)
 		}
 	}
 	return nil
@@ -156,7 +159,7 @@ func (t *Tracker) handleInput(e agent.StreamEvent, st state) *Notification {
 	if t.isChild(e.SessionID) && !t.spec.SubtreeDoneStates {
 		return nil
 	}
-	return t.inputNotification(e)
+	return t.sessionInput(e)
 }
 
 // observe records what an event teaches the tracker, independent of whether it
@@ -196,34 +199,38 @@ func (t *Tracker) removeShell(shellID string) {
 	}
 }
 
-// inputNotification attributes an input request to the session's top-level
+// sessionInput attributes an input request to the session's top-level
 // ancestor: a request from a subagent is the whole tree blocking on the user.
-func (t *Tracker) inputNotification(e agent.StreamEvent) *Notification {
+func (t *Tracker) sessionInput(e agent.StreamEvent) *Notification {
 	sessionID := e.SessionID
 	if t.isChild(sessionID) {
 		sessionID = t.topLevelAncestor(sessionID)
 	}
-	return &Notification{
-		SessionID:   sessionID,
-		Trigger:     TriggerInput,
-		Title:       messagePrefix + "input requested",
-		Body:        t.body(sessionID, "The agent is waiting for your input."),
-		EventID:     e.EventID,
-		DoneReasons: nil,
-	}
+	notification := t.named(inputNotification(), sessionID)
+	notification.EventID = e.EventID
+	return notification
 }
 
-// doneNotification classifies a top-level done by what is still pending in the
+// sessionDone classifies a top-level done by what is still pending in the
 // session tree. Every top-level idle transition emits it — the tracker never
 // holds or synthesizes; the backend gates the alert. Off SubtreeDoneStates
 // (v1), it is always the plain done.
-func (t *Tracker) doneNotification(sessionID string) *Notification {
+func (t *Tracker) sessionDone(sessionID string) *Notification {
 	var subagents, commands int
 	if t.spec.SubtreeDoneStates {
 		subagents = t.liveDescendants(sessionID)
 		commands = len(t.shells[sessionID])
 	}
 
+	return t.named(doneNotification(subagents, commands), sessionID)
+}
+
+// doneNotification, inputNotification and errorNotification are the alerts of
+// every source, without a session: a watched event stream and a hook in the VM.
+
+// doneNotification titles a done that leaves subagents and commands running,
+// and records the reasons that gate its alert.
+func doneNotification(subagents, commands int) Notification {
 	var reasons []DoneReason
 	var parts []string
 	if subagents > 0 {
@@ -234,29 +241,35 @@ func (t *Tracker) doneNotification(sessionID string) *Notification {
 		reasons = append(reasons, DoneCommandsRunning)
 		parts = append(parts, countLabel(commands, "command")+" running")
 	}
-
 	title := messagePrefix + "agent done"
 	if len(parts) > 0 {
 		title += " (" + strings.Join(parts, ", ") + ")"
 	}
-	return &Notification{
-		SessionID:   sessionID,
-		Trigger:     TriggerDone,
-		Title:       title,
-		Body:        t.body(sessionID, "The agent finished."),
-		DoneReasons: reasons,
-		EventID:     "",
+	return Notification{
+		SessionID: "", Trigger: TriggerDone, EventID: "", DoneReasons: reasons, Title: title, Body: doneBody,
 	}
 }
 
-// body names the session when its title is known, else falls back to the
-// trigger's original sentence. An unknown title never produces an empty
-// session name.
-func (t *Tracker) body(sessionID, fallback string) string {
-	if title := t.titles[sessionID]; title != "" {
-		return "in session '" + title + "'"
+func inputNotification() Notification {
+	return Notification{
+		SessionID: "", Trigger: TriggerInput, EventID: "", DoneReasons: nil, Title: inputTitle, Body: inputBody,
 	}
-	return fallback
+}
+
+func errorNotification() Notification {
+	return Notification{
+		SessionID: "", Trigger: TriggerError, EventID: "", DoneReasons: nil, Title: errorTitle, Body: errorBody,
+	}
+}
+
+// named attributes notification to the session, and names it in the body when
+// its title is known.
+func (t *Tracker) named(notification Notification, sessionID string) *Notification {
+	notification.SessionID = sessionID
+	if title := t.titles[sessionID]; title != "" {
+		notification.Body = "in session '" + title + "'"
+	}
+	return &notification
 }
 
 // isChild reports whether the session is a subagent (has a recorded parent).

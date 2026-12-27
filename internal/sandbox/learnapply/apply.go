@@ -114,6 +114,9 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 	for _, finding := range findings {
 		results = append(results, applyFinding(finding, opts, batch))
 	}
+	if opts.AcceptAll {
+		warnOfSavedSecrets(results, opts)
+	}
 	return results
 }
 
@@ -223,7 +226,8 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 		return result
 	}
 
-	accepted, err := askApplyOrAcceptAll(opts, findingAsPlanned(finding, plans))
+	shown := withSavedSecretWarning(findingAsPlanned(finding, plans), plans, opts)
+	accepted, err := askApplyOrAcceptAll(opts, shown)
 	if err != nil {
 		result.Outcome = OutcomeFailed
 		result.Err = err.Error()
@@ -742,10 +746,11 @@ func planSecretDependency(
 	}
 	//exhaustruct:ignore // the dependency decision moves no home target
 	decision, err := decideBinding(secretbinding.Request{
-		Paths:  opts.Paths,
-		Slug:   opts.Slug,
-		EnvVar: proposed.EnvVar,
-		Spec:   spec,
+		Paths:    opts.Paths,
+		Slug:     opts.Slug,
+		EnvVar:   proposed.EnvVar,
+		Spec:     spec,
+		Provider: proposed.Provider,
 	})
 	if err != nil {
 		return &refusal{
@@ -1115,6 +1120,7 @@ func planLearnedSecret(
 		Slug:             opts.Slug,
 		EnvVar:           write.Secret().EnvVar,
 		Spec:             secretSpec(plan),
+		Provider:         write.Secret().Provider,
 		MovedHomeTargets: movedHomeTargets(finding),
 	})
 	if err != nil {

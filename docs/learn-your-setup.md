@@ -60,23 +60,326 @@ document: member and element order survive, but comments and the original format
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
 transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
-after a learning session; every other agent uses the default copy in both cases. `opencode.json` and
+after a learning session. claude-code and [codex](#codex-config) have policies of their own; every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
+A provider may be written as `provider.<id>` with `options` and `npm`, or as `providers.<id>` with `settings` and
+`package`; one provider written both ways is refused. In the second form, `settings.apiKey` and each name in `env` refer
+to the provider's key, and a missing secret is offered. Header and body tables, `canonical`, `identity`, `discovery`,
+and other `settings` keys (such as `resourceName` or `region`) are unreviewed: you decide about them in the
+[import summary](#choosing-what-to-import), and a credential in them is still refused.
+The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
+there.
+
+In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
+provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
+[yours to choose](#provider-endpoints). Under `provider`, a path that may hold a token (a known key shape, a long id or
+a UUID) stays refused. Under `providers`, only a known key shape does, so an account id in a gateway path can be taken
+over. A model the built-in list does not have is shown with its name; one that reads like a token is refused.
+
 For claude-code the setting covers the first-run copy of `~/.claude/settings.json` and the settings a learning session
 changes in it (see [What it proposes](#what-it-proposes)). The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
-`cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
-`default`, `acceptEdits` and `plan`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+`cleanupPeriodDays`, `$schema` with the SchemaStore address, the `permissions` rule lists (`allow`, `ask`, `deny`) and
+the `permissions.defaultMode` values `default`, `acceptEdits`, `plan` and `dontAsk`. `auto` and `bypassPermissions` are
+listed with what they do and left out unless you switch them on; a learning session never saves a change to either. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
 secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
 `${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
-`https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A
-credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` refuses the
-file unless you agree in the dialog to leave that entry out and import the rest. `hooks`, `statusLine`, `mcpServers` and any other entry are refused unless you declare them in the import
-dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
-rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
+`https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
+with a path, is [yours to choose](#provider-endpoints). Any other base URL, or a path that may hold a token, leaves the
+key refused. A
+credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `otelHeadersHelper`,
+`customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
+`extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
+telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
+it names a changed one and saves the other settings, or refuses the save when one of your saved patterns covers the
+changed helper. What Claude Code saves itself is
+taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
+`modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
+`hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
+[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358.
 
-The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
+### Choosing what to import
+
+This applies to opencode2, Claude Code and codex when `experimental.strict-config-transfer` is `true`. Before anything
+is written, an interactive import shows one summary of the config, with every setting numbered:
+
+```text
+Import `/home/you/.claude/settings.json` into the sandbox?
+
+Take over:
+    1  permissions.deny         Read(./.env), Bash(rm -rf *)              restricts the agent
+    2  permissions.allow        Bash(npm test:*), Bash(git diff:*)        the agent does this without asking
+    3  env.ANTHROPIC_API_KEY    stored as a secret for api.anthropic.com
+       harmless: 4 model, 5 theme, 6 verbose, 7 cleanupPeriodDays
+
+Leave out:
+    8  permissions.defaultMode  bypassPermissions                         the agent hardly ever asks; without it: auto mode, or asking where auto mode is not available
+    9  statusLine               jq -r .model.display_name, line 13        runs a program, not reviewed
+       apiKeyHelper             line 12                                   cannot be taken over: it holds a credential
+
+You decide:
+   10  spinnerTips              true or false, line 14                    not reviewed
+   11  fooPolicy                a table with 1 entry, line 15             not reviewed
+
+Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
+
+A setting that runs a program runs in the sandbox without asking you, with access to /workspace and to the secrets the sandbox can use.
+
+  a) Accept (default) - as listed; 10, 11 asked next
+  c) Change - enter the numbers to switch
+  v) Show values - unreviewed ones may contain a password or token
+  n) Import nothing - leave the config on your host
+```
+
+- `a` takes over what is listed under "Take over". `c` asks for numbers, such as `1 5-7`, switches them and shows the
+  summary again. `v` shows the values, with recognised secrets hidden; an unreviewed value may still hold a password or
+  token. `n` imports nothing of the config.
+- A setting under "You decide" has no recommendation. After `a` each is asked about, without a default. With more than
+  five, a first question offers to leave all of them out.
+- A setting without a number cannot be taken over, for example a credential helper or one that needs a secret you have
+  not declared.
+- A setting that cannot stay without one you leave out, such as `model_provider` without its provider, is left out with
+  it, and the summary says so before you accept.
+- Before the import writes, it repeats each choice that loosens the agent, runs a program, takes an unreviewed setting or
+  endpoint, or drops a restriction.
+- Line numbers are shown for JSON files; codex's `config.toml` gets none.
+- The answer holds for the files as they were shown. If one changed while the summary was open, nothing is imported.
+- A summary too long to read, over 200 lines or 16 KiB, refuses the import and names the file.
+
+The [hook](#claude-code-hooks), [plugin](#opencode2-mcp-servers-and-plugins) and secret questions come first and are not
+repeated in the summary. Your host files are never edited.
+
+A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
+entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
+
+### Settings that run a program
+
+A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
+it on. The program runs in the sandbox without asking you again. Its line says what it will miss there, as far as the
+command tells:
+
+- A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
+  as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out. If the
+  import asked you about Node for your hooks, that answer applies and you are not asked again.
+- A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
+  there.
+- A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
+  a hook script passes. A script that holds a secret, a credential of your settings or the value of a variable your
+  config names is not copied, and the line says why. The check knows the values it can tell from your config by their
+  name, flag or shape, not values under 8 bytes or in another encoding, so read a script for secrets before you take it
+  over. If the sandbox already has a file at that path, from an earlier
+  import, the project or a `home:` entry, the line says that the command runs it. Scripts of other settings are not
+  copied.
+
+The check reads the command only and does not run it, so a line without a note is no promise that it works. A command that
+cannot be shown whole (over 200 characters, line breaks or other control characters) is not checked, no script is copied
+for it, and the line says so; choose "Show values" to read it. A value over 4096 bytes is not shown there either, so
+read it in the config file on your host. A recognised secret written into a command is
+refused as anywhere else.
+
+### Provider endpoints
+
+This applies to opencode2, Claude Code and codex when `experimental.strict-config-transfer` is `true`.
+
+A provider's base URL (opencode2's `baseURL`, claude-code's `ANTHROPIC_BASE_URL`, codex's `base_url`) decides where
+your requests and the provider's key go. It is preselected only when both are reviewed:
+
+- **The host** is the one agents-sandbox knows for that provider id: the API host models.dev records, or the default
+  host of the provider's SDK, such as `api.anthropic.com` for `anthropic` and for claude-code. The port does not matter.
+  A provider you named yourself has no known host, and neither has one whose host depends on your account or region,
+  such as `azure` or `amazon-bedrock`. So a self-hosted gateway, a model server on your own machine and a per-resource
+  Azure host are all unreviewed.
+- **The path** is one of the usual API paths.
+
+Otherwise the setting is under "You decide", and the question shows a warning that names the host. It is asked at every
+import, also after you have taken it over once, and a saved `learn.safe-key-patterns` entry does not preselect it. An
+import without a terminal is refused. A base URL whose host cannot be read, such as `https:/host`, is treated the same
+way. A learning session does not save a changed base URL, and asks before it saves a new opencode2 provider.
+
+### Claude Code hooks
+
+This applies to Claude Code when `experimental.strict-config-transfer` is `true`.
+
+On an interactive import the dialog sorts your `hooks` into those that can run in the sandbox and those that cannot, and
+asks which of the first group to import, every time it imports: all of them, none, or hook by hook, with one yes or no
+question each. Only the chosen hooks and their scripts are copied. A command counts as runnable when the programs it
+calls are on a short list of shell builtins and tools of the [default runner
+image]({% link runner-image.md %}#the-base-image-contract) and no word looks like a host path. `awk`, `sed`, `find`,
+scripts and `git` commands other than reading ones are not on it, and a command written with `${…}` or an `args` entry
+such as `text=Done` that reads as a credential assignment does not count, since the import would refuse it. `prompt` and
+`agent` hooks run as well. This is a filter over the command's text, not a proof: it does not run the command, it
+assumes the default base image, and it says nothing about what the command does, so read the list before you choose.
+
+A command that only calls a script of yours under `~/.claude/hooks/`, such as `~/.claude/hooks/format.sh` or
+`python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
+script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
+or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, if the imported copy already holds a different
+script of that name, and if your project's `.agents-sandbox` config or a `home:` entry puts a different file at the
+script's path in the sandbox (or, for a script the command executes itself, a non-executable one), since that file takes
+the copy's place.
+Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
+way: what the agent changes in the sandbox never reaches your host.
+
+Under each hook it offers, the dialog warns about what is likely to be missing in the sandbox, by name only:
+
+- environment variables that the command or shell script reads and that neither your `env` and `env.secret.yaml` files
+  nor the imported settings' `env` provide. Set them in your project's
+  `.agents-sandbox/env`, secrets in `.agents-sandbox/env.secret.yaml` (see
+  [Secrets]({% link configuration/secrets.md %}));
+- common programs that a shell script calls and the default image lacks, such as `prettier`, `go` or `ssh`. Install
+  them in your [project Dockerfile]({% link runner-image.md %}).
+
+A warning never leaves a hook out. The check reads the text and covers common cases only: it does not follow imports,
+sourced files or other programs, and it does not look into Python and Node scripts at all, so a hook without a warning
+can still fail.
+
+The default sandbox image has no Node.js. Hooks that call a Node script are listed with the others and marked. If
+your project has no `.agents-sandbox/Dockerfile` and you choose such a hook, the import asks whether to create one
+that installs Node, and records your answer as
+[approval]({% link configuration/launcher.md %}#approving-project-config-changes) of that file. The file is part of your
+project, so if you commit it, your team gets Node in the image too. The next build installs Node; with `--no-rebuild`
+the hooks fail until you rebuild. Answer no and those hooks stay out, while the other chosen hooks are imported.
+
+The launcher never changes a Dockerfile that exists. With one, and when you run the import from a subdirectory of the
+checkout, the chosen Node hooks are imported without a question, and the launcher shows what installs Node. If you have
+a Dockerfile and your image lacks Node, add the lines to its final stage, before a non-root `USER` instruction since
+they need root, and rebuild. If you have none, the launcher shows the whole file, with its `FROM` line, and where to
+create it.
+Without Node these hooks do not work, and a `PreToolUse` check among them does not block.
+
+Left out are, with the reason shown: other scripts, programs the image lacks such as `npx`, host desktop tools such as
+`osascript` or `afplay`, `http` and `mcp_tool` hooks, hooks with settings other than the command or prompt, `args`,
+`timeout`, `statusMessage`, `if`, and `async`, hooks with an `if` on an event other than a tool event (Claude Code never
+runs those), and anything too long to show or holding what looks like a secret or a webhook URL. The dialog shows an
+`if` condition, a configured timeout, and whether a command runs in the background, where it cannot block. A `PreToolUse` check that is left
+out, or that you do not choose, protects nothing in the sandbox. Choosing no hook leaves `hooks` out. Hooks in a project's `.claude/settings.json` are part of the workspace and
+are not affected by any of this.
+
+A `PreToolUse` check whose program is missing in the sandbox, whether imported, from a project's settings or from a copy
+made unchanged, does not block by itself: Claude Code reports the failed hook and runs the tool anyway. The call is
+blocked only if the hook still [exits with code 2](https://code.claude.com/docs/en/hooks) or denies it, for example
+because the script handles the missing program that way, or if the hook sets `onFailure: "block"`. The dialog does not
+offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine`
+can be imported in the [summary](#settings-that-run-a-program).
+
+With `provision-host-config: true`, your host's `settings.json` reaches the sandbox unchanged, hooks and any secrets in
+it included, whatever you chose, unless agents-sandbox provides a `settings.json` of its own. A refused import writes
+none. The import warns you when this applies.
+
+For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
+[forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
+on.
+
+To add a hook that was left out, add an equivalent to the imported copy on your host,
+`~/.config/agents-sandbox/<slug>/claude/settings.json`, and add missing tools to your
+[project Dockerfile]({% link runner-image.md %}). A hook added only inside the sandbox is lost on the next run when its
+event also has an imported hook, since that copy is applied again every run. If the import took no hook (none could
+run, or you left `hooks` out), also list `hooks.**` under `learn.safe-key-patterns.claude-code` in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration); without it learn mode saves no setting
+change from that file.
+
+### Codex config
+
+This applies to codex when `experimental.strict-config-transfer` is `true`. The first-run copy of `~/.codex/config.toml`
+then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
+
+- Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
+  `approval_policy` with `on-request`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
+  a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
+  probably has no keyring, and an ephemeral login is lost. Comments are not copied.
+- Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
+  `shell_snapshot`, `multi_agent`, `goals`, `fast_mode`, `ultrafast_mode`, `image_generation`, `mentions_v2`,
+  `prevent_idle_sleep`, `enable_request_compression`, `unbounded_connection_retries` and
+  `default_mode_request_user_input`. Any other one could reduce an approval prompt or load code, or has not been
+  reviewed.
+- What codex recorded about its own use (`[projects]`, `[notice]`, `[tui.model_availability_nux]`) is left out, and the
+  import says so. Your `hooks` have [their own import](#codex-hooks).
+- Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
+  [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
+  [env secret]({% link configuration/secrets.md %}), which you add by hand.
+- Any other setting, `approval_policy = "never"` included, is yours to decide in the summary.
+- `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
+
+A provider needs a `base_url` with `https` and a host name, or one that points to your own machine, and a path of
+`/v1`, `/openai/v1`, `/api/v1` or none; you can take over another path in the summary. Its key is handled like this:
+
+- A literal `experimental_bearer_token` becomes a secret in `env.secret.yaml` for the provider's host, limited to the
+  `authorization` header, and the copy names it with `env_key`. This needs port 443.
+- A provider on your own machine (`localhost`, a loopback address or `host.microsandbox.internal`) cannot have a key:
+  the sandbox substitutes no secret there, so `experimental_bearer_token` and `env_key` refuse the file, even with a
+  declared secret. Remove the key from the provider to import it.
+- An `env_key` is kept when an `env.secret.yaml` in your user config declares that variable for the provider's host,
+  with no `header_fields` or a list that includes `authorization`. A declaration in the project's
+  `.agents-sandbox/env.secret.yaml` does not count.
+- If nothing declares the variable and it is set on your host, an interactive import offers to create the secret from
+  it. The prompt names the variable and the provider's host, never the value. The secret goes into the
+  `env.secret.yaml` your user config keeps for this project, is sent only to that host in the `authorization` header,
+  and the sandbox sees a placeholder. The name must be upper-case words joined by `_`, such as `CORP_API_KEY`, and the
+  provider must use port 443.
+- Without that secret (you decline, there is no terminal, or the variable is unset) the provider is not copied: leave it
+  out in the [import summary](#choosing-what-to-import), or the import refuses the file and names the variable and the
+  host. Declare the secret in your user config, then import again with `--setup`.
+- A hook that holds the value of a variable an `env_key` names is not imported.
+- A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
+  `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
+
+After a learning session, agents-sandbox saves no change to `config.toml`. When the file holds other settings than the
+ones agents-sandbox provides, hooks and codex's own records aside, one line says that they are not saved. The next run
+resets the settings your agents-sandbox config holds; others stay in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
+`$XDG_CONFIG_HOME` when set). A setting that `<slug>/codex/config.toml` beside it already holds merges later, so change
+it there. The line also appears when `provision-host-config` or a `home:` mapping provides the file instead. If you
+typed a token into the file inside the sandbox, learn mode still proposes to store it as a secret; name it with
+`env_key` in your own `config.toml`, in place of the token.
+
+### Codex hooks
+
+This applies to codex when `experimental.strict-config-transfer` is `true`. The import leaves the `hooks` of
+`~/.codex/config.toml` out of the [config copy](#codex-config) and reviews those and the ones in `~/.codex/hooks.json` as described for
+[Claude Code](#claude-code-hooks): you choose which of the hooks that can run in the sandbox to import, and get the same
+warnings and the same offer to add Node.js. The chosen hooks go to `~/.config/agents-sandbox/<slug>/codex/hooks.json`,
+and the scripts they call from `~/.codex/hooks/` to the `hooks/` directory beside it. Without a terminal, no hook is
+imported. A hook you turned off on your host (`enabled = false` under `[hooks.state]`) is imported as an active one.
+
+codex does not run an imported hook until you trust it. When it first starts in the sandbox it shows "Hooks need
+review": choose "Trust all and continue", or review them one by one with `/hooks`. The trust stays in the home volume of the
+sandbox, so codex asks again only for a new or changed hook, or in a new home volume. Neither your host's trust nor the
+sandbox's is copied, and saving a learning session saves no hook change. The trust covers a hook's definition, not the
+script it calls: if you import a changed script under the same command, codex runs it under the earlier trust.
+
+With `provision-host-config: true`, your host's `config.toml` reaches the sandbox unchanged, hooks, trust and any
+secrets in them included, whatever you chose, unless agents-sandbox provides a `config.toml` of its own. The import
+writes none when your file holds only hooks and codex's own records, or is refused.
+
+A hook whose command, matcher, status message or script holds a key, token or other secret value of your `config.toml`, such as an
+`experimental_bearer_token`, an `http_headers` entry, a token among an MCP server's `args` or a password in a URL, is left
+out. Values shorter than eight characters outside the provider and environment credentials are not compared, and neither is
+an encoded form of a value. A value of upper-case letters, digits and underscores that starts with a letter is also
+taken for a variable name, and not compared, when it is the value of a secret-named setting such as
+`experimental_bearer_token`, or of a secret-named flag or `NAME=value` argument, even if it is a literal secret. Tokens of `~/.codex/auth.json` are not compared.
+
+What differs from Claude Code:
+
+- `prompt` and `agent` hooks are left out, since codex does not run them, and so is a hook on an event codex does not
+  have, such as `Notification`.
+- `onFailure` is accepted. With `"block"`, codex blocks the tool call when the check fails, for example because its
+  program is missing, and the dialog marks the hook with "blocks when it fails". Without it, the tool call still runs
+  unless the hook denies it or exits with code 2 and a message on stderr.
+- A command with a shell expansion that carries its own text, such as `${NAME:-text}`, is left out.
+- A script that a hook calls by its absolute path in your `~/.codex/hooks/` is called from `$HOME` in the copy.
+- codex sets no `CLAUDE_…` variables, so the dialog warns about a hook that reads one.
+
+A `hooks.json` that agents-sandbox already provides to codex is kept, and your host's hooks are then not imported. To choose
+again later, delete the imported `hooks.json`, `config.toml` and `hooks/`, and run with `--setup`.
+
+Deleting the imported files does not remove the hooks from the sandbox: `~/.codex/hooks.json`, `~/.codex/hooks/` and
+codex's trust stay on the home volume, and the hooks keep running. To stop them, also delete `~/.codex/hooks.json` in the
+sandbox, or reset the home volume.
+
+### opencode2 MCP servers and plugins
+
+The opencode2 copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
 `oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
 include the remote GitHub server (`https://api.githubcopilot.com/mcp/` or its `/readonly` variant, with
 `type: "remote"`, `oauth: false`, and an `Authorization` header as the only header) under `mcp.servers.github` or the
@@ -84,8 +387,7 @@ legacy `mcp.github`; the token is stored as a secret like any other MCP header t
 also include `@fro.bot/opencode-plugin@0.1.0` as the only entry in `plugins` or legacy `plugin`. The plugin runs
 code inside OpenCode and provides session-history tools. Local commands, other endpoints, credential fields,
 local plugins, and plugin options are outside these reviewed forms. A Context7 or GitHub entry
-in another form is handled like any other MCP server: you can declare it in the import dialog, and it then gets no
-consent question of its own. Its environment is
+in another form is handled like any other MCP server: you decide about it in the import summary. Its environment is
 refused, as is any `oauth` value other than `false`.
 
 A token in a credential header of a remote server with an `https` URL is stored as a secret instead of being
@@ -93,12 +395,12 @@ copied. A header counts as a credential when it is `Authorization`, `X-API-Key`,
 secret (`PRIVATE-TOKEN`, `X-Auth-Token`, `Ocp-Apim-Subscription-Key`). A bare value, or one behind `Bearer`, `Basic`, or
 `Token`, becomes `${MCP_<SERVER>_TOKEN}` with the scheme kept (`_API_KEY` for `X-API-Key`; otherwise the header's own
 name), and the secret is sent only to the server's host, in that header.
-The import dialog names each header and host before you accept; a server that a saved `learn.safe-key-patterns` entry
-already covers, and the reviewed GitHub entry, are not asked about again. The reviewed GitHub entry stores its
+The import summary names the host before you accept. The reviewed GitHub entry, and a remote server that a saved
+`learn.safe-key-patterns` entry already covers, are recommended for taking over. The reviewed GitHub entry stores its
 token, scoped to `api.githubcopilot.com` and the `Authorization` header, without a question. After the import,
 agents-sandbox lists every header token it stored. A server
 that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
-credential, such as `X-Project`, is an ordinary setting you can declare in the import dialog. Cookies, `Host`, and
+credential, such as `X-Project`, is an ordinary setting of its server. Cookies, `Host`, and
 `Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
 own machine, are refused; the report names the server and the header, never the value. It says to remove or correct the
 header and, for a credential header on an eligible server, to declare the token in `env.secret.yaml` with its `host` and
@@ -114,40 +416,86 @@ created the agent directory, the seed does not copy your instruction files and r
 it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
 withheld; copying them in yourself creates the directory and has that effect.
 
-In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
-offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
-and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
-left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
-server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
-stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
-your host config, not of the managed copy.
+An MCP server or your `formatter` table that cannot be copied is left out, and the rest is imported. Without the table
+your formatters do not run in the sandbox, and the summary says so. If a setting that stays refers to a left-out server
+(a permission such as `jira_*`), the summary names both, and the mention stays. A left-out entry is not offered again
+later: it is part of your host config, not of the managed copy.
+
+Plugins are decided one by one. When the `plugin` or `plugins` list holds more than the reviewed plugin and the
+file would otherwise import, an interactive run asks about each entry, by name:
+
+- A package name or `name@1.2.3` can be imported unchanged. agents-sandbox has not reviewed it, and opencode2 downloads
+  and runs it in the sandbox. The reviewed plugin is kept without a question.
+- A local path, an entry with options, or any other form cannot be imported; the question says why and how to use it
+  anyway. For a local plugin, copy the plugin file or directory into
+  `~/.config/agents-sandbox/<slug>/opencode2/plugins/`; that directory is copied into the sandbox, where opencode2 loads
+  it. If the plugin imports npm packages, they must also be installed in the sandbox: see
+  [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
+- An entry that is no package name or path, is very long, or looks like a secret is shown as `entry N` and cannot be
+  imported.
+
+An entry you add to the managed config by hand with options, or with a selector such as `name@latest`, makes learn mode
+refuse to save changes to that file; a plain package name needs `plugins.**` (or `plugin.**` for the `plugin` list) in
+`learn.safe-key-patterns`. Declining to leave out a plugin that cannot be imported stops the import.
+
+**A check a left-out plugin performs, such as before a tool call, is missing in the sandbox**; the question says so.
+The entry stays in your host config. A list with a `-name` entry (which switches a plugin off) or an `{env:…}` or
+`{file:…}` reference is not split: it refuses the import as before. Importing a plugin records `plugin.**` or
+`plugins.**` in the per-slug `learn.safe-key-patterns.opencode2`, which lets learn mode hold the list fixed. The import
+itself ignores such a pattern, also one you wrote yourself: every later interactive import asks about each plugin again,
+and a non-interactive one refuses the config. For `@mohak34/opencode-notifier`, the question points to the
+[session alerts]({% link configuration/notifications.md %}) agents-sandbox can raise itself once you turn them on.
+
+The plugins you keep can be what refuses the import, for example when you keep one in `plugin` and one in `plugins`, or
+one in each of two config files. The report then names them as one reason the import does not work; run it again and
+leave them out.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
-host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
-account-bound provider such as `azure` needs a `baseURL`. A literal key for an `https://host.microsandbox.internal`
+host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. With
+`experimental.strict-config-transfer` on, a new secret is usually limited to
+[authentication headers]({% link configuration/secrets.md %}#header-substitution-scope). A region- or
+account-bound provider such as `azure` needs a `baseURL`. A credential for a remote `https` endpoint on a port other
+than 443, such as `https://llm.example.com:8443`, refuses the import, for a provider and for an MCP server: the sandbox
+inserts secrets only on port 443, so the credential would never authenticate. A reference to a secret you already
+declared is still copied. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
 `NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`
-secret whose host variable `NAME` is set is offered first: the prompt names each variable and its host (and header),
+secret whose host variable `NAME` is set is offered first: the prompt names each variable, its host, and any header limit,
 never a value, and accepting stores the variable's value as a secret for this repository, sent only to that host. The
 variable is read again when the import runs; one that is no longer set refuses the import. A non-interactive run, a
-declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the import is refused or, when only an entry you may leave out holds it, that entry is left out. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, or a key for a plain-`http` or local host. A `${NAME}` reference also needs that declaration's
+declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the setting that holds it is left out of the import. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, a key for a plain-`http` or local host, or one for an endpoint on a port other than 443. A `${NAME}` reference also needs that declaration's
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 
-A setting outside the policy refuses the import. On a terminal, agents-sandbox offers to allow those paths and, when
-the copy goes ahead, records your answer under `learn.safe-key-patterns.opencode2` in the
+A setting outside the policy that you take over in the [import summary](#choosing-what-to-import) is recorded, when
+the copy goes ahead, under `learn.safe-key-patterns.<agent>` in the
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). You can also add patterns there
 yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to cover a key and everything under it, such as
 `mcp.my-server.**`. Keys are case-sensitive and there are no wildcards. A pattern without `.**` allows a single
 value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
+A project config can mention a variable the project declares no secret for, such as `{env:NAME}` or `$NAME`. A secret
+the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries the
+real value. The import still saves the secret and warns you, naming the files. If the project should not use it, rename
+or remove the name in those files. Removing the secret from the per-slug `env.secret.yaml` instead leaves the imported
+config with an unresolved placeholder.
+
+The warning covers only the agent config in `.agents-sandbox` and the sources of its `home:` entries. Workspace files the
+agent reads itself, such as `opencode.json`, `.mcp.json`, `.claude/settings.json`, or `.codex/config.toml`, are not
+searched.
+
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
-and so is a file with a line such as `export OPENAI_API_KEY=...`. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. This is a one-time copy into the per-checkout config
+and so is a file with a line such as `export OPENAI_API_KEY=...`. For opencode2, Claude Code, and Codex, a file or
+hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
+Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
+shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
+checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+`hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
+reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.
@@ -237,7 +585,11 @@ so every clone of it shares the same settings. It proposes:
   host your `network.tls-bypass` keeps denied while interception is on. Beside a proposed
   lock, the same warning names a sign-in whose renewal host learn mode does not know, which your policy then lets
   through only if it lists the host;
-- a static secret for each credential it can attribute to a destination;
+- a static secret for each credential it can attribute to a destination. In pi's `models.json` and `mcp.json` and in
+  oh-my-pi's `models.yml`, this covers header values under any name, because a token can sit under a harmless one. A
+  value of fewer than eight characters, or the headers `Accept`, `User-Agent`, `HTTP-Referer`, `X-Title` and a few
+  like them, count as settings unless they look like a key. An MCP server's `oauth.clientSecret` in pi's `mcp.json` is
+  never proposed, because the host it is sent to is only known from the server's metadata; add the secret yourself;
 - a managed copy of each agent config file the session created or changed that the launcher merges, written to the same
   per-slug user config with each static secret value replaced by a placeholder. The value itself goes to
   `env.secret.yaml`; a file that holds only a sign-in, a credential the launcher cannot attribute to a destination, a
@@ -253,9 +605,10 @@ so every clone of it shares the same settings. It proposes:
   formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
   config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
 
-  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an existing MCP server or plugin,
-  or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
-  opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
+  or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
+  opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
+  another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
   configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
   plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
@@ -281,11 +634,18 @@ so every clone of it shares the same settings. It proposes:
 
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,
-  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` and a
-  `permissions.defaultMode` other than `plan` widen what the agent does without asking, so one question names each of them
-  and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
-  session removed a rule from `ask` or `deny`, changed anything in the `env` table (the key's placeholder, the base
-  URL), or wrote a setting outside the reviewed ones, such as `hooks` or `enabledPlugins`.
+  for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
+  what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
+  of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
+  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
+
+  For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
+  is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
+  one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
+  provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
+  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
+  you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
+  and the warning names the file to create.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a
@@ -315,7 +675,8 @@ user config with `agents-sandbox config harden` (or by hand, for a legacy `env.s
 config in a new learning session.
 
 Learn mode, and seeding from your host setup, never overwrite a secret you already have. If your user config declares a
-secret of the same name with a different value, placeholder, hosts, or header fields, the secret and the config that
+secret of the same name with a different value, placeholder, or hosts, or one limited to fewer header fields than
+needed, the secret and the config that
 uses it are left out, and the report names the config directory that declares it. A declaration that already matches is used as it is. A secret is
 also left out when an agent config or a provisioned home file in your user config already mentions its name without a
 declaration, because writing the secret would switch that older reference on; remove the reference, or declare the

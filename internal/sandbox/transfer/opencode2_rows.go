@@ -8,11 +8,66 @@ import (
 )
 
 var (
-	objectRow     = valueRow(objectOnly)
-	boolRow       = valueRow(boolOnly)
-	excluded      = refuseRow(ReasonExcludedPath)
+	objectRow = valueRow(objectOnly)
+	boolRow   = valueRow(boolOnly)
+	excluded  = refuseRow(ReasonExcludedPath)
+	// credentialHelper refuses a command that yields a credential: it is never
+	// imported or saved.
+	credentialHelper = valueRow(func(*configdecode.TransferValue) Decision {
+		decision := refuse(ReasonExcludedPath)
+		decision.CredentialHelper = true
+		return decision
+	})
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
+
+// opencode2RuleDefault is what opencode2 v2.2.5 does without a matching rule:
+// its agents start with every action allowed and ask before reading a .env file.
+const opencode2RuleDefault = "opencode2 allows it, and asks before it reads a .env file"
+
+// opencode2RuleEffects are the effects of a permission rule. The last matching
+// rule wins, so an import takes over or leaves out only the whole block.
+var opencode2RuleEffects = map[string]settingEffect{
+	"allow": loosensByChoice("the agent does what this allows without asking").
+		otherwise(opencode2RuleDefault),
+	claudePermissionAsk:  restricts("the agent asks first").otherwise(opencode2RuleDefault),
+	claudePermissionDeny: restricts("the agent may not do this").otherwise(opencode2RuleDefault),
+}
+
+// reviewedEntryEffect is harmless for the reviewed entry of server. Another
+// entry under the name is judged like any other server.
+func reviewedEntryEffect(server reviewedServer) rowEffect {
+	return func(
+		_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+	) settingEffect {
+		if server.reviews(node) {
+			return harmless
+		}
+		return mcpServerEffect(nil, node, document)
+	}
+}
+
+// onlyHarmless is harmless for the named scalars and has no effect otherwise.
+func onlyHarmless(scalars ...string) map[string]settingEffect {
+	effects := make(map[string]settingEffect, len(scalars))
+	for _, scalar := range scalars {
+		effects[scalar] = harmless
+	}
+	return effects
+}
+
+var opencode2AgentEffects = map[string]settingEffect{
+	agentBuild: harmless,
+	agentPlan:  restricts("the agent plans and does not edit files").otherwise("the `build` agent"),
+}
+
+// opencode2FormatterEffects: without the setting no formatter runs, and false
+// also switches off what an earlier file turned on.
+var opencode2FormatterEffects = map[string]settingEffect{
+	jsonTrue: runsProgram("runs formatters on edited files"),
+	jsonFalse: restricts("switches formatters off").
+		otherwise("no formatter runs unless another config switches them on"),
+}
 
 // opencode2Rows is the reviewed opencode2 policy, checked against v2.2.5: the
 // first row that matches a path decides it, and a path no row matches is
@@ -23,70 +78,123 @@ var opencode2Rows = func() []policyRow {
 	model := []segment{provider, anyKey, named(keyModels), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
 	rows := []policyRow{
-		rowAndBelow(inSetRow(opencode2SchemaURLs), named("$schema")),
+		rowAndBelow(inSetRow(opencode2SchemaURLs), named(keySchema)).having(harmless),
 
-		row(objectRow, provider),
-		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent),
-		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly(),
-		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)),
-		row(objectRow, options...),
-		row(opencode2Policy.baseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly(),
+		row(objectRow, provider).having(harmless),
+		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent).having(harmless).
+			asOnePart(),
+		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
+		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).having(harmless),
+		row(objectRow, options...).having(harmless),
+		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
+			havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
-			comparingExactly().consenting(apiKeyConsent),
-		row(boolRow, under(options, named("setCacheKey"))...),
+			comparingExactly().consenting(apiKeyConsent).having(harmless),
+		row(boolRow, under(options, named("setCacheKey"))...).having(harmless),
 		row(excluded, under(options, named(keyHeaders))...),
 		row(excluded, under(options, matching(secretshape.NamesAStoredSecret))...),
-		row(objectRow, provider, anyKey, named(keyModels)),
-		row(pathRow(modelIDDecision), model...),
+		row(objectRow, provider, anyKey, named(keyModels)).having(harmless),
+		row(pathRow(modelIDDecision), model...).having(harmless),
 		rowAndBelow(excluded, under(model, named(keyHeaders))...),
-		row(objectRow, under(model, named(keyOptions))...),
+		row(objectRow, under(model, named(keyOptions))...).having(harmless),
 		rowAndBelow(excluded, under(model, named(keyOptions), matching(secretshape.NamesAStoredSecret))...),
-		row(pathRow(displayNameAllowed), under(model, named(keyName))...),
-		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...),
-		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...),
-		row(opencode2Policy.familyDecision, under(model, named("family"))...),
-		row(valueRow(interleavedDecision), under(model, named(keyInterleaved))...),
-		row(numberRow(0, maxModelCost, false), under(model, named(keyCost), named(opencode2CostKeys...))...),
-		row(numberRow(0, maxModelLimit, true), under(model, named(keyLimit), named(opencode2LimitKeys...))...),
-		row(pathRow(modalityListDecision), under(model, named(keyModalities), named(keyInput, keyOutput))...),
-		row(inSetRow(opencode2Reasoning), under(model, named(keyInterleaved), named(keyField))...),
+		row(pathRow(displayNameAllowed), under(model, named(keyName))...).having(harmless),
+		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...).having(harmless),
+		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...).having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).having(harmless),
+		row(valueRow(interleavedDecision), under(model, named(keyInterleaved))...).having(harmless),
+		row(
+			numberRow(0, maxModelCost, false),
+			under(model, named(keyCost), named(opencode2CostKeys...))...).having(harmless),
+		row(
+			numberRow(0, maxModelLimit, true),
+			under(model, named(keyLimit), named(opencode2LimitKeys...))...).having(harmless),
+		row(
+			pathRow(modalityListDecision),
+			under(model, named(keyModalities), named(keyInput, keyOutput))...).having(harmless),
+		row(inSetRow(opencode2Reasoning), under(model, named(keyInterleaved), named(keyField))...).having(harmless),
 
-		rowAndBelow(opencode2Policy.modelReferenceOK, named(keyModel, keySmallModel)).consenting(modelConsent),
+		rowAndBelow(
+			opencode2Policy.modelReferenceOK,
+			named(keyModel, keySmallModel),
+		).consenting(modelConsent).
+			havingEffect(modelEffect),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
-			comparingBelow(CompareExact),
-		row(objectRow, named(keyWebsearch)),
+			comparingBelow(CompareExact).having(restricts("limits the providers").otherwise("no provider is excluded")),
+		row(objectRow, named(keyWebsearch)).having(harmless),
 		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)).
-			consenting(websearchConsent),
+			consenting(websearchConsent).
+			havingByValue(map[string]settingEffect{
+				jsonFalse: restricts("the agent cannot search the web").otherwise("web search is not switched off"),
+			}, harmless),
 
-		row(pathRow(v2PermissionListDecision), named(keyPermissions)).comparingBelow(CompareOrderedGroup),
-		rowAndBelow(inSetRow(opencode2Actions), named(keyPermissions), named(keyAction)),
-		rowAndBelow(inSetRow(opencode2Effects), named(keyPermissions), named(keyEffect)),
-		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)),
+		row(
+			pathRow(v2PermissionListDecision),
+			named(keyPermissions),
+		).comparingBelow(CompareOrderedGroup).
+			having(harmless).asOnePart(),
+		rowAndBelow(inSetRow(opencode2Actions), named(keyPermissions), named(keyAction)).having(harmless),
+		rowAndBelow(
+			inSetRow(opencode2Effects),
+			named(keyPermissions),
+			named(keyEffect),
+		).havingByValue(opencode2RuleEffects, undecided),
+		rowAndBelow(valueRow(permissionResourceValue), named(keyPermissions), named(keyResource)).having(harmless),
 		rowAndBelow(outsideDomain, named(keyPermissions)),
-		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup),
-		row(valueRow(v1PermissionRuleDecision), named(keyPermission), vocabulary(opencode2V1Key)),
-		row(pathRow(v1PermissionResourceDecision), named(keyPermission), anyKey, anyKey),
+		row(objectRow, named(keyPermission)).comparingBelow(CompareOrderedGroup).having(harmless).asOnePart(),
+		row(
+			valueRow(v1PermissionRuleDecision),
+			named(keyPermission),
+			vocabulary(opencode2V1Key),
+		).havingByValue(opencode2RuleEffects, harmless),
+		row(
+			pathRow(v1PermissionResourceDecision),
+			named(keyPermission),
+			anyKey,
+			anyKey,
+		).havingByValue(opencode2RuleEffects, undecided),
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
-		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact),
-		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).comparingBelow(CompareExact),
-		rowAndBelow(inSetRow(opencode2Agents), named(keyDefaultAgent)).comparingBelow(CompareExact),
-		row(objectRow, named(keyCompaction)),
-		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")),
-		rowAndBelow(valueRow(compactionSizeDecision), named(keyCompaction), named("reserved", "buffer")),
-		rowAndBelow(boolRow, named(keySnapshot, keySnapshots)),
-		rowAndBelow(boolRow, named(keyFormatter, keyLSP)).comparingBelow(CompareExact),
+		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
+		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).comparingBelow(CompareExact).having(harmless),
+		rowAndBelow(
+			inSetRow(opencode2Agents),
+			named(keyDefaultAgent),
+		).comparingBelow(CompareExact).
+			havingByValue(opencode2AgentEffects, undecided),
+		row(objectRow, named(keyCompaction)).having(harmless),
+		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")).having(harmless),
+		rowAndBelow(
+			valueRow(compactionSizeDecision),
+			named(keyCompaction),
+			named("reserved", "buffer"),
+		).having(harmless),
+		rowAndBelow(boolRow, named(keySnapshot, keySnapshots)).having(harmless),
+		rowAndBelow(
+			boolRow,
+			named(keyFormatter),
+		).comparingBelow(CompareExact).
+			havingByValue(opencode2FormatterEffects, undecided).leftOutWarning(leftOutFormatters),
+		// opencode2 reads share and lsp and does nothing with them (v2.2.5).
+		rowAndBelow(
+			boolRow,
+			named(keyLSP),
+		).comparingBelow(CompareExact).
+			havingByValue(map[string]settingEffect{jsonTrue: harmless, jsonFalse: harmless}, undecided),
 
-		row(objectRow, named(keyMCP)).comparingBelow(CompareExact).consenting(mcpConsent),
-		row(objectRow, named(keyMCP), named(keyMCPServers)),
+		row(objectRow, named(keyMCP)).comparingBelow(CompareExact).consenting(mcpConsent).having(harmless),
+		row(objectRow, named(keyMCP), named(keyMCPServers)).having(harmless),
 	}
 	for _, server := range [][]segment{
 		{named(keyMCP), named(keyMCPServers), mcpServerKey(nil)},
 		{named(keyMCP), mcpServerKey(legacyServerName)},
 	} {
-		rows = append(rows,
-			row(valueRow(mcpHeadersDecision), under(server, named(keyHeaders))...),
-			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), headerKey)...),
+		rows = append(
+			rows,
+			row(valueRow(mcpHeadersDecision), under(server, named(keyHeaders))...).having(harmless),
+			rowAndBelow(
+				opencode2Policy.mcpHeaderDecision,
+				under(server, named(keyHeaders), headerKey)...).having(harmless),
 		)
 	}
 	for _, reviewed := range reviewedServers {
@@ -96,32 +204,36 @@ var opencode2Rows = func() []policyRow {
 		} {
 			rows = append(
 				rows,
-				row(valueRow(reviewed.decision), server...),
+				row(valueRow(reviewed.decision), server...).asMCPServer(reviewedEntryEffect(reviewed)),
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, remoteServerType),
-					under(server, named("type"))...),
+					under(server, named("type"))...).
+					havingByValue(onlyHarmless(remoteServerType), undecided),
 				rowAndBelow(
 					reviewedScalarRow(configdecode.TransferString, reviewed.endpoints...),
-					under(server, named("url"))...),
-				rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
-				rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
+					under(server, named("url"))...).
+					havingByValue(onlyHarmless(reviewed.endpoints...), undecided),
+				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
+				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
 				// Spelled so a refusal below them can name them.
 				rowAndBelow(nil, under(server, named("command", "cwd"))...),
 			)
 		}
 	}
+	rows = append(rows, opencode2NativeProviderRows()...)
 	return append(
 		rows,
-		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),
-		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), matching(legacyServerName), named(keyOAuth)),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
-		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
-		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyEnvironment)),
-		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")),
+		rowAndBelow(pathRow(falseOnly), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)).having(harmless),
+		rowAndBelow(pathRow(falseOnly), named(keyMCP), matching(legacyServerName), named(keyOAuth)).having(harmless),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
+		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey).asMCPServer(mcpServerEffect),
+		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
+		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
+		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
-			comparingBelow(CompareExact).consenting(pluginConsent),
+			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")).
+			leftOutWarning(leftOutPlugins),
 		rowAndBelow(
 			nil,
 			named("agent"),
@@ -132,14 +244,75 @@ var opencode2Rows = func() []policyRow {
 	)
 }()
 
+// opencode2NativeProviderRows review the native providers.<id> form, whose
+// settings table takes the place of options and package that of npm. Checked
+// against the schema of v2.2.5. Header and body tables have no row, so the user
+// tier decides them. These rows serve the seed: the write-back does not review
+// the table (Decides).
+func opencode2NativeProviderRows() []policyRow {
+	provider := []segment{named(keyProviders), anyKey}
+	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
+	settings := under(provider, named(keySettings))
+	models := under(provider, named(keyModels))
+	model := under(models, anyKey)
+	capabilities := under(model, named(keyCapabilities))
+	cost := under(model, named(keyCost))
+	secretKey := matching(secretshape.NamesAStoredSecret)
+	price := numberRow(0, maxModelCost, false)
+	return []policyRow{
+		row(objectRow, named(keyProviders)).having(harmless),
+		row(opencode2Policy.providerIDOK, provider...).having(harmless).asOnePart(),
+		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
+			comparingExactly().having(harmless),
+		row(pathRow(displayNameAllowed), under(provider, named(keyName))...).having(harmless),
+		row(opencode2Policy.envNamesDecision, under(provider, named(keyEnv))...).
+			comparingExactly().having(harmless),
+		row(objectRow, settings...).having(harmless),
+		row(opencode2Policy.pathedBaseURLAllowed, under(settings, named(keyBaseURL))...).
+			comparingExactly().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
+		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
+			comparingExactly().having(harmless),
+		row(
+			valueRow(providerTimeoutDecision),
+			under(settings, named("timeout", "headerTimeout", "chunkTimeout"))...).having(harmless),
+		row(inSetRow([]string{"zstd", "gzip", jsonNone}), under(settings, named("encoding"))...).having(harmless),
+		row(inSetRow([]string{"http", "websocket"}), under(settings, named("transport"))...).having(harmless),
+		rowAndBelow(excluded, under(settings, secretKey)...),
+		row(objectRow, models...).having(harmless),
+		row(pathRow(modelIDDecision), model...).having(harmless),
+		row(objectRow, under(model, named(keySettings))...).having(harmless),
+		rowAndBelow(excluded, under(model, named(keySettings), secretKey)...),
+		row(pathRow(displayNameAllowed), under(model, named(keyName))...).having(harmless),
+		row(matchingRow(opencode2ModelID), under(model, named("modelID"))...).having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).having(harmless),
+		row(boolRow, under(model, named("disabled"))...).having(harmless),
+		row(objectRow, under(model, named(keyLimit))...).having(harmless),
+		row(
+			numberRow(0, maxModelLimit, true),
+			under(model, named(keyLimit), named(opencode2LimitKeys...))...).having(harmless),
+		row(objectRow, capabilities...).having(harmless),
+		row(boolRow, under(capabilities, named("tools", "temperature"))...).having(harmless),
+		row(pathRow(modalityListDecision), under(capabilities, named(keyInput, keyOutput))...).having(harmless),
+		row(objectRow, cost...).having(harmless),
+		row(price, under(cost, named(keyInput, keyOutput))...).having(harmless),
+		row(objectRow, under(cost, named(keyCache))...).having(harmless),
+		row(price, under(cost, named(keyCache), named("read", "write"))...).having(harmless),
+	}
+}
+
 // table is the policy's rows with its catalogue as the decisions' receiver.
 func (p opencode2Policy) table() rowTable { return rowTable{rows: opencode2Rows, receiver: p} }
 
 // Decides finds the row that decides keyPath; a path in both spellings of a
 // pair the document carries is ambiguous whatever its row.
 func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if ambiguousSpelling(keyPath, ctx.Document) {
+	if ambiguousSpelling(keyPath, ctx.Document) || p.ambiguousProvider(keyPath, ctx) {
 		return refuse(ReasonAmbiguousDocument)
+	}
+	// A session's native setting is never saved: the write-back's consent,
+	// secret and baseline checks cover the provider.<id> spelling only.
+	if ctx.Direction == TransferWriteBack && keyPath[0] == keyProviders {
+		return unreviewed()
 	}
 	return p.table().decide(keyPath, node, ctx)
 }
@@ -168,24 +341,42 @@ func (p opencode2Policy) ShownSegment(keyPath []string) bool {
 	return !secretshape.LooksLikeSecretValue(keyPath[len(keyPath)-1]) && p.table().shownSegment(keyPath)
 }
 
-// OmittableEntries names the MCP servers of document, the whole entries an
-// import may leave out: mcp.<id> in the legacy spelling and mcp.servers.<id>.
+// OmittableEntries names the whole entries an import may leave out: the MCP
+// servers (mcp.<id> in the legacy spelling and mcp.servers.<id>) and the
+// formatter table.
 func (opencode2Policy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
-	mcp := lookupMember(document, keyMCP)
-	if mcp == nil {
-		return nil
-	}
 	var entries [][]string
-	for _, member := range mcp.Members {
-		if member.Key == keyMCPServers {
+	if mcp := lookupMember(document, keyMCP); mcp != nil {
+		for _, member := range mcp.Members {
+			if member.Key != keyMCPServers {
+				entries = appendEntry(entries, member, keyMCP)
+				continue
+			}
 			for _, server := range member.Value.Members {
 				entries = appendEntry(entries, server, keyMCP, keyMCPServers)
 			}
-			continue
 		}
-		entries = appendEntry(entries, member, keyMCP)
+	}
+	if onlyAddsFormatters(lookupMember(document, keyFormatter)) {
+		entries = append(entries, []string{keyFormatter})
 	}
 	return entries
+}
+
+// onlyAddsFormatters reports whether node is a formatter table that switches no
+// formatter off. Without a table opencode2 runs none, but another layer can
+// switch them on, and dropping a "disabled" entry would then run that one.
+func onlyAddsFormatters(node *configdecode.TransferValue) bool {
+	if node == nil || node.Kind != configdecode.TransferObject {
+		return false
+	}
+	return !slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
+		if member.Value.Kind != configdecode.TransferObject {
+			return true
+		}
+		disabled := lookupChildValue(member.Value, "disabled")
+		return disabled != nil && (disabled.Kind != configdecode.TransferBool || disabled.Scalar != jsonFalse)
+	})
 }
 
 // appendEntry adds the object member under parents unless its id is empty.

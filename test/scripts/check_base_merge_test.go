@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestCheckBaseMerge(t *testing.T) {
@@ -148,9 +150,7 @@ func TestCheckBaseMerge(t *testing.T) {
 		}
 		for _, name := range []string{"post-checkout", "pre-merge-commit", "prepare-commit-msg"} {
 			hook := filepath.Join(hooksDir, name)
-			if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-				t.Fatalf("write rejecting hook %s: %v", name, err)
-			}
+			testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nexit 1\n"))
 		}
 
 		env, scratch, _ := newBaseMergeEnv(t)
@@ -229,13 +229,7 @@ func TestCheckBaseMerge(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		if err := os.WriteFile(
-			hook,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write reference-transaction hook: %v", err)
-		}
+		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"))
 
 		env, scratch, _ := newBaseMergeEnv(t)
 		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
@@ -624,9 +618,7 @@ func newBaseMergeEnv(tb testing.TB) (map[string]string, string, string) {
 func writeCompileStub(tb testing.TB, body string) string {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "fake-compile.sh")
-	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body), 0o755); err != nil {
-		tb.Fatalf("write compile stub: %v", err)
-	}
+	testutil.WriteExecutable(tb, path, []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body))
 	return shellQuote(path)
 }
 

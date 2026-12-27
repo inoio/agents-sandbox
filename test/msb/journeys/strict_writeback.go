@@ -67,19 +67,31 @@ func StepEnableStrictConfigTransfer() Step {
 // fails when the file does not hold the provisioned value, so a home volume
 // that kept an earlier run's edit cannot pass for this session's change.
 func StepTurnOffCompactionInGuest() Step {
+	return stepTurnOffCompactionWithRunner(runInShellAside)
+}
+
+func stepTurnOffCompactionWithRunner(runShell worktreeShellRunner) Step {
 	return Step{Name: "the user turns compaction off in the agent's config", Run: func(c *Context) error {
-		const onPattern = `("auto"[[:space:]]*:[[:space:]]*)true`
-		command := "grep -Eq '" + onPattern + "' " + strictWriteBackGuestConfig +
-			" && sed -i -E 's/" + onPattern + "/\\1false/' " + strictWriteBackGuestConfig
-		code, ses, err := runInShellAside(c, command)
-		if err != nil {
-			return err
-		}
-		if code != 0 {
-			return fmt.Errorf("changing %s in the VM exited %d: %s", strictWriteBackGuestConfig, code, ses.OutputTail())
-		}
-		return nil
+		return changeGuestConfig(c, runShell, turnOffCompactionCommand)
 	}}
+}
+
+const compactionOnPattern = `("auto"[[:space:]]*:[[:space:]]*)true`
+
+const turnOffCompactionCommand = "grep -Eq '" + compactionOnPattern + "' " + strictWriteBackGuestConfig +
+	" && sed -i -E 's/" + compactionOnPattern + "/\\1false/' " + strictWriteBackGuestConfig
+
+// changeGuestConfig runs command, which changes the managed config inside the
+// VM, from a shell beside the running agent.
+func changeGuestConfig(c *Context, runShell worktreeShellRunner, command string) error {
+	code, ses, err := runShell(c, command)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("changing %s in the VM exited %d: %s", strictWriteBackGuestConfig, code, ses.OutputTail())
+	}
+	return nil
 }
 
 // StepAssertStrictWriteBack asserts the per-slug managed config holds exactly

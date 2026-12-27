@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestRequestCoderabbit drives `devtool request-coderabbit` through a fake gh:
@@ -273,9 +275,7 @@ func (h *requestCoderabbitHarness) argv() string {
 
 func writeExecutable(tb testing.TB, path, content string) {
 	tb.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		tb.Fatalf("write %s: %v", path, err)
-	}
+	testutil.WriteExecutable(tb, path, []byte(content))
 }
 
 // requestCoderabbitFakeGh serves the PR metadata read, the label/comment post,

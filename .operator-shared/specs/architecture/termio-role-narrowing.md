@@ -26,8 +26,7 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
 
 ## Required narrow surfaces
 
-- Confirmation-only: `image.RemoveImages`, `buildImageRemoveCmd`, and `cmd`'s
-  `declareUnreviewedPaths` take `termio.Confirmer`.
+- Confirmation-only: `image.RemoveImages` and `buildImageRemoveCmd` take `termio.Confirmer`.
 - Confirmation plus level logging: `volume.confirmLoggerUI` / `RemoveVolumes` /
   `rememberHomeAction` and `cmd`'s `volumeRemoveUI` compose `termio.Confirmer` with
   `termio.Logger`; `vm.RemoveUI` and `RemoveSandbox` use that same composition. They no

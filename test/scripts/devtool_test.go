@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestDevtoolLauncherPropagatesExternalExecutable pins that the launcher
@@ -24,21 +26,17 @@ func TestDevtoolLauncherPropagatesExternalExecutable(t *testing.T) {
 		t.Fatalf("read devtool launcher: %v", err)
 	}
 	launcherPath := filepath.Join(scriptDir, "devtool.sh")
-	if err := os.WriteFile(launcherPath, launcher, 0o755); err != nil {
-		t.Fatalf("copy devtool launcher: %v", err)
-	}
+	testutil.WriteExecutable(t, launcherPath, launcher)
 	fakeDir := filepath.Join(root, "fake tools")
 	if err := os.MkdirAll(fakeDir, 0o750); err != nil {
 		t.Fatalf("create fake tools dir: %v", err)
 	}
 	fake := filepath.Join(fakeDir, "devtool fake")
-	if err := os.WriteFile(
+	testutil.WriteExecutable(
+		t,
 		fake,
 		[]byte("#!/bin/sh\nprintf '%s\\n' \"$*\"\nprintf '%s\\n' \"$DEVTOOL_REPO_ROOT\"\nexit 7\n"),
-		0o755,
-	); err != nil {
-		t.Fatalf("write fake devtool: %v", err)
-	}
+	)
 
 	result := RunScript(t, fixture, map[string]string{
 		"DEVTOOL":           fake,

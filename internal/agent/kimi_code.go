@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // kimiCodeName is the canonical registry name of the Kimi Code CLI. Its binary
@@ -16,6 +19,10 @@ const kimiCodeDataDir = ".kimi-code"
 
 // kimiCodeConfigFileName is kimi's runtime config file under its data root.
 const kimiCodeConfigFileName = "config.toml"
+
+// kimiCodeHooksPath is a drop-in of kimi's managed configuration, which no user
+// or project setting replaces.
+const kimiCodeHooksPath = "/etc/kimi/code/config.d/50-agents-sandbox.toml"
 
 // kimiCodeNoAutoUpdate turns off kimi's whole update preflight (check,
 // background install, and prompt): the sandbox pins the baked version and
@@ -69,8 +76,7 @@ func (kimiCodeProfile) ImageSpec() ImageSpec {
 		// ~/.kimi-code on the home volume, so the tool tree stays root-owned.
 		OwnsToolTree: false,
 		// The embedded Node runtime links the C++ runtime beside glibc.
-		RuntimeLibs:   []string{"libstdc++.so.6", "libgcc_s.so.1"},
-		RunnerCommand: "",
+		RuntimeLibs: []string{"libstdc++.so.6", "libgcc_s.so.1"},
 	}
 }
 
@@ -138,4 +144,25 @@ func (kimiCodeProfile) ParseVersion(stdout string) (string, error) {
 // the global agent instructions.
 func (kimiCodeProfile) InstructionPaths() []string {
 	return []string{agentsRulesFileName}
+}
+
+// ReportingHooks reports the end of a turn, a failed turn, and a request for
+// input through kimi's managed hooks, which run beside the user's and without a
+// trust prompt. kimi refuses to start on a hook key it does not know.
+func (kimiCodeProfile) ReportingHooks() HookFile {
+	var content strings.Builder
+	for _, hook := range []struct{ kind, matcher, event string }{
+		{hookStop, "", guest.EventDone},
+		{hookStopFailure, "", guest.EventError},
+		{hookPermissionRequest, "", guest.EventInput},
+		// The question tool asks for no permission.
+		{hookPreToolUse, "^AskUserQuestion$", guest.EventInput},
+	} {
+		fmt.Fprintf(
+			&content,
+			"[[hooks]]\nevent = %q\nmatcher = %q\ncommand = %q\ntimeout = %d\n\n",
+			hook.kind, hook.matcher, reportCommand(hook.event), hookTimeoutSeconds,
+		)
+	}
+	return HookFile{Path: kimiCodeHooksPath, Content: []byte(content.String())}
 }

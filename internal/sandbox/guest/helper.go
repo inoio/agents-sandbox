@@ -19,6 +19,14 @@ const (
 	ExitHTTPStatus = 5
 )
 
+// Agent events a hook reports through the guest helper's notify-hook verb, the
+// "event" value of the notification it spools.
+const (
+	EventDone  = "done"
+	EventInput = "input"
+	EventError = "error"
+)
+
 // HTTPRequest describes a typed HTTP request for the guest helper to execute
 // inside the VM.
 type HTTPRequest struct {

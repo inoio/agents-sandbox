@@ -56,12 +56,17 @@ func Nameable(key string) bool {
 type Set struct {
 	exact   map[string]bool
 	subtree map[string]bool
+	// above holds every path some pattern lies below.
+	above map[string]bool
 }
 
 // NewSet indexes patterns.
 func NewSet(patterns []Pattern) Set {
-	set := Set{exact: map[string]bool{}, subtree: map[string]bool{}}
+	set := Set{exact: map[string]bool{}, subtree: map[string]bool{}, above: map[string]bool{}}
 	for _, pattern := range patterns {
+		for length := 1; length < len(pattern.segments); length++ {
+			set.above[pathKey(pattern.segments[:length])] = true
+		}
 		if pattern.subtree {
 			set.subtree[pathKey(pattern.segments)] = true
 		} else {
@@ -86,6 +91,11 @@ func (s Set) Match(path []string, container bool) bool {
 		}
 	}
 	return false
+}
+
+// Below reports whether a pattern in the set names something below path.
+func (s Set) Below(path []string) bool {
+	return s.above[pathKey(path)]
 }
 
 // Path returns the keys the pattern names, without a final subtree segment.

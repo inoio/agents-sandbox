@@ -39,13 +39,13 @@ type HostNotifier struct {
 }
 
 // newHostNotifier writes the fake notifier for goos into dir. It records one
-// line per notification: on Linux the title and body notify-send gets,
-// tab-separated; on macOS the AppleScript osascript gets with -e. A title or
+// line per notification: on Linux the title and body notify-send gets after
+// "--", tab-separated; on macOS the AppleScript osascript gets with -e. A title or
 // body with a newline (or a tab, on Linux) would not read back; journey titles
 // have none.
 func newHostNotifier(dir, goos string) (*HostNotifier, error) {
 	notifier := &HostNotifier{dir: dir, log: filepath.Join(dir, "shown.log"), goos: goos}
-	record := `printf '%s\t%s\n' "$1" "$2"`
+	record := `printf '%s\t%s\n' "$2" "$3"`
 	if goos == "darwin" {
 		record = `printf '%s\n' "$2"`
 	}

@@ -2,6 +2,8 @@ package agent_test
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +46,6 @@ func TestQwenCodeImageSpec(t *testing.T) {
 		`-C /opt/agents-sandbox/qwen-code --strip-components=1`,
 		`'exec /opt/agents-sandbox/qwen-code/bin/qwen "$@"'`,
 		`> /opt/agents-sandbox/bin/qwen && chmod 755 /opt/agents-sandbox/bin/qwen`,
-		`'{"general":{"enableAutoUpdate":false}}' > /opt/agents-sandbox/qwen-code/system-settings.json`,
 		`/opt/agents-sandbox/bin/qwen --version`,
 	} {
 		if !strings.Contains(spec.InstallCommand, want) {
@@ -54,10 +55,8 @@ func TestQwenCodeImageSpec(t *testing.T) {
 	if strings.Index(spec.InstallCommand, "sha256sum") > strings.Index(spec.InstallCommand, "tar -xzf") {
 		t.Errorf("InstallCommand = %q must verify the checksum before extracting", spec.InstallCommand)
 	}
-	// The system settings file must live under the tool tree, the only path the
-	// runner copies from the agent stage; a path outside it (the default
-	// /etc/qwen-code/settings.json) would be dropped from the shipped image.
-	// QWEN_CODE_SYSTEM_SETTINGS_PATH points qwen at the relocated file.
+	// The launcher's system settings file sits beside the installation, so a base
+	// image's /etc/qwen-code/settings.json is not overwritten.
 	if want := "/opt/agents-sandbox/qwen-code/system-settings.json"; spec.AgentEnv["QWEN_CODE_SYSTEM_SETTINGS_PATH"] != want {
 		t.Errorf(
 			"AgentEnv[QWEN_CODE_SYSTEM_SETTINGS_PATH] = %q, want %q",
@@ -306,5 +305,31 @@ func TestQwenCodeHasNoDaemonOrWorktree(t *testing.T) {
 	}
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("qwen-code must not implement EventStreamProvider")
+	}
+}
+
+// qwen reads the hooks of its system settings file without a trust prompt and
+// runs them beside the user's. The file carries the launcher's settings too.
+func TestQwenCodeSystemSettingsCarryDefaultsAndHooks(t *testing.T) {
+	file := reportingHooks(t, "qwen-code")
+	if file.Path != "/opt/agents-sandbox/qwen-code/system-settings.json" {
+		t.Errorf("path = %q", file.Path)
+	}
+	var settings struct {
+		General map[string]bool `json:"general"`
+	}
+	if err := json.Unmarshal(file.Content, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, set := settings.General["enableAutoUpdate"]; !set || enabled {
+		t.Errorf("general = %v, want enableAutoUpdate false", settings.General)
+	}
+	want := map[string]string{
+		"Stop ":              "command done",
+		"StopFailure ":       "command error",
+		"PermissionRequest ": "command input",
+	}
+	if got := jsonHooks(t, file.Content); !maps.Equal(got, want) {
+		t.Errorf("hooks = %v, want %v", got, want)
 	}
 }

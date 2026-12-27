@@ -20,8 +20,12 @@ var grokHarness = Harness{
 		},
 	},
 	Drive: Driving{
-		LaunchArgs: []string{"--model", stubProviderID},
-		ResumeArgs: []string{continueFlag},
+		LaunchArgs:     []string{"--model", stubProviderID},
+		ResumeArgs:     []string{continueFlag},
+		AnimatedDialog: true,
+		QuestionCall: func(question string) ToolCall {
+			return ToolCall{Name: "ask_user_question", Arguments: questionToolArguments(question)}
+		},
 		WriteFileCall: func(guestPath, content string) ToolCall {
 			return ToolCall{Name: "write", Arguments: writeToolArguments("file_path", guestPath, content)}
 		},

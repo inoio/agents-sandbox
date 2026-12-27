@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -169,5 +170,46 @@ func TestStepAssertScopeWrittenNeedsAStub(t *testing.T) {
 	).Run(c); err == nil ||
 		!strings.Contains(err.Error(), "no stub provider") {
 		t.Errorf("err = %v, want the missing stub named", err)
+	}
+}
+
+// Without a reference form of its own, a harness is checked for ${ENVVAR}.
+func TestAssertManagedConfigExpectsTheEnvVarPlaceholderByDefault(t *testing.T) {
+	expectation := scopeExpectation{envVar: "STUB_API_KEY", placeholder: true}
+	for content, wantError := range map[string]bool{"key = '${STUB_API_KEY}'": false, "key = 'literal'": true} {
+		dir := t.TempDir()
+		scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
+		writeTestFile(t, filepath.Join(scope.AgentConfigDir("codex"), "config.toml"), content)
+		if err := assertManagedConfig(dir, codexAgentName, expectation); (err != nil) != wantError {
+			t.Errorf("assertManagedConfig(%q) = %v, want an error: %t", content, err, wantError)
+		}
+	}
+}
+
+// A harness whose config names the credential's env var its own way is checked
+// for that form instead of ${ENVVAR}.
+func TestAssertManagedConfigAcceptsTheHarnesssOwnCredentialReference(t *testing.T) {
+	learn := *codexHarness.Learn
+	expectation := ScopeWant{
+		ManagedConfig: false,
+		Placeholder:   true,
+		HeaderFields:  nil,
+	}.expectation(
+		learn,
+		"stub.example",
+	)
+	for content, wantError := range map[string]bool{
+		`env_key = "STUB_API_KEY"`:                      false,
+		`env_key = 'STUB_API_KEY'`:                      false,
+		`experimental_bearer_token = "${STUB_API_KEY}"`: true,
+		// The reference next to the token it should have replaced is a leak.
+		"env_key = \"STUB_API_KEY\"\nexperimental_bearer_token = 'raw'": true,
+	} {
+		dir := t.TempDir()
+		scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
+		writeTestFile(t, filepath.Join(scope.AgentConfigDir("codex"), "config.toml"), content)
+		if err := assertManagedConfig(dir, codexAgentName, expectation); (err != nil) != wantError {
+			t.Errorf("assertManagedConfig(%q) = %v, want an error: %t", content, err, wantError)
+		}
 	}
 }

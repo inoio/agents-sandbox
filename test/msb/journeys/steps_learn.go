@@ -150,11 +150,8 @@ func StepSeedLearnSession() Step {
 			StartedAt:    time.Unix(learnArtefactStartedUnix, 0).UTC(),
 			HomeVolume:   homeState.HomeVolume,
 			ArtefactPath: artefactPath,
-			// An empty baseline makes every provisioned config path "changed"
-			// for the replay, so the stub provider's config reaches the
-			// managed-config write-back (see configLearnScope). The journey
-			// cannot synthesize the run's real baseline, whose hashes live only
-			// in the volume.
+			// The journey cannot synthesize the run's real baseline, whose
+			// hashes live only in the volume.
 			Baseline: nil,
 		}
 		if err := learn.RecordSession(key, record); err != nil {

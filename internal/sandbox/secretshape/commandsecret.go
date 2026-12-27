@@ -1,6 +1,9 @@
 package secretshape
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ArgumentsLeakValue reports whether a list of command arguments passes a
 // literal credential, by the same rule as a command string (commandLeaks). A
@@ -24,6 +27,48 @@ func takesSecretValue(element any) bool {
 	flag, _ := element.(string)
 	name, _, joined := strings.Cut(strings.TrimLeft(flag, "-"), "=")
 	return strings.HasPrefix(flag, "-") && !joined && flagNamesASecret(name)
+}
+
+// SecretFlagValues are the literal values a command string passes through a
+// flag that names a secret, also in a command it quotes or substitutes. They are
+// sorted.
+func SecretFlagValues(command string) []string {
+	values := secretFlagValues(joinContinuedLines(command), quotedCommandDepth)
+	slices.Sort(values)
+	return slices.Compact(values)
+}
+
+func secretFlagValues(text string, depth int) []string {
+	words, embedded := splitCommandLine(text)
+	var values []string
+	for index, word := range words {
+		name, value := flagAndValue(word, words[index+1:])
+		if strings.HasPrefix(word.value, "-") && flagNamesASecret(name) &&
+			literalCredential(value.value) && !readsVariableOrCommand(value) {
+			values = append(values, value.value)
+		}
+	}
+	if depth == 0 {
+		return values
+	}
+	for _, word := range words {
+		// A word without a space holds no command with a flag and its value.
+		if strings.ContainsAny(word.value, " \t\n") {
+			embedded = append(embedded, word.value)
+		}
+	}
+	for _, inner := range embedded {
+		values = append(values, secretFlagValues(inner, depth-1)...)
+	}
+	return values
+}
+
+// readsVariableOrCommand reports whether a non-empty value is a shell variable,
+// which a script may well spell without holding a secret, or begins as a
+// command substitution the shell runs.
+func readsVariableOrCommand(value shellWord) bool {
+	substitutes := strings.HasPrefix(value.value, "$(") || strings.HasPrefix(value.value, "`")
+	return bareVariable.MatchString(value.value) || substitutes && !value.literal[0]
 }
 
 // commandStringLeaksValue reports whether a command string passes a literal
@@ -128,19 +173,26 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 	if !strings.HasPrefix(flag.value, "-") {
 		return false
 	}
-	name, assigned, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
-	next := ""
-	if !flag.endsCommand && len(following) > 0 {
-		next = following[0].value
-	}
-	if !joined {
-		assigned = next
-	}
+	name, assigned := flagAndValue(flag, following)
 	switch {
 	case flagNamesASecret(name):
-		return literalCredential(assigned)
+		return literalCredential(assigned.value)
 	case isEnvironmentFlag(name):
-		return AssignmentLeaksValue(assigned)
+		return AssignmentLeaksValue(assigned.value)
 	}
 	return false
+}
+
+// flagAndValue is the name of a flag word and the value passed through it: the
+// joined one, or else the next word of the same command, or else an empty one.
+func flagAndValue(flag shellWord, following []shellWord) (string, shellWord) {
+	name, _, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
+	value := flag.suffix(len(flag.value))
+	switch {
+	case joined:
+		value = flag.suffix(strings.IndexByte(flag.value, '=') + 1)
+	case !flag.endsCommand && len(following) > 0:
+		value = following[0]
+	}
+	return name, value
 }

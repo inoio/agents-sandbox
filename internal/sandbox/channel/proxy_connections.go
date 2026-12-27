@@ -2,7 +2,9 @@ package channel
 
 import (
 	"net"
+	"net/http"
 	"sync"
+	"sync/atomic"
 )
 
 // proxyConnections owns accepted connections and joins their close before the
@@ -27,6 +29,8 @@ type proxyConnection struct {
 	relayMu sync.RWMutex
 	relay   *upgradeRelay
 	once    sync.Once
+	// handedOver is set once net/http has given the connection up to a hijacker.
+	handedOver atomic.Bool
 }
 
 func (l *proxyConnections) Accept() (net.Conn, error) {
@@ -81,8 +85,25 @@ func (c *proxyConnection) Close() error {
 	return err
 }
 
+// trackHandOver follows the server's connection state.
+func (c *proxyConnection) trackHandOver(state http.ConnState) {
+	if state == http.StateHijacked {
+		c.handedOver.Store(true)
+	}
+}
+
+// ioRelay returns the relay that accounts for the next read or write, or nil.
+// net/http's own I/O before the hand-over is never counted: goproxy emits no
+// warning for its failures, so a relay would await one forever.
+func (c *proxyConnection) ioRelay() *upgradeRelay {
+	if !c.handedOver.Load() {
+		return nil
+	}
+	return c.upgradeRelay()
+}
+
 func (c *proxyConnection) Read(buffer []byte) (int, error) {
-	relay := c.upgradeRelay()
+	relay := c.ioRelay()
 	if relay != nil && !relay.beginIO() {
 		return 0, net.ErrClosed
 	}
@@ -94,13 +115,13 @@ func (c *proxyConnection) Read(buffer []byte) (int, error) {
 }
 
 func (c *proxyConnection) Write(buffer []byte) (int, error) {
-	relay := c.upgradeRelay()
+	relay := c.ioRelay()
 	if relay != nil && !relay.beginIO() {
 		return 0, net.ErrClosed
 	}
 	count, err := c.Conn.Write(buffer)
 	if relay != nil {
-		relay.finishIO(upstreamToClient, true, count, len(buffer), err)
+		relay.finishClientWrite(err)
 	}
 	return count, err
 }

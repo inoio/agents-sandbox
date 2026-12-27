@@ -286,8 +286,8 @@ func TestIsFilesystemPath(t *testing.T) {
 		"/home/dev/x": true, "~/a/b": true, "~/a": false, "/a": false, "./a/b": false, "a/b/c": false,
 		"/x8Kd/93jf+zz==": false, "/home/dev/my file": false,
 	} {
-		if got := isFilesystemPath(value); got != want {
-			t.Errorf("isFilesystemPath(%q) = %v, want %v", value, got, want)
+		if got := IsFilesystemPath(value); got != want {
+			t.Errorf("IsFilesystemPath(%q) = %v, want %v", value, got, want)
 		}
 	}
 }
@@ -369,4 +369,31 @@ func TestTableLeaksValueJudgesEnvEntries(t *testing.T) {
 func TestEnvEntryIsSafeClearsAPathUnderASecretShapedKey(t *testing.T) {
 	require.True(t, envEntryIsSafe("SSH_KEY_FILE", "/home/dev/.ssh/id_ed25519"))
 	require.False(t, envEntryIsSafe("SSH_KEY_FILE", "id_ed25519_literal"))
+}
+
+func TestPlainHeaderAndConfigEnvEntries(t *testing.T) {
+	require.True(t, IsPlainHeaderName("User-Agent"))
+	require.False(t, IsPlainHeaderName("X-Trace"))
+	require.True(t, IsConfigEnvEntry("LOG_LEVEL", "debugging"))
+	require.False(t, IsConfigEnvEntry("GREETING", "q7Rk2mVx9TzLp4Ws"))
+}
+
+func TestIsPlainPathTail(t *testing.T) {
+	cases := map[string]bool{
+		"/projects":            true,
+		"/.local/bin":          true,
+		"/projects/":           true,
+		"/abcdefghijklmno":     true,
+		"/abcdefghijklmnop":    false,
+		"/my-application-data": false,
+		"/projects2":           false,
+		"/pro+jects":           false,
+		"/pro=jects":           false,
+		"projects":             false,
+		"-/projects":           false,
+		"":                     false,
+	}
+	for text, want := range cases {
+		require.Equal(t, want, IsPlainPathTail(text), text)
+	}
 }

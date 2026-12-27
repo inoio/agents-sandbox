@@ -9,9 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // Catalogue is the pinned extract of models.dev with its provenance.
@@ -75,6 +79,64 @@ func Parse(data []byte) (*Catalogue, error) {
 // or empty upstream record. A provider with no API host is still eligible.
 func (p Provider) empty() bool {
 	return p.NPM == "" && p.APIHost == "" && p.APIPath == "" && len(p.Models) == 0 && len(p.Families) == 0
+}
+
+// keyHeaders are the request headers opencode2's reviewed provider packages
+// send an API key in. One list serves them all: a provider's models may use
+// different packages against one host.
+var keyHeaders = []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"}
+
+// reviewedKeyPackages are the packages reviewed to send their key in one of
+// keyHeaders.
+var reviewedKeyPackages = []string{
+	"@ai-sdk/anthropic", "@ai-sdk/azure", "@ai-sdk/cerebras", "@ai-sdk/cohere", "@ai-sdk/deepinfra",
+	"@ai-sdk/google", "@ai-sdk/groq", "@ai-sdk/mistral", "@ai-sdk/openai", "@ai-sdk/openai-compatible",
+	"@ai-sdk/togetherai", "@ai-sdk/xai", "@openrouter/ai-sdk-provider",
+}
+
+// KeyHeaders returns the headers an imported API key is limited to.
+func KeyHeaders() []string { return slices.Clone(keyHeaders) }
+
+// KeyHeadersFor returns KeyHeaders for a provider whose package is reviewed,
+// and nil for any other, whose key stays unlimited. A provider outside the
+// catalogue uses the OpenAI-compatible package. The id may be spelled without
+// "-" and "_".
+func (c *Catalogue) KeyHeadersFor(provider string) []string {
+	wanted := secretshape.NormalizeToken(provider)
+	for id, known := range c.Providers {
+		if secretshape.NormalizeToken(id) == wanted && !slices.Contains(reviewedKeyPackages, known.NPM) {
+			return nil
+		}
+	}
+	return KeyHeaders()
+}
+
+// ListedKeyHeadersFor is KeyHeadersFor for a listed provider's key that only
+// that provider's own host receives, and nil otherwise: an unlisted provider or
+// a gateway may take the key in a header of its own.
+func (c *Catalogue) ListedKeyHeadersFor(provider string, hosts []string) []string {
+	// An unlisted id and a provider without a fixed host have no own host, so
+	// every host is foreign.
+	own, _ := c.OwnHost(provider)
+	isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
+	if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
+		return nil
+	}
+	return c.KeyHeadersFor(provider)
+}
+
+// OwnHost returns the reviewed host of a provider without a base URL: the
+// catalogue's API host, else the reviewed SDK default host.
+func (c *Catalogue) OwnHost(provider string) (string, bool) {
+	known, _ := c.ProviderFor(provider)
+	if known.APIHost == "" {
+		return DefaultHost(provider)
+	}
+	host := strings.ToLower(known.APIHost)
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	return host, true
 }
 
 // ProviderFor returns the provider with id.

@@ -24,6 +24,7 @@ import (
 	sandboximage "github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -77,6 +78,41 @@ func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
 		t.Fatalf("PreviewSandbox error = %v, want one naming %s", err, secretFile)
+	}
+}
+
+// TestPreviewSandboxRefusesInterceptionOffWithSecrets pins that the preview
+// reports the refusal a real run ends in, and that a learning run, which turns
+// interception on for its session, and `off` without a secret are not refused.
+func TestPreviewSandboxRefusesInterceptionOffWithSecrets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+	ui := termiotest.NewTestMock(t)
+	opts := resolvedRunOptions(t, options.RunOptions{
+		Agent: "opencode2", ConfigSlug: "widget-abc", Network: network.Policy{InterceptTLS: network.InterceptOff},
+	})
+
+	if _, err := PreviewSandbox(context.Background(), opts, &ui); err != nil {
+		t.Fatalf("PreviewSandbox without a secret = %v, want nil", err)
+	}
+
+	secretDir := configpaths.Get().UserSlugConfigDir("widget-abc")
+	testutil.WriteFile(t, secretDir, "env.secret.yaml", "API_KEY: {value: sk-never-shown, host: api.example.com}\n")
+	_, err := PreviewSandbox(context.Background(), opts, &ui)
+	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
+		t.Fatalf("PreviewSandbox error = %v, want ErrInterceptOffWithSecrets", err)
+	}
+	if want := "API_KEY from " + secretDir; !strings.Contains(err.Error(), want) {
+		t.Errorf("PreviewSandbox error = %q, want it to contain %q", err, want)
+	}
+	if strings.Contains(err.Error(), "sk-never-shown") {
+		t.Errorf("PreviewSandbox error = %q, want no secret value", err)
+	}
+
+	opts.Learn = true
+	if _, err = PreviewSandbox(context.Background(), opts, &ui); err != nil {
+		t.Errorf("PreviewSandbox of a learning run = %v, want nil", err)
 	}
 }
 

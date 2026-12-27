@@ -34,10 +34,9 @@ func (piProfile) ImageSpec() ImageSpec {
 		InstallCommand: "npm install -g --ignore-scripts --prefix /opt/agents-sandbox @earendil-works/pi-coding-agent@$PI_VERSION",
 		// The published package is a #!/usr/bin/env node bundle, so pi needs
 		// node at install and runtime; it is the only agent that does.
-		RequiresNode:  true,
-		OwnsToolTree:  false,
-		RuntimeLibs:   nil,
-		RunnerCommand: "",
+		RequiresNode: true,
+		OwnsToolTree: false,
+		RuntimeLibs:  nil,
 	}
 }
 
@@ -70,13 +69,13 @@ func (piProfile) ProvisionRules() []ProvisionRule {
 	}
 }
 
-// ReadBackPaths declares pi's settings and its login store. models.json and
-// mcp.json are withheld: a provider's or MCP server's headers can carry a token
-// the reader does not classify yet, which would reach the managed-config
-// write-back verbatim.
+// ReadBackPaths declares pi's settings, its provider and MCP files, and its
+// login store. mcp-auth.json and trust.json hold nothing the read-back uses.
 func (piProfile) ReadBackPaths() []string {
 	return []string{
 		piAgentDir + "/" + settingsFileName,
+		piAgentDir + "/models.json",
+		piAgentDir + "/mcp.json",
 		piAgentDir + "/" + piLoginFileName,
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -352,6 +353,15 @@ var ErrManagedBaselineChanged = errors.New(
 // ErrHomeNotProvisioned reports that the launcher did not provision the
 // agent's config completely, so what it holds is not known.
 var ErrHomeNotProvisioned = errors.New("the launcher did not provision the agent config completely")
+
+// LacksUnitFile reports whether a member of the agent's config unit is among
+// unapplied, the home files by VM path the VM does not hold as the host has
+// them.
+func LacksUnitFile(policy transfer.WriteBackPolicy, unapplied []string) bool {
+	return slices.ContainsFunc(policy.UnitFiles(), func(member string) bool {
+		return slices.Contains(unapplied, path.Join(mounts.VMHomeDir, member))
+	})
+}
 
 // provisionedUnit selects the unit's members, in the policy's order, from the
 // files the launcher wrote into the home.

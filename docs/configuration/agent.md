@@ -141,7 +141,7 @@ agent config directories (generic user, per-slug user, project), and written to 
 
 - **opencode2** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`) in the
   `opencode2/` launcher config dirs (or the legacy `opencode/` fallback) and merge to
-  `/home/dev/.config/opencode/opencode.jsonc`. A file named exactly `opencode.json` no longer merges by default.
+  `/home/dev/.config/opencode/opencode.jsonc`.
 - **pi** — snippets match `settings*.json*` in the `pi/` subdir; merged to `/home/dev/.pi/agent/settings.json`.
 - **claude-code** — snippets match `settings*.json*` in the `claude/` subdir; merged to `/home/dev/.claude/settings.json`.
 - **codex** — snippets match `config*.toml` in the `codex/` subdir (e.g. `config-model.toml`); merged to
@@ -294,8 +294,10 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
 
 Precedence: the merged snippet config and any `home:` mappings override the drop-in copy for the same VM path.
 
-When snippets exist, the drop-in copy of the config-file family is skipped entirely (see [Config snippet merge](#config-snippet-merge)) so host config
-cannot override the merged snippets. Non-config files — e.g. plugins, custom commands, themes — are still copied.
+When snippets exist in any scope (a project's `.agents-sandbox/<agent>/` snippet alone is enough), the drop-in copy of
+the config-file family is skipped entirely (see [Config snippet merge](#config-snippet-merge)) so host config cannot
+override the merged snippets. For opencode2 that includes a host `opencode.json`, and for oh-my-pi a host `config.yml`
+and `config.yaml`. Non-config files — e.g. plugins, custom commands, themes — are still copied.
 
 To switch from your agent's own config to `agents-sandbox/<agent>` snippet provisioning, create snippet files in the
 user or project snippet directories (see [Config snippet merge](#config-snippet-merge)). Once a snippet matching the
@@ -404,7 +406,14 @@ declare that variable as an [env secret]({% link configuration/secrets.md %}) fo
 key from the variable, and the VM only sees its placeholder. Codex does not expand `${VAR}` in `config.toml`, so a
 literal `experimental_bearer_token` cannot take a placeholder. When the first-run "Learn from my host setup" or learn
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
-from the provider id (`corp` becomes `CORP_API_KEY`).
+from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
+[offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
+[`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session stores the key
+but saves no `config.toml`, so set `env_key` in your own `config.toml`.
+
+If you added keys to such a table inside the VM and then removed its snippet, your keys stay behind. Codex does not start
+with a provider table that has no `name`, so delete the leftover `[model_providers.<id>]` table from
+`~/.codex/config.toml`, for example in `agents-sandbox shell --agent codex`.
 
 ### Kimi Code login
 
@@ -525,7 +534,11 @@ version/upgrade checks. Beyond that base, coverage differs by agent:
 | Version + upgrade check | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Serve/attach daemon | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
 | Worktree sessions | ✅ | ✖ | ✖ | ✖ | ✖ | ◐ | ✖ | ◐ | ✖ | ◐ | ◐ |
-| Notify event stream | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
+| Session alerts | ✅ | ✖ | ✅ | ✅ | ◐ | ◐ | ✅ | ✅ | ◐ | ✅ | ✅ |
+| `notify-send` forwarding | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+`codex` alerts on input and done only, because it reports no failed turn. See
+[Notifications]({% link configuration/notifications.md %}#codex).
 
 The ◐ entries name an upstream surface agents-sandbox has not wired up: `codex app-server` (a JSON-RPC daemon with a
 turn/item event stream) for Codex, `hermes serve` / `hermes chat --format stream-json` for Hermes, and `omp --mode rpc` /

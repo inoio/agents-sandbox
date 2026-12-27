@@ -51,7 +51,9 @@ func (p *printer) Select(prompt string, choices []Choice, defaultKey string) (st
 		}
 		fmt.Fprintf(p.stderr, "  %s) %s%s - %s\n", c.Key, c.Label, marker, desc)
 	}
-	p.Infof("  default [%s]", defaultKey)
+	if defaultKey != "" {
+		p.Infof("  default [%s]", defaultKey)
+	}
 
 	keys := make(map[string]string, len(choices))
 	for _, c := range choices {
@@ -65,7 +67,7 @@ func (p *printer) Select(prompt string, choices []Choice, defaultKey string) (st
 			return "", err
 		}
 		line = strings.TrimSpace(line)
-		if line == "" {
+		if line == "" && defaultKey != "" {
 			return defaultKey, nil
 		}
 		if key, ok := keys[strings.ToLower(line)]; ok {

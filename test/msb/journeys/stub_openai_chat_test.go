@@ -159,7 +159,12 @@ func TestStubRecordsTheRequestsItServed(t *testing.T) {
 	_, _ = io.Copy(io.Discard, postChat(t, provider, `{"model":"stub","tools":[{}],"messages":[]}`).Body)
 
 	want := []StubRequest{{Method: http.MethodPost, Path: "/v1/chat/completions", Model: "stub"}}
-	if got := provider.Requests(); !slices.Equal(got, want) {
+	got := provider.Requests()
+	// The Host header carries the stub's ephemeral port.
+	for index := range got {
+		got[index].Host = ""
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("Requests() = %v, want %v", got, want)
 	}
 }

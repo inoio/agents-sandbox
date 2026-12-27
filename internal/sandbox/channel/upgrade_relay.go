@@ -127,14 +127,10 @@ func (r *upgradeRelay) beginIO() bool {
 
 func (r *upgradeRelay) finishIO(direction int, write bool, count, requested int, err error) {
 	addWarning := false
-	cancelWarning := false
 	r.mu.Lock()
 	switch {
 	case errors.Is(err, net.ErrClosed):
-		if r.pending[direction] {
-			r.pending[direction] = false
-			cancelWarning = true
-		}
+		r.cancelPendingLocked(direction)
 	case err != nil && (write || !errors.Is(err, io.EOF)):
 		if !r.pending[direction] {
 			r.pending[direction] = true
@@ -149,11 +145,28 @@ func (r *upgradeRelay) finishIO(direction int, write bool, count, requested int,
 	if addWarning {
 		r.group.addPendingWarning()
 	}
-	if cancelWarning {
-		r.group.cancelPendingWarning()
-	}
 	r.mu.Unlock()
 	r.active.Done()
+}
+
+// finishClientWrite ends a write to the client. A failed one is never awaited:
+// goproxy also writes outside its copies, such as the close_notify of a TLS
+// half-close, and warns about none of those failures. A closed connection
+// draws no warning either, so it cancels one a read before it left pending.
+func (r *upgradeRelay) finishClientWrite(err error) {
+	if errors.Is(err, net.ErrClosed) {
+		r.mu.Lock()
+		r.cancelPendingLocked(upstreamToClient)
+		r.mu.Unlock()
+	}
+	r.active.Done()
+}
+
+func (r *upgradeRelay) cancelPendingLocked(direction int) {
+	if r.pending[direction] {
+		r.pending[direction] = false
+		r.group.cancelPendingWarning()
+	}
 }
 
 func (r *upgradeRelay) shutdown() {

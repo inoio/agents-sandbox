@@ -149,3 +149,59 @@ func TestParseAcceptsAProviderRecordNamingAnyOneField(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyHeadersForCoversOnlyReviewedPackages pins which providers' imported
+// keys are limited to authentication headers: an unreviewed package may send
+// its key elsewhere, so its secret stays unlimited.
+func TestKeyHeadersForCoversOnlyReviewedPackages(t *testing.T) {
+	t.Parallel()
+	catalogue := Pin()
+
+	for _, provider := range []string{"openai", "anthropic", "google", "azure", "openrouter", "opencode", "minimax", "local"} {
+		require.Equal(t, []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
+			catalogue.KeyHeadersFor(provider), provider)
+	}
+	for _, provider := range []string{
+		"amazon-bedrock", "perplexity", "cloudflare-ai-gateway", "venice", "amazonbedrock",
+		"cloudflareaigateway",
+	} {
+		require.Empty(t, catalogue.KeyHeadersFor(provider), provider)
+	}
+}
+
+func TestListedKeyHeadersForLimitsAProviderAtItsOwnHostOnly(t *testing.T) {
+	t.Parallel()
+	catalogue := Pin()
+	openrouter, ok := catalogue.ProviderFor("openrouter")
+	require.True(t, ok)
+
+	for provider, host := range map[string]string{
+		"openai": "API.openai.com", "anthropic": "api.anthropic.com", "openrouter": openrouter.APIHost,
+	} {
+		require.Equal(t, KeyHeaders(), catalogue.ListedKeyHeadersFor(provider, []string{host}), provider)
+	}
+	for name, test := range map[string]struct {
+		provider string
+		hosts    []string
+	}{
+		"gateway":                {"openai", []string{"gw.example"}},
+		"own host and a gateway": {"openai", []string{"api.openai.com", "gw.example"}},
+		"no host":                {"openai", nil},
+		"no fixed host":          {"azure", []string{"corp.openai.azure.com"}},
+		"unlisted":               {"corp", []string{"api.openai.com"}},
+		"not spelled as listed":  {"open-ai", []string{"api.openai.com"}},
+		"no provider":            {"", []string{"api.openai.com"}},
+	} {
+		require.Empty(t, catalogue.ListedKeyHeadersFor(test.provider, test.hosts), name)
+	}
+}
+
+func TestOwnHostDropsTheCataloguePortAndCase(t *testing.T) {
+	t.Parallel()
+	catalogue := &Catalogue{Providers: map[string]Provider{"corp": {APIHost: "API.corp.example:8443"}}}
+
+	host, fixed := catalogue.OwnHost("corp")
+
+	require.True(t, fixed)
+	require.Equal(t, "api.corp.example", host)
+}

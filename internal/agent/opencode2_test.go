@@ -223,11 +223,11 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 	}
 	resolve := worktree.WorktreeResolveRequest("/workspace/a b")
 	wantResolve := guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          "http://127.0.0.1:4096/api/location?location%5Bdirectory%5D=%2Fworkspace%2Fa+b",
-		Header:       basicAuth,
-		Timeout:      30 * time.Second,
-		FailOnStatus: true,
+		Method:  http.MethodGet,
+		URL:     "http://127.0.0.1:4096/api/location?location%5Bdirectory%5D=%2Fworkspace%2Fa+b",
+		Header:  basicAuth,
+		Timeout: 30 * time.Second,
+		Include: true,
 	}
 	if !reflect.DeepEqual(resolve, wantResolve) {
 		t.Errorf("WorktreeResolveRequest() = %+v, want %+v", resolve, wantResolve)
@@ -235,11 +235,11 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 
 	list := worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"})
 	wantList := guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          "http://127.0.0.1:4096/api/worktree?projectID=abc",
-		Header:       basicAuth,
-		Timeout:      30 * time.Second,
-		FailOnStatus: true,
+		Method:  http.MethodGet,
+		URL:     "http://127.0.0.1:4096/api/worktree?projectID=abc",
+		Header:  basicAuth,
+		Timeout: 30 * time.Second,
+		Include: true,
 	}
 	if !reflect.DeepEqual(list, wantList) {
 		t.Errorf("WorktreeListRequest() = %+v, want %+v", list, wantList)
@@ -255,9 +255,9 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
 			"Content-Type":  {"application/json"},
 		},
-		Body:         []byte(`{"projectID":"abc","name":"feature-x"}`),
-		Timeout:      30 * time.Second,
-		FailOnStatus: true,
+		Body:    []byte(`{"projectID":"abc","name":"feature-x"}`),
+		Timeout: 30 * time.Second,
+		Include: true,
 	}
 	if !reflect.DeepEqual(create, wantCreate) {
 		t.Errorf("WorktreeCreateRequest() = %+v, want %+v", create, wantCreate)
@@ -270,9 +270,9 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 		t.Errorf("WorktreeCreateRequest(with base) body = %q, want %q", got, want)
 	}
 	if createWithBase.Method != http.MethodPost || createWithBase.URL != wantCreate.URL ||
-		createWithBase.Timeout != 30*time.Second || !createWithBase.FailOnStatus {
+		createWithBase.Timeout != 30*time.Second || createWithBase.FailOnStatus || !createWithBase.Include {
 		t.Errorf(
-			"WorktreeCreateRequest(with base) = %+v, want POST %s with 30s fail-on-status",
+			"WorktreeCreateRequest(with base) = %+v, want POST %s with 30s and the complete response",
 			createWithBase,
 			wantCreate.URL,
 		)
@@ -355,6 +355,37 @@ func TestParseOpencode2WorktreeList(t *testing.T) {
 			got, ok := worktree.WorktreeParseList(tc.in, project)
 			if ok != tc.ok || !slices.Equal(got, tc.want) {
 				t.Errorf("WorktreeParseList(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}
+
+// TestOpencode2WorktreeParseError pins the daemon's error shapes: WorktreeError
+// nests its message, every other error carries it at the top.
+func TestOpencode2WorktreeParseError(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	worktree := mustWorktree(t, a)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{
+			name: "worktree error",
+			body: `{"_tag":"WorktreeError","name":"WorktreeError","data":{"message":"fatal: invalid reference: HEAD","forceRequired":false}}`,
+			want: "fatal: invalid reference: HEAD",
+		},
+		{
+			name: "project not found",
+			body: `{"_tag":"ProjectNotFoundError","projectID":"abc","message":"Project not found: abc"}`,
+			want: "Project not found: abc",
+		},
+		{name: "other data", body: `{"message":"refused","data":"detail"}`, want: "refused"},
+		{name: "no message", body: `{"_tag":"Other"}`},
+		{name: "not JSON", body: `oops`},
+		{name: "empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := worktree.WorktreeParseError(tc.body); got != tc.want {
+				t.Errorf("WorktreeParseError = %q, want %q", got, tc.want)
 			}
 		})
 	}

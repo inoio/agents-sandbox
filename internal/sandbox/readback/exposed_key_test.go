@@ -290,14 +290,14 @@ func TestReadReportsEachKeyPisLoginStored(t *testing.T) {
 func TestReadReportsNoPiKeyThatIsNotALiteral(t *testing.T) {
 	t.Parallel()
 	for name, entry := range map[string]string{
-		"a command":        `{"type":"api_key","key":"!printenv OPENROUTER_API_KEY"}`,
-		"a variable name":  `{"type":"api_key","key":"OPENROUTER_API_KEY"}`,
-		"a reference":      `{"type":"api_key","key":"${OPENROUTER_API_KEY}"}`,
-		"a placeholder":    `{"type":"api_key","key":"$MSB_OPENROUTER_API_KEY"}`,
-		"an empty key":     `{"type":"api_key","key":""}`,
-		"a non-string key": `{"type":"api_key","key":7}`,
-		"an oauth entry":   `{"type":"oauth","key":"sk-or-v1-real"}`,
-		"not an object":    `"sk-or-v1-real"`,
+		"a command":         `{"type":"api_key","key":"!printenv OPENROUTER_API_KEY"}`,
+		"a plain reference": `{"type":"api_key","key":"$OPENROUTER_API_KEY"}`,
+		"a reference":       `{"type":"api_key","key":"${OPENROUTER_API_KEY}"}`,
+		"a placeholder":     `{"type":"api_key","key":"$MSB_OPENROUTER_API_KEY"}`,
+		"an empty key":      `{"type":"api_key","key":""}`,
+		"a non-string key":  `{"type":"api_key","key":7}`,
+		"an oauth entry":    `{"type":"oauth","key":"sk-or-v1-real"}`,
+		"not an object":     `"sk-or-v1-real"`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

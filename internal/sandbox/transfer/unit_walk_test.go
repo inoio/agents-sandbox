@@ -81,22 +81,15 @@ func TestWalkUnitChecksAnUncopiedMember(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
 		content string
-		omitted []string
 		reason  TransferReason
 	}{
 		"a path the write-back compares": {content: `{"permission":{"bash":"allow"}}`, reason: ReasonUnsupportedFile},
 		"a document that does not parse": {content: `{`, reason: ReasonInvalidSyntax},
 		"a root that is not an object":   {content: `[]`, reason: ReasonValueOutsideDomain},
-		"a reference to an omitted entry": {
-			content: `{"model":"ghost/x"}`, omitted: []string{"ghost"}, reason: ReasonOmittedEntryReferenced,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			shared := seedShared()
-			shared.OmitNames = test.omitted
-
-			walk := walkOf(t, TransferSeed, []UnitFile{{Path: unitConfig, Content: []byte(test.content)}}, shared)
+			walk := walkOf(t, TransferSeed, []UnitFile{{Path: unitConfig, Content: []byte(test.content)}}, seedShared())
 
 			require.Equal(t, []TransferReason{test.reason}, memberReasons(walk.Members[0]))
 			require.Nil(t, walk.Members[0].Document)
@@ -126,7 +119,7 @@ func TestWalkUnitPassesTheSharedInputsAndTheAdjustment(t *testing.T) {
 		Policy: opencode2TransferPolicy(), Direction: TransferSeed, Shared: shared,
 		Files: []UnitFile{{Path: unitJSON, Content: []byte(`{"theme":"x","share":"manual"}`)}},
 		Adjust: func(_ int, request *TransferRequest) {
-			request.Omit = nil
+			request.LeftOut = nil
 		},
 	})
 

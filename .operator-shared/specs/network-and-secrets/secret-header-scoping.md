@@ -32,4 +32,10 @@ scopes substitution to named header fields, closing that reflected-header exfilt
 - The default stays all-headers. There is no built-in safe-field list; scoping is opt-in, because a
   guessed default silently breaks secrets sent in non-standard headers (GitLab `private-token`, Azure
   `api-key`, Google `x-goog-api-key`).
+  Imports are the exception and write an explicit `header_fields` list: the strict seed's credentials (the one header an
+  MCP token, claude-code's key or codex's provider token is sent in; for an opencode2 provider key the provider key
+  headers) and the codex and claude-code login keys learn mode moves. The default (heuristic) seed, learn read-back
+  and `config harden`'s inline move limit a catalogue-listed provider's own key, used at its own host, to the provider
+  key headers; headers observed alike at every host win over that list, any other secret stays unlimited, and `config harden` keeps a declared secret's list
+  ([provider key headers](../onboarding/learn-mode/config-transfer.md#provider-key-headers)).
 - The user-facing surface is `docs/configuration/secrets.md`.

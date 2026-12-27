@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -67,6 +68,26 @@ func StepAssertFirstRunOffered(choice firstrun.Choice) Step {
 		}
 		return nil
 	}}
+}
+
+// StepAnswerStrictImport answers what the strict import asks about the stub
+// provider: it accepts the summary and takes over the endpoint. A harness
+// without a reviewed transfer policy asks nothing.
+func StepAnswerStrictImport() Step {
+	return Step{
+		Name: "the user accepts what a strict import asks, if the harness has one",
+		Run: func(c *Context) error {
+			if _, reviewed := transfer.PolicyFor(c.Agent); !reviewed {
+				return nil
+			}
+			return runSteps(c, func() []Step {
+				return []Step{
+					StepAcceptImportSummary("stored as a secret for " + stubHost),
+					StepTakeOverEndpoint(stubProviderHost),
+				}
+			})
+		},
+	}
 }
 
 // StepAssertNoProjectScaffolding asserts the run created no `.agents-sandbox`

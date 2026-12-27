@@ -17,6 +17,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -47,9 +48,12 @@ type Credential struct {
 	// credential only. It scopes a proposed secret write; empty means the
 	// credential cannot be scoped.
 	EnvVar string
-	Field  string   // header-field hint, optional
-	Hosts  []string // endpoints named for the entry, optional
-	Value  string   // static only; never in a Manifest
+	Field  string // header-field hint, optional
+	// HeaderFields are the headers an imported credential's secret is limited
+	// to, empty for any.
+	HeaderFields []string
+	Hosts        []string // endpoints named for the entry, optional
+	Value        string   // static only; never in a Manifest
 	// Path is the decoded key path from the document root to the classified
 	// value, so a sanitizer can replace it in place. It is empty for a
 	// credential that does not come from a config document (a dotenv, a login
@@ -643,7 +647,7 @@ func ClassifyConfigContent(
 	if !ok {
 		return nil, nil, fmt.Errorf("classify config %s: unsupported extension %q", path, filepath.Ext(path))
 	}
-	if _, err := configdecode.Decode(format, content); err != nil {
+	if _, err := configdecode.Decode(format, withoutByteOrderMark(path, content)); err != nil {
 		return nil, nil, fmt.Errorf("classify config %s: %w", path, err)
 	}
 	return withoutCredentialValues(InlineCredentialsIn(path, content)), nil, nil
@@ -672,10 +676,37 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 	if !ok {
 		return nil
 	}
-	document, err := configdecode.Decode(format, data)
+	document, err := configdecode.Decode(format, withoutByteOrderMark(source, data))
 	if err != nil {
 		return nil
 	}
+	file, isPiFamily := piFamilyFileFor(source)
+	if !isPiFamily {
+		return providerWalkCredentials(document, source)
+	}
+	found := piFamilyCredentials(file, source, document)
+	if file.keepsProviderWalk {
+		found = appendUnclassifiedPaths(found, providerWalkCredentials(document, source))
+	}
+	return found
+}
+
+// appendUnclassifiedPaths adds the credentials at paths found has none for.
+func appendUnclassifiedPaths(found, more []Credential) []Credential {
+	for _, credential := range more {
+		if !slices.ContainsFunc(
+			found,
+			func(known Credential) bool { return slices.Equal(known.Path, credential.Path) },
+		) {
+			found = append(found, credential)
+		}
+	}
+	return found
+}
+
+// providerWalkCredentials returns what the provider entries and env tables of a
+// decoded config document hold.
+func providerWalkCredentials(document map[string]any, source string) []Credential {
 	var credentials []Credential
 	walkProviderEntries(document, func(providerEntry map[string]any, provider string, path []string) {
 		credentials = append(credentials, entryCredentials(providerEntry, provider, path, source)...)
@@ -688,6 +719,8 @@ func InlineCredentialsIn(source string, data []byte) []Credential {
 type envKeyBinding struct {
 	provider string
 	hosts    []string
+	// headerFields is the limit every naming entry's provider agrees on.
+	headerFields []string
 }
 
 // envKeyDestinations maps an environment-variable name to the provider and
@@ -711,8 +744,9 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 			return
 		}
 		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
-			provider: secretshape.NormalizeToken(provider),
-			hosts:    hosts,
+			provider:     secretshape.NormalizeToken(provider),
+			hosts:        hosts,
+			headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 		})
 	})
 	destinations := make(map[string]envKeyBinding, len(bindingsByName))
@@ -734,6 +768,9 @@ func agreedEnvKeyBinding(bindings []envKeyBinding) (envKeyBinding, bool) {
 		if !slices.Equal(other.hosts, first.hosts) {
 			// gomutants:disable-next-line RETURN_TRUE reason="returning the zero binding with ok=true is equivalent: envKeyDestinations then maps the name to an empty provider and no hosts, which documentEnvCredentials leaves hostless just as an absent entry does"
 			return envKeyBinding{}, false
+		}
+		if !slices.Equal(other.headerFields, first.headerFields) {
+			first.headerFields = nil
 		}
 	}
 	return first, true
@@ -764,13 +801,14 @@ func documentEnvCredentials(
 		}
 		destination := destinations[key]
 		credentials = append(credentials, Credential{
-			Kind:     CredentialStatic,
-			Source:   source,
-			Provider: destination.provider,
-			EnvVar:   key,
-			Hosts:    destination.hosts,
-			Value:    value,
-			Path:     []string{secretshape.EnvTableKey, key},
+			Kind:         CredentialStatic,
+			Source:       source,
+			Provider:     destination.provider,
+			EnvVar:       key,
+			HeaderFields: destination.headerFields,
+			Hosts:        destination.hosts,
+			Value:        value,
+			Path:         []string{secretshape.EnvTableKey, key},
 		})
 	}
 	return credentials
@@ -832,16 +870,23 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 			continue
 		}
 		if value, ok := inlineCredentialValue(env[key]); ok {
+			// Only the provider's own key variable is known to be sent in its
+			// key headers.
+			var headerFields []string
+			if key == DerivedEnvVarName(provider) {
+				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider, hosts)
+			}
 			credentials = append(credentials, Credential{
 				Kind:     CredentialStatic,
 				Source:   source,
 				Provider: normalizedProvider,
 				// A key the entry declares is the env-var name it scopes by,
 				// and it wins over the derived one.
-				EnvVar: key,
-				Hosts:  hosts,
-				Value:  value,
-				Path:   appendPathSegment(appendPathSegment(path, "env"), key),
+				EnvVar:       key,
+				HeaderFields: headerFields,
+				Hosts:        hosts,
+				Value:        value,
+				Path:         appendPathSegment(appendPathSegment(path, "env"), key),
 			})
 		}
 	}
@@ -866,13 +911,14 @@ func inlineKeyCredentials(
 		}
 		if value, ok := inlineCredentialValue(node[key]); ok {
 			credentials = append(credentials, Credential{
-				Kind:     CredentialStatic,
-				Source:   source,
-				Provider: normalizedProvider,
-				EnvVar:   DerivedEnvVarName(provider),
-				Hosts:    hosts,
-				Value:    value,
-				Path:     appendPathSegment(path, key),
+				Kind:         CredentialStatic,
+				Source:       source,
+				Provider:     normalizedProvider,
+				EnvVar:       DerivedEnvVarName(provider),
+				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
+				Hosts:        hosts,
+				Value:        value,
+				Path:         appendPathSegment(path, key),
 			})
 		}
 	}
@@ -895,15 +941,20 @@ func inlineCredentialValue(raw any) (string, bool) {
 // when its entry names none: <PROVIDER>_API_KEY, uppercased with
 // non-alphanumerics folded to '_'.
 func DerivedEnvVarName(provider string) string {
+	return envVarSegment(provider) + "_API_KEY"
+}
+
+// envVarSegment uppercases text for an env-var name, folding what is neither a
+// letter nor a digit to '_'.
+func envVarSegment(text string) string {
 	var name strings.Builder
-	for _, r := range strings.ToUpper(provider) {
+	for _, r := range strings.ToUpper(text) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			name.WriteRune(r)
 			continue
 		}
 		name.WriteRune('_')
 	}
-	name.WriteString("_API_KEY")
 	return name.String()
 }
 

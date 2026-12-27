@@ -3,13 +3,11 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
-	"math"
 	"net"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -35,6 +33,9 @@ const opencode2HostGateway = "host.microsandbox.internal"
 // catalogue.
 const openAICompatibleNPM = "@ai-sdk/openai-compatible"
 
+// openAICompatibleRoute is opencode2's own package for the same endpoints.
+const openAICompatibleRoute = "@opencode/ai/providers/openai-compatible"
+
 const (
 	maxDisplayNameRunes   = 64
 	maxPermissionResource = 256
@@ -42,6 +43,7 @@ const (
 	maxModelLimit         = 100_000_000
 	maxCompactionBuffer   = 1_000_000
 	maxMCPTimeoutMillis   = 600_000
+	maxProviderTimeout    = 86_400_000
 )
 
 // Member names and values the rows match.
@@ -76,6 +78,11 @@ const (
 	jsonTrue             = "true"
 	keyProvider          = "provider"
 	keyOptions           = "options"
+	keyProviders         = "providers"
+	keySettings          = "settings"
+	keyPackage           = "package"
+	keyCapabilities      = "capabilities"
+	keyCache             = "cache"
 	keyPermission        = "permission"
 	keyPermissions       = "permissions"
 	keyOutput            = "output"
@@ -97,6 +104,7 @@ const (
 	githubEndpoint       = "https://api.githubcopilot.com/mcp/"
 	githubReadonlyURL    = "https://api.githubcopilot.com/mcp/readonly"
 	remoteServerType     = "remote"
+	jsonNone             = "none"
 	jsonFalse            = "false"
 	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
 )
@@ -112,7 +120,7 @@ var (
 
 var (
 	opencode2SchemaURLs = []string{"https://opencode.ai/config.json", "https://v2.opencode.ai/config.json"}
-	opencode2Effects    = []string{"allow", "ask", "deny"}
+	opencode2Effects    = []string{"allow", claudePermissionAsk, claudePermissionDeny}
 	// opencode2Actions are the permission actions observed in v2.2.5, minus
 	// mcp.use, plugin.use, and integration.connect, which may belong to the
 	// separate policies vocabulary.
@@ -154,6 +162,8 @@ var catalogueBasePaths = sync.OnceValue(func() map[string]bool {
 	return paths
 })
 
+func cataloguedBasePath(urlPath string) bool { return catalogueBasePaths()[urlPath] }
+
 // opencode2Policy is the reviewed transfer policy for opencode2.
 type opencode2Policy struct {
 	catalogue *modelsdev.Catalogue
@@ -168,12 +178,18 @@ type providerIndex struct {
 	document *configdecode.TransferDocument
 	unitIDs  map[string]bool
 	counts   map[string]int
+	// declared and canonical hold each provider table's ids, as written and
+	// as canonicalProviderID names them.
+	declared  map[providerID]bool
+	canonical map[providerID]bool
 }
+
+type providerID struct{ table, id string }
 
 func opencode2TransferPolicy() TransferPolicy {
 	return opencode2Policy{
 		catalogue: modelsdev.Pin(),
-		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil},
+		providers: &providerIndex{document: nil, unitIDs: nil, counts: nil, declared: nil, canonical: nil},
 	}
 }
 
@@ -262,6 +278,17 @@ func (p opencode2Policy) providerIndexFor(ctx *PolicyContext) *providerIndex {
 		index.document = ctx.Document
 		index.unitIDs = map[string]bool{}
 		index.counts = map[string]int{}
+		index.declared = map[providerID]bool{}
+		index.canonical = map[providerID]bool{}
+		for _, table := range []string{providerKey(), keyProviders} {
+			// Only an object has members.
+			if providers := lookupMember(ctx.Document, table); providers != nil {
+				for _, member := range providers.Members {
+					index.declared[providerID{table, member.Key}] = true
+					index.canonical[providerID{table, canonicalProviderID(member.Key)}] = true
+				}
+			}
+		}
 		for _, id := range documentProviderIDs(ctx.Document) {
 			index.counts[readback.DerivedEnvVarName(id)]++
 		}
@@ -286,6 +313,94 @@ func (p opencode2Policy) npmMatchesProvider(
 	return inSet(node, []string{want})
 }
 
+// packageMatchesProvider admits the native form's spellings of the npm value
+// npmMatchesProvider admits: the AI SDK specifier, or opencode2's own route for
+// the OpenAI-compatible one. Any other package loads code nobody reviewed.
+func (p opencode2Policy) packageMatchesProvider(
+	keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
+) Decision {
+	npm := openAICompatibleNPM
+	if known, ok := p.catalogue.ProviderFor(keyPath[1]); ok {
+		npm = known.NPM
+	}
+	want := []string{"aisdk:" + npm}
+	if npm == openAICompatibleNPM {
+		want = append(want, openAICompatibleRoute)
+	}
+	return inSet(node, want)
+}
+
+// envNamesDecision admits the native env list: each name is a reference to the
+// secret that supplies the provider's key, like {env:NAME}, so a declaration
+// must cover the provider's host and key headers.
+func (p opencode2Policy) envNamesDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
+		if item.Kind != configdecode.TransferString || !isEnvVarName(item.Scalar) {
+			return refuse(ReasonValueOutsideDomain)
+		}
+		host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
+		if !hasHost {
+			return refuse(ReasonCredentialUnclassified)
+		}
+		keyHeaders := p.configKeyHeaders(keyPath[1])
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, item.Scalar, keyHeaders)
+		if !declared && seedsForUninterceptedPort(ctx, keyProviders, keyPath[1], keySettings, keyBaseURL) {
+			return refuse(ReasonCredentialEndpointPort)
+		}
+		return declaredReference(ctx, CredentialBinding{
+			Provider: keyPath[1], EnvVar: item.Scalar, Hosts: []string{host}, Host: host,
+			Form: ReferenceEnv, KeyHeaders: keyHeaders,
+		})
+	})
+}
+
+// providerTimeoutDecision admits a duration in milliseconds, or false for none.
+func providerTimeoutDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
+		return allow()
+	}
+	return numberIn(node, 0, maxProviderTimeout, false)
+}
+
+// providerOption is a provider's setting under either spelling of its entry:
+// provider.<id>.options or providers.<id>.settings. A document holding both for
+// one provider refuses, so the first found is the only one.
+func providerOption(document *configdecode.TransferDocument, provider, name string) *configdecode.TransferValue {
+	if option := lookupMember(document, providerKey(), provider, keyOptions, name); option != nil {
+		return option
+	}
+	return lookupMember(document, keyProviders, provider, keySettings, name)
+}
+
+// canonicalProviderID is the id opencode2 files a provider under: it renames two
+// retired v1 ids.
+func canonicalProviderID(id string) string {
+	switch id {
+	case "azure-cognitive-services":
+		return "azure"
+	case "google-vertex-anthropic":
+		return "google-vertex"
+	}
+	return id
+}
+
+// ambiguousProvider reports whether keyPath is a provider entry whose provider
+// the document declares under both spellings, or one of a retired id that its
+// table holds beside the successor.
+func (p opencode2Policy) ambiguousProvider(keyPath []string, ctx *PolicyContext) bool {
+	if len(keyPath) != 2 || !slices.Contains([]string{providerKey(), keyProviders}, keyPath[0]) {
+		return false
+	}
+	index := p.providerIndexFor(ctx)
+	id := canonicalProviderID(keyPath[1])
+	if id != keyPath[1] && index.declared[providerID{keyPath[0], id}] {
+		return true
+	}
+	return index.canonical[providerID{providerKey(), id}] && index.canonical[providerID{keyProviders, id}]
+}
+
 // baseURLAllowed admits an http(s) URL without userinfo, query, or fragment
 // whose path is empty, "/", or a catalogue API path. A provider with an
 // apiKey needs https unless the host is loopback or the host gateway.
@@ -299,13 +414,13 @@ func (p opencode2Policy) baseURLAllowed(
 	endpoint, err := url.Parse(node.Scalar)
 	if err != nil || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" ||
 		endpoint.ForceQuery || strings.Contains(node.Scalar, "#") ||
-		!catalogueBasePaths()[strings.TrimSuffix(endpoint.EscapedPath(), "/")] {
+		!cataloguedBasePath(strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	switch endpoint.Scheme {
 	case schemeHTTPS:
 		return allow()
-	case "http":
+	case schemeHTTP:
 		if localEndpointHost(endpoint.Hostname()) || !providerHasAPIKey(ctx.Document, keyPath[1]) {
 			return allow()
 		}
@@ -313,23 +428,65 @@ func (p opencode2Policy) baseURLAllowed(
 	return refuse(ReasonValueOutsideDomain)
 }
 
+// pathedBaseURLAllowed is baseURLAllowed, except that a URL refused for its path
+// alone is left to the user tier. A path under providers may hold an account id
+// its owner declares, so only a known key shape refuses there; under provider
+// any path that may carry a token does.
+func (p opencode2Policy) pathedBaseURLAllowed(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	decision := p.baseURLAllowed(keyPath, node, ctx)
+	// A value that is no string has no host, so it refuses again below.
+	if decision.Disposition != Refuse || holdsReference(node.Scalar) {
+		return decision
+	}
+	carriesToken := mayHoldToken
+	if keyPath[0] == keyProviders {
+		carriesToken = secretshape.LooksLikeSecretValue
+	}
+	bare := *node
+	bare.Scalar = withoutPath(node.Scalar, carriesToken)
+	if p.baseURLAllowed(keyPath, &bare, ctx).Disposition == Refuse {
+		return decision
+	}
+	return unreviewed()
+}
+
 // providerBaseURLRefused reports whether the provider's baseURL is one the
 // policy refuses, so the unit cannot install and no secret should be offered.
 // A missing baseURL takes the catalogue default and is not refused.
 func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
-	baseURL := lookupMember(ctx.Document, providerKey(), keyPath[1], keyOptions, keyBaseURL)
-	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
+	baseURL := providerOption(ctx.Document, keyPath[1], keyBaseURL)
+	return baseURL != nil && p.pathedBaseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
 }
 
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
 // the host gateway.
 func httpsHostGateway(document *configdecode.TransferDocument, provider string) bool {
-	baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL)
+	baseURL := providerOption(document, provider, keyBaseURL)
 	if baseURL == nil {
 		return false
 	}
 	endpoint, err := url.Parse(baseURL.Scalar)
 	return err == nil && endpoint.Scheme == schemeHTTPS && strings.EqualFold(endpoint.Hostname(), opencode2HostGateway)
+}
+
+// seedsForUninterceptedPort reports whether a seed reads a credential for the
+// URL at the member path that is an https one with an explicit port other than
+// 443. The runtime intercepts only port 443, so it substitutes no secret there.
+// A write-back is exempt: a literal the user keeps in the managed config must
+// not block saving other settings. So is a local host, which gets no
+// substitution on port 443 either.
+func seedsForUninterceptedPort(ctx *PolicyContext, path ...string) bool {
+	address := lookupMember(ctx.Document, path...)
+	if ctx.Direction != TransferSeed || address == nil {
+		return false
+	}
+	endpoint, err := url.Parse(address.Scalar)
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="both callers refuse a URL that does not parse before they ask"
+	return err == nil && endpoint.Scheme == schemeHTTPS && endpoint.Port() != "" &&
+		strings.TrimLeft(endpoint.Port(), "0") != "443" &&
+		!localEndpointHost(endpoint.Hostname())
 }
 
 // localEndpointHost reports whether host is loopback or the host gateway.
@@ -358,6 +515,9 @@ func (p opencode2Policy) apiKeyDecision(
 	}
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
+	keyHeaders := p.configKeyHeaders(keyPath[1])
+	// A literal yields no name, which nothing declares.
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, keyHeaders)
 	switch {
 	case !isReference && holdsReference(node.Scalar):
 		return refuse(ReasonUnauthorizedReference)
@@ -367,70 +527,47 @@ func (p opencode2Policy) apiKeyDecision(
 		// The host-gateway HTTPS route delivers the placeholder unsubstituted,
 		// so a migrated key would never authenticate there.
 		return refuse(ReasonCredentialUnclassified)
+	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:3]), keyBaseURL)...):
+		return refuse(ReasonCredentialEndpointPort)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
 			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
+			KeyHeaders: keyHeaders,
 		}}
 	}
-	scopes, declared := ctx.DeclaredEnvVars[name]
-	covering := coveringScopes(scopes, host)
-	switch {
-	case !declared && p.providerBaseURLRefused(keyPath, ctx):
+	if !declared && p.providerBaseURLRefused(keyPath, ctx) {
 		// The unit refuses on its baseURL (a key over http to a remote host, a
 		// pattern, userinfo, query, or path outside the catalogue), so creating a
 		// secret would not help.
 		return refuse(ReasonDependencyMissing)
-	case !declared:
-		return missingSecret(ctx, form, CredentialBinding{
-			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host,
-		})
-	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
-		return refuse(ReasonUnauthorizedReference)
-	case len(covering) == 0:
-		if ctx.Direction == TransferWriteBack {
-			return refuse(ReasonWriteBackChanged)
-		}
-		return refuse(ReasonCredentialConflict)
 	}
-	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host,
-	}}
-}
-
-// authorizableReference returns the form and name of a whole-value ${NAME}
-// or {env:NAME} reference.
-func authorizableReference(value string) (ReferenceForm, string, bool) {
-	// A value that is no reference yields no form and no name.
-	form, name, _ := referenceName(value)
-	if (form == ReferenceDollar || form == ReferenceEnv) && isEnvVarName(name) {
-		return form, name, true
-	}
-	// gomutants:disable-next-line RETURN_ZERO reason="the caller reads the form only of an authorizable reference"
-	return form, "", false
-}
-
-func isEnvVarName(name string) bool {
-	if name == "" || unicode.IsDigit(rune(name[0])) {
-		return false
-	}
-	return !strings.ContainsFunc(name, func(r rune) bool {
-		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="MaxASCII is DEL, which is neither a letter nor a digit"
-		return r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
+	decision := declaredReference(ctx, CredentialBinding{
+		Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host, Form: form, KeyHeaders: keyHeaders,
 	})
-}
-
-// coveringScopes returns the host scopes that cover host.
-func coveringScopes(scopes []string, host string) []string {
-	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !hostScopeCovers(scope, host) })
-}
-
-// hostScopeCovers reports whether a declared host scope covers host: the same
-// host, or a "*." pattern matching it as a subdomain.
-func hostScopeCovers(scope, host string) bool {
-	if suffix, wildcard := strings.CutPrefix(scope, "*."); wildcard {
-		return strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(suffix))
+	if _, headerBound := ctx.HeaderScopes[name]; headerBound && !declared {
+		decision.Meaning = headerLimitMeaning(keyHeaders)
 	}
-	return strings.EqualFold(scope, host)
+	return decision
+}
+
+// configKeyHeaders are the headers the key of the config provider id is
+// limited to. A config id names a catalogue provider only when spelled exactly;
+// any other is outside the catalogue.
+func (p opencode2Policy) configKeyHeaders(id string) []string {
+	if _, catalogued := p.catalogue.ProviderFor(id); !catalogued {
+		return modelsdev.KeyHeaders()
+	}
+	return p.catalogue.KeyHeadersFor(id)
+}
+
+// headerLimitMeaning states why a declaration limited to header fields does not
+// cover a provider key sent in keyHeaders, empty for any header.
+func headerLimitMeaning(keyHeaders []string) string {
+	const subject = "it references a secret whose `header_fields` must "
+	if len(keyHeaders) == 0 {
+		return subject + "be removed"
+	}
+	return subject + "cover `" + strings.Join(keyHeaders, "`, `") + "`, or be removed"
 }
 
 // hostsForProvider returns a provider's endpoint host: its baseURL's host,
@@ -439,7 +576,7 @@ func hostScopeCovers(scope, host string) bool {
 func hostsForProvider(
 	document *configdecode.TransferDocument, provider string, catalogue *modelsdev.Catalogue,
 ) (string, bool) {
-	if baseURL := lookupMember(document, providerKey(), provider, keyOptions, keyBaseURL); baseURL != nil &&
+	if baseURL := providerOption(document, provider, keyBaseURL); baseURL != nil &&
 		baseURL.Kind == configdecode.TransferString {
 		// A host that is a pattern would scope the secret to every host it matches.
 		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && secretHostName.MatchString(endpoint.Hostname()) {
@@ -447,19 +584,12 @@ func hostsForProvider(
 		}
 		return "", false
 	}
-	known, _ := catalogue.ProviderFor(provider)
-	if known.APIHost == "" {
-		return modelsdev.DefaultHost(provider)
-	}
-	host := strings.ToLower(known.APIHost)
-	if hostname, _, err := net.SplitHostPort(host); err == nil {
-		host = hostname
-	}
-	return host, true
+	return catalogue.OwnHost(provider)
 }
 
 // modelReferenceOK admits "<provider>/<model>", split at the first "/", whose
-// provider and model the unit or the catalogue declares.
+// provider and model the unit or the catalogue declares, or whose provider the
+// catalogue declares and whose model reads as no token.
 func (p opencode2Policy) modelReferenceOK(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
@@ -471,10 +601,37 @@ func (p opencode2Policy) modelReferenceOK(
 	if !opencode2ProviderID.MatchString(provider) || !opencode2ModelID.MatchString(model) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if unitDeclares(ctx, providerKey(), provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
+	if unitDeclares(ctx, providerKey(), provider, keyModels, model) ||
+		unitDeclares(ctx, keyProviders, provider, keyModels, model) || p.catalogue.HasModel(provider, model) {
+		return allow()
+	}
+	// A catalogued provider may have released the model after the catalogue.
+	if _, catalogued := p.catalogue.ProviderFor(provider); catalogued && !mayHoldToken(model) {
 		return allow()
 	}
 	return refuse(ReasonValueOutsideDomain)
+}
+
+// modelEffect names a model the catalogue does not know, so that an import
+// shows which one it takes over.
+func modelEffect(
+	_ []string, node *configdecode.TransferValue, _ *configdecode.TransferDocument,
+) settingEffect {
+	provider, model, _ := strings.Cut(node.Scalar, "/")
+	if modelsdev.Pin().HasModel(provider, model) {
+		return harmless
+	}
+	return settingEffect{
+		kind:           EffectHarmless,
+		reason:         "a model the built-in catalogue does not list",
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: mayHoldToken(model),
+		shellCommand:   false,
+		copiesScript:   false,
+		quoted:         "",
+	}
 }
 
 func (p opencode2Policy) providerListDecision(
@@ -569,8 +726,11 @@ func pluginSelectorAllowed(keyPath []string, node *configdecode.TransferValue, c
 
 func reviewedPluginList(node *configdecode.TransferValue) bool {
 	// The path is present and only an array has elements.
-	return len(node.Elements) == 1 &&
-		inSet(node.Elements[0], []string{froBotPlugin}).Disposition == Allow
+	return len(node.Elements) == 1 && reviewedPlugin(node.Elements[0])
+}
+
+func reviewedPlugin(item *configdecode.TransferValue) bool {
+	return inSet(item, []string{froBotPlugin}).Disposition == Allow
 }
 
 func invalidPluginSelector(item *configdecode.TransferValue) bool {
@@ -690,10 +850,13 @@ func providerConsentFor(p opencode2Policy, kind ConsentKind, provider string, ct
 	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: "", Integration: ""}
 }
 
-// providerHasAPIKey reports whether the document gives provider an apiKey
-// other than the empty one, which holds no credential.
+// providerHasAPIKey reports whether the document gives provider a key: an
+// apiKey other than the empty one, which holds no credential, or an env list.
 func providerHasAPIKey(document *configdecode.TransferDocument, provider string) bool {
-	apiKey := lookupMember(document, providerKey(), provider, keyOptions, keyAPIKey)
+	if lookupMember(document, keyProviders, provider, keyEnv) != nil {
+		return true
+	}
+	apiKey := providerOption(document, provider, keyAPIKey)
 	return apiKey != nil && (apiKey.Kind != configdecode.TransferString || apiKey.Scalar != "")
 }
 
@@ -704,9 +867,13 @@ func providerHasAPIKey(document *configdecode.TransferDocument, provider string)
 func SplitProviderMember(documents []*configdecode.TransferDocument) (int, bool) {
 	declared := map[string]bool{}
 	for index, document := range documents {
-		for _, id := range documentProviderIDs(document) {
-			// A document cannot name one provider twice, so a declared one
-			// comes from an earlier document.
+		ids := documentProviderIDs(document)
+		for i, id := range ids {
+			ids[i] = canonicalProviderID(id)
+		}
+		// One document naming a provider twice is not a split between two.
+		slices.Sort(ids)
+		for _, id := range slices.Compact(ids) {
 			if declared[id] {
 				return index, true
 			}
@@ -756,101 +923,20 @@ func documentMCPEndpoints(document *configdecode.TransferDocument) []string {
 	return ids
 }
 
-// documentProviderIDs lists the provider ids the document declares.
+// documentProviderIDs lists the provider ids of both provider tables.
 func documentProviderIDs(document *configdecode.TransferDocument) []string {
-	providers := lookupMember(document, providerKey())
-	if providers == nil || providers.Kind != configdecode.TransferObject {
-		return nil
-	}
-	ids := make([]string, 0, len(providers.Members))
-	for _, member := range providers.Members {
-		ids = append(ids, member.Key)
-	}
-	return ids
-}
-
-// lookupMember follows member names from the document root; nil when a step
-// is missing or not an object.
-func lookupMember(document *configdecode.TransferDocument, names ...string) *configdecode.TransferValue {
-	if document == nil {
-		return nil
-	}
-	node := document.Root
-	for _, name := range names {
-		if node = lookupChild(node, name); node == nil {
-			return nil
+	var ids []string
+	for _, table := range []string{providerKey(), keyProviders} {
+		providers := lookupMember(document, table)
+		if providers == nil {
+			continue
+		}
+		// Only an object has members.
+		for _, member := range providers.Members {
+			ids = append(ids, member.Key)
 		}
 	}
-	return node
-}
-
-// lookupChild returns node's member value named name; nil when it has none.
-func lookupChild(node *configdecode.TransferValue, name string) *configdecode.TransferValue {
-	index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {
-		return member.Key == name
-	})
-	if index < 0 {
-		return nil
-	}
-	return node.Members[index].Value
-}
-
-// gomutants:disable-next-line RETURN_ZERO reason="Allow is the zero Disposition, so allow() is the zero Decision"
-func allow() Decision { return Decision{Disposition: Allow, Reason: "", Binding: nil} }
-
-func unreviewed() Decision {
-	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
-}
-
-func refuse(reason TransferReason) Decision {
-	return Decision{Disposition: Refuse, Reason: reason, Binding: nil}
-}
-
-// refuseNonString refuses a value outside a string row's domain; a reference
-// refuses as one.
-func refuseNonString(node *configdecode.TransferValue) Decision {
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar holds no reference"
-	if node.Kind == configdecode.TransferString && holdsReference(node.Scalar) {
-		return refuse(ReasonUnauthorizedReference)
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-func inSet(node *configdecode.TransferValue, values []string) Decision {
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="no reviewed value set holds a number, true, false, or null"
-	if node.Kind == configdecode.TransferString && slices.Contains(values, node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
-func objectOnly(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferObject {
-		return allow()
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-func boolOnly(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferBool {
-		return allow()
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-// numberIn admits a number from low to high, and only an integral one when
-// integer.
-func numberIn(node *configdecode.TransferValue, low, high float64, integer bool) Decision {
-	if node.Kind != configdecode.TransferNumber {
-		return refuse(ReasonValueOutsideDomain)
-	}
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="ParseFloat treats every bit size but 32 as 64"
-	number, err := strconv.ParseFloat(node.Scalar, 64)
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a JSON number fails to parse only out of range, where ParseFloat returns an infinity or zero that the bounds or the integer check refuse"
-	if err != nil || number < low || number > high || integer && number != math.Trunc(number) {
-		return refuse(ReasonValueOutsideDomain)
-	}
-	return allow()
+	return ids
 }
 
 // modelIDDecision admits a model entry whose id the model grammar admits.
@@ -1008,16 +1094,16 @@ func reviewedServerNamed(name string) (reviewedServer, bool) {
 	return reviewedServers[index], true
 }
 
-func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+func falseOnly(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
 	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
 		return allow()
 	}
-	return unsupportedMCPSetting(keyPath, node, ctx)
+	return unsupportedSetting(keyPath, node, ctx)
 }
 
 // Unsupported integration fields stay refused even when their shape carries
 // no credential. The shape check only selects the diagnostic.
-func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+func unsupportedSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
 	if secretshape.EntryLeaksValue(keyPath[len(keyPath)-1], transferToAny(node)) {
 		return refuse(ReasonExcludedPath)
 	}
@@ -1070,10 +1156,10 @@ var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-k
 // carry a session or steer the request to another host or proxy.
 var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
 
-// mcpAuthSchemes are the scheme words kept in front of a stored credential.
-var mcpAuthSchemes = []string{"bearer ", "basic ", "token "}
-
-const schemeHTTPS = "https"
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
 
 // ambiguousHostSpelling reports a host the secret scope could not name exactly
 // or that names no remote machine: an unspecified address, a trailing dot, a number, decimal or hexadecimal, that is not a dotted-quad
@@ -1136,27 +1222,21 @@ func (opencode2Policy) mcpHeaderDecision(
 		Provider: "mcp-" + name, EnvVar: "", Hosts: []string{host}, Host: host,
 		Prefix: prefix, HeaderField: strings.ToLower(header),
 	}
+	neverSubstituted := seedsForUninterceptedPort(ctx, append(slices.Clone(server), "url")...)
 	form, envVar, isReference := authorizableReference(token)
 	switch {
 	case isReference:
-		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
-		switch {
-		case !declared:
-			binding.EnvVar = envVar
-			return missingSecret(ctx, form, binding)
-		case form == ReferenceDollar && !ctx.LiteralPlaceholders[envVar]:
-			return refuse(ReasonUnauthorizedReference)
-		case len(coveringScopes(scopes, host)) == 0:
-			if ctx.Direction == TransferWriteBack {
-				return refuse(ReasonWriteBackChanged)
-			}
-			return refuse(ReasonCredentialConflict)
+		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderFields())
+		if !declared && neverSubstituted {
+			return refuse(ReasonCredentialEndpointPort)
 		}
-		binding.EnvVar, binding.Hosts = envVar, coveringScopes(scopes, host)
-		return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding, ChildrenDecided: false}
+		binding.EnvVar, binding.Form = envVar, form
+		return declaredReference(ctx, binding)
 	case ctx.Direction != TransferSeed, token == "", holdsReference(token),
 		strings.ContainsFunc(token, unicode.IsSpace):
 		return refuse(ReasonMCPHeaderUnsupported)
+	case neverSubstituted:
+		return refuse(ReasonCredentialEndpointPort)
 	}
 	binding.EnvVar = mcpHeaderEnvVar(name, header)
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding, ChildrenDecided: false}
@@ -1168,20 +1248,6 @@ func mcpCredentialHeader(header string) bool {
 	// The camelCase spelling and the separator-only spelling split differently:
 	// XAuthToken only in the first, PRIVATE-ToKeN only in the second.
 	return secretshape.NamesAStoredSecret(header) || secretshape.NamesAStoredSecret(strings.ToUpper(header))
-}
-
-// mcpSplitScheme separates a leading scheme word (Bearer, Basic, Token, in any
-// case) from the credential, keeping it as written.
-func mcpSplitScheme(value string) (string, string) {
-	lowered := strings.ToLower(value)
-	for _, scheme := range mcpAuthSchemes {
-		// The schemes are ASCII and no other character lowercases into them, so
-		// the lowered text has the original's byte offsets there.
-		if strings.HasPrefix(lowered, scheme) {
-			return value[:len(scheme)], value[len(scheme):]
-		}
-	}
-	return "", value
 }
 
 // mcpHeaderEnvVar names the secret of a server's credential header:
@@ -1209,10 +1275,6 @@ func envVarSegment(text string) string {
 	}, text)
 }
 
-// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
-// reference also names the secret that would satisfy it, so the seed can offer
-// to create it; a ${NAME} reference needs the literal placeholder declared by
-// hand, and a write-back never creates a secret.
 // The DNS and environment-name limits: a longer host or variable name is no
 // real endpoint or variable, and the offer's prompt prints both.
 const (
@@ -1220,15 +1282,25 @@ const (
 	maximumSecretNameLength = 255
 )
 
-func missingSecret(ctx *PolicyContext, form ReferenceForm, binding CredentialBinding) Decision {
-	// A pattern or local host takes no substituted secret: never offered.
-	if form != ReferenceEnv || ctx.Direction != TransferSeed ||
-		!secretHostName.MatchString(binding.Host) || localEndpointHost(binding.Host) ||
-		ambiguousHostSpelling(binding.Host) || systemVariableName(binding.EnvVar) ||
-		len(binding.Host) > maximumSecretHostLength || len(binding.EnvVar) > maximumSecretNameLength {
+// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
+// reference also names the secret that would satisfy it, so the seed can offer
+// to create it; a ${NAME} reference needs the literal placeholder declared by
+// hand. A bare variable name is offered by codex's own policy.
+func missingSecret(ctx *PolicyContext, binding CredentialBinding) Decision {
+	if binding.Form != ReferenceEnv || !offerableSecretBinding(ctx.Direction, binding) {
 		return refuse(ReasonDependencyMissing)
 	}
 	return Decision{Disposition: Refuse, Reason: ReasonDependencyMissing, Binding: &binding, ChildrenDecided: false}
+}
+
+// offerableSecretBinding reports whether the seed may offer to create the
+// secret binding lacks. A write-back never creates one, and a pattern or local
+// host takes no substituted secret.
+func offerableSecretBinding(direction Direction, binding CredentialBinding) bool {
+	return direction == TransferSeed && secretHostName.MatchString(binding.Host) &&
+		!localEndpointHost(binding.Host) && !ambiguousHostSpelling(binding.Host) &&
+		!systemVariableName(binding.EnvVar) && len(binding.Host) <= maximumSecretHostLength &&
+		len(binding.EnvVar) <= maximumSecretNameLength
 }
 
 // systemVariableNames are the variables the sandbox and its tools own: a secret
@@ -1282,6 +1354,7 @@ var systemVariableNames = []string{
 	"DISABLE_AUTOUPDATER",
 	"GROK_DISABLE_AUTOUPDATER",
 	"HERMES_HOME",
+	"CODEX_HOME",
 	"KIMI_CODE_NO_AUTO_UPDATE",
 	"VIBE_ENABLE_UPDATE_CHECKS",
 	"VIBE_ENABLE_SYSTEM_TRUST_STORE",

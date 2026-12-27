@@ -20,7 +20,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `analyser/` — The learn-mode findings engine (analysis)
 
-- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
+- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `unreviewed_settings.go` (what a strict write-back leaves out, and the check of the config it would leave), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
 
 ### `learnapply/` — The learn-mode applier
 
@@ -59,7 +59,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `guest/` — Guest account identity and helper contract
 
-- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`; `helper.go` — `HelperPath` (`/opt/agents-sandbox/libexec/agents-sandbox-guest`), the `ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` constants, and the typed `HTTPRequest` (`Method`, `URL`, `Header`, `Body`, `Timeout`, `FailOnStatus`, `Include`); `helper_test.go`, `main_test.go` — unit tests.
+- `guest.go` — `DefaultUser` (`"dev"`) and `RootUser` (`"root"`), shared by `vm` and `detached`; `helper.go` — `HelperPath` (`/opt/agents-sandbox/libexec/agents-sandbox-guest`), the `ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` constants, the hook event names `EventDone`/`EventInput`/`EventError`, and the typed `HTTPRequest` (`Method`, `URL`, `Header`, `Body`, `Timeout`, `FailOnStatus`, `Include`); `helper_test.go`, `main_test.go` — unit tests.
 
 ### `guesthelper/` — Host client for the static guest helper
 
@@ -79,6 +79,10 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 - `data/` — build-context assets embedded into the image: the managed-base `Dockerfile`, `agents-sandbox-path.sh` (profile.d `PATH` merge, 0644), and `msb-trust.sh` (the vendored CA-trust helper, installed 0755; `msb-trust.LICENSE` beside it records provenance and is neither embedded nor shipped; see `specs/runner-image/ca-trust-helper.md`). The `xdg-open` shim names are symlinks in the final stage to the compiled `guestcmd` helper (`guides/agent-link-opening.md`)
 - `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± docker, plus the curl-less opencode2 helper acceptance test and the helper-ancestor normalization test). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). The integration builds adopt the production build-CA bundle, assembled from the runtime's published CAs, so the suite runs inside an intercepted agents-sandbox VM as well as on a plain host; the Fedora fixtures install that bundle in the project body because the launcher trusts it only in its tool stages (see `specs/runner-image/image-composition.md`). A user's own Dockerfile that downloads over HTTPS still needs a [CA-trusting base](../../docs/recipes/docker-ca-trust.md).
 - Custom-base requirements (shadow-utils, a POSIX login shell, tar, no curl, df, chmod, chown, mkdir, or ln needed for launcher HTTP/SSE, disk-probe, filesystem setup, and link opening because the guest helper covers them; `mkdir` is still needed for `msb-trust chrome`; docker prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
+
+### `interceptconflict/` — Explains `intercept-tls: off` beside a secret
+
+- `interceptconflict.go` — `Launch.Validate` (the launch refusal: setting, secret files, ways out) and `Launch.SavedSecretWarning` (the learn-apply and first-run-seed warning).
 
 ### `keepalive/` — Shared VM `Touch` keeper
 
@@ -154,13 +158,18 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 - `readback.go` (`HomeVolumePath`: state → home volume → host path, with `ErrNoHomeVolume` distinct from `state.ErrStateNotFound`), `manifest.go` (`TakeManifest`/`Manifest.Changed`/`MaxHashedBytes`, the baseline change-detection manifest and its per-file content cap), `read.go` (`Read`: config paths, static secrets with their `EnvVar` key — a dotenv key or the derived `<PROVIDER>_API_KEY` for an inline provider key — and provider-endpoint `Hosts`, recorded logins; `IsCredentialStorePath`, the agent-independent credential-store predicate the write-back refuses), `probe_opencode2.go` (bounded read of opencode2's SQLite `credential` table) — the fact source for the after-run analyser of `specs/onboarding/learn-mode/home-read-back.md`; read by `learn`'s after-run and `config learn`.
 
+### `hookcheck/` — Static verdict on whether a claude-code or codex hook command can run in the sandbox
+
+- `hookcheck.go` (`Command`, `Exec`) — conservative shell-AST check used by the hook review (`transfer/hooks.go`); its program list mirrors the managed base image (`image/data/Dockerfile`).
+- `agent.go` (`Agent`, `ClaudeCode`, `Codex`) — what differs per agent: the scripts directory and the variables it sets; `script.go` (`Agent.Script`, `Agent.FromHome`) and `needs.go` (`CommandNeeds`, `ScriptNeeds`) build on it.
+
 ### `secretshape/` — Secret-shape detection shared by the seed and the transfer
 
 - `secretshape.go` (`LooksLikeSecretValue`, the value-shape patterns and the table/argument rules), `keyshape.go` (secret-shaped key names: `NamesAStoredSecret`, `EntryLeaksValue`, `DecodedHoldsUndeclaredSecretValue`), `commandsecret.go`/`curlauth.go`/`shellwords.go` (the command rule: flags naming a secret, curl basic-auth pairs, userinfo, read as a POSIX shell reads them), `textsecret.go` (`TextLeaksSecret`), `reference.go` (`IsReferenceValue`, `NormalizeToken`) — a leaf imported by `readback`, `transfer`, and `firstrun`.
 
 ### `transfer/` — Config-transfer authorization
 
-- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity and placeholder replacement, `SanitizeConfig`), `transfer_refusal.go` (value-free refusal reasons), `policy_rows.go` (`policyRow`/`rowTable`: each row carries its authorization, write-back comparison and consent, shared by the row-based policies), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy and its rows), `claude_policy.go` (the claude-code policy and its rows), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
+- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity, reference forms, host scopes and placeholder replacement, `SanitizeConfig`), `decisions.go` (the decision constructors, value checks and member lookup the policies share), `removed_credentials.go` (the possible credentials of left-out and omitted settings, which `UnitWalk.Residue` looks for), `transfer_refusal.go` (value-free refusal reasons), `policy_rows.go` (`policyRow`/`rowTable`: each row carries its authorization, write-back comparison, consent and effect, shared by the row-based policies), `setting_effect.go` (what a setting does for the user and the import advice derived from it), `setting_part.go` (the parts an import takes over or leaves out as a whole, and the warnings for leaving one out), `import_review.go` (what the import summary lists for one choice of parts to leave out), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy and its rows), `claude_policy.go` (the claude-code policy and its rows), `codex_policy.go` (the codex seed policy and its rows), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints), `unreviewed.go` (the unreviewed settings a write-back leaves out, the changes that depend on them, and `CheckSaved`) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
 
 ### `reconfig/` — Reconfiguration planning
 
@@ -168,7 +177,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `reprovision/` — Reconfig and reprovision planning
 
-- `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files.
+- `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files. `unchanged_config.go` — the host files the drop-in copies unchanged as the agent's config.
 - `managed_snippet.go` — previews the effective snippet merge and checks potential config siblings before integration write-back.
 
 ### `resize/` — Live resource change and convergence
@@ -216,7 +225,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `vm/` — Project-VM capabilities (largest)
 
-- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, including the connect-to-hold keeper retry in `resolveExistingVM` (`specs/vm/startup-keepalive.md`); `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup/docker/ready hook phases with detached jobs, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
+- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go`, `worktree_request.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, including the connect-to-hold keeper retry in `resolveExistingVM` (`specs/vm/startup-keepalive.md`); `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup/docker/ready hook phases with detached jobs, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
 - `vm_lifecycle_test.go`, `setup_sandbox_test.go`, `setup_sandbox_flow_test.go`, `*_test.go` — lifecycle and setup tests plus one test file per unit
 
 ### `volume/` — Volume management

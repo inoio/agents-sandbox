@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 )
 
@@ -14,8 +17,11 @@ const codexName = "codex"
 // codexConfigFileName is the Codex CLI's native config file under ~/.codex.
 const codexConfigFileName = "config.toml"
 
-// codexSystemConfigLines are the launcher's codex defaults, baked into the
-// system config /etc/codex/config.toml, codex's lowest config layer: the user's
+// codexSystemConfigPath is codex's system config, its lowest config layer. The
+// launcher owns the file and replaces one a base image ships.
+const codexSystemConfigPath = "/etc/codex/config.toml"
+
+// codexSystemConfigLines are the launcher's codex defaults: the user's
 // config.toml and a forwarded flag such as --sandbox still override them. The
 // update check is off because the sandbox pins the baked version and offers
 // upgrades itself; codex's own command sandbox is off because the VM is the
@@ -28,13 +34,6 @@ var codexSystemConfigLines = []string{
 	`[projects."` + mounts.WorkspaceMountPath + `"]`,
 	`trust_level = "trusted"`,
 }
-
-// codexWriteSystemConfig writes codexSystemConfigLines in the runner stage, the
-// only stage whose files reach the final image. Settings passed as -c instead
-// would force codex into its embedded mode, which it warns about on every start.
-var codexWriteSystemConfig = "mkdir -p /etc/codex && printf '%s\\n' " +
-	strings.Join(shellQuoteArgs(codexSystemConfigLines), " ") +
-	" > /etc/codex/config.toml"
 
 type codexProfile struct{}
 
@@ -56,10 +55,9 @@ func (codexProfile) ImageSpec() ImageSpec {
 			`curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-package-$(uname -m)-unknown-linux-musl.tar.gz" | ` +
 			`tar -xz -C /opt/agents-sandbox/codex && ` +
 			`ln -s ../codex/bin/codex /opt/agents-sandbox/bin/codex`,
-		RequiresNode:  false,
-		OwnsToolTree:  false,
-		RuntimeLibs:   nil,
-		RunnerCommand: codexWriteSystemConfig,
+		RequiresNode: false,
+		OwnsToolTree: false,
+		RuntimeLibs:  nil,
 	}
 }
 
@@ -74,6 +72,22 @@ func (codexProfile) SnippetPattern() string { return configTOMLSnippetPattern }
 func (codexProfile) VMConfigPath(home string) string {
 	return filepath.Join(home, ".codex", codexConfigFileName)
 }
+
+// codexConfigUnit is the one file the strict transfer copies from codex's
+// config directory.
+var codexConfigUnit = ConfigUnit{
+	Dir:              ".codex",
+	Files:            []string{codexConfigFileName},
+	Uncopied:         nil,
+	Managed:          codexConfigFileName,
+	ProviderKey:      "model_providers",
+	CredentialStores: []string{".codex/auth.json"},
+	Retired:          nil,
+}
+
+// ConfigUnit returns the file codex reads its settings from.
+func (codexProfile) ConfigUnit() ConfigUnit { return codexConfigUnit }
+
 func (codexProfile) ConfigFileNames() []string { return []string{codexConfigFileName} }
 
 // ProvisionRules copies config.toml and the global instructions (AGENTS.md,
@@ -137,4 +151,21 @@ func (codexProfile) ParseVersion(stdout string) (string, error) {
 // codex reads from CODEX_HOME.
 func (codexProfile) InstructionPaths() []string {
 	return []string{agentsRulesFileName, "AGENTS.override.md", skillsDirName}
+}
+
+// ReportingHooks is codex's system config with hooks for the end of a turn and
+// a request for input, which is an approval or a question. The hooks share the
+// launcher's config file, so a base image's hooks.json stays; hooks of the
+// system layer merge with the user's and run without codex's trust prompt.
+// codex has no hook event for a failed turn.
+func (codexProfile) ReportingHooks() HookFile {
+	// Marshalling maps of strings and ints cannot fail.
+	hooks, _ := toml.Marshal(map[string]any{hooksKey: map[string]any{
+		hookStop:              reportGroup(guest.EventDone, ""),
+		hookPermissionRequest: reportGroup(guest.EventInput, ""),
+		// The question tool asks for no permission.
+		hookPreToolUse: reportGroup(guest.EventInput, "^request_user_input(_async)?$"),
+	}})
+	config := strings.Join(codexSystemConfigLines, "\n") + "\n\n" + string(hooks)
+	return HookFile{Path: codexSystemConfigPath, Content: []byte(config)}
 }

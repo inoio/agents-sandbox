@@ -8,10 +8,16 @@ import "slices"
 var Journeys = []Journey{
 	uc1Journey,
 	uc4Journey,
+	upgradeJourney,
 	configLearnJourney,
 	attributionJourney,
 	strictWriteBackJourney,
 	strictSeedJourney,
+	strictClaudeSeedJourney,
+	strictClaudeSubscriptionSeedJourney,
+	strictClaudeSaveJourney,
+	strictCodexSeedJourney,
+	importedKeyUpstreamJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -25,6 +31,7 @@ var Journeys = []Journey{
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
 	notifyJourney,
+	notifyWithoutErrorJourney,
 	curlLessWorktreeJourney,
 	curlLessNotifyJourney,
 	noCoreutilsJourney,
@@ -69,13 +76,8 @@ func exemptionsFor(journey Journey, fallback string, reasons map[string]string) 
 // host-scoped credential on it yet, or its config transfer has no reviewed
 // policy yet, so a journey cannot cover it.
 var learnBlockers = map[string]string{
-	"claude-code": "learn mode on this harness waits for the product: its read-back reads only the OAuth login " +
+	"claude-code": "learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login " +
 		"store and withholds settings.json, which only the strict first-run seed reviews (#821)",
-	"codex": "learn mode on this harness waits for the product: config.toml's inline provider token is already " +
-		"learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, " +
-		"which does not exist yet (#873)",
-	"pi": "learn mode on this harness waits for the product: its read-back withholds models.json, where a " +
-		"custom provider's key lives, until provider headers are classified (#1356)",
 }
 
 // The fallback reasons per journey family.
@@ -94,15 +96,50 @@ const (
 // to be covered or exempted with a non-empty reason, so a newly registered
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
-	uc1Journey.Name:         exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:         exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	uc1Journey.Name: exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name: exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	upgradeJourney.Name: exemptionsFor(
+		upgradeJourney,
+		"the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)", nil,
+	),
 	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
 	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
 		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
 	strictSeedJourney.Name: exemptionsFor(
 		strictSeedJourney,
-		"the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)",
+		"the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)",
+		map[string]string{
+			codexAgentName: "strict-codex-seed drives codex's seed",
+		},
+	),
+	strictClaudeSeedJourney.Name: exemptionsFor(
+		strictClaudeSeedJourney,
+		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
+			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
+		nil,
+	),
+	strictClaudeSubscriptionSeedJourney.Name: exemptionsFor(
+		strictClaudeSubscriptionSeedJourney,
+		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
+			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
+		nil,
+	),
+	strictClaudeSaveJourney.Name: exemptionsFor(
+		strictClaudeSaveJourney,
+		"the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, "+
+			"and the other harnesses have no reviewed write-back policy (#1151)",
+		nil,
+	),
+	strictCodexSeedJourney.Name: exemptionsFor(
+		strictCodexSeedJourney,
+		"the journey drives the import of codex's hooks and config; claude-code's travel in its settings "+
+			"(strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)",
+		nil,
+	),
+	importedKeyUpstreamJourney.Name: exemptionsFor(
+		importedKeyUpstreamJourney,
+		"only opencode2, claude-code and codex have a strict import that creates a provider's secret (#1454)",
 		nil,
 	),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
@@ -137,8 +174,20 @@ var Exemptions = map[string]map[string]string{
 	dockerInSandboxJourney.Name: exemptionsFor(dockerInSandboxJourney, dockerInSandboxReason, nil),
 	notifyJourney.Name: exemptionsFor(
 		notifyJourney,
-		"notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)",
-		nil,
+		"the agent has no session alerts yet (#1401)",
+		map[string]string{"codex": "codex has no signal for a failed turn; notify-without-error covers it"},
+	),
+	notifyWithoutErrorJourney.Name: exemptionsFor(
+		notifyWithoutErrorJourney,
+		"the agent has no session alerts yet (#1401)",
+		map[string]string{
+			"claude-code":  "it reports failed turns, which notify covers",
+			"kimi-code":    "it reports failed turns, which notify covers",
+			"mistral-vibe": "it reports failed turns, which notify covers",
+			"opencode2":    "it reports failed turns, which notify covers",
+			"grok-build":   "it reports failed turns, which notify covers",
+			"qwen-code":    "it reports failed turns, which notify covers",
+		},
 	),
 	curlLessWorktreeJourney.Name: exemptionsFor(
 		curlLessWorktreeJourney,
@@ -148,7 +197,7 @@ var Exemptions = map[string]map[string]string{
 	curlLessNotifyJourney.Name: exemptionsFor(
 		curlLessNotifyJourney,
 		"the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)",
-		nil,
+		map[string]string{"mistral-vibe": "it exits on a base without CA certificates, which the fixture lacks"},
 	),
 	noCoreutilsJourney.Name: exemptionsFor(
 		noCoreutilsJourney,

@@ -3,6 +3,8 @@ package testutil
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,4 +60,16 @@ func captureFatalf(t *testing.T, tb *recordingTB, fn func()) string {
 		)
 	}
 	return sentinel.message
+}
+
+func TestWriteExecutableReportsAWriteFailure(t *testing.T) {
+	t.Parallel()
+	recorder := &recordingTB{TB: t}
+	path := filepath.Join(t.TempDir(), "missing", "script")
+
+	message := captureFatalf(t, recorder, func() { WriteExecutable(recorder, path, nil) })
+
+	if !strings.Contains(message, path) {
+		t.Errorf("Fatalf message %q does not name %s", message, path)
+	}
 }

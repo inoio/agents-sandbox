@@ -1,0 +1,8 @@
+[shell_environment_policy]
+inherit = "core"
+set = { MY_FLAG = "1" }
+ignore_default_excludes = false
+
+[shell_environment_policy.filters]
+"AWS_*" = "exclude"
+"AZURE_*" = "exclude"

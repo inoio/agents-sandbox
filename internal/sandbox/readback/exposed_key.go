@@ -161,6 +161,10 @@ func perProviderKeys(home, source string) []ExposedKey {
 			continue
 		}
 		envVar := DerivedEnvVarName(provider)
+		// A key spelling that name holds no secret, and the proposal would print it.
+		if value == envVar {
+			continue
+		}
 		//exhaustruct:ignore // the session learns the hosts, and nothing is provisioned in the store's place
 		exposed = append(exposed, ExposedKey{
 			Source:   source,
@@ -210,8 +214,9 @@ func providerAPIKey(entry any) (string, bool) {
 	if kind, _ := fields["type"].(string); kind != "api_key" {
 		return "", false
 	}
-	value, ok := plainTextKey(fields, "key")
-	if !ok || secretshape.IsReferenceValue(value) {
+	// A missing key and a secret's placeholder read as "", which holds no literal.
+	value, _ := plainTextKey(fields, "key")
+	if piIsReference(value) {
 		return "", false
 	}
 	return value, true

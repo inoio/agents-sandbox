@@ -65,7 +65,8 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-With `experimental.strict-config-transfer` on, opencode2's write-back follows the [strict automatic-transfer
+With `experimental.strict-config-transfer` on, codex's config is not written back at all
+([codex `config.toml`](config-transfer.md#codex-configtoml)), and opencode2's write-back follows the [strict automatic-transfer
 contract](config-transfer.md) and its [write-back comparison](config-transfer.md#write-back-comparison) instead of
 what follows; the heuristic behavior described below is the default. A declaration's `placeholder:` and
 host/header scope are not checked against the config's use; only the declaration's presence is verified.
@@ -73,8 +74,9 @@ host/header scope are not checked against the config's use; only the declaration
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
 `secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the
 finding is planned under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
-(`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag; a legacy
-line without a host still declares its name and is never compatible); then the
+(`envsecret.SpecProvides`: value, placeholder, case-folded host set, header fields at least those proposed, none meaning
+all, no any-host flag; a legacy line without a host still declares its name and is never compatible). A proposal naming
+no header field is also served by a declaration covering every [provider key header](config-transfer.md#provider-key-headers), if its provider's key takes that list; then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
 or narrowing it. A name no user scope declares is refused while a file reaching the VM from a user scope already
 references it — any agent's config dir, read through symlinks as the merge and the mirror read it, or the source of any
@@ -95,6 +97,14 @@ inline-config move (C7) adds a binding and is decided like a learned one, except
 run exempts it: the entry it copies is removed by that acceptance, so the C1 move is where the binding is decided.
 The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
 the accept-all semantics in Applying below hold.
+
+The project scope never refuses a binding. After the host seed saves a name the per-slug scope did not declare, it warns
+(`secretbinding.ProjectWarning`), naming every file, when the project's `.agents-sandbox` agent config or `home:`
+sources mention the name, by the same whole-word rule, and no project secret file declares it in a form the loader reads:
+the new secret applies there. Workspace files an agent reads itself (`opencode.json`, `.mcp.json`,
+`.claude/settings.json`, `.codex/config.toml`) are not searched, nor is a project layer left out as unapproved. Project
+files are read verified against the approval; a changed one, or a `home:` source that cannot be read, is reported as a
+check that could not be made. Learn apply does not warn.
 
 The after-run copies an agent config file the session authored into the per-slug user scope's agent config
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
@@ -391,6 +401,13 @@ plain text in the home volume is the weaker outcome.
   nothing, since the reuse is decided under it. A finding whose writes are all project-scope or only render text
   takes no per-slug lock: the
   trust approvals gate a project write, and holding the two lock kinds in an unbounded order would risk a deadlock.
+- **A saved secret warns while interception is off** for the session agent in this checkout: with `intercept-tls: off`
+  the agent's next ordinary run is refused
+  ([interception](../../network-and-secrets/interception-and-proxy.md#networkintercept-tls)), which the learning session
+  hides because its overlay turns interception on. The prompt of a finding that stores a secret carries the warning;
+  Save all logs it once after its writes; the UC4 seed logs it after storing a secret. The applier judges the policy
+  configured at that moment, so a lock accepted earlier in the review, which writes `intercept-tls: on`, silences it.
+  It is a warning only: the save goes ahead, and other clones and agents are left to the refusal at launch.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

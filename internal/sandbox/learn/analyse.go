@@ -73,6 +73,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		Observation: a.Observation,
 		Current:     a.Current,
 
+		StrictTransfer:    a.StrictTransfer,
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})

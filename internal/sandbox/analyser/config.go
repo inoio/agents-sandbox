@@ -411,7 +411,35 @@ func (f ConfigFacts) inlineConfigFindings() []Finding {
 			)
 		}
 	}
+	dropDisagreeingHeaderLimits(findings)
 	return findings
+}
+
+// dropDisagreeingHeaderLimits leaves a secret unlimited when the writes of its
+// name carry different header limits: the applier keeps one write per name, and
+// either limit could break the other credential's login.
+func dropDisagreeingHeaderLimits(findings []Finding) {
+	first := map[string][]string{}
+	disagreeing := map[string]bool{}
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if secret := write.Secret(); secret != nil {
+				if limit, seen := first[secret.EnvVar]; !seen {
+					first[secret.EnvVar] = secret.HeaderFields
+				} else if !slices.Equal(limit, secret.HeaderFields) {
+					disagreeing[secret.EnvVar] = true
+				}
+			}
+		}
+	}
+	for i := range findings {
+		for _, write := range findings[i].Writes {
+			if secret := write.Secret(); secret != nil && disagreeing[secret.EnvVar] {
+				secret.HeaderFields = nil
+				findings[i].Evidence.HeaderFields = nil
+			}
+		}
+	}
 }
 
 // perSlugSecretEnvVars are the env vars the per-slug user scope already
@@ -590,6 +618,7 @@ func inlineConfigFinding(
 		Summary: "static secret " + credential.EnvVar + " is inline in the managed agent config " +
 			credential.Source,
 		Destinations: hosts,
+		HeaderFields: credential.HeaderFields,
 		Channel:      evidenceChannelConfig,
 	}
 	if declared[credential.EnvVar] {
@@ -601,13 +630,14 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
-	//exhaustruct:ignore // an inline credential names no header fields and never removes; its target is set below
+	//exhaustruct:ignore // an inline credential never removes; its target is set below
 	inlineSecret := &SecretWrite{
-		EnvVar:      credential.EnvVar,
-		Provider:    credential.Provider,
-		Hosts:       hosts,
-		Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
-		Source:      credential.Source,
+		EnvVar:       credential.EnvVar,
+		Provider:     credential.Provider,
+		Hosts:        hosts,
+		HeaderFields: credential.HeaderFields,
+		Placeholder:  prominentPlaceholder(scopes, credential.EnvVar, logger),
+		Source:       credential.Source,
 	}
 	inlineSecret.Target = secretWriteToken(inlineSecret)
 	secretWrite := Write{

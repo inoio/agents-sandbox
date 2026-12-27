@@ -1,0 +1,22 @@
+{
+  "model": "claude-sonnet-5",
+  "modelSettings": {
+    "claude-sonnet-5": { "effortLevel": "xhigh" }
+  },
+  "editorMode": "vim",
+  "theme": "light-daltonized",
+  "statusLine": {
+    "type": "command",
+    "command": "jq -r '\"[\\(.model.display_name)] \\(.context_window.used_percentage // 0)% context\"'",
+    "padding": 2
+  },
+  "spinnerTipsEnabled": false,
+  "preferredNotifChannel": "terminal_bell",
+  "permissions": {
+    "allow": [
+      "Read(~/.zshrc)"
+    ]
+  },
+  "autoUpdatesChannel": "stable",
+  "cleanupPeriodDays": 20
+}

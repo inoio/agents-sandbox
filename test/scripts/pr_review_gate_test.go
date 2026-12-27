@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/go-git/go-git/v5/plumbing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestReviewGate drives `devtool pr-review-gate` against a real git fixture and
@@ -1362,9 +1364,7 @@ func configEnvironments(keyValues ...string) map[string]string {
 func (h *reviewGateHarness) configureCleanFilter() {
 	h.t.Helper()
 	script := filepath.Join(h.t.TempDir(), "clean.sh")
-	if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\nprintf 'const\\n'\n"), 0o755); err != nil {
-		h.t.Fatalf("write clean filter: %v", err)
-	}
+	testutil.WriteExecutable(h.t, script, []byte("#!/usr/bin/env bash\nprintf 'const\\n'\n"))
 	h.writeInfoAttributes("README.md filter=const\n")
 	h.extraEnv = configEnvironments(
 		"merge.renormalize", "true",
@@ -1561,9 +1561,7 @@ func writeFailingMergeTreeGitShim(tb testing.TB) string {
 func writeExternalDiffShim(tb testing.TB) string {
 	tb.Helper()
 	path := filepath.Join(tb.TempDir(), "external-diff.sh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$3\"\n"), 0o755); err != nil {
-		tb.Fatalf("write external diff: %v", err)
-	}
+	testutil.WriteExecutable(tb, path, []byte("#!/bin/sh\nprintf '%s\\n' \"$3\"\n"))
 	return path
 }
 
@@ -1586,9 +1584,7 @@ func writeGitShimAt(tb testing.TB, gitPath, verb, body string) string {
 		"  fi\n" +
 		"done\n" +
 		"exec " + shellQuote(gitPath) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
-		tb.Fatalf("write git shim: %v", err)
-	}
+	testutil.WriteExecutable(tb, filepath.Join(shimDir, "git"), []byte(shim))
 	return shimDir
 }
 

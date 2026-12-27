@@ -1,11 +1,14 @@
 ---
-description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.'
-read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey), or a secret/write-back assertion in the automated tier.'
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the upgrade from the default copy, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode
 
 ## Journey suite v1 (learn mode)
+
+UC1, UC4, `config learn`, the attribution and the login-key journeys run with `experimental.strict-config-transfer`
+on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their cells still drive the default copy.
 
 - **UC1** — fresh install, no host config: the menu offers "Learn by using it"; drive the stub
   provider, exit, assert the exit prompt ("Review and save / Save all / Not now"), accept, and assert
@@ -14,7 +17,8 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, 
   nothing changed (see below).
 - **UC4** — host config present: assert the menu offers "Learn from my host setup" and that
   `firstrun.SeedFromHost` pre-populates the per-slug scope (static secrets placeholdered, login stores
-  dropped) before the session.
+  dropped) before the session. opencode2 answers the strict import's summary and endpoint question. codex runs
+  with the switch off: its strict import leaves out a provider that holds a key for a local host, which the stub is.
 - **`config learn`** — replay a finished session (owning process gone) through the review path.
   **Call:** seed the `state.LearnSession` record and a real home volume (what the CLI tests already
   do) rather than abnormally killing a launcher mid-turn. Avoids an abnormal-kill path and a leaked
@@ -58,9 +62,18 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, 
   once per home volume; the journey cannot show that, because its `home:` seed rewrites `~/.claude.json` on every
   start.
 
+**codex.** The `home:` key refuses `~/.codex/config.toml`, so a journey without host config (UC1, `config learn`)
+writes the provider config inside the VM with a startup hook that leaves an existing file alone
+(`StepSeedProviderInVM`).
+
+UC1 and `config learn` run codex on a project of their own (`StepOwnProjectForProviderConfig`). The launcher
+removes only the config keys it wrote, so on a shared home volume a later journey without a launcher layer keeps the
+provider table with the token alone, and codex refuses to start ("provider name must not be empty"). A run of one
+journey does not show this: the volume sweep cleans up between runs.
+
 **Assertion granularity (call).** A journey asserts the *semantic* effect, not a byte-for-byte
 golden: the credential's env-var name appears in `env.secret.yaml` with its host scoping, the managed
-config file contains the `${ENVVAR}` placeholder, and the expected config keys are present. This
+config file contains the `${ENVVAR}` placeholder (or the harness's own reference form), and the expected config keys are present. This
 keeps the "adapt the test when the harness's layout changes" triage cheap; a full-file golden would
 recouple the test to every incidental byte of a harness's authored config.
 
@@ -74,12 +87,17 @@ assertion. UC1 therefore asserts the static-secret write only.
 UC4 is the journey that asserts the placeholder and keys from the host seed, and it does so without
 the changed-config write-back: the host-seed choice runs `firstrun.SeedFromHost` before the session,
 which writes the placeholdered managed config (and the login store it drops) ahead of the baseline, so
-the assertion does not depend on the session editing anything. The `config learn` replay also asserts
-the placeholder, but through the changed-config write-back: its seeded baseline is empty (the
-journey cannot synthesize the run's real baseline, whose hashes live only in the volume), so every
-read-back path is "changed" and the provisioned provider file reaches `ManagedConfigFindings` and is
-written back placeholdered. The seeded baseline is therefore load-bearing — a future change that
-records the real baseline would drop the replay's managed-config assertion.
+the assertion does not depend on the session editing anything. The `config learn` replay asserts the secret
+only: its seeded baseline is empty (the journey cannot synthesize the run's real baseline, whose hashes live
+only in the volume), and without one the strict write-back writes no managed config, which the replay asserts for
+the harnesses with a reviewed policy.
+
+**Upgrade journey.** `strict-upgrade-from-default-copy` (`test/msb/journeys/upgrade.go`, opencode2) takes the host
+config over with the switch off, turns it on, and runs `run --learn` on the per-slug config the default copy wrote:
+a turn reaches the stub, and "Save all" after a change in the VM keeps the copied provider and adds the change. A second change, to a setting
+the strict policy does not review, must stay out, which only the strict write-back does. It
+drops the stub's `home:` provider file, since the strict transfer refuses a config unit in which two files set one
+provider (#1495). It runs under `host`, so the first session's turn reaches the stub and the learned policy keeps it.
 
 **Attribution journey.** The attribution journey (`test/msb/journeys/attribution.go`) drives `run --learn` over the
 proxied route and proves that the observation scopes the learned secret. It configures the stub's key as a host
@@ -100,6 +118,11 @@ runs `run --learn` with `experimental.strict-config-transfer` on and a launcher 
 per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline covered the snippet and the `home:`
 member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
 home volume left by an earlier run cannot pass for the session's change.
+
+**Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
+hooks of a host `hooks.json` and `config.toml`, declines one, leaves out the MCP server of the `config.toml`, and answers codex's own startup review with "Trust all and
+continue". It asserts that the imported hook wrote its file, that the guard blocked a command, that neither the scope nor
+"Save all" holds hooks, trust, the MCP server or the host's `[projects]` in `config.toml`, and that codex runs the hooks after a restart without a second review and that session ends without a prompt to save.
 
 **Strict seed journey.** `strict-config-seed` (`test/msb/journeys/strict_seed.go`, opencode2 only) runs a plain `run`
 with `experimental.strict-config-transfer` on, a host config holding the reviewed Context7 and GitHub servers (the

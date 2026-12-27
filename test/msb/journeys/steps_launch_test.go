@@ -142,9 +142,10 @@ func TestStepAssertStubServedNeedsAStub(t *testing.T) {
 	}
 }
 
-func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
+func TestStepOwnProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 	for _, test := range []struct {
 		name             string
+		plain            bool
 		reusedRoot       bool
 		buildFails       bool
 		wantError        bool
@@ -154,6 +155,9 @@ func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 		{name: "reused root", reusedRoot: true},
 		{name: "fresh root build fails after tag creation", buildFails: true, wantError: true, wantCleanupCount: 1},
 		{name: "reused root build fails", reusedRoot: true, buildFails: true, wantError: true},
+		{name: "plain project on a fresh root", plain: true, wantCleanupCount: 1},
+		{name: "plain project on a reused root", plain: true, reusedRoot: true},
+		{name: "plain project build fails on a fresh root", plain: true, buildFails: true, wantError: true, wantCleanupCount: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -170,9 +174,13 @@ func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 				TB: tb, Root: root, RootReused: test.reusedRoot, Binary: binary, Agent: opencode2AgentName,
 			}
 
-			err := StepOwnDockerProject("docker").Run(ctx)
+			step := StepOwnDockerProject("docker")
+			if test.plain {
+				step = StepOwnProject("docker")
+			}
+			err := step.Run(ctx)
 			if (err != nil) != test.wantError {
-				t.Fatalf("StepOwnDockerProject() error = %v, wantError %t", err, test.wantError)
+				t.Fatalf("step error = %v, wantError %t", err, test.wantError)
 			}
 			if !test.wantError {
 				if want := driver.ProjectDir(root, "opencode2-docker"); ctx.Project != want {
@@ -187,8 +195,8 @@ func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read image build arguments: %v", err)
 			}
-			if !slices.Contains(strings.Fields(string(arguments)), "--docker") {
-				t.Errorf("image build arguments = %q, want --docker", arguments)
+			if got := slices.Contains(strings.Fields(string(arguments)), "--docker"); got == test.plain {
+				t.Errorf("image build arguments = %q, want --docker %t", arguments, !test.plain)
 			}
 		})
 	}
@@ -246,38 +254,20 @@ func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
 	}
 }
 
-func TestStepOwnProjectCleansOnlyADockerImageItTagged(t *testing.T) {
-	t.Run("a project without Docker", func(t *testing.T) {
-		root := t.TempDir()
-		binary := filepath.Join(root, "agents-sandbox")
-		if err := os.WriteFile(binary, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-			t.Fatalf("write fake launcher: %v", err)
-		}
-		tb := &recordingTB{}
-		ctx := &Context{TB: tb, Root: root, Binary: binary, Agent: opencode2AgentName}
+func TestStepOwnProjectThatFailsBeforeItsTagRegistersNoCleanup(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tb := &recordingTB{}
+	ctx := &Context{TB: tb, Root: root, Binary: filepath.Join(root, "agents-sandbox"), Agent: opencode2AgentName}
 
-		if err := StepOwnProject("plain").Run(ctx); err != nil {
-			t.Fatalf("StepOwnProject() error = %v", err)
-		}
-		if len(tb.cleanups) != 0 {
-			t.Errorf("registered cleanups = %d, want none for an image without Docker", len(tb.cleanups))
-		}
-	})
-	t.Run("a Docker project that fails before its tag", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "projects"), []byte("not a directory"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		tb := &recordingTB{}
-		ctx := &Context{TB: tb, Root: root, Binary: filepath.Join(root, "agents-sandbox"), Agent: opencode2AgentName}
-
-		if err := StepOwnDockerProject("docker").Run(ctx); err == nil {
-			t.Fatal("StepOwnDockerProject() = nil error, want the projects path refused")
-		}
-		if len(tb.cleanups) != 0 {
-			t.Errorf("registered cleanups = %d, want none without a tag", len(tb.cleanups))
-		}
-	})
+	if err := StepOwnProject("plain").Run(ctx); err == nil {
+		t.Fatal("StepOwnProject() = nil error, want the projects path refused")
+	}
+	if len(tb.cleanups) != 0 {
+		t.Errorf("registered cleanups = %d, want none without a tag", len(tb.cleanups))
+	}
 }
 
 func TestWaitForReplySinceNeedsAReplySentAfterThePrompt(t *testing.T) {
@@ -544,6 +534,57 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 	}
 }
 
+// A harness that rejects a prompt as too early gets Enter again also where no
+// turn can reach the stub: its editor would otherwise keep the prompt.
+func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
+	const script = `read prompt; echo "$0"; read again; : > "$1"; sleep 30`
+	for name, stub := range map[string]StubProvider{"an unreachable stub": fakeStubProvider{}, "no stub": nil} {
+		t.Run(name, func(t *testing.T) {
+			accepted := filepath.Join(t.TempDir(), "accepted")
+			c := &Context{
+				TB: t, Stub: stub, Harness: piFamilyHarness(""),
+				Spec: driver.Spec{Network: "none"},
+				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
+					"sh", "-c", script, piStartupBusyMarker, accepted),
+			}
+			if err := StepSendPrompt("hello").Run(c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(accepted); err != nil {
+				t.Errorf("the rejected prompt was not submitted again: %v", err)
+			}
+		})
+	}
+}
+
+// Only a harness with a busy notice whose Enter is safe to repeat is watched
+// after an unconfirmable submit; the others are not waited on.
+func TestSubmitUnconfirmedWaitsOnlyForARepeatableBusyNotice(t *testing.T) {
+	for name, drive := range map[string]Driving{
+		"no busy notice":        {},
+		"an interrupting Enter": {StartupBusyMarker: piStartupBusyMarker, EnterInterrupts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
+			start := time.Now()
+			if err := submitUnconfirmed(ses, drive); err != nil {
+				t.Fatal(err)
+			}
+			if waited := time.Since(start); waited >= scaled(busyRecheck) {
+				t.Errorf("waited %s for a notice", waited)
+			}
+		})
+	}
+}
+
+func TestSubmitUnconfirmedReportsAnEnterItCannotSend(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
+	ses.Close()
+	if err := submitUnconfirmed(ses, Driving{}); err == nil {
+		t.Error("got nil error for a closed session")
+	}
+}
+
 // confirmSubmit sends again only while no evidence of the submit arrived: Enter
 // first, then a retype once, then it leaves the failure to the turn check.
 func TestConfirmSubmitResendsOnlyWithoutEvidence(t *testing.T) {
@@ -609,5 +650,41 @@ func TestHostEnvReachesEveryLauncherEnvironment(t *testing.T) {
 		"A_NAME=a",
 	) {
 		t.Errorf("launcher invocation omits the host variable")
+	}
+}
+
+// Only a harness that writes its provider config into the home volume leaves
+// the shared project.
+func TestStepOwnProjectForProviderConfigMovesOnlyHarnessesThatWriteIt(t *testing.T) {
+	shared := &Context{TB: t, Agent: opencode2AgentName, Harness: opencode2Harness, Project: "shared"}
+	if err := StepOwnProjectForProviderConfig("uc1").Run(shared); err != nil || shared.Project != "shared" {
+		t.Errorf("opencode2: project = %q, %v, want the shared one", shared.Project, err)
+	}
+	root := t.TempDir()
+	own := &Context{
+		TB: t, Agent: codexAgentName, Harness: codexHarness, Root: root,
+		Binary: filepath.Join(root, "no-launcher"), Project: "shared",
+	}
+	if err := StepOwnProjectForProviderConfig("uc1").Run(own); err == nil {
+		t.Error("codex: got nil error, want the image build of its own project attempted")
+	}
+}
+
+// A journey that puts a provider config into a harness's home isolates it
+// first: the launcher later removes only the keys it wrote, which leaves a
+// provider codex refuses in the shared home volume.
+func TestJourneysThatWriteAProviderConfigLeaveTheSharedProject(t *testing.T) {
+	writers := []string{StepSeedProviderInVM().Name, StepSeedHostConfig(nil).Name}
+	for _, journey := range Journeys {
+		if !journey.LearnMode || !slices.Contains(journey.Harnesses, codexAgentName) {
+			continue
+		}
+		writes := slices.ContainsFunc(journey.Steps, func(s Step) bool { return slices.Contains(writers, s.Name) })
+		isolates := slices.ContainsFunc(journey.Steps, func(s Step) bool {
+			return strings.Contains(s.Name, "a project of its own")
+		})
+		if writes && !isolates {
+			t.Errorf("journey %q writes a provider config into the shared codex home volume", journey.Name)
+		}
 	}
 }

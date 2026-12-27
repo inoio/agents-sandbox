@@ -14,12 +14,17 @@ type UnitWalkRequest struct {
 	Direction Direction
 	Files     []UnitFile
 	// Shared carries the inputs every member's walk has in common (the user
-	// patterns, the declarations, the omissions). WalkUnit sets Path, Content,
+	// patterns and the declarations). WalkUnit sets Path, Content,
 	// Policy, Direction and UnitDocuments itself.
 	Shared TransferRequest
 	// Adjust, when set, adjusts the request of the member at index in Files, such as the entries the
 	// seed leaves out of that file.
 	Adjust func(index int, request *TransferRequest)
+	// LeftOut are the settings the user switched off, per file path
+	// (ImportReview.LeftOutPaths). They leave every file before any member's
+	// reference is resolved.
+	//exhaustruct:optional
+	LeftOut map[string][][]string
 }
 
 // WalkedMember is one member's outcome, at its index in the request's Files.
@@ -56,7 +61,7 @@ type UnitWalk struct {
 // WalkUnit walks every member the same way for the seed and the write-back:
 // each copied member through Transfer with the other members' documents in
 // view, each uncopied member parsed and checked to hold no path the write-back
-// compares and no reference to an entry the seed leaves out.
+// compares.
 func WalkUnit(req UnitWalkRequest) UnitWalk {
 	documents := make([]*configdecode.TransferDocument, len(req.Files))
 	for index, file := range req.Files {
@@ -64,6 +69,9 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 			// A member that does not parse refuses on its own walk and
 			// declares nothing for the others.
 			documents[index], _ = parseUnitDocument(file)
+			if documents[index] != nil {
+				removeSettings(documents[index], req.LeftOut[file.Path])
+			}
 		}
 	}
 	var walk UnitWalk
@@ -78,6 +86,7 @@ func WalkUnit(req UnitWalkRequest) UnitWalk {
 		request.Path, request.Content = file.Path, file.Content
 		request.Policy, request.Direction = req.Policy, req.Direction
 		request.UnitDocuments = documentsBesides(documents, index)
+		request.LeftOut = req.LeftOut[file.Path]
 		if req.Adjust != nil {
 			req.Adjust(index, &request)
 		}
@@ -124,7 +133,7 @@ func parseUnitDocument(file UnitFile) (*configdecode.TransferDocument, *UnitRefu
 
 // checkUncopiedMember returns an uncopied member's document, or why it refuses
 // the unit: a path the write-back compares would apply beside the managed
-// config, and a reference to an omitted entry would dangle.
+// config.
 func checkUncopiedMember(req UnitWalkRequest, file UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
 	document, refusal := parseUnitDocument(file)
 	if refusal != nil {
@@ -132,9 +141,6 @@ func checkUncopiedMember(req UnitWalkRequest, file UnitFile) (*configdecode.Tran
 	}
 	if HoldsComparedPath(req.Policy, document.Root, nil) {
 		return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
-	}
-	if ReferencesOmittedEntry(document, req.Shared.OmitNames) {
-		return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonOmittedEntryReferenced)}
 	}
 	return document, nil
 }
@@ -184,19 +190,37 @@ func (walk UnitWalk) Installed() []UnitDocument {
 	return documents
 }
 
-// Residue refuses the unit when a literal one member's walk replaced still
-// appears in another member's installed document: each walk checks only its
-// own. The check reads decoded values, so an escaped character does not hide
-// the literal.
+// Residue refuses the unit when a literal one member's walk replaced, or what
+// may be a credential of a setting it removed or of a checked-only member, still
+// appears in a member's installed document: each walk checks only what it
+// replaced itself. The check reads decoded values, so an escaped character does
+// not hide the literal.
 func (walk UnitWalk) Residue() *UnitRefusal {
+	values := walk.checkedOnlyCredentials()
 	for _, source := range walk.Copied() {
+		values = append(values, source.Result.removedCredentials...)
 		for _, credential := range source.Result.Credentials {
-			for _, member := range walk.Copied() {
-				if DocumentContains(member.Result.Installed, credential.Value) {
-					return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
-				}
+			values = append(values, credential.Value)
+		}
+	}
+	for _, value := range values {
+		for _, member := range walk.Copied() {
+			if DocumentContains(member.Result.Installed, value) {
+				return &UnitRefusal{File: member.File.Path, Refusal: FileRefusal(ReasonExcludedPath)}
 			}
 		}
 	}
 	return nil
+}
+
+// checkedOnlyCredentials are the possible credentials of the members that are
+// checked but never installed.
+func (walk UnitWalk) checkedOnlyCredentials() []string {
+	var values []string
+	for _, member := range walk.Members {
+		if member.Document != nil {
+			values = append(values, documentCredentials(member.Document)...)
+		}
+	}
+	return values
 }

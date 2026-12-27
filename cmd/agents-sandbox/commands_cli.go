@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +26,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
+	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
+	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -33,6 +37,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/upgrade"
@@ -144,7 +149,7 @@ func runSetupMenu(
 		return learn.SetupReservation{}, err
 	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seedSetupFromHost(ui, facts, paths, hostHome, opts.Setup)
+		seedSetupFromHost(ui, facts, paths, hostHome, *opts)
 	}
 	if err := outcome.Apply(opts, slug, key.Agent); err != nil {
 		if !state.WriteInstalled(err) {
@@ -161,13 +166,14 @@ func seedSetupFromHost(
 	facts firstrun.Facts,
 	paths configpaths.ConfigPaths,
 	hostHome string,
-	setup bool,
+	opts options.RunOptions,
 ) {
-	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
+	node := newNodeAddition(paths)
+	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent, node))
 	switch {
 	case err != nil:
 		ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
-		if setup {
+		if opts.Setup {
 			ui.Warn("The learning session will start with the configuration in place after the import attempt.")
 		} else if facts.StrictTransfer {
 			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
@@ -175,16 +181,34 @@ func seedSetupFromHost(
 	case seeded.Secrets > 0:
 		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 	}
+	addNode(ui, node, seeded)
 	for _, secret := range seeded.HeaderSecrets {
 		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
 			strings.Join(secret.Path, "."), secret.Host)
 	}
-	for _, location := range seeded.OmittedEntries {
-		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
-			strings.Join(location, "."))
+	reportLeftOutSettings(ui, facts.Agent, opts.Setup, seeded)
+	if len(seeded.DroppedState) > 0 {
+		ui.Infof("first-run setup: left out what %s recorded about its own use on your host: %s",
+			facts.Agent, strings.Join(seeded.DroppedState, ", "))
+	}
+	for _, hook := range seeded.LeftOutHooks {
+		ui.Infof("first-run setup: left out the %s hook `%s`: %s", hook.Event, hook.Shown, hook.Reason)
+	}
+	reportCodexHooks(ui, seeded.CodexHooks)
+	for _, plugin := range seeded.LeftOutPlugins {
+		ui.Infof("first-run setup: left out the plugin `%s`", plugin)
 	}
 	for _, name := range seeded.CreatedSecrets {
 		ui.Infof("first-run setup: created the secret %s", name)
+	}
+	for _, warning := range seeded.ProjectReferenceWarnings {
+		ui.Warnf("first-run setup: %s", termio.EscapeControl(warning))
+	}
+	if seeded.Secrets > 0 || len(seeded.CreatedSecrets) > 0 {
+		launch := interceptconflict.Launch{Paths: paths, Slug: facts.Slug, Agent: facts.Agent, Policy: opts.Network}
+		if warning := launch.SavedSecretWarning(); warning != "" {
+			ui.Warnf("first-run setup: %s", warning)
+		}
 	}
 	if seeded.InstructionFiles != 0 {
 		ui.Infof(
@@ -193,26 +217,77 @@ func seedSetupFromHost(
 			seeded.InstructionDir,
 		)
 	}
+	for _, file := range seeded.UnreviewedInstructions {
+		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
+			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
+	}
+	warnUnchangedHostConfig(ui, facts.Agent, facts.Slug, hostHome,
+		opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
+}
+
+// reportLeftOutSettings names what of the host config the user left out.
+func reportLeftOutSettings(ui termio.Logger, agentName string, setup bool, seeded firstrun.SeedResult) {
+	for _, setting := range seeded.LeftOutSettings {
+		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import", setting)
+	}
+	if seeded.ImportDeclined {
+		ui.Infof("first-run setup: imported nothing of your %s config; it stays on your host", agentName)
+		if !setup {
+			ui.Infof("first-run setup: to import it later, run: agents-sandbox run --agent %s --setup", agentName)
+		}
+	}
+}
+
+func reportCodexHooks(ui termio.Logger, hooks firstrun.HookImport) {
+	for _, problem := range hooks.Problems {
+		ui.Warnf("first-run setup: %s", termio.EscapeControl(problem))
+	}
+	if hooks.Imported > 0 {
+		ui.Infof("first-run setup: imported %d codex hook(s). When codex shows \"Hooks need review\", choose "+
+			"\"Trust all and continue\", or review them with /hooks. Until then they do not run.", hooks.Imported)
+	}
+	if hooks.Declined {
+		ui.Info("first-run setup: no codex hooks were imported; they stay in your host config. " +
+			"Hooks of an earlier import still run in the sandbox: delete ~/.codex/hooks.json there or reset the " +
+			"home volume.")
+	}
 }
 
 // seedOptions loads the user path tier the first-run seed applies and, on an
-// interactive terminal, offers to authorize the unreviewed paths that refuse a
-// host file. A tier entry that authorizes nothing is reported by scope.
-func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
+// interactive terminal, its questions. A tier entry that authorizes nothing is reported by scope.
+func seedOptions(
+	ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string, node *nodeAddition,
+) firstrun.SeedOptions {
 	tier := learnpatterns.Load(paths, slug, agentName)
 	for _, diagnostic := range tier.Diagnostics {
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, CreateSecrets: nil, LookupEnv: nil,
-		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
+		Patterns:           tier.Patterns,
+		ChooseSettings:     nil,
+		SelectHooks:        nil,
+		ImportNodeHooks:    nil,
+		ImportNodeSettings: nil,
+		CreateSecrets:      nil,
+		SelectPlugin:       nil,
+		LookupEnv:          nil,
+		OnLockWait:         func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
-		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
-			return declareUnreviewedPaths(ui, offer)
+		options.ChooseSettings = func(offer firstrun.SummaryOffer) firstrun.SummaryAnswer {
+			return chooseImportSettings(ui, offer)
 		}
-		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
-			return leaveOutEntries(ui, offer)
+		options.ImportNodeHooks = func(hooks []transfer.Hook) bool {
+			return node.offer(ui, hooks)
+		}
+		options.ImportNodeSettings = func(settings []string) bool {
+			return node.offerSettings(ui, settings)
+		}
+		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
+			return selectRunnableHooks(ui, offer)
+		}
+		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
+			return choosePlugin(ui, offer)
 		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
 			return createReferencedSecrets(ui, offer)
@@ -221,30 +296,259 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 	return options
 }
 
-// leaveOutEntries asks, in one confirmation prompt, whether to import a host
-// file without the whole entries that refuse it. The prompt names each entry and
-// the reason, never a value; the entries stay in the host config.
-func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
-	lines := []string{fmt.Sprintf("`%s` holds entries %s cannot import:", offer.HostPath, offer.Agent)}
-	for _, entry := range offer.Entries {
-		lines = append(lines, "  "+strings.Join(entry.Location, ".")+" ("+entry.Reason+")")
+// choosePlugin asks about one plugin of a host file: whether to import it
+// unchanged, or, when it cannot be imported, whether to go on without it.
+func choosePlugin(ui termio.Confirmer, offer firstrun.PluginOffer) firstrun.PluginDecision {
+	const lost = "a check it performs, such as before a tool call, is then missing there"
+	plugin := offer.Plugin
+	var lines []string
+	question := fmt.Sprintf("`%s`: import the plugin `%s`? opencode2 then downloads it and runs it in the sandbox; "+
+		"agents-sandbox has not reviewed it.", offer.HostPath, plugin.Shown)
+	answerNo := "No leaves it out of the sandbox: " + lost + ". It stays in your host config."
+	if plugin.Kind != transfer.PluginImportable {
+		reason, hint := pluginRefusal(offer)
+		question = fmt.Sprintf("`%s`: the plugin `%s` cannot be imported: %s.", offer.HostPath, plugin.Shown, reason)
+		lines = append(lines, hint)
+		answerNo = "Import the rest without it? It stays in your host config; " + lost + "."
 	}
-	lines = append(lines,
-		"Import the rest without them? They stay in your host config and are not copied.")
+	if plugin.Notifier {
+		lines = append(
+			lines,
+			"It is a desktop notification plugin. You likely do not need it: agents-sandbox can alert "+
+				"you itself when a session needs input, finishes or fails. Turn that on with `--notify desktop` or the "+
+				"`notify` setting.",
+		)
+	}
+	lines = append([]string{question}, append(lines, answerNo)...)
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	return err == nil && accepted
+	switch {
+	case err != nil:
+		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
+		return firstrun.PluginStop
+	case plugin.Kind != transfer.PluginImportable && !accepted:
+		// gomutants:disable-next-line RETURN_ZERO reason="PluginStop is the zero PluginDecision"
+		return firstrun.PluginStop
+	case plugin.Kind == transfer.PluginImportable && accepted:
+		return firstrun.PluginImport
+	default:
+		return firstrun.PluginLeaveOut
+	}
+}
+
+// pluginRefusal says why a plugin cannot be imported and how to use it anyway.
+func pluginRefusal(offer firstrun.PluginOffer) (string, string) {
+	byHand := fmt.Sprintf("To use it, add it to `%s` yourself after the import; "+
+		"learn mode then refuses to save changes to that file",
+		filepath.Join(offer.ScopeDir, filepath.Base(offer.HostPath)))
+	switch offer.Plugin.Kind {
+	case transfer.PluginLocalPath:
+		return "it is a local path, and only the config is imported, not the plugin's file",
+			fmt.Sprintf("To use it, copy the plugin file or directory into `%s/` on your host; that directory is "+
+				"copied into the sandbox, where opencode2 loads it.", filepath.Join(offer.ScopeDir, "plugins"))
+	case transfer.PluginWithOptions:
+		return "it carries options, which are not imported", byHand + "."
+	case transfer.PluginImportable, transfer.PluginOtherSource:
+		fallthrough
+	default:
+		return "only a package name or an exact version such as `name@1.2.3` is imported, " +
+				"and none that is very long or looks like a secret",
+			byHand + "; a plain package name needs `" + offer.Plugin.List + ".**` in `learn.safe-key-patterns`."
+	}
+}
+
+// codexAgent is the agent whose hooks have their own review.
+const codexAgent = "codex"
+
+// failureBlocksCall is hookTexts.failedCheck for a hook that blocks on failure,
+// which only codex's review admits.
+const failureBlocksCall = "codex blocks the tool call."
+
+// The answers to the hook question.
+const (
+	importAllHooks = "a"
+	chooseHooks    = "c"
+	importNoHooks  = "n"
+)
+
+// selectRunnableHooks asks which of the hooks that can run in the sandbox to
+// import. It names every hook, so consent covers the commands shown and nothing
+// else. Where none can run, it asks whether to import the file without them.
+func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transfer.Hook, bool) {
+	texts := hookTextsOf(offer.Agent)
+	lines := []string{hookSources(offer)}
+	if len(offer.Blocked) > 0 {
+		lines = append(lines, "These cannot run in the sandbox and are left out:")
+		guards := false
+		for _, hook := range offer.Blocked {
+			lines = append(lines, "  "+hookLine(hook)+" ("+hook.Reason+")")
+			guards = guards || hook.Event == "PreToolUse" || hook.Event == "PermissionRequest"
+		}
+		if guards {
+			lines = append(lines, "A check before a tool call that you rely on is then not active in the sandbox.")
+		}
+	}
+	if len(offer.Runnable) == 0 {
+		lines = append(lines, "Import the rest of the file without them? They stay in your host config.")
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		return nil, err == nil && accepted
+	}
+	lines = append(lines, "These can run there:")
+	scripts := false
+	var needs []hookcheck.Needs
+	for _, hook := range offer.Runnable {
+		lines = append(lines, runnableHookLines(offer, hook)...)
+		scripts = scripts || hook.Script != ""
+		if needed, found := offer.Needs[hook]; found {
+			needs = append(needs, needed)
+		}
+	}
+	lines = append(lines, needHints(needs)...)
+	if scripts {
+		lines = append(lines, "The scripts they call are copied from ~/"+texts.scriptsDir+"/. "+
+			"Their content is not shown, and only common needs of shell scripts are checked: "+
+			"no warning does not mean a script works there.")
+	}
+	if offer.TurnedOffOnHost {
+		lines = append(lines, "Some hooks are turned off on your host; the import does not keep that.")
+	}
+	lines = append(lines, "Import these hooks? "+texts.consent)
+	answer, err := ui.Select(strings.Join(lines, "\n"), []termio.Choice{
+		{Key: importAllHooks, Label: "Import all", Description: "every hook that can run there"},
+		{Key: chooseHooks, Label: "Choose", Description: "decide hook by hook"},
+		{Key: importNoHooks, Label: "Import none", Description: "leave them on your host"},
+	}, importNoHooks)
+	if err != nil {
+		return nil, false
+	}
+	switch answer {
+	case importAllHooks:
+		return offer.Runnable, true
+	case chooseHooks:
+		chosen := chooseEachHook(ui, offer)
+		return chosen, len(chosen) > 0
+	}
+	return nil, false
+}
+
+func hookSources(offer firstrun.HookOffer) string {
+	if len(offer.MoreHostPaths) == 0 {
+		return fmt.Sprintf("`%s` defines hooks for %s.", offer.HostPath, offer.Agent)
+	}
+	paths := append([]string{offer.HostPath}, offer.MoreHostPaths...)
+	return fmt.Sprintf("`%s` define hooks for %s.", strings.Join(paths, "` and `"), offer.Agent)
+}
+
+// hookTexts are the parts of the hook question that depend on the agent.
+type hookTexts struct {
+	scriptsDir string
+	// consent says when an imported hook runs.
+	consent string
+	// failedCheck says what happens to a tool call whose check cannot do its work.
+	failedCheck string
+}
+
+func hookTextsOf(agentName string) hookTexts {
+	if agentName == codexAgent {
+		return hookTexts{
+			scriptsDir: hookcheck.Codex.ScriptsDir,
+			consent: "codex asks you to review them when it first starts in the sandbox. " +
+				"They do not run until you trust them there.",
+			failedCheck: "the tool call still runs, unless the hook itself then denies the call or exits with code 2 " +
+				"and a message on stderr.",
+		}
+	}
+	return hookTexts{
+		scriptsDir:  hookcheck.ClaudeCode.ScriptsDir,
+		consent:     "The agent runs them in the sandbox without asking.",
+		failedCheck: "the tool call still runs, unless the hook itself then exits with code 2 or denies the call.",
+	}
+}
+
+// chooseEachHook asks about one runnable hook at a time. A question that fails
+// selects nothing.
+func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Hook {
+	var chosen []transfer.Hook
+	for _, hook := range offer.Runnable {
+		lines := append([]string{"Import this hook?"}, runnableHookLines(offer, hook)...)
+		accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+		if err != nil {
+			return nil
+		}
+		if accepted {
+			chosen = append(chosen, hook)
+		}
+	}
+	return chosen
+}
+
+// runnableHookLines name a hook that can run and what it will miss.
+func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
+	lines := []string{"  " + hookLine(hook)}
+	if needed, found := offer.Needs[hook]; found {
+		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
+	}
+	if slices.Contains(offer.NeedsNode, hook) {
+		lines = append(lines, "    needs node, which the default sandbox image lacks")
+	}
+	return lines
+}
+
+func hookLine(hook transfer.Hook) string {
+	event := hook.Event
+	if hook.Matcher != "" {
+		event += " [" + hook.Matcher + "]"
+	}
+	return event + ": " + hook.Shown
+}
+
+// needLines say under a hook what it uses that the sandbox will not have.
+func needLines(hook transfer.Hook, needs hookcheck.Needs, texts hookTexts) []string {
+	var lines []string
+	if len(needs.Variables) > 0 {
+		lines = append(lines, "    reads "+termio.EscapeControl(strings.Join(needs.Variables, ", "))+
+			", which the sandbox will not have")
+	}
+	if len(needs.Programs) > 0 {
+		lines = append(lines, "    calls "+termio.EscapeControl(strings.Join(needs.Programs, ", "))+
+			", which the default sandbox image lacks")
+	}
+	if hook.Event == "PreToolUse" && !hook.Background {
+		consequence := texts.failedCheck
+		if hook.BlocksOnFailure {
+			consequence = failureBlocksCall
+		}
+		lines = append(lines, "    If the check fails for lack of it, "+consequence)
+	}
+	return lines
+}
+
+// needHints say once how to provide what the warnings name.
+func needHints(needs []hookcheck.Needs) []string {
+	var hints []string
+	if slices.ContainsFunc(needs, func(needed hookcheck.Needs) bool { return len(needed.Variables) > 0 }) {
+		hints = append(hints, "Set a variable in your project's .agents-sandbox/env, a secret in "+
+			".agents-sandbox/env.secret.yaml.")
+	}
+	if slices.ContainsFunc(needs, func(needed hookcheck.Needs) bool { return len(needed.Programs) > 0 }) {
+		hints = append(hints, "Install a program in your project's .agents-sandbox/Dockerfile.")
+	}
+	return hints
 }
 
 // createReferencedSecrets asks, in one confirmation prompt, whether to create
-// each secret the host config references by {env:NAME} from the host variable
-// of that name. The prompt names the variable, the host, and the header, never a
-// value.
+// each secret the host config references, by {env:NAME} or a codex provider's
+// env_key, from the host variable of that name. The prompt names the variable, the host, and the header limit,
+// never a value.
 func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bool {
 	lines := []string{offer.Agent + "'s host config references secrets that nothing declares:"}
 	for _, secret := range offer.Secrets {
 		line := "  " + secret.EnvVar + " -> " + secret.Host
-		if secret.HeaderField != "" {
-			line += " (" + secret.HeaderField + " header only)"
+		switch len(secret.HeaderFields) {
+		case 0:
+		case 1:
+			line += " (" + secret.HeaderFields[0] + " header only)"
+		default:
+			line += " (authentication headers only)"
 		}
 		lines = append(lines, line)
 	}
@@ -255,45 +559,6 @@ func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bo
 			"placeholder. Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
-}
-
-// declareUnreviewedPaths asks, in one confirmation prompt, whether to save
-// each refused path as the pattern that would be saved for it, naming a path
-// no pattern can name by its rendered location. The preview is part of the
-// prompt, so a log level that hides info messages never hides what is saved.
-// On confirmation it returns the patterns.
-func declareUnreviewedPaths(ui termio.Confirmer, offer firstrun.DeclareOffer) ([]string, bool) {
-	var patterns []string
-	lines := []string{fmt.Sprintf("`%s` holds settings outside the reviewed transfer policy for %s:",
-		offer.HostPath, offer.Agent)}
-	for index, location := range offer.Paths {
-		pattern, ok := offer.Pattern(index)
-		if !ok {
-			lines = append(lines, "  "+strings.Join(location, ".")+" (cannot be named by a pattern)")
-			continue
-		}
-		// The pattern is what gets saved, so it is what the user confirms.
-		if container, isContainer := strings.CutSuffix(pattern, ".**"); isContainer {
-			lines = append(lines, "  "+container+" and everything below it")
-		} else {
-			lines = append(lines, "  "+pattern)
-		}
-		patterns = append(patterns, pattern)
-	}
-	if len(patterns) == 0 {
-		// gomutants:disable-next-line RETURN_TRUE reason="accepting no patterns saves nothing"
-		return nil, false
-	}
-	if secrets := offer.HeaderSecrets; len(secrets) > 0 {
-		lines = append(lines, "Header tokens are stored as secrets for this repository, sent only to the named host"+
-			" and never copied into the VM:")
-		for _, secret := range secrets {
-			lines = append(lines, "  "+strings.Join(secret.Path, ".")+" -> "+secret.Host)
-		}
-	}
-	lines = append(lines, "Allow these settings to be copied for this repository (saved to learn.safe-key-patterns)?")
-	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	return patterns, err == nil && accepted
 }
 
 // sessionRun is the session-start seam: a variable so a cmd test can capture the
@@ -914,7 +1179,7 @@ func registerRunFlags(cmd *cobra.Command) {
 		Bool(flagLearn, false, "let agents-sandbox learn your config from this session")
 	cmd.Flags().Bool(flagSetup, false, "Open the sandbox setup menu again")
 	cmd.Flags().
-		String(flagNotify, "", `Notify on session status: "on", "off", "desktop", or "audio" (--notify <mode> or --notify=<mode>; bare --notify = on)`)
+		String(flagNotify, "", `Notification channels: "on", "off", "desktop", or "audio", for session status (opencode2, claude-code, codex, grok-build, kimi-code, mistral-vibe, qwen-code) and notify-send in the sandbox (every agent); --notify <mode> or --notify=<mode>, bare --notify = on`)
 	if notifyFlag := cmd.Flags().Lookup(flagNotify); notifyFlag != nil {
 		notifyFlag.NoOptDefVal = "on"
 	}

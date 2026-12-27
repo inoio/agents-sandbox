@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -83,6 +84,35 @@ func TestSeedFromHostPlaceholdersStaticSecret(t *testing.T) {
 		Hosts:       []string{"api.custom.example"},
 		Placeholder: "${MOONSHOT_API_KEY}",
 	}, secrets["MOONSHOT_API_KEY"])
+}
+
+// TestSeedFromHostWarnsOfAProjectMentionOfANewSecret pins that the project
+// scope does not refuse a new binding, and that the seed says when project
+// config already mentions the name.
+func TestSeedFromHostWarnsOfAProjectMentionOfANewSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
+	projectConfig := filepath.Join(paths.ProjectConfigDir(), "hermes", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(projectConfig), 0o700))
+	require.NoError(t, os.WriteFile(projectConfig, []byte("key: ${MOONSHOT_API_KEY}\n"), 0o600))
+
+	// A secret declared before the seed sorts ahead of the new one.
+	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "A_EARLIER",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.example"}, Placeholder: "${A_EARLIER}"}))
+
+	seeded, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, seeded.Secrets)
+	require.Len(t, seeded.ProjectReferenceWarnings, 1)
+	require.Contains(t, seeded.ProjectReferenceWarnings[0], projectConfig)
+
+	again, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "already exist")
+	require.Empty(t, again.ProjectReferenceWarnings, "nothing new was bound")
 }
 
 // TestSeedFromHostDropsLoginEntry pins invariant 2: a login store is never
@@ -1086,6 +1116,26 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 	require.Equal(t, testSecrets, string(after))
 }
 
+// TestSeedFromHostReusesAKeyHeaderLimitedSecret pins that a secret an import
+// limited to the key headers serves the same key seeded without a limit.
+func TestSeedFromHostReusesAKeyHeaderLimitedSecret(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	testSecrets := "MOONSHOT_API_KEY:\n  value: sk-inline\n  hosts: [api.custom.example]\n" +
+		"  placeholder: ${MOONSHOT_API_KEY}\n  header_fields: [" + strings.Join(modelsdev.KeyHeaders(), ", ") + "]\n"
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	after, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, testSecrets, string(after))
+}
+
 // TestSeedFromHostRefusesToActivateAnOlderManagedConfig pins that a new secret
 // is not written when a managed config already references its name without a
 // declaration — also the copy the seed is about to replace, whose older content
@@ -1262,25 +1312,18 @@ func readFileString(t *testing.T, path string) string {
 	return string(content)
 }
 
-func TestSeedSecretSpecLimitsOnlyAConfigHeaderToItsField(t *testing.T) {
+// TestSeedSecretSpecNarrowsToTheNamedHeadersOnly: a dotenv key's field is a
+// hint and narrows nothing.
+func TestSeedSecretSpecNarrowsToTheNamedHeadersOnly(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct {
-		path   []string
-		field  string
-		fields []string
-	}{
-		"a config header":          {[]string{"mcp", "headers", "Authorization"}, "authorization", []string{"authorization"}},
-		"a one-segment path":       {[]string{"Authorization"}, "authorization", []string{"authorization"}},
-		"a dotenv hint":            {nil, "authorization", nil},
-		"a config value no header": {[]string{"provider", "x", "options", "apiKey"}, "", nil},
-	} {
-		spec := seedSecretSpec(readback.Credential{
-			Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v",
-			Path: test.path, Field: test.field,
-		})
-
-		require.Equal(t, test.fields, spec.HeaderFields, name)
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v", Field: "authorization",
 	}
+
+	require.Empty(t, seedSecretSpec(credential).HeaderFields)
+
+	credential.HeaderFields = []string{"x-api-key"}
+	require.Equal(t, []string{"x-api-key"}, seedSecretSpec(credential).HeaderFields)
 }
 
 func TestSeedCandidatesLetOnlyTheUnitsOwnPathPastTheCredentialSkip(t *testing.T) {
@@ -1304,4 +1347,27 @@ func hostPathsOf(candidates []seedCandidate) []string {
 		paths = append(paths, candidate.hostPath)
 	}
 	return paths
+}
+
+func TestWriteSeedSecretNamesTheSecretItCouldNotWrite(t *testing.T) {
+	t.Parallel()
+	_, err := writeSeedSecret(t.TempDir(), readback.Credential{EnvVar: "X_API_KEY"})
+
+	require.ErrorContains(t, err, "firstrun: write secret X_API_KEY")
+}
+
+// TestSeedFromHostLimitsAKnownProvidersKeyToItsHeaders pins that the heuristic
+// seed limits a listed provider's key to the headers it is sent in.
+func TestSeedFromHostLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".hermes/config.yaml",
+		"model:\n  provider: openai\n  base_url: https://api.openai.com/v1\n  api_key: sk-inline\n")
+
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
+	require.Equal(t, modelsdev.KeyHeaders(), secrets["OPENAI_API_KEY"].HeaderFields)
 }
