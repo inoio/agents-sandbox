@@ -22,6 +22,7 @@ type fakeClock struct {
 	mu             sync.Mutex
 	current        time.Time
 	sleeps         []time.Duration
+	stops          int
 	afterRequested chan time.Duration
 	afterRelease   chan time.Time
 }
@@ -42,7 +43,17 @@ func (c *fakeClock) Now() time.Time {
 
 func (c *fakeClock) NewTimer(delay time.Duration) (<-chan time.Time, func()) {
 	c.afterRequested <- delay
-	return c.afterRelease, func() {}
+	return c.afterRelease, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.stops++
+	}
+}
+
+func (c *fakeClock) stopsSnapshot() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stops
 }
 
 func (c *fakeClock) Sleep(delay time.Duration) {
@@ -63,6 +74,13 @@ func stubProcClock(t *testing.T, replacement clock) {
 	previous := procClock
 	procClock = replacement
 	t.Cleanup(func() { procClock = previous })
+}
+
+func stubKill(t *testing.T, replacement func(pid int, signal syscall.Signal) error) {
+	t.Helper()
+	previous := kill
+	kill = replacement
+	t.Cleanup(func() { kill = previous })
 }
 
 func TestProcHelper(t *testing.T) {
@@ -129,6 +147,22 @@ func TestProcHelper(t *testing.T) {
 		}
 		<-signals
 		os.Exit(0)
+	case "term-exit-42":
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM)
+		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
+		file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			os.Exit(2)
+		}
+		if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+			os.Exit(2)
+		}
+		if err := file.Close(); err != nil {
+			os.Exit(2)
+		}
+		<-signals
+		os.Exit(42)
 	case "spawn":
 		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
 		//testenv:allow the re-exec'd helper child inherits the parent environment
@@ -320,6 +354,26 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 	})
 }
 
+func TestRunCanceledContextDoesNotStart(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	output, err := Run(ctx, []string{"touch", marker}, Options{})
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Start marker stat = %v, want not exist", statErr)
+	}
+	var commandErr *Error
+	if !errors.As(err, &commandErr) {
+		t.Fatalf("err = %v (%T), want *Error", err, err)
+	}
+	if commandErr.ExitCode != 1 || commandErr.Stderr != context.Canceled.Error() {
+		t.Fatalf("Error = %+v, want status 1 and context canceled stderr", commandErr)
+	}
+	if output != (Output{}) {
+		t.Fatalf("Output = %+v, want zero output", output)
+	}
+}
+
 func TestWaitForGroupGone(t *testing.T) {
 	t.Run("times out against the injected clock", func(t *testing.T) {
 		clock := newFakeClock()
@@ -329,6 +383,9 @@ func TestWaitForGroupGone(t *testing.T) {
 			t.Fatal("waitForGroupGone reported the live test process group gone")
 		}
 		sleeps := clock.sleepsSnapshot()
+		if len(sleeps) == 0 || sleeps[0] != 10*time.Millisecond {
+			t.Fatalf("first sleep = %v, want 10ms poll interval", sleeps)
+		}
 		var total time.Duration
 		for _, delay := range sleeps {
 			if delay > 10*time.Millisecond {
@@ -341,6 +398,19 @@ func TestWaitForGroupGone(t *testing.T) {
 		}
 	})
 
+	t.Run("sleeps the final nanosecond before timeout", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		pgid := syscall.Getpgrp()
+		if gone := waitForGroupGone(pgid, time.Nanosecond); gone {
+			t.Fatal("waitForGroupGone reported the live test process group gone")
+		}
+		sleeps := clock.sleepsSnapshot()
+		if len(sleeps) != 1 || sleeps[0] != time.Nanosecond {
+			t.Fatalf("sleeps = %v, want one 1ns sleep", sleeps)
+		}
+	})
+
 	t.Run("returns immediately for a vanished group", func(t *testing.T) {
 		clock := newFakeClock()
 		stubProcClock(t, clock)
@@ -349,6 +419,100 @@ func TestWaitForGroupGone(t *testing.T) {
 		}
 		if sleeps := clock.sleepsSnapshot(); len(sleeps) != 0 {
 			t.Fatalf("slept %v for a vanished group", sleeps)
+		}
+	})
+}
+
+func TestGroupAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "alive", err: nil, want: true},
+		{name: "eperm", err: syscall.EPERM, want: true},
+		{name: "esrch", err: syscall.ESRCH, want: false},
+		{name: "other", err: errors.New("boom"), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubKill(t, func(int, syscall.Signal) error { return tc.err })
+			if got := groupAlive(4242); got != tc.want {
+				t.Fatalf("groupAlive = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminateGroup(t *testing.T) {
+	type killCall struct {
+		pid    int
+		signal syscall.Signal
+	}
+
+	t.Run("gone group returns without signals", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			return syscall.ESRCH
+		})
+		terminateGroup(4242, 25*time.Millisecond)
+		if len(calls) != 1 || calls[0].signal != 0 {
+			t.Fatalf("kill calls = %+v, want a single existence probe", calls)
+		}
+	})
+
+	t.Run("group gone after TERM returns before SIGKILL", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		alive := true
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			if signal == 0 && !alive {
+				return syscall.ESRCH
+			}
+			if signal == syscall.SIGTERM {
+				alive = false
+			}
+			return nil
+		})
+		terminateGroup(4242, 25*time.Millisecond)
+		for _, call := range calls {
+			if call.signal == syscall.SIGKILL {
+				t.Fatalf("kill calls = %+v, want no SIGKILL after graceful exit", calls)
+			}
+		}
+	})
+
+	t.Run("term-ignoring group receives group SIGKILL", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		alive := true
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			if signal == 0 && !alive {
+				return syscall.ESRCH
+			}
+			if signal == syscall.SIGKILL {
+				alive = false
+			}
+			return nil
+		})
+		terminateGroup(4242, 25*time.Millisecond)
+		found := false
+		for _, call := range calls {
+			if call.signal == syscall.SIGKILL {
+				found = true
+				if call.pid != -4242 {
+					t.Fatalf("SIGKILL pid = %d, want group -4242", call.pid)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("kill calls = %+v, want a SIGKILL", calls)
 		}
 	})
 }
@@ -431,6 +595,12 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 }
 
 func TestRealClockTimerAndEarlyTermination(t *testing.T) {
+	started := time.Now()
+	(realClock{}).Sleep(20 * time.Millisecond)
+	if elapsed := time.Since(started); elapsed < 10*time.Millisecond {
+		t.Fatalf("realClock.Sleep returned after %s, want at least 10ms", elapsed)
+	}
+
 	timer, stop := (realClock{}).NewTimer(time.Millisecond)
 	<-timer
 	stop()
@@ -466,11 +636,199 @@ func TestRealClockTimerAndEarlyTermination(t *testing.T) {
 	cancelRun()
 	select {
 	case got := <-results:
-		if got.err == nil {
-			t.Fatal("canceled Run returned nil error")
+		var commandErr *Error
+		if !errors.As(got.err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+		}
+		if commandErr.ExitCode != 1 {
+			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return after the child exited on SIGTERM")
+	}
+	if got := rtClock.stopsSnapshot(); got != 1 {
+		t.Fatalf("grace timer stops = %d, want 1", got)
+	}
+}
+
+func TestRunGraceBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		grace     time.Duration
+		wantGrace time.Duration
+	}{
+		{name: "zero uses default", grace: 0, wantGrace: defaultGrace},
+		{name: "one nanosecond is preserved", grace: time.Nanosecond, wantGrace: time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeClock()
+			stubProcClock(t, clock)
+			fifo := filepath.Join(t.TempDir(), "ready.fifo")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatalf("Mkfifo: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type result struct {
+				output Output
+				err    error
+			}
+			results := make(chan result, 1)
+			go func() {
+				output, err := Run(ctx, helperCommand(t), Options{
+					Env:   helperEnv("ignore-term", "PROC_HELPER_READY_FIFO="+fifo),
+					Grace: tc.grace,
+				})
+				results <- result{output: output, err: err}
+			}()
+			pid := readReadyFIFO(t, fifo)
+			cancel()
+			select {
+			case gotGrace := <-clock.afterRequested:
+				if gotGrace != tc.wantGrace {
+					t.Fatalf("grace wait = %s, want %s", gotGrace, tc.wantGrace)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Run did not wait for the grace period")
+			}
+			clock.afterRelease <- time.Unix(1, 0)
+			select {
+			case got := <-results:
+				var commandErr *Error
+				if !errors.As(got.err, &commandErr) || commandErr.ExitCode != 1 {
+					t.Fatalf("err = %v, want *Error with status 1", got.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Run did not return after the grace period")
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("term-ignoring child %d still exists: %v", pid, err)
+			}
+		})
+	}
+}
+
+func TestRunPreservesExitCodeAfterTerm(t *testing.T) {
+	rtClock := newFakeClock()
+	stubProcClock(t, rtClock)
+	fifo := filepath.Join(t.TempDir(), "ready.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		output Output
+		err    error
+	}
+	results := make(chan result, 1)
+	go func() {
+		output, err := Run(ctx, helperCommand(t), Options{
+			Env:   helperEnv("term-exit-42", "PROC_HELPER_READY_FIFO="+fifo),
+			Grace: time.Second,
+		})
+		results <- result{output: output, err: err}
+	}()
+	pid := readReadyFIFO(t, fifo)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	cancel()
+	select {
+	case got := <-results:
+		var commandErr *Error
+		if !errors.As(got.err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+		}
+		if commandErr.ExitCode != 42 {
+			t.Fatalf("ExitCode = %d, want 42", commandErr.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the child exited on SIGTERM")
+	}
+	if got := rtClock.stopsSnapshot(); got != 1 {
+		t.Fatalf("grace timer stops = %d, want 1", got)
+	}
+}
+
+func TestRunPreservesExitCodeAfterTimeoutKill(t *testing.T) {
+	clock := newFakeClock()
+	stubProcClock(t, clock)
+	fifo := filepath.Join(t.TempDir(), "ready.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	type killCall struct {
+		pid    int
+		signal syscall.Signal
+	}
+	var calls []killCall
+	droppedTerm := false
+	stubKill(t, func(pid int, signal syscall.Signal) error {
+		calls = append(calls, killCall{pid: pid, signal: signal})
+		if signal == syscall.SIGTERM && !droppedTerm {
+			droppedTerm = true
+			return nil
+		}
+		if signal == syscall.SIGKILL {
+			return syscall.Kill(pid, syscall.SIGTERM)
+		}
+		return syscall.Kill(pid, signal)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		output Output
+		err    error
+	}
+	results := make(chan result, 1)
+	go func() {
+		output, err := Run(ctx, helperCommand(t), Options{
+			Env:   helperEnv("term-exit-42", "PROC_HELPER_READY_FIFO="+fifo),
+			Grace: time.Second,
+		})
+		results <- result{output: output, err: err}
+	}()
+	pid := readReadyFIFO(t, fifo)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	cancel()
+	select {
+	case gotGrace := <-clock.afterRequested:
+		if gotGrace != time.Second {
+			t.Fatalf("grace wait = %s, want 1s", gotGrace)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not wait for the grace period")
+	}
+	clock.afterRelease <- time.Unix(1, 0)
+	select {
+	case got := <-results:
+		var commandErr *Error
+		if !errors.As(got.err, &commandErr) {
+			t.Fatalf("err = %v (%T), want *Error", got.err, got.err)
+		}
+		if commandErr.ExitCode != 42 {
+			t.Fatalf("ExitCode = %d, want 42", commandErr.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the timeout branch")
+	}
+	foundTerm := false
+	foundKill := false
+	for _, call := range calls {
+		if call.signal == syscall.SIGTERM {
+			foundTerm = true
+			if call.pid != -pid {
+				t.Fatalf("SIGTERM pid = %d, want group -%d", call.pid, pid)
+			}
+		}
+		if call.signal == syscall.SIGKILL {
+			foundKill = true
+			if call.pid != -pid {
+				t.Fatalf("SIGKILL pid = %d, want group -%d", call.pid, pid)
+			}
+		}
+	}
+	if !foundTerm || !foundKill {
+		t.Fatalf("kill calls = %+v, want SIGTERM and SIGKILL calls", calls)
 	}
 }
 
@@ -480,9 +838,11 @@ func TestCreateTempFailures(t *testing.T) {
 	createTempFile = func(string, string) (*os.File, error) {
 		return nil, errors.New("no temp files")
 	}
-	if _, err := Run(context.Background(), []string{"true"}, Options{}); err == nil ||
-		!strings.Contains(err.Error(), "no temp files") {
-		t.Fatalf("first temp failure err = %v, want no temp files", err)
+	_, err := Run(context.Background(), []string{"true"}, Options{})
+	var commandErr *Error
+	if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 ||
+		!strings.Contains(commandErr.Stderr, "no temp files") {
+		t.Fatalf("first temp failure err = %v, want *Error status 1 with no temp files", err)
 	}
 
 	calls := 0
@@ -493,9 +853,11 @@ func TestCreateTempFailures(t *testing.T) {
 		}
 		return os.CreateTemp(dir, pattern)
 	}
-	if _, err := Run(context.Background(), []string{"true"}, Options{}); err == nil ||
-		!strings.Contains(err.Error(), "second temp failed") {
-		t.Fatalf("second temp failure err = %v, want second temp failed", err)
+	commandErr = nil
+	_, err = Run(context.Background(), []string{"true"}, Options{})
+	if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 ||
+		!strings.Contains(commandErr.Stderr, "second temp failed") {
+		t.Fatalf("second temp failure err = %v, want *Error status 1 with second temp failed", err)
 	}
 }
 

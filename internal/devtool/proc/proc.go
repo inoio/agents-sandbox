@@ -37,6 +37,8 @@ var procClock clock = realClock{}
 
 var createTempFile = os.CreateTemp
 
+var kill = syscall.Kill
+
 // Options controls one child execution.
 type Options struct {
 	Dir   string
@@ -127,7 +129,7 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		return Output{}, &Error{Stderr: err.Error(), ExitCode: 2}
 	}
 	pid := command.Process.Pid
-	done := make(chan error, 1)
+	done := make(chan error)
 	go func() { done <- command.Wait() }()
 
 	var waitErr error
@@ -136,13 +138,13 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	case waitErr = <-done:
 	case <-ctx.Done():
 		canceled = true
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		_ = kill(-pid, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
 		case waitErr = <-done:
 			stopTimer()
 		case <-timeout:
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = kill(-pid, syscall.SIGKILL)
 			waitErr = <-done
 		}
 	}
@@ -165,16 +167,16 @@ func terminateGroup(pid int, grace time.Duration) {
 	if !groupAlive(pid) {
 		return
 	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = kill(-pid, syscall.SIGTERM)
 	if waitForGroupGone(pid, grace) {
 		return
 	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = kill(-pid, syscall.SIGKILL)
 	_ = waitForGroupGone(pid, grace)
 }
 
 func groupAlive(pid int) bool {
-	err := syscall.Kill(-pid, 0)
+	err := kill(-pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
