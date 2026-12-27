@@ -441,18 +441,18 @@ Scenario: imported-key-upstream
   And the user answers the exit prompt with Save all
   And the user stops the project VM
   And later runs may reach public hosts
+  And the harness's state is no longer provisioned from the host
   And the user runs `agents-sandbox run`
-  And the user answers what the harness asks at its start
   Then the harness TUI comes up
   # check
   And the VM's variable for the secret holds a value other than the key
+  # check
+  And the VM's config names the key by reference and nothing there holds it
   When the user sends the prompt "journeys imported key turn"
   # check
   Then the harness shows the stub's reply
   # check
   And the provider's host receives the turn with the real key in its header
-  # check
-  And the VM's config names the key by reference and nothing there holds it
 ```
 
 ## core-session

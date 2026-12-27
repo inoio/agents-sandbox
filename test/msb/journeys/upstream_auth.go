@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -31,9 +32,8 @@ type upstreamAuth struct {
 	hostConfig func(*Context) (map[string]string, error)
 	// hostEnv are the host variables that setup refers to.
 	hostEnv map[string]string
-	// dialog answers the import's questions, up to the running harness, and
-	// startDialog what a later start asks.
-	dialog, startDialog func() []Step
+	// dialog answers the import's questions, up to the running harness.
+	dialog func() []Step
 }
 
 // The synthetic keys and hosts of the imported-key journey.
@@ -88,9 +88,6 @@ var upstreamAuths = map[string]upstreamAuth{
 				StepAssertClaudeAsksToApproveTheKey(),
 				StepApproveClaudeKey(),
 			}
-		},
-		startDialog: func() []Step {
-			return []Step{StepAssertClaudeAsksToApproveTheKey(), StepApproveClaudeKey()}
 		},
 	},
 	codexAgentName: {
@@ -165,16 +162,14 @@ var importedKeyUpstreamJourney = Journey{
 		// observation proxy takes the outbound proxy's place, so the turn is sent
 		// by a later, ordinary run.
 		And(StepLetTheSandboxReachPublicHosts()),
+		And(StepKeepTheHarnessStateInTheVM()),
 		And(StepLaunch("run")),
-		And(StepAnswerUpstreamStart()),
 		Then(StepWaitReady()),
 		And(StepAssertVMHoldsOnlyTheImportedPlaceholder()),
+		And(StepAssertVMConfigHoldsNoImportedKey()),
 		When(StepSendPrompt("journeys imported key turn")),
 		Then(StepAssertReplyShown()),
 		And(StepAssertImportedKeyReachedProvider()),
-		// After the turn: a second shell client before it leaves claude-code
-		// signed out.
-		And(StepAssertVMConfigHoldsNoImportedKey()),
 	},
 }
 
@@ -188,23 +183,37 @@ func StepLetTheSandboxReachPublicHosts() Step {
 	}}
 }
 
-// StepAnswerUpstreamStart answers what the harness asks on a start with the
-// imported setup.
-func StepAnswerUpstreamStart() Step {
-	return Step{Name: "the user answers what the harness asks at its start", Run: func(c *Context) error {
-		facts, err := upstreamAuthFor(c)
+// StepKeepTheHarnessStateInTheVM ends the provisioning of the harness's startup
+// seeds as `home:` files. The launcher writes those again for every client that
+// attaches, over what the harness recorded there since, such as claude-code's
+// approval of the key. The home volume keeps what the first start was given.
+func StepKeepTheHarnessStateInTheVM() Step {
+	return Step{Name: "the harness's state is no longer provisioned from the host", Run: func(c *Context) error {
+		path := filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName, "config.json")
+		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("read the launcher config: %w", err)
 		}
-		return runSteps(c, facts.startDialog)
+		var config map[string]json.RawMessage
+		if err = json.Unmarshal(data, &config); err != nil {
+			return fmt.Errorf("decode the launcher config: %w", err)
+		}
+		delete(config, "home")
+		data, err = json.Marshal(config)
+		// gomutants:disable-next-line BRANCH_IF reason="marshalling a map[string]json.RawMessage cannot fail"
+		if err != nil {
+			return fmt.Errorf("encode the launcher config: %w", err)
+		}
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the file exists, so the write keeps its mode"
+		if err = os.WriteFile(path, data, 0o600); err != nil {
+			return fmt.Errorf("write the launcher config: %w", err)
+		}
+		return nil
 	}}
 }
 
-// runSteps runs the steps of a harness's dialog, none for a nil dialog.
+// runSteps runs the steps of a harness's dialog.
 func runSteps(c *Context, dialog func() []Step) error {
-	if dialog == nil {
-		return nil
-	}
 	for _, step := range dialog() {
 		if err := step.Run(c); err != nil {
 			return fmt.Errorf("%s: %w", step.Name, err)

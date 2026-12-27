@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -205,7 +206,7 @@ func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 		}
 	}
 	for _, step := range []Step{
-		StepSeedProviderStandIn(), StepSeedUpstreamHostSetup(), StepAnswerUpstreamImport(), StepAnswerUpstreamStart(),
+		StepSeedProviderStandIn(), StepSeedUpstreamHostSetup(), StepAnswerUpstreamImport(),
 		StepAssertImportedSecretScope(), StepAssertVMHoldsOnlyTheImportedPlaceholder(),
 		StepAssertImportedKeyReachedProvider(), StepAssertVMConfigHoldsNoImportedKey(),
 	} {
@@ -239,9 +240,6 @@ func TestRunStepsStopsAtTheFailingStep(t *testing.T) {
 	}
 	if err := runSteps(&Context{}, dialog); !errors.Is(err, failure) || ran != 2 {
 		t.Errorf("error %v after %d steps", err, ran)
-	}
-	if err := runSteps(&Context{}, nil); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -388,5 +386,65 @@ func TestImportedSecretScopeReportsAProjectItCannotName(t *testing.T) {
 	}
 	if err := StepAssertImportedSecretScope().Run(c); err == nil || err.Error() != cause.Error() {
 		t.Errorf("error %v, want %v", err, cause)
+	}
+}
+
+func TestKeepingTheHarnessStateDropsOnlyTheHomeSeeds(t *testing.T) {
+	home := t.TempDir()
+	seeds := driver.Seeds{HomeManifest: map[string]string{driver.ClaudeCodeConfigPath: driver.ClaudeCodeSmokeConfig}}
+	if err := seeds.Apply(home, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepKeepTheHarnessStateInTheVM().Run(&Context{Home: home}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, isolatedConfigDir, launcherConfigDirName, "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err = json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if _, provisioned := config["home"]; provisioned || config["provision-host-config"] != true {
+		t.Errorf("config = %s", data)
+	}
+}
+
+// A launcher config the step cannot read, decode or write stops it with its
+// cause.
+func TestKeepingTheHarnessStateReportsALauncherConfigItCannotEdit(t *testing.T) {
+	run := func(prepare func(path string)) error {
+		home := t.TempDir()
+		directory := filepath.Join(home, isolatedConfigDir, launcherConfigDirName)
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		prepare(filepath.Join(directory, "config.json"))
+		return StepKeepTheHarnessStateInTheVM().Run(&Context{Home: home})
+	}
+	write := func(content string, mode fs.FileMode) func(string) {
+		return func(path string) {
+			if err := os.WriteFile(path, []byte(content), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	err := run(func(string) {})
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "read the launcher config") {
+		t.Errorf("absent config: %v", err)
+	}
+	err = run(write("not JSON", 0o600))
+	_, isSyntaxError := errors.AsType[*json.SyntaxError](err)
+	if !isSyntaxError || !strings.Contains(err.Error(), "decode the launcher config") {
+		t.Errorf("malformed config: %v", err)
+	}
+	if os.Geteuid() == 0 {
+		return // uid 0 writes a read-only file.
+	}
+	err = run(write("{}", 0o400))
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "write the launcher config") {
+		t.Errorf("read-only config: %v", err)
 	}
 }

@@ -139,10 +139,12 @@ at the provider. opencode2 imports a literal `provider.anthropic` key and claude
 - **The turn is sent by a later run.** The session after "Learn from my host setup" is a learning session, whose
   observation proxy replaces the configured outbound proxy, so the journey quits it, stops the VM, and runs again
   under the `public` profile.
+- **The harness's state is seeded once.** The startup smoke's seeds are `home:` files, which the launcher writes again
+  for every client that attaches. Before the later run the journey drops them: otherwise a `shell` beside claude-code
+  overwrites `~/.claude.json`, and with it the approval of the key, and the turn answers `Not logged in`.
 - **Evidence.** The VM's variable does not hold the key; the managed config the harness reads names it by reference
   (the placeholder, for codex the variable's name), and no file in the VM's home or system config holds it, the shell
-  history aside, which the journey's own checks write. That check follows the turn, because a second `shell` client
-  before it leaves claude-code signed out. Every turn the stub received came over TLS with the
+  history aside, which the journey's own checks write. Every turn the stub received came over TLS with the
   provider's name as SNI and `Host` and carried the key in the provider's header; `env.secret.yaml` limits the secret
   to that host and its key headers.
 
