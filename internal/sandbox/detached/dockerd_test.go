@@ -952,6 +952,30 @@ func TestStartDockerdIfPresentRetriesATimedOutPreCheck(t *testing.T) {
 	}
 }
 
+// TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled pins that a canceled
+// context ends the timed-out pre-check retry wait.
+func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	healthy, detail := probeDockerdReadyForReuse(ctx, sb, time.Second, time.Hour)
+	if healthy {
+		t.Error("healthy = true, want unhealthy after the canceled retry wait")
+	}
+	if !strings.Contains(detail, "timed out") {
+		t.Errorf("detail = %q, want the timed-out probe detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe before cancellation ended the retries", sb.calls)
+	}
+}
+
 // TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries pins that persistent
 // pre-check timeouts end at the readiness window and proceed to replace the
 // engine rather than retrying forever.
