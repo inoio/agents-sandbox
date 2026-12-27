@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func runRequest(t *testing.T, options RequestOptions, deps Deps) (int, string, string) {
@@ -47,6 +50,19 @@ func TestRequestPreflight(t *testing.T) {
 		}
 		if len(fake.calls) == 0 || !strings.HasPrefix(fake.calls[0], "pr view 42 --json changedFiles,labels") {
 			t.Errorf("calls = %v, want the PR preflight first", fake.calls)
+		}
+	})
+
+	t.Run("accepts pull request one", func(t *testing.T) {
+		fake := newAllowanceFake()
+
+		status, stdout, stderr := runRequest(t, RequestOptions{PullRequest: 1, Comment: false}, requestDeps(fake, now))
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stdout %q stderr %q", status, stdout, stderr)
+		}
+		if !callsContain(fake.calls, "pr view 1 --json changedFiles,labels") {
+			t.Errorf("calls = %v, want PR 1 preflight", fake.calls)
 		}
 	})
 
@@ -264,6 +280,9 @@ func TestRequestMalformedPullRequestAndPlainErrors(t *testing.T) {
 		if status != 1 || !strings.Contains(stderr, "could not read PR #42") {
 			t.Fatalf("status = %d stderr = %q", status, stderr)
 		}
+		if !strings.Contains(stderr, "not json") {
+			t.Fatalf("stderr = %q, want the malformed response detail", stderr)
+		}
 	})
 	t.Run("plain pull request error uses its message", func(t *testing.T) {
 		fake := newAllowanceFake()
@@ -279,10 +298,94 @@ func TestRequestFailureDetailHelpers(t *testing.T) {
 	if got := failureDetail("", &gh.CommandError{Stderr: "srv failure", ExitCode: 1}); got != "srv failure" {
 		t.Fatalf("failureDetail command error = %q", got)
 	}
+	if got := failureDetail("  combined detail\n", errors.New("plain failure")); got != "combined detail" {
+		t.Fatalf("failureDetail combined = %q", got)
+	}
 	if got := failureDetail("", errors.New("plain failure")); got != "plain failure" {
 		t.Fatalf("failureDetail plain error = %q", got)
 	}
+	_, exitErr := exec.Command("sh", "-c", "printf 'exec detail\\n' >&2; exit 3").Output()
+	if exitErr == nil {
+		t.Fatal("expected the helper command to fail")
+	}
+	if got := failureDetail("", exitErr); got != "exec detail" {
+		t.Fatalf("failureDetail exec error = %q", got)
+	}
 	if got := detailOrFallback("   ", "fallback"); got != "fallback" {
 		t.Fatalf("detailOrFallback blank = %q", got)
+	}
+}
+
+func TestRequestDefaultDeps(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = "pr" ]; then
+  case "$2" in
+    view) printf '{"changedFiles":0,"labels":[]}\n' ;;
+    edit|comment) ;;
+    *) printf 'unexpected pr %s\n' "$2" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  case "$2" in
+    user) printf '{"login":"me"}\n' ;;
+    *issues/comments*) printf '[]\n' ;;
+    *issues/events*) printf '[]\n' ;;
+    *) printf 'unexpected api %s\n' "$2" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+printf 'unexpected %s\n' "$*" >&2
+exit 1
+`
+	testutil.WriteExecutable(t, filepath.Join(dir, "gh"), []byte(script))
+	t.Setenv("PATH", dir)
+
+	status, stdout, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, Deps{})
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stdout %q stderr %q", status, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "review-ready label") {
+		t.Errorf("stdout = %q, want label success line", stdout)
+	}
+}
+
+func TestReadPullRequestPreflightChangedFiles(t *testing.T) {
+	cases := map[string]struct {
+		response string
+		want     int
+	}{
+		"missing":   {response: `{"labels":[]}`, want: 0},
+		"null":      {response: `{"changedFiles":null,"labels":[]}`, want: 0},
+		"one digit": {response: `{"changedFiles":5,"labels":[]}`, want: 5},
+		"many":      {response: `{"changedFiles":100,"labels":[]}`, want: 100},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := newAllowanceFake()
+			fake.prViewResponse = tc.response
+			preflight, detail, err := readPullRequestPreflight(
+				context.Background(),
+				fake.runner(),
+				"42",
+			)
+			if err != nil {
+				t.Fatalf("readPullRequestPreflight: %v (detail %q)", err, detail)
+			}
+			if preflight.ChangedFiles != tc.want {
+				t.Fatalf("ChangedFiles = %d, want %d", preflight.ChangedFiles, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadPullRequestPreflightCommandErrorWinsOverJSON(t *testing.T) {
+	fake := newAllowanceFake()
+	fake.prViewErr = errors.New("partial failure")
+	fake.prViewErrStdout = `{"changedFiles":12,"labels":[]}`
+	_, _, err := readPullRequestPreflight(context.Background(), fake.runner(), "42")
+	if !errors.Is(err, errReadPullRequest) {
+		t.Fatalf("err = %v, want errReadPullRequest", err)
 	}
 }

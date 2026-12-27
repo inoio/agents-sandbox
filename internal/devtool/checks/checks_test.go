@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
 const (
@@ -28,6 +30,7 @@ func (c *fakeClock) Now() time.Time { return c.now }
 type recordingSleeper struct {
 	clock  *fakeClock
 	sleeps []time.Duration
+	err    error
 }
 
 func (s *recordingSleeper) Sleep(ctx context.Context, delay time.Duration) error {
@@ -35,6 +38,9 @@ func (s *recordingSleeper) Sleep(ctx context.Context, delay time.Duration) error
 		return err
 	}
 	s.sleeps = append(s.sleeps, delay)
+	if s.err != nil {
+		return s.err
+	}
 	s.clock.now = s.clock.now.Add(delay)
 	return nil
 }
@@ -230,6 +236,7 @@ func TestWaitAdvisory(t *testing.T) {
 	t.Run("advisory failure names the advisory check", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
 		fake.allReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("aaa-pass", "pass", ""),
 			checkEntry("lint", "pass", ""),
 			checkEntry("codecov/patch", "fail", ""),
 		)}}
@@ -282,6 +289,9 @@ func TestWaitAdvisory(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "a check failed at "+testHead+": lint") {
 			t.Errorf("stderr = %q, want failed check line", stderr)
+		}
+		if len(sleeper.sleeps) != 0 {
+			t.Errorf("sleeps = %v, want no retry after a final failure", sleeper.sleeps)
 		}
 	})
 
@@ -521,6 +531,9 @@ func TestWaitHeadBinding(t *testing.T) {
 		if !strings.Contains(stderr, "head moved from "+testHead+" to "+testMoved) {
 			t.Errorf("stderr = %q, want head moved", stderr)
 		}
+		if len(sleeper.sleeps) != 0 {
+			t.Errorf("sleeps = %v, want no retry after the head moved", sleeper.sleeps)
+		}
 	})
 
 	t.Run("head re-read failure retries", func(t *testing.T) {
@@ -594,6 +607,33 @@ func TestWaitHeadBinding(t *testing.T) {
 		}
 		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
 			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+		}
+		for _, call := range fake.calls {
+			if strings.Contains(call, "pr checks") {
+				t.Errorf("calls = %v, want no checks read after the head read timed out", fake.calls)
+			}
+		}
+	})
+
+	t.Run("head re-read sleep failure returns timeout status", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.headReplies = []ghReply{
+			{stdout: fmt.Sprintf(`{"headRefOid":%q}`, testHead)},
+			{err: errors.New("HTTP 502: Bad Gateway")},
+		}
+		fake.allReplies = []ghReply{passAll}
+		sleeper.err = errors.New("sleep interrupted")
+
+		status, stdout, stderr := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stdout %q stderr %q", status, stdout, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "after reading checks; retrying in 1s") {
+			t.Errorf("stderr = %q, want the head re-read retry line", stderr)
 		}
 	})
 }
@@ -740,6 +780,27 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
 		}
 	})
+
+	t.Run("sleeps a nanosecond remaining budget", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
+
+		status, _, _ := runWait(
+			t,
+			Options{Timeout: time.Second, Interval: time.Second - time.Nanosecond},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		want := []time.Duration{time.Second - time.Nanosecond, time.Nanosecond}
+		if !slices.Equal(sleeper.sleeps, want) {
+			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		}
+	})
 }
 
 func TestWaitReadFailures(t *testing.T) {
@@ -880,5 +941,205 @@ func TestParseChecksEdgeCases(t *testing.T) {
 	verdict := evaluateVerdict(all, required, false)
 	if verdict.kind != verdictPass || len(verdict.advisory) != 0 {
 		t.Fatalf("verdict = %+v, want pass with no advisory", verdict)
+	}
+}
+
+func TestWaitNilSleeperUsesRealSleeper(t *testing.T) {
+	fake, _, _ := newWaitHarness()
+	fake.allFallback = &ghReply{stdout: checksJSON(checkEntry("test", "pending", ""))}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	status := Wait(
+		ctx,
+		Options{
+			PullRequest: 42,
+			HeadSHA:     testHead,
+			Timeout:     time.Hour,
+			Interval:    time.Hour,
+			MaxBackoff:  time.Hour,
+		},
+		fake,
+		nil,
+		nil,
+		&stdout,
+		&stderr,
+	)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if !strings.Contains(stderr.String(), "checks pending") {
+		t.Errorf("stderr = %q, want the pending retry line", stderr.String())
+	}
+}
+
+func TestReadHeadErrorPropagation(t *testing.T) {
+	sentinel := errors.New("head read failed")
+	fake := &fakeGH{headFallback: &ghReply{err: sentinel}}
+	deadline := poll.NewDeadline(nil, time.Minute)
+	if _, err := readHead(context.Background(), fake, deadline, 42); !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want the head read error", err)
+	}
+}
+
+func TestChecksVerdictReadErrors(t *testing.T) {
+	pass := checksJSON(checkEntry("test", "pass", ""))
+	readFailure := errors.New("gh read failed")
+	deadline := poll.NewDeadline(nil, time.Minute)
+
+	t.Run("required-only read error wins over valid stdout", func(t *testing.T) {
+		fake := &fakeGH{}
+		fake.requiredReplies = []ghReply{{stdout: pass, err: readFailure}}
+		got := checksVerdict(
+			context.Background(),
+			Options{PullRequest: 42, RequiredOnly: true},
+			fake,
+			deadline,
+		)
+		if got.kind != verdictError {
+			t.Fatalf("kind = %v, want verdictError", got.kind)
+		}
+	})
+
+	t.Run("all-checks read error wins over valid stdout", func(t *testing.T) {
+		fake := &fakeGH{}
+		fake.allReplies = []ghReply{{stdout: pass, err: readFailure}}
+		fake.requiredReplies = []ghReply{{stdout: pass}}
+		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
+		if got.kind != verdictError {
+			t.Fatalf("kind = %v, want verdictError", got.kind)
+		}
+	})
+
+	t.Run("required-checks read error wins over valid stdout", func(t *testing.T) {
+		fake := &fakeGH{}
+		fake.allReplies = []ghReply{{stdout: pass}}
+		fake.requiredReplies = []ghReply{{stdout: pass, err: readFailure}}
+		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
+		if got.kind != verdictError {
+			t.Fatalf("kind = %v, want verdictError", got.kind)
+		}
+	})
+
+	t.Run("malformed all-checks payload fails even with valid required checks", func(t *testing.T) {
+		fake := &fakeGH{}
+		fake.allReplies = []ghReply{{stdout: "not json"}}
+		fake.requiredReplies = []ghReply{{stdout: pass}}
+		got := checksVerdict(context.Background(), Options{PullRequest: 42}, fake, deadline)
+		if got.kind != verdictError {
+			t.Fatalf("kind = %v, want verdictError", got.kind)
+		}
+	})
+}
+
+func TestParseChecks(t *testing.T) {
+	t.Run("invalid json returns the syntax error", func(t *testing.T) {
+		_, err := parseChecks("not json")
+		if err == nil {
+			t.Fatal("parseChecks accepted invalid JSON")
+		}
+		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+			t.Fatalf("err = %v, want a json syntax error", err)
+		}
+	})
+
+	t.Run("null payload is unrecognized", func(t *testing.T) {
+		_, err := parseChecks("null")
+		if err == nil || err.Error() != "unrecognized checks payload" {
+			t.Fatalf("err = %v, want unrecognized checks payload", err)
+		}
+	})
+
+	t.Run("missing fields report the field name", func(t *testing.T) {
+		if _, err := parseChecks(`[{"bucket":"pass"}]`); err == nil || err.Error() != "missing name" {
+			t.Fatalf("missing name err = %v", err)
+		}
+		if _, err := parseChecks(`[{"name":"test"}]`); err == nil || err.Error() != "missing bucket" {
+			t.Fatalf("missing bucket err = %v", err)
+		}
+	})
+
+	t.Run("unrecognized bucket is rejected", func(t *testing.T) {
+		_, err := parseChecks(`[{"name":"test","bucket":"weird"}]`)
+		if err == nil || err.Error() != "unrecognized check bucket" {
+			t.Fatalf("err = %v, want unrecognized check bucket", err)
+		}
+	})
+
+	t.Run("non-string startedAt is rejected", func(t *testing.T) {
+		if _, err := parseChecks(`[{"name":"test","bucket":"pass","startedAt":5}]`); err == nil {
+			t.Fatal("parseChecks accepted a non-string startedAt")
+		}
+	})
+
+	t.Run("preserves startedAt", func(t *testing.T) {
+		parsed, err := parseChecks(`[{"name":"test","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}]`)
+		if err != nil {
+			t.Fatalf("parseChecks: %v", err)
+		}
+		if len(parsed) != 1 || parsed[0].StartedAt != "2026-12-17T19:00:00Z" {
+			t.Fatalf("parsed = %+v, want the startedAt value", parsed)
+		}
+	})
+
+	t.Run("null and missing startedAt become empty", func(t *testing.T) {
+		parsed, err := parseChecks(checksJSON(
+			checkEntry("null-start", "pass", ""),
+			`{"name":"explicit-null","bucket":"pass","startedAt":null}`,
+		))
+		if err != nil {
+			t.Fatalf("parseChecks: %v", err)
+		}
+		if len(parsed) != 2 || parsed[0].StartedAt != "" || parsed[1].StartedAt != "" {
+			t.Fatalf("parsed = %+v, want empty startedAt", parsed)
+		}
+	})
+}
+
+func TestDecodeRequiredString(t *testing.T) {
+	if _, err := decodeRequiredString(
+		map[string]json.RawMessage{},
+		"name",
+	); err == nil ||
+		err.Error() != "missing name" {
+		t.Fatalf("missing key err = %v, want missing name", err)
+	}
+	for name, raw := range map[string]json.RawMessage{
+		"empty":      json.RawMessage(""),
+		"whitespace": json.RawMessage("   "),
+		"number":     json.RawMessage("123"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeRequiredString(map[string]json.RawMessage{"name": raw}, "name")
+			if err == nil || err.Error() != "name is not a string" {
+				t.Fatalf("err = %v, want name is not a string", err)
+			}
+		})
+	}
+	if _, err := decodeRequiredString(map[string]json.RawMessage{"name": json.RawMessage(`"`)}, "name"); err == nil ||
+		err.Error() == "name is not a string" {
+		t.Fatalf("single quote err = %v, want the JSON parse error", err)
+	}
+	value, err := decodeRequiredString(map[string]json.RawMessage{"name": json.RawMessage(`"ok"`)}, "name")
+	if err != nil || value != "ok" {
+		t.Fatalf("valid = %q, %v, want ok", value, err)
+	}
+}
+
+func TestCandidateSupersedesOlderAndEqual(t *testing.T) {
+	if candidateSupersedes("2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z") {
+		t.Fatal("older candidate superseded a newer existing check")
+	}
+	if !candidateSupersedes("2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z") {
+		t.Fatal("equal candidate did not supersede the existing check")
+	}
+}
+
+func TestEvaluateVerdictRequiredOnlyIgnoresAdvisory(t *testing.T) {
+	all := []check{{Name: "codecov/patch", Bucket: bucketFail}}
+	required := []check{{Name: "lint", Bucket: bucketPass}}
+	got := evaluateVerdict(all, required, true)
+	if got.kind != verdictPass || len(got.advisory) != 0 {
+		t.Fatalf("verdict = %+v, want pass with no advisory", got)
 	}
 }

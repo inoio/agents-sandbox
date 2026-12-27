@@ -162,7 +162,7 @@ func readPullRequestPreflight(
 		return pullRequestPreflight{}, combined, errReadPullRequest
 	}
 	changedFiles := 0
-	if len(payload.ChangedFiles) > 0 && string(payload.ChangedFiles) != "null" {
+	if len(payload.ChangedFiles) > 0 {
 		if err := json.Unmarshal(payload.ChangedFiles, &changedFiles); err != nil {
 			return pullRequestPreflight{}, "", errChangedFileCount
 		}
