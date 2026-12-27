@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -476,6 +477,122 @@ func TestKillJobsReportsCloseFailure(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "closing job") {
 		t.Errorf("expected a verbose close failure, got %v", ui.VerboseCalls)
+	}
+}
+
+// jobExitingAfter is a job whose Inspect fails, then reports a running process,
+// and only after delay an exit code.
+func jobExitingAfter(delay time.Duration) *msbtest.MockJob {
+	exitAt := time.Now().Add(delay)
+	inspections := 0
+	code := 137
+	return &msbtest.MockJob{InspectFn: func(context.Context) (*msb.JobInfo, error) {
+		inspections++
+		switch {
+		case inspections == 1:
+			return nil, errors.New("inspect boom")
+		case time.Now().Before(exitAt):
+			return &msb.JobInfo{}, nil
+		}
+		return &msb.JobInfo{ExitCode: &code}, nil
+	}}
+}
+
+func killJobsElapsed(ctx context.Context, job msb.Job, ui *termiotest.Mock) time.Duration {
+	sb := &msbtest.MockSandbox{
+		Jobs:     []msb.JobInfo{{ID: "stale", Command: []string{"dockerd"}}},
+		GetJobFn: func(context.Context, string) (msb.Job, error) { return job, nil },
+	}
+	start := time.Now()
+	killJobs(ctx, sb, dockerdHelper(), ui)
+	return time.Since(start)
+}
+
+// Kill only queues the signal, so killJobs returns once the process has
+// finished: a dying helper still answers health probes and holds its port.
+func TestKillJobsWaitsForTheKilledJobToExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		job := jobExitingAfter(250 * time.Millisecond)
+
+		if elapsed := killJobsElapsed(context.Background(), job, &ui); elapsed != 300*time.Millisecond {
+			t.Errorf("killJobs returned after %s, want the first poll after the exit (300ms)", elapsed)
+		}
+		if !job.DidClose {
+			t.Error("killed job handle was not closed")
+		}
+		if strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "did not exit") {
+			t.Errorf("unexpected timeout note: %v", ui.VerboseCalls)
+		}
+	})
+}
+
+func TestKillJobsGivesUpOnAJobThatDoesNotExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		job := jobExitingAfter(time.Hour)
+
+		if elapsed := killJobsElapsed(context.Background(), job, &ui); elapsed != 10*time.Second {
+			t.Errorf("killJobs returned after %s, want the 10s bound", elapsed)
+		}
+		if !slices.Contains(ui.VerboseCalls, "job stale did not exit within 10s") {
+			t.Errorf("expected a timeout note, got %v", ui.VerboseCalls)
+		}
+		if !job.DidClose {
+			t.Error("killed job handle was not closed")
+		}
+	})
+}
+
+func TestKillJobsStopsWaitingWhenCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+
+		if elapsed := killJobsElapsed(ctx, jobExitingAfter(time.Hour), &ui); elapsed != time.Second {
+			t.Errorf("killJobs returned after %s, want the cancellation (1s)", elapsed)
+		}
+		if strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "did not exit") {
+			t.Errorf("a cancellation must not be reported as a timeout: %v", ui.VerboseCalls)
+		}
+	})
+}
+
+// The bound covers the inspection itself, not only the pauses between polls.
+func TestKillJobsBoundsAStalledInspection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		job := &msbtest.MockJob{InspectFn: func(ctx context.Context) (*msb.JobInfo, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Hour):
+				return nil, errors.New("inspection was not bounded")
+			}
+		}}
+
+		if elapsed := killJobsElapsed(context.Background(), job, &ui); elapsed != 10*time.Second {
+			t.Errorf("killJobs returned after %s, want the 10s bound", elapsed)
+		}
+		if !slices.Contains(ui.VerboseCalls, "job stale did not exit within 10s") {
+			t.Errorf("expected a timeout note, got %v", ui.VerboseCalls)
+		}
+	})
+}
+
+// A job that was not killed has no exit to wait for.
+func TestKillJobsDoesNotWaitAfterAFailedKill(t *testing.T) {
+	for _, killErr := range []error{errors.New("kill boom"), &msbSdk.JobError{Code: "job_not_running"}} {
+		synctest.Test(t, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			job := jobExitingAfter(time.Hour)
+			job.KillErr = killErr
+
+			if elapsed := killJobsElapsed(context.Background(), job, &ui); elapsed != 0 {
+				t.Errorf("killJobs waited %s after Kill returned %v", elapsed, killErr)
+			}
+		})
 	}
 }
 

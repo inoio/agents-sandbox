@@ -313,15 +313,22 @@ func TestCheckSavedCountsAProposedSecretAsDeclaredForItsHeaders(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		id      string
+		baseURL string
 		envVar  string
 		limited bool
 	}{
-		"a key limited to headers": {id: "acme", envVar: "ACME_API_KEY", limited: true},
-		"an unlimited key":         {id: "vercel", envVar: "VERCEL_API_KEY", limited: false},
+		"a key limited to headers": {
+			id: "openai", baseURL: "https://api.openai.com/v1", envVar: "OPENAI_API_KEY", limited: true,
+		},
+		"a gateway under a listed id": {
+			id: "openai", baseURL: "https://llm.acme.dev/v1", envVar: "OPENAI_API_KEY", limited: false,
+		},
+		"an unlimited key": {id: "vercel", baseURL: "https://llm.acme.dev", envVar: "VERCEL_API_KEY", limited: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			provider := `{"provider":{"` + tc.id + `":{"options":{"baseURL":"https://llm.acme.dev","apiKey":"KEY"}}}}`
+			provider := `{"provider":{"` + tc.id + `":{"options":{"baseURL":"` + tc.baseURL +
+				`","apiKey":"KEY"}}}}`
 			result := writeBackOf(t, `{}`, strings.Replace(provider, "KEY", "sk-abc123def456", 1))
 			require.Empty(t, result.Refusals)
 			require.Equal(t, tc.limited, len(result.Credentials[0].HeaderFields) > 0)

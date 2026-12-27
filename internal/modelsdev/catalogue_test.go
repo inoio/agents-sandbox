@@ -196,6 +196,28 @@ func TestListedKeyHeadersForLimitsAProviderAtItsOwnHostOnly(t *testing.T) {
 	}
 }
 
+func TestListedKeyHeadersForIgnoresOneTrailingDotOnTheHost(t *testing.T) {
+	t.Parallel()
+	catalogue := Pin()
+
+	for _, test := range []struct {
+		name string
+		host string
+		want []string
+	}{
+		{name: "absolute DNS name", host: "api.openai.com.", want: KeyHeaders()},
+		{name: "multiple trailing dots", host: "api.openai.com.."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := catalogue.ListedKeyHeadersFor("openai", []string{test.host})
+
+			require.Equal(t, test.want, got)
+		})
+	}
+}
+
 func TestOwnHostDropsTheCataloguePortAndCase(t *testing.T) {
 	t.Parallel()
 	catalogue := &Catalogue{Providers: map[string]Provider{"corp": {APIHost: "API.corp.example:8443"}}}

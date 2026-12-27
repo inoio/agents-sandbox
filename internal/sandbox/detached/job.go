@@ -15,6 +15,13 @@ import (
 // detached job.
 const detachedLogTail = 100
 
+// jobExitTimeout bounds the wait for a killed job's process to finish, polled
+// every jobExitPollInterval.
+const (
+	jobExitTimeout      = 10 * time.Second
+	jobExitPollInterval = 100 * time.Millisecond
+)
+
 // jobExited reports whether a detached job's process has finished, returning
 // its exit code. A nil exit code means the process is still running or its
 // result is not yet known.
@@ -113,10 +120,10 @@ func jobAlreadyStopped(err error) bool {
 	return msb.IsJobNotRunning(err)
 }
 
-// killJobs kills every detached job belonging to the helper, so a stale helper
-// never keeps the socket, port, or pid file a fresh launch needs. Failures are
-// reported as verbose diagnostics and never fatal: the readiness probe that
-// follows decides.
+// killJobs kills every detached job belonging to the helper and waits for each
+// to exit, so a stale helper never keeps the socket, port, or pid file a fresh
+// launch needs. Failures are reported as verbose diagnostics and never fatal:
+// the readiness probe that follows decides.
 func killJobs(ctx context.Context, sb msb.Sandbox, helper detachedHelper, ui termio.Logger) {
 	// The default listing is scoped to the current runtime generation: it returns
 	// the runtime's active jobs. WithAllJobs would also return retained terminal
@@ -137,9 +144,12 @@ func killJobs(ctx context.Context, sb msb.Sandbox, helper detachedHelper, ui ter
 			ui.Verbosef("resolving job %s failed: %v", info.ID, getErr)
 			continue
 		}
-		// Kill terminates the process; Close (handle-only) releases the native
-		// handle regardless of whether the kill succeeded.
+		// Close (handle-only) releases the native handle regardless of whether
+		// the kill succeeded.
 		killErr := job.Kill(ctx)
+		if killErr == nil {
+			awaitJobExit(ctx, job, info.ID, ui)
+		}
 		if closeErr := job.Close(); closeErr != nil {
 			ui.Verbosef("closing job %s handle failed: %v", info.ID, closeErr)
 		}
@@ -150,6 +160,27 @@ func killJobs(ctx context.Context, sb msb.Sandbox, helper detachedHelper, ui ter
 			ui.Verbosef("job %s was already stopped", info.ID)
 		default:
 			ui.Verbosef("killing job %s failed: %v", info.ID, killErr)
+		}
+	}
+}
+
+// awaitJobExit waits, at most jobExitTimeout, until the job reports its exit.
+// Kill only queues the signal, and a dying helper still holds its port or socket
+// and answers health probes.
+func awaitJobExit(ctx context.Context, job msb.Job, id string, ui termio.Logger) {
+	waitCtx, cancel := context.WithTimeout(ctx, jobExitTimeout)
+	defer cancel()
+	for {
+		if _, exited := jobExited(inspectJob(waitCtx, job)); exited {
+			return
+		}
+		select {
+		case <-waitCtx.Done():
+			if ctx.Err() == nil {
+				ui.Verbosef("job %s did not exit within %s", id, jobExitTimeout)
+			}
+			return
+		case <-time.After(jobExitPollInterval):
 		}
 	}
 }
