@@ -234,6 +234,15 @@ func renderPrimaryRefusal(
 				"variable `" + lacks.EnvVar + "`, which the sandbox does not have. Declare it as a secret for the host `" +
 				lacks.Host + "` in `env.secret.yaml` and import again." + unchanged
 		}
+		if strings.Contains(refusal.Meaning, "`header_fields` must") {
+			nextStep := "Update the existing secret's `header_fields` in `env.secret.yaml` to cover the required " +
+				"headers, or remove `header_fields`"
+			if strings.Contains(refusal.Meaning, "must be removed") {
+				nextStep = "Remove `header_fields` from the existing secret in `env.secret.yaml`"
+			}
+			return "Did not copy `" + file + "`: " + refusalDetail(refusal) + ". " + nextStep + ", then import again." +
+				unchanged
+		}
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonWriteBackChanged,
 		ReasonOmittedEntryChanged,

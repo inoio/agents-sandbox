@@ -2225,6 +2225,8 @@ func TestOpencode2SeedLimitsAProviderKeyOnlyAtTheProvidersOwnHost(t *testing.T) 
 	t.Parallel()
 	for name, document := range map[string]string{
 		"provider's own host": `{"provider":{"openai":{"options":{"apiKey":"sk-literal"}}}}`,
+		"provider's own host with trailing dot": `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com./v1",` +
+			`"apiKey":"sk-literal"}}}}`,
 		"gateway under a listed id": `{"provider":{"openai":{"options":{"baseURL":"https://gw.example/v1",` +
 			`"apiKey":"sk-literal"}}}}`,
 		"unlisted provider": `{"provider":{"acme":{"options":{"baseURL":"https://llm.acme.example/v1",` +
@@ -2233,7 +2235,7 @@ func TestOpencode2SeedLimitsAProviderKeyOnlyAtTheProvidersOwnHost(t *testing.T) 
 		seed := opencode2Seed(t, document)
 
 		require.Len(t, seed.Credentials, 1, name)
-		if name == "provider's own host" {
+		if name == "provider's own host" || name == "provider's own host with trailing dot" {
 			require.Equal(t, modelsdev.KeyHeaders(), seed.Credentials[0].HeaderFields, name)
 		} else {
 			require.Empty(t, seed.Credentials[0].HeaderFields, name)
@@ -2334,7 +2336,30 @@ func TestTransferRefusalStatesTheHeadersAKeyReferenceNeeds(t *testing.T) {
 
 	rendered := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
 	require.Contains(t, rendered, "`header_fields` must cover `api-key`, `authorization`")
+	require.Contains(t, rendered, "Update the existing secret's `header_fields` in `env.secret.yaml`")
+	require.NotContains(t, rendered, "Declare the secret in `env.secret.yaml`")
 	require.NotContains(t, rendered, "not declared")
+}
+
+func TestTransferRefusalForGatewayKeyWithHeaderLimitedSecretRecommendsRemovingItsLimit(t *testing.T) {
+	t.Parallel()
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath,
+		Content: []byte(
+			`{"provider":{"openai":{"options":{"apiKey":"{env:K}","baseURL":"https://gw.example/v1"}}}}`,
+		),
+		Policy:       opencode2TransferPolicy(),
+		Direction:    TransferSeed,
+		UserPatterns: patterns(t, "provider.openai.options.baseURL"),
+		HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"gw.example"}, Fields: []string{"authorization"}},
+		},
+	})
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	rendered := Render("opencode.json", "opencode2", TransferSeed, result.Refusals)
+	require.Contains(t, rendered, "Remove `header_fields` from the existing secret in `env.secret.yaml`")
+	require.NotContains(t, rendered, "Declare the secret in `env.secret.yaml`")
 }
 
 // The provider examples of opencode's docs whose settings are reviewed.

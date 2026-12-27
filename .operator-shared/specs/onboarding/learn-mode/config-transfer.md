@@ -350,7 +350,8 @@ A provider key is limited to one fixed list, `api-key`, `authorization`, `x-api-
 (`modelsdev.KeyHeaders`), when the catalogue lists the provider, its package is one reviewed to send its key in one of
 them (`reviewedKeyPackages`, checked against opencode2's reviewed release), and every host of the secret is that
 provider's own (the catalogue's API host, else the reviewed SDK default host) (`Catalogue.OwnHost`,
-`ListedKeyHeadersFor`). This rule applies to opencode2's strict seed (`experimental.strict-config-transfer`), the
+`ListedKeyHeadersFor`). This comparison ignores one trailing DNS dot.
+This rule applies to opencode2's strict seed (`experimental.strict-config-transfer`), the
 default (heuristic) copy, learn read-back, `config harden`'s inline move, and the login keys `learn` moves out of
 codex's and claude-code's stores. An opencode2 provider key is limited only when it is that provider's own key: a
 credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Any other package, a

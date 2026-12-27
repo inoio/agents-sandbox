@@ -171,7 +171,7 @@ Keys that agents-sandbox saves for you are limited where the header is known:
   catalogue lists the provider, its SDK package has been reviewed, and every host of the key is the provider's own API
   host. This covers the config copy (including with `experimental.strict-config-transfer`), learn mode, and
   `config harden`. Anything else gets no limit: your own gateway, also one configured under a name such as `openai`, a
-  provider without a fixed host, or `perplexity`.
+  provider without a fixed host, or `perplexity`. When checking for the provider's own host, one trailing dot is ignored.
 - Learn mode takes the headers it observed instead, when every host that received the key got it in the same headers.
   When they differ, it goes by the hosts in the config file and the rule for provider keys, or by the header the name
   of a `.env` key suggests.
@@ -182,6 +182,8 @@ If a client sends a key in another header, add that header to `header_fields`. A
 rewritten, so a key saved earlier without `header_fields` is still substituted in every header until you add the list.
 An `{env:NAME}` provider key in opencode2 uses a declaration with `header_fields` only if the list names all four
 headers, and codex's `env_key` only if the list names `authorization`.
+An opencode2 gateway key needs a secret without `header_fields`. If it references an existing limited secret, remove
+that field from the declaration; declaring the same name again does not change its limit.
 
 ## Registry and Basic authentication
 
