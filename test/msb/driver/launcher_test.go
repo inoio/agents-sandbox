@@ -61,7 +61,7 @@ func TestQuitNamesTheKeyWhenTheWriteStalls(t *testing.T) {
 	defer ses.Close()
 
 	// The quit loop pads while the pty is raw; cooked would drop input instead.
-	if _, err := term.MakeRaw(ses.fd); err != nil {
+	if _, err := term.MakeRaw(int(ses.master.Fd())); err != nil {
 		t.Fatalf("MakeRaw: %v", err)
 	}
 	fillStalledPTY(t, ses)
@@ -364,7 +364,7 @@ func TestQuitUntilMarkerNamesTheKeyWhenTheWriteStalls(t *testing.T) {
 
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
-	if _, err := term.MakeRaw(ses.fd); err != nil {
+	if _, err := term.MakeRaw(int(ses.master.Fd())); err != nil {
 		t.Fatalf("MakeRaw: %v", err)
 	}
 	fillStalledPTY(t, ses)

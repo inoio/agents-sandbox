@@ -233,7 +233,7 @@ func TestTapUntilMarkerReportsChildExit(t *testing.T) {
 func fillStalledPTY(t *testing.T, ses *Session) {
 	t.Helper()
 
-	pollFD := []unix.PollFd{{Fd: int32(ses.fd), Events: unix.POLLOUT}}
+	pollFD := []unix.PollFd{{Fd: int32(ses.master.Fd()), Events: unix.POLLOUT}}
 	buffer := []byte{0}
 	const maxFillBytes = 1 << 20
 	filled := 0
@@ -251,7 +251,7 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 			}
 			return
 		}
-		written, err := unix.Write(ses.fd, buffer)
+		written, err := unix.Write(int(ses.master.Fd()), buffer)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
 				continue
@@ -267,6 +267,23 @@ func fillStalledPTY(t *testing.T, ses *Session) {
 		filled += written
 	}
 	t.Fatal("pty input buffer never filled: one MiB of polled writes completed")
+}
+
+// Close cannot release the master while the read loop is still reading it, so
+// Write must refuse on the closed session itself. Keeping the child alive holds
+// the loop there.
+func TestPTYWriteRefusesAClosedSessionStillBeingRead(t *testing.T) {
+	ses := MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
+	kill := ses.cancel
+	ses.cancel = func() {}
+	t.Cleanup(kill)
+
+	ses.Close()
+
+	err := ses.Write([]byte("\r"))
+	if errors.Unwrap(err) == nil {
+		t.Errorf("error = %v, want the refusal of the closed master wrapped", err)
+	}
 }
 
 // TestPTYWriteTimeoutDefaultsToFiveSeconds pins the production write bound: a
@@ -314,7 +331,7 @@ func TestPTYWriteReportsAStalledSlave(t *testing.T) {
 	// The launcher's attach holds the pty raw while it drives the session; a
 	// cooked pty drops input rather than filling, so raw is the case that
 	// stalls.
-	if _, err := term.MakeRaw(ses.fd); err != nil {
+	if _, err := term.MakeRaw(int(ses.master.Fd())); err != nil {
 		t.Fatalf("MakeRaw: %v", err)
 	}
 	fillStalledPTY(t, ses)
@@ -343,7 +360,7 @@ func TestPTYWriteRetriesAWaitInterruptedByASignal(t *testing.T) {
 	ses := MustStartUnderPTY(t, "", nil, "/bin/sh", "-c", "sleep 30")
 	defer ses.Close()
 
-	if _, err := term.MakeRaw(ses.fd); err != nil {
+	if _, err := term.MakeRaw(int(ses.master.Fd())); err != nil {
 		t.Fatalf("MakeRaw: %v", err)
 	}
 	fillStalledPTY(t, ses)
