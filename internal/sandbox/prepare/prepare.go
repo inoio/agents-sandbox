@@ -1763,7 +1763,7 @@ func setupSandboxStage(
 // guardWriteBackBaseline provisions the home through learn.GuardProvisioning
 // for an agent with a write-back policy, which drops the strict write-back
 // baseline of the key's learning session once this run provisioned different
-// agent config, or not all of it, and tells the user why that session's
+// agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
 // config will not be saved. It returns the provisioning generation.
 func guardWriteBackBaseline(
 	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
@@ -1775,7 +1775,8 @@ func guardWriteBackBaseline(
 	}
 	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
 		provision()
-		return launcherHomeFilesOf(configFiles)
+		files, provisioned := launcherHomeFilesOf(configFiles)
+		return files, provisioned && !learn.LacksUnitFile(policy, configFiles.UnappliedHomeFiles())
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):

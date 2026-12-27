@@ -30,6 +30,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -39,6 +40,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -2733,6 +2735,43 @@ func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 
 	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "checking the managed config baseline failed") {
 		t.Errorf("warnings = %v, want the failed check reported", ui.WarnCalls)
+	}
+}
+
+// A unit file added on the host leaves the provisioned effect as it was, but the
+// running VM does not hold it, so a continued session's baseline is dropped.
+func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testing.T) {
+	for target, kept := range map[string]bool{
+		"/home/dev/.config/opencode/opencode.json": false,
+		"/home/dev/.gitconfig":                     true,
+	} {
+		t.Run(target, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+				return nil, true
+			})
+			if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+				t.Fatalf("RecordManagedBaseline: %v", err)
+			}
+			configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{target: []byte("{}")}}
+			sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(map[string][]byte{
+				guest.HelperPath:                      []byte("helper"),
+				"/tmp/agents-sandbox-home-files.json": []byte("{}"),
+			})}
+			ui := termiotest.NewTestMock(t)
+
+			guardWriteBackBaseline(k, configFiles, func() {
+				if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+					t.Fatalf("Provision: %v", err)
+				}
+			}, &ui)
+
+			if _, err := learn.ReadManagedBaseline(k); (err == nil) != kept {
+				t.Errorf("ReadManagedBaseline error = %v, want the baseline kept = %v", err, kept)
+			}
+		})
 	}
 }
 
