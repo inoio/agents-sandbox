@@ -31,7 +31,9 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   dockerd reuse pre-check retries a timed-out `GET /_ping` at a 2 s per-probe bound within the readiness window,
   deriving one deadline context for both the request and the retry wait so no probe starts after the window expires (a
   connection or HTTP-status failure confirms the engine is unhealthy and replaces immediately), so a transient slow
-  answer does not kill a working engine. A helper usage error (exit 2, `guesthelper.ErrUsage` — a retained VM's older
+  answer does not kill a working engine. When the readiness window expires with only timeouts, the probe is
+  inconclusive: the pre-check returns an error and leaves the running engine untouched rather than treating a
+  consistently slow engine as unhealthy. A helper usage error (exit 2, `guesthelper.ErrUsage` — a retained VM's older
   `filesystem` helper rejecting `--unix-socket`) refuses the pre-check with recreation guidance before the engine is
   stopped or replaced. Before (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
   the id, the recorded command, and the process state, nothing naming a helper — so identity is the launched binary: a
@@ -133,8 +135,9 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
 - **The idle stop also stops running containers.** A container the user left running under `--docker` is stopped with the
   VM; its definition survives in the guest's Docker state, so `docker start` resumes it after the next connect. This is
   the accepted cost of the idle fix, not a keepalive. The launcher makes it non-surprising by warning on the last-client
-  detach when `GET /containers/json?all=false` over the Docker Unix socket lists containers; the reaper counts the JSON
-  array through the guest helper and never runs `docker ps`. The probe runs on every last-client detach rather than
+  detach when `GET /containers/json?all=false` over the Docker Unix socket lists containers; the guest helper counts
+  the JSON array inside the VM and returns only the count (`http --json-array-count`), so container summaries never
+  cross to the host, and the reaper never runs `docker ps`. The probe runs on every last-client detach rather than
   being gated on the resolved docker option: a project Dockerfile can enable docker in the image (a final-stage marker
   or a managed docker base, `specs/runner-image/image-composition.md`) with no config, so the config value cannot
   decide whether the VM can hold containers. It self-guards instead — a VM without docker fails the socket request,

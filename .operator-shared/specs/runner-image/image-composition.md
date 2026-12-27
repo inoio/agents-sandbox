@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs (including `http --unix-socket` for the Docker API probes), exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs or `http --unix-socket`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse`/`disk`/`open` and filesystem verbs (including `http --unix-socket` and `--json-array-count` for the Docker API probes), exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse`/`disk`/`open` or filesystem verbs or `http --unix-socket`/`--json-array-count`, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`, `Chmod`/`Chown`/`ChownRecursive`/`MkdirAll`/`SymlinkReplace`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the system files `hookBlock` copies (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -241,7 +241,9 @@ seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
 `sb.Exec`/`sb.ExecStream`. The fallback preserves the request method (explicitly emitting `--request` with GET as the
 default so a body never changes an empty method to POST), sorted headers, stdin body, timeout, include/raw framing,
-unbuffered streaming, `--unix-socket` for Unix-socket requests, and literal URLs (`--globoff`); fail-on-status rejects every non-2xx response by also capturing
+unbuffered streaming, `--unix-socket` for Unix-socket requests, and literal URLs (`--globoff`); a `JSONArrayCount`
+request refuses the fallback with `ErrFailed` rather than moving a full JSON array to the host (the best-effort
+warning stays silent on a pre-helper image); fail-on-status rejects every non-2xx response by also capturing
 `curl`'s final status with `--write-out` (curl `--fail` alone stops at >=400), and fails closed as `ErrFailed` when the
 status marker is missing (the `%{stderr}` write-out destination requires curl 7.63+, so an older curl cannot silently
 accept a 3xx). The SSE fallback passes `--include` and wraps the stream so it reads the final HTTP status line
@@ -267,10 +269,10 @@ for filesystem setup and the disk probe. Because a pre-helper image cannot compl
 background task starts, the image disposition does not offer background or skip for such a stale image and rebuilds now.
 
 **Guest-helper capability label.** A rendered runner image carries
-`org.agents-sandbox.guest-helper=filesystem-unix-socket`; the image disposition reads the label to decide whether a stale
-current image may be kept. Images without the label, or carrying the earlier `filesystem` value whose helper rejects
-`--unix-socket`, are incompatible: normally they force the synchronous rebuild described above, and under `--no-rebuild`
-their reuse is rejected with rebuild guidance.
+`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count`; the image disposition reads the label to
+decide whether a stale current image may be kept. Images without the label, or carrying an earlier value whose helper
+lacks the required capabilities (such as `filesystem`, which rejects `--unix-socket`), are incompatible: normally they
+force the synchronous rebuild described above, and under `--no-rebuild` their reuse is rejected with rebuild guidance.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,
@@ -308,7 +310,11 @@ never contain the URL (path/query included), header values, or request/response 
 implicit headers); `--timeout DURATION` (Go duration, `0` = none, bounds the whole request); `--unix-socket PATH`
 (dial a Unix socket instead of TCP); `--body-stdin` (read the
 request body until EOF and send it with a known length); `--fail-on-status` (non-2xx writes no body, prints
-`HTTP status <code>`, exits `5`); `--include` (write a canonical HTTP/1.1 response instead of body-only). Without
+`HTTP status <code>`, exits `5`); `--include` (write a canonical HTTP/1.1 response instead of body-only);
+`--json-array-count` (after the fail policy passes, decode the JSON array response inside the guest and write only its
+decimal element count followed by a newline, so array elements never reach the host; a non-array or malformed body
+prints `invalid JSON array response`, writes no body, and exits `1`; rejected with `invalid request` / exit `2` when
+combined with `--include`). Without
 `--include`, stdout is the response body verbatim (`Content-Encoding` preserved and not decoded; transfer encoding
 decoded) streamed incrementally in a 32 KiB read/write loop. With `--include`, stdout is `HTTP/1.1 <code> <text>\r\n`, headers with hop-by-hop and
 framing headers (`Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Trailer`, `Upgrade`) removed and
@@ -344,10 +350,10 @@ the two it treats specially.
 
 **Host seam.** `internal/sandbox/guest` owns `guest.HelperPath`, `guest.DockerSocketPath` (`/var/run/docker.sock`),
 the exit-code constants, and the stdlib-only
-`guest.HTTPRequest{Method, URL, Header http.Header, Body []byte, Timeout time.Duration, FailOnStatus, Include bool, UnixSocket string}`.
+`guest.HTTPRequest{Method, URL, Header http.Header, Body []byte, Timeout time.Duration, FailOnStatus, Include, JSONArrayCount bool, UnixSocket string}`.
 `internal/sandbox/guesthelper` owns direct-argv command construction and execution: `Do(ctx, sb, req)` builds `http`
 flags deterministically (`--method`, `--unix-socket`, headers sorted by name with each value, `--timeout`, `--fail-on-status`,
-`--include`, `--body-stdin`, URL last), calls `sb.Exec(ctx, guest.HelperPath, argv, msb.ExecRequest{StdinBytes: req.Body})`,
+`--include`, `--json-array-count`, `--body-stdin`, URL last), calls `sb.Exec(ctx, guest.HelperPath, argv, msb.ExecRequest{StdinBytes: req.Body})`,
 and returns stdout bytes. A non-zero exit maps to sentinel errors `ErrConnect` (3), `ErrTimeout` (4), `ErrHTTPStatus` (5),
 `ErrUsage` (2, which also matches `ErrFailed`), or `ErrFailed` (1, a nil exec result, and unknown codes), wrapping only the trimmed helper stderr. `OpenStream(ctx, sb, req)` builds the
 `sse` argv and calls `sb.ExecStream` with no stdin. `msb.ExecRequest.StdinBytes` is projected to
@@ -357,8 +363,9 @@ and returns stdout bytes. A non-zero exit maps to sentinel errors `ErrConnect` (
 **Curl-less and coreutils-less custom bases.** Because every launcher guest HTTP/SSE, disk-probe, filesystem, and Docker
 API probe path uses this helper on newly built images, a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, or
 `ln` for opencode2, notifications, host-opener callback replay, the Docker API probes (dockerd readiness and the reaper's
-running-container listing, which query `/var/run/docker.sock` over `http --unix-socket` instead of running the guest
-`docker` CLI), disk-pressure probes, home provisioning, rootless Docker preparation, or home-volume copies; `tar` (and
+running-container count, which query `/var/run/docker.sock` over `http --unix-socket`, with `--json-array-count` for
+the reaper, instead of running the guest `docker` CLI), disk-pressure probes, home provisioning, rootless Docker
+preparation, or home-volume copies; `tar` (and
 the POSIX shell/shadow-utils base contract) is still required, and `mkdir` is still needed for link opening and Chrome NSS
 initialization. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
 (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and verifies a dev-writable helper ancestor is normalized and a

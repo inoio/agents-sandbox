@@ -41,6 +41,9 @@ type HTTPRequest struct {
 	Timeout      time.Duration
 	FailOnStatus bool
 	Include      bool
+	// JSONArrayCount, when set, makes the helper write only the number of
+	// elements in a JSON array response instead of the response body.
+	JSONArrayCount bool
 	// UnixSocket, when set, dials this guest Unix socket instead of the URL's
 	// TCP host.
 	UnixSocket string

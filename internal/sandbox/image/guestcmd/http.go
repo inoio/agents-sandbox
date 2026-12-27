@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,6 +41,11 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	bodyStdin := flags.Bool("body-stdin", false, "read request body from stdin")
 	failOnStatus := flags.Bool("fail-on-status", false, "treat non-2xx response status as failure")
 	include := flags.Bool("include", false, "write complete HTTP/1.1 response")
+	jsonArrayCount := flags.Bool(
+		"json-array-count",
+		false,
+		"write only the number of elements in a JSON array response",
+	)
 	var headerValues headerValueList
 	flags.Var(&headerValues, "header", "request header (repeatable)")
 
@@ -47,6 +53,9 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitUsage
 		}
+		return invalidHTTPRequest(stderr)
+	}
+	if *include && *jsonArrayCount {
 		return invalidHTTPRequest(stderr)
 	}
 
@@ -89,10 +98,35 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "HTTP status %d\n", response.StatusCode)
 		return exitHTTPStatus
 	}
+	if *jsonArrayCount {
+		return writeJSONArrayCountResponse(stdout, stderr, response.Body)
+	}
 	if err := writeHTTPResponse(stdout, *method, *include, response); err != nil {
 		return reportRequestError(stderr, err)
 	}
 	return exitOK
+}
+
+func writeJSONArrayCountResponse(stdout, stderr io.Writer, body io.Reader) int {
+	if err := writeJSONArrayCount(stdout, body); err != nil {
+		_, _ = fmt.Fprintln(stderr, "invalid JSON array response")
+		return exitFailure
+	}
+	return exitOK
+}
+
+// writeJSONArrayCount decodes a JSON array response and writes only its element
+// count, so sensitive array elements never leave the guest.
+func writeJSONArrayCount(destination io.Writer, source io.Reader) error {
+	body, err := io.ReadAll(source)
+	if err != nil {
+		return err
+	}
+	var elements []json.RawMessage
+	if err := json.Unmarshal(body, &elements); err != nil {
+		return err
+	}
+	return writeResponseString(destination, strconv.Itoa(len(elements))+"\n")
 }
 
 func writeHTTPResponse(destination io.Writer, method string, include bool, response *http.Response) error {

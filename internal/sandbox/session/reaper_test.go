@@ -20,7 +20,7 @@ import (
 // makes to list running containers over the default Docker Unix socket.
 const runningContainersExecKey = "/opt/agents-sandbox/libexec/agents-sandbox-guest " +
 	"http --method GET --unix-socket /var/run/docker.sock --timeout 5s " +
-	"--fail-on-status http://localhost/containers/json?all=false"
+	"--fail-on-status --json-array-count http://localhost/containers/json?all=false"
 
 func helperPresentSandbox(opts msbtest.SandboxOpts) msb.Sandbox {
 	if opts.FSValue == nil {
@@ -36,7 +36,7 @@ func TestReapOnLastClientDoesNotWaitForSessions(t *testing.T) {
 		Name_:      "test-vm",
 		ShellCalls: &shellCalls,
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	ui := &termiotest.Mock{}
@@ -96,7 +96,7 @@ func TestReapOnLastClientCanceledContextStillWarns(t *testing.T) {
 
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	ui := &termiotest.Mock{}
@@ -118,7 +118,7 @@ func TestReapOnLastClientWarnsWhenContainersRunning(t *testing.T) {
 
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})
 	ui := &termiotest.Mock{}
@@ -177,24 +177,26 @@ func TestReapOnLastClientNoContainerProbeWhenSandboxNil(t *testing.T) {
 	}
 }
 
-// TestParseRunningContainers pins the container count and that an unparseable
-// response yields zero even when JSON decoding left a partial slice behind.
-func TestParseRunningContainers(t *testing.T) {
+// TestParseRunningContainerCount pins the helper's count-only response and that
+// a malformed or negative count yields zero so the warning stays silent.
+func TestParseRunningContainerCount(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
 		want int
 	}{
-		{"containers", `[{"Id":"id1"},{"Id":"id2"}]`, 2},
-		{"none", `[]`, 0},
-		{"malformed JSON", "id1\nid2\n", 0},
-		{"truncated JSON", `[{"Id":`, 0},
-		{"partially decoded array", `[{"Id":"id1"}, 5]`, 0},
+		{"count with newline", "2\n", 2},
+		{"count without newline", "1", 1},
+		{"zero", "0\n", 0},
+		{"negative", "-1\n", 0},
+		{"empty", "", 0},
+		{"not a number", "id1\nid2\n", 0},
+		{"trailing text", "2 extra", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := parseRunningContainers([]byte(tt.body)); got != tt.want {
-				t.Errorf("parseRunningContainers(%q) = %d, want %d", tt.body, got, tt.want)
+			if got := parseRunningContainerCount([]byte(tt.body)); got != tt.want {
+				t.Errorf("parseRunningContainerCount(%q) = %d, want %d", tt.body, got, tt.want)
 			}
 		})
 	}
@@ -211,21 +213,21 @@ func TestWarnRunningContainers(t *testing.T) {
 	}{
 		{
 			name:     "containers",
-			out:      msbtest.NewTestResult(true, 0, `[{"Id":"id1"},{"Id":"id2"}]`, "", nil),
+			out:      msbtest.NewTestResult(true, 0, "2\n", "", nil),
 			wantWarn: true,
 		},
-		{"none", msbtest.NewTestResult(true, 0, "[]", "", nil), nil, false},
-		{"malformed JSON", msbtest.NewTestResult(true, 0, "id1\nid2\n", "", nil), nil, false},
-		{"truncated JSON", msbtest.NewTestResult(true, 0, `[{"Id":`, "", nil), nil, false},
-		// A failed probe that still printed a container array must not warn:
-		// the exit status, not the output alone, decides.
+		{"none", msbtest.NewTestResult(true, 0, "0\n", "", nil), nil, false},
+		{"malformed count", msbtest.NewTestResult(true, 0, "id1\nid2\n", "", nil), nil, false},
+		{"count with suffix", msbtest.NewTestResult(true, 0, "2x", "", nil), nil, false},
+		// A failed probe that still printed a count must not warn: the exit
+		// status, not the output alone, decides.
 		{
 			name: "probe failure with output",
-			out:  msbtest.NewTestResult(false, guest.ExitConnect, `[{"Id":"id1"}]`, "cannot connect", nil),
+			out:  msbtest.NewTestResult(false, guest.ExitConnect, "1\n", "cannot connect", nil),
 		},
 		{
 			name: "non-2xx with output",
-			out:  msbtest.NewTestResult(false, guest.ExitHTTPStatus, `[{"Id":"id1"}]`, "HTTP status 503", nil),
+			out:  msbtest.NewTestResult(false, guest.ExitHTTPStatus, "1\n", "HTTP status 503", nil),
 		},
 		{"nil result", nil, nil, false},
 		{"exec error", nil, errors.New("boom"), false},
@@ -260,7 +262,7 @@ func TestWarnRunningContainersUsesDockerSocketAPI(t *testing.T) {
 		ExecCalls:  &execCalls,
 		ShellCalls: &shellCalls,
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 
@@ -286,7 +288,7 @@ func TestWarnRunningContainersExecErrorWithPartialResultDoesNotWarn(t *testing.T
 		MockSandbox: &msbtest.MockSandbox{
 			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
 		},
-		out: msbtest.NewTestResult(true, 0, `[{"Id":"id1"}]`, "", nil),
+		out: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		err: errors.New("partial failure"),
 	}
 	warnRunningContainers(context.Background(), sb, ui)
@@ -303,7 +305,7 @@ func TestWarnRunningContainersCanceledContextStillWarns(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	ctx, cancel := context.WithCancel(context.Background())

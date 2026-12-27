@@ -308,6 +308,87 @@ func TestHTTPFailOnStatusSuppressesBodyAndExits5(t *testing.T) {
 	}
 }
 
+func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantText string
+	}{
+		{
+			name:     "container summaries",
+			body:     `[{"Id":"a","Labels":{"secret":"value"}},{"Id":"b"}]`,
+			wantText: "2\n",
+		},
+		{name: "empty array", body: `[]`, wantText: "0\n"},
+		{name: "null", body: `null`, wantText: "0\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			code, stdout, stderr := runHTTPForTest(t, nil, "--json-array-count", server.URL)
+			if code != exitOK || stdout != tt.wantText || stderr != "" {
+				t.Fatalf("runHTTP() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout, stderr, exitOK, tt.wantText, "")
+			}
+		})
+	}
+}
+
+func TestHTTPJSONArrayCountRejectsNonArrayResponsesWithoutLeakingTheBody(t *testing.T) {
+	const secretBody = `{"Id":"secret-container"}`
+	for _, body := range []string{secretBody, `[{"Id":`, `not json`} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			code, stdout, stderr := runHTTPForTest(t, nil, "--json-array-count", server.URL)
+			if code != exitFailure || stdout != "" || stderr != "invalid JSON array response\n" {
+				t.Fatalf("runHTTP() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout, stderr, exitFailure, "", "invalid JSON array response\n")
+			}
+			if strings.Contains(stderr, "secret-container") {
+				t.Fatalf("stderr = %q leaked the response body", stderr)
+			}
+		})
+	}
+}
+
+func TestWriteJSONArrayCountPropagatesReadAndWriteErrors(t *testing.T) {
+	readErr := errors.New("read boom")
+	if err := writeJSONArrayCount(io.Discard, erroringReader{err: readErr}); !errors.Is(err, readErr) {
+		t.Errorf("writeJSONArrayCount read error = %v, want %v", err, readErr)
+	}
+	writeErr := errors.New("write boom")
+	if err := writeJSONArrayCount(fullErrorWriter{err: writeErr}, strings.NewReader(`[]`)); !errors.Is(err, writeErr) {
+		t.Errorf("writeJSONArrayCount write error = %v, want %v", err, writeErr)
+	}
+}
+
+func TestHTTPJSONArrayCountAppliesFailOnStatusAndRejectsInclude(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`[{"Id":"a"}]`))
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--fail-on-status", "--json-array-count", server.URL)
+	if code != exitHTTPStatus || stdout != "" || !strings.Contains(stderr, "HTTP status 503") {
+		t.Fatalf("status failure = (%d, %q, %q), want exit %d and HTTP status 503",
+			code, stdout, stderr, exitHTTPStatus)
+	}
+
+	code, stdout, stderr = runHTTPForTest(t, nil, "--include", "--json-array-count", server.URL)
+	if code != exitUsage || stdout != "" || stderr != "invalid request\n" {
+		t.Fatalf("include conflict = (%d, %q, %q), want usage error", code, stdout, stderr)
+	}
+}
+
 func TestHTTPTimeoutExits4WithoutLeakingURL(t *testing.T) {
 	const secretToken = "secret-oauth-code"
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {

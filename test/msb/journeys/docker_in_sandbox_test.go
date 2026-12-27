@@ -518,6 +518,7 @@ func TestStepAssertDockerCLINotProbedRejectsNonRegularLogs(t *testing.T) {
 			test.setup(t, filepath.Join(project, dockerCLIProbeLogFile))
 			err := StepAssertDockerCLINotProbed().Run(ctx)
 			if err == nil ||
+				!errors.Is(err, fs.ErrInvalid) ||
 				!strings.Contains(err.Error(), "read the docker CLI probe log") ||
 				!strings.Contains(err.Error(), "not a regular file") {
 				t.Fatalf("probe log error = %v, want a non-regular rejection", err)
@@ -536,6 +537,7 @@ func TestStepAssertDockerCLINotProbedRejectsOversizedLog(t *testing.T) {
 	}
 	err := StepAssertDockerCLINotProbed().Run(ctx)
 	if err == nil ||
+		!errors.Is(err, fs.ErrInvalid) ||
 		!strings.Contains(err.Error(), "read the docker CLI probe log") ||
 		!strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("probe log error = %v, want the size-limit refusal", err)

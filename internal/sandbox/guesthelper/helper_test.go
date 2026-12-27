@@ -185,6 +185,60 @@ func TestDoPassesUnixSocketToHelper(t *testing.T) {
 	}
 }
 
+func TestDoPassesJSONArrayCountToHelper(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.execResult = msbtest.NewTestResult(true, guest.ExitOK, "", "", []byte("2\n"))
+
+	got, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		Method:         http.MethodGet,
+		URL:            "http://docker.invalid/containers/json?all=false",
+		UnixSocket:     "/var/run/docker.sock",
+		Timeout:        time.Second,
+		FailOnStatus:   true,
+		JSONArrayCount: true,
+	})
+	if err != nil || string(got) != "2\n" {
+		t.Fatalf("Do() = (%q, %v), want (2\\n, nil)", got, err)
+	}
+	wantArgs := []string{
+		"http",
+		"--method", "GET",
+		"--unix-socket", "/var/run/docker.sock",
+		"--timeout", "1s",
+		"--fail-on-status",
+		"--json-array-count",
+		"http://docker.invalid/containers/json?all=false",
+	}
+	if len(sandbox.execCalls) != 1 || !equalStrings(sandbox.execCalls[0].args, wantArgs) {
+		t.Fatalf("Exec calls = %+v, want args %#v", sandbox.execCalls, wantArgs)
+	}
+}
+
+func TestDoCurlFallbackRefusesJSONArrayCount(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+		if command == guest.HelperPath {
+			return nil, errors.New("helper missing")
+		}
+		t.Fatalf("unexpected fallback command %q: JSON array count must stay inside the guest", command)
+		return nil, errors.New("unexpected fallback")
+	}
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		URL:            "http://docker.invalid/containers/json?all=false",
+		UnixSocket:     "/var/run/docker.sock",
+		JSONArrayCount: true,
+	})
+	if !errors.Is(err, guesthelper.ErrFailed) ||
+		!strings.Contains(err.Error(), "JSON array count requires the guest helper") {
+		t.Fatalf("Do() error = %v, want count-specific ErrFailed refusal", err)
+	}
+	if len(sandbox.execCalls) != 1 || sandbox.execCalls[0].command != guest.HelperPath {
+		t.Fatalf("Exec calls = %+v, want only the helper attempt", sandbox.execCalls)
+	}
+}
+
 func TestDoCurlFallbackPassesUnixSocket(t *testing.T) {
 	sandbox := newRecordingSandbox()
 	sandbox.FSValue_ = msbtest.NewTestFS(nil)

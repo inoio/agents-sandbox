@@ -1754,7 +1754,7 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	orig := prepareSandbox
@@ -2100,7 +2100,7 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 
@@ -2139,7 +2139,7 @@ func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	sentinel := errors.New("body boom")
@@ -2176,7 +2176,7 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	ran := false
@@ -2281,7 +2281,7 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
 		ExecOut: map[string]msb.ShellResult{
-			runningContainersExecKey: msbtest.NewTestResult(true, 0, `[{"Id":"abc123"}]`, "", nil),
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 

@@ -353,7 +353,7 @@ launcher probe cannot bypass the API path through the Docker CLI.
 The image uses no registry, and the journey needs no real provider or registry credentials. The
 launcher capability is harness-independent; opencode2 drives it, with the other profiles exempted.
 Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
-with a 1 MiB bound; the Docker result uses its narrower limit.
+with a 1 MiB bound (including the Docker CLI probe log); the Docker result uses its narrower limit.
 
 ## Notifications (#791)
 

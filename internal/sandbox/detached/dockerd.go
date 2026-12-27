@@ -295,14 +295,15 @@ func StartDockerdIfPresent(
 // default Docker Unix socket, with any non-2xx response treated as unhealthy.
 func dockerdReadyRequest(timeout time.Duration) guest.HTTPRequest {
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          dockerdReadyURL,
-		Header:       nil,
-		Body:         nil,
-		Timeout:      timeout,
-		FailOnStatus: true,
-		Include:      false,
-		UnixSocket:   dockerdDefaultSocket,
+		Method:         http.MethodGet,
+		URL:            dockerdReadyURL,
+		Header:         nil,
+		Body:           nil,
+		Timeout:        timeout,
+		FailOnStatus:   true,
+		Include:        false,
+		JSONArrayCount: false,
+		UnixSocket:     dockerdDefaultSocket,
 	}
 }
 
@@ -321,9 +322,12 @@ func probeDockerdReady(
 // probeDockerdReadyForReuse is the idempotency pre-check: the short per-probe
 // bound means one timeout can be transient, so retry timed-out probes within
 // the readiness window. A connection or HTTP-status failure confirms the
-// engine is not serving and lets the caller replace it. A retained VM whose
-// guest helper predates --unix-socket is refused with recreation guidance
-// rather than treated as unhealthy, so a working engine is never stopped.
+// engine is not serving and lets the caller replace it. Persistent timeouts
+// stay inconclusive and refuse the pre-check with an error, so a consistently
+// slow engine is left running instead of being stopped and replaced. A
+// retained VM whose guest helper predates --unix-socket is refused with
+// recreation guidance rather than treated as unhealthy, so a working engine is
+// never stopped.
 func probeDockerdReadyForReuse(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -335,7 +339,7 @@ func probeDockerdReadyForReuse(
 	var detail string
 	for {
 		if !time.Now().Before(deadline) {
-			return false, detail, nil
+			return false, detail, dockerdReuseInconclusiveError(timeout, detail)
 		}
 		_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(dockerdReadyProbeTimeout))
 		if errors.Is(err, guesthelper.ErrUsage) {
@@ -351,10 +355,29 @@ func probeDockerdReadyForReuse(
 		}
 		select {
 		case <-readyCtx.Done():
-			return false, detail, nil
+			if ctx.Err() != nil {
+				return false, detail, ctx.Err()
+			}
+			return false, detail, dockerdReuseInconclusiveError(timeout, detail)
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// dockerdReuseInconclusiveError reports that the reuse pre-check window expired
+// with only timeouts, which cannot confirm the running engine is unhealthy.
+func dockerdReuseInconclusiveError(timeout time.Duration, detail string) error {
+	if detail == "" {
+		return fmt.Errorf(
+			"dockerd readiness probe timed out within %s; leaving the running engine untouched",
+			timeout,
+		)
+	}
+	return fmt.Errorf(
+		"dockerd readiness probe timed out within %s; leaving the running engine untouched: %s",
+		timeout,
+		detail,
+	)
 }
 
 // classifyDockerdProbe turns a Docker API probe error into the readiness

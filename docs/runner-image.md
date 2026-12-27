@@ -144,8 +144,9 @@ or disk raise, config, or mount change), and the rebuilt image is adopted when a
 attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
 the background choice is omitted so you are never promised a second build.
 
-A current image that lacks the guest helper capability this release requires (filesystem verbs and Unix-socket HTTP
-probes) cannot be kept: fresh-home prefill or rootless Docker setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
+A current image that lacks the guest helper capability this release requires (filesystem verbs, Unix-socket HTTP
+probes, and JSON-array counting) cannot be kept: fresh-home prefill or rootless Docker setup would fail before a
+background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
 reuse with rebuild guidance); background is ineligible and skip is not offered, including in the upgrade dialog. A
 retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance. A retained
 VM whose helper predates Unix-socket HTTP probes stops Docker setup with recreation guidance instead of stopping its
@@ -448,7 +449,8 @@ The post-session disk-pressure probe runs through the bundled `agents-sandbox-gu
 (`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
 base needs no shell or guest coreutils for `xdg-open` at runtime either. The Docker engine's readiness and
 running-container probes query the Docker API over `/var/run/docker.sock` through the helper's `http` verb, so they do
-not depend on the guest `docker` CLI.
+not depend on the guest `docker` CLI. The running-container probe counts the JSON array inside the guest helper, so
+container summaries stay in the VM; the deprecated pre-helper `curl` fallback omits that best-effort warning.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**

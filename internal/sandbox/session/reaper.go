@@ -2,8 +2,9 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -39,31 +40,31 @@ const runningContainersURL = "http://localhost/containers/json?all=false"
 const containerProbeTimeout = 5 * time.Second
 
 // runningContainersRequest is the Docker API request the reaper makes through
-// the guest helper.
+// the guest helper. JSONArrayCount keeps the container summaries inside the VM
+// and returns only the count.
 func runningContainersRequest() guest.HTTPRequest {
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          runningContainersURL,
-		Header:       nil,
-		Body:         nil,
-		Timeout:      containerProbeTimeout,
-		FailOnStatus: true,
-		Include:      false,
-		UnixSocket:   guest.DockerSocketPath,
+		Method:         http.MethodGet,
+		URL:            runningContainersURL,
+		Header:         nil,
+		Body:           nil,
+		Timeout:        containerProbeTimeout,
+		FailOnStatus:   true,
+		Include:        false,
+		JSONArrayCount: true,
+		UnixSocket:     guest.DockerSocketPath,
 	}
 }
 
-// parseRunningContainers counts the containers in a Docker /containers/json
-// response. A response that is not a JSON array of container summaries yields
-// zero so the probe stays silent.
-func parseRunningContainers(body []byte) int {
-	var containers []struct {
-		ID string `json:"Id"`
-	}
-	if err := json.Unmarshal(body, &containers); err != nil {
+// parseRunningContainerCount parses the count the guest helper writes for a
+// Docker /containers/json response. A response that is not a non-negative
+// decimal integer yields zero so the probe stays silent.
+func parseRunningContainerCount(body []byte) int {
+	count, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || count < 0 {
 		return 0
 	}
-	return len(containers)
+	return count
 }
 
 // warnRunningContainers warns that the sandbox's idle stop will also stop any
@@ -86,7 +87,7 @@ func warnRunningContainers(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 	defer cancel()
 	body, err := guesthelper.Do(probeCtx, sb, runningContainersRequest())
 	if err == nil {
-		if running := parseRunningContainers(body); running > 0 {
+		if running := parseRunningContainerCount(body); running > 0 {
 			ui.Warnf(
 				"%d running container(s) will be stopped when the sandbox idles; "+
 					"restart them with 'docker start' after the next connect",

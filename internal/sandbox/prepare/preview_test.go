@@ -667,7 +667,7 @@ const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
 // (image.guestHelperLabelKey/guestHelperLabelValue, which are unexported).
 const (
 	guestHelperLabel      = "org.agents-sandbox.guest-helper"
-	guestHelperCapability = "filesystem-unix-socket"
+	guestHelperCapability = "filesystem-unix-socket-json-array-count"
 )
 
 // absentImageDockerMock makes the local image inspect report a missing image, so

@@ -284,6 +284,9 @@ func curlResponseStatus(headerBlock []byte) (int, bool) {
 }
 
 func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
+	if req.JSONArrayCount {
+		return nil, fmt.Errorf("%w (JSON array count requires the guest helper)", ErrFailed)
+	}
 	result, err := sb.Exec(ctx, legacyCurlBinary, curlHTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
 	if err != nil {
 		return nil, err
@@ -338,6 +341,9 @@ func HTTPArgs(req guest.HTTPRequest) []string {
 	}
 	if req.Include {
 		args = append(args, "--include")
+	}
+	if req.JSONArrayCount {
+		args = append(args, "--json-array-count")
 	}
 	if req.Body != nil {
 		args = append(args, "--body-stdin")

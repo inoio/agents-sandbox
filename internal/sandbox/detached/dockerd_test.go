@@ -950,6 +950,32 @@ func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
 	}
 }
 
+// TestProbeDockerdReadyForReuseRefusesUsageError pins that a retained VM's
+// helper rejecting --unix-socket refuses the pre-check rather than reporting
+// the engine healthy or replacing it.
+func TestProbeDockerdReadyForReuseRefusesUsageError(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second, time.Millisecond)
+	if !errors.Is(err, guesthelper.ErrUsage) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want ErrUsage", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want false on a helper usage error")
+	}
+	if detail != "" {
+		t.Errorf("detail = %q, want empty", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want no retry after a helper usage error", sb.calls)
+	}
+}
+
 // TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket pins that a retained
 // VM whose guest helper rejects --unix-socket fails with recreation guidance
 // before its dockerd job is stopped or replaced.
@@ -986,9 +1012,11 @@ func TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket(t *testing.T) {
 	}
 }
 
-// TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow pins that persistent
-// timeouts keep their diagnostic detail when the readiness window expires.
-func TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow(t *testing.T) {
+// TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresWithTimeouts
+// pins that persistent timeouts stay inconclusive: the pre-check keeps the
+// last diagnostic detail, returns an error instead of unhealthy, and never
+// reports healthy.
+func TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresWithTimeouts(t *testing.T) {
 	sb := &scriptedReadySandbox{
 		MockSandbox: &msbtest.MockSandbox{},
 		results: []msb.ShellResult{
@@ -997,11 +1025,11 @@ func TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow(t *testing.T) {
 	}
 
 	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond, time.Millisecond)
-	if err != nil {
-		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive timeout refusal", err)
 	}
 	if healthy {
-		t.Error("healthy = true, want unhealthy when the window expires")
+		t.Error("healthy = true, want unhealthy on an inconclusive timeout")
 	}
 	if !strings.Contains(detail, "timed out") {
 		t.Errorf("detail = %q, want the timed-out detail preserved", detail)
@@ -1012,7 +1040,8 @@ func TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow(t *testing.T) {
 }
 
 // TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow pins that no probe
-// starts once the readiness window has already expired.
+// starts once the readiness window has already expired, and the timeout is
+// still refused as inconclusive.
 func TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow(t *testing.T) {
 	sb := &scriptedReadySandbox{
 		MockSandbox: &msbtest.MockSandbox{},
@@ -1022,8 +1051,8 @@ func TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow(t *testing.T) {
 	}
 
 	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 0, time.Millisecond)
-	if err != nil {
-		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive timeout refusal", err)
 	}
 	if healthy || detail != "" {
 		t.Errorf("probe = (%v, %q), want unhealthy with no detail", healthy, detail)
@@ -1105,7 +1134,7 @@ func TestStartDockerdIfPresentRetriesATimedOutPreCheck(t *testing.T) {
 }
 
 // TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled pins that a canceled
-// context ends the timed-out pre-check retry wait.
+// context ends the timed-out pre-check retry wait and surfaces the cancellation.
 func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
 	sb := &scriptedReadySandbox{
 		MockSandbox: &msbtest.MockSandbox{},
@@ -1117,8 +1146,8 @@ func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
 	cancel()
 
 	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second, time.Hour)
-	if err != nil {
-		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
 	}
 	if healthy {
 		t.Error("healthy = true, want unhealthy after the canceled retry wait")
@@ -1131,13 +1160,20 @@ func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
 	}
 }
 
-// TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries pins that persistent
-// pre-check timeouts end at the readiness window and proceed to replace the
-// engine rather than retrying forever.
-func TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries(t *testing.T) {
+// TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut pins that
+// persistent pre-check timeouts end at the readiness window as an inconclusive
+// error, leaving the running engine and its job untouched rather than replacing
+// it.
+func TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
 	sb := &scriptedReadySandbox{
-		MockSandbox: &msbtest.MockSandbox{},
+		MockSandbox: &msbtest.MockSandbox{
+			ExecDetachedCalls: calls,
+			Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+			GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+		},
 		results: []msb.ShellResult{
 			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
 		},
@@ -1147,14 +1183,17 @@ func TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries(t *testing.T) {
 	dockerdPollInterval = time.Millisecond
 
 	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 20*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "did not become ready") {
-		t.Fatalf("error = %v, want dockerd reported as not ready after the replacement attempt", err)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("error = %v, want an inconclusive timeout refusal", err)
 	}
 	if !present {
 		t.Error("present = false, want true for an image with dockerd")
 	}
-	if sb.execCalls != 1 {
-		t.Errorf("detached launches = %d, want one replacement after the pre-check window", sb.execCalls)
+	if stale.DidKill {
+		t.Error("a timed-out pre-check must not stop the running dockerd job")
+	}
+	if sb.execCalls != 0 || len(*calls) != 0 {
+		t.Errorf("detached launches = %d (%+v), want none", sb.execCalls, *calls)
 	}
 }
 
