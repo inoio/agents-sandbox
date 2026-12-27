@@ -534,6 +534,57 @@ func TestResubmitWhileBusyEndsOnATurnOrAQuietScreen(t *testing.T) {
 	}
 }
 
+// A harness that rejects a prompt as too early gets Enter again also where no
+// turn can reach the stub: its editor would otherwise keep the prompt.
+func TestStepSendPromptResubmitsWhileBusyWithoutAReachableStub(t *testing.T) {
+	const script = `read prompt; echo "$0"; read again; : > "$1"; sleep 30`
+	for name, stub := range map[string]StubProvider{"an unreachable stub": fakeStubProvider{}, "no stub": nil} {
+		t.Run(name, func(t *testing.T) {
+			accepted := filepath.Join(t.TempDir(), "accepted")
+			c := &Context{
+				TB: t, Stub: stub, Harness: piFamilyHarness(""),
+				Spec: driver.Spec{Network: "none"},
+				Session: driver.MustStartUnderPTY(t, t.TempDir(), nil,
+					"sh", "-c", script, piStartupBusyMarker, accepted),
+			}
+			if err := StepSendPrompt("hello").Run(c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(accepted); err != nil {
+				t.Errorf("the rejected prompt was not submitted again: %v", err)
+			}
+		})
+	}
+}
+
+// Only a harness with a busy notice whose Enter is safe to repeat is watched
+// after an unconfirmable submit; the others are not waited on.
+func TestSubmitUnconfirmedWaitsOnlyForARepeatableBusyNotice(t *testing.T) {
+	for name, drive := range map[string]Driving{
+		"no busy notice":        {},
+		"an interrupting Enter": {StartupBusyMarker: piStartupBusyMarker, EnterInterrupts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
+			start := time.Now()
+			if err := submitUnconfirmed(ses, drive); err != nil {
+				t.Fatal(err)
+			}
+			if waited := time.Since(start); waited >= scaled(busyRecheck) {
+				t.Errorf("waited %s for a notice", waited)
+			}
+		})
+	}
+}
+
+func TestSubmitUnconfirmedReportsAnEnterItCannotSend(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sleep", "30")
+	ses.Close()
+	if err := submitUnconfirmed(ses, Driving{}); err == nil {
+		t.Error("got nil error for a closed session")
+	}
+}
+
 // confirmSubmit sends again only while no evidence of the submit arrived: Enter
 // first, then a retype once, then it leaves the failure to the turn check.
 func TestConfirmSubmitResendsOnlyWithoutEvidence(t *testing.T) {

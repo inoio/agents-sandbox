@@ -371,7 +371,7 @@ func StepSendPrompt(prompt string) Step {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
-			return ses.Write([]byte("\r"))
+			return submitUnconfirmed(ses, c.Harness.Drive)
 		}
 		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
@@ -404,6 +404,27 @@ func StepSendPrompt(prompt string) Step {
 			},
 		}, scaled(submitConfirmWait))
 	}}
+}
+
+// submitUnconfirmed submits the typed prompt where no turn can confirm it. A
+// harness with a busy notice gets Enter again while that notice rejects the
+// prompt (see resubmitWhileBusy), unless its Enter interrupts a turn.
+func submitUnconfirmed(ses *driver.Session, drive Driving) error {
+	enter := func() error { return ses.Write([]byte("\r")) }
+	submitted := len(ses.Output())
+	if err := enter(); err != nil {
+		return err
+	}
+	if drive.EnterInterrupts || drive.StartupBusyMarker == "" {
+		return nil
+	}
+	return resubmitWhileBusy(busySubmit{
+		busy:     drive.StartupBusyMarker,
+		offset:   submitted,
+		output:   ses.Output,
+		submit:   enter,
+		accepted: func() bool { return false },
+	}, scaled(startupBusyBudget), scaled(busyRecheck))
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
