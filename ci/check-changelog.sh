@@ -7,8 +7,9 @@
 # See .operator-shared/specs/ci/changelog-fragments.md.
 #
 # - Shape (always): every file in changelog.d/ is named <slug>.<type>.md (or
-#   <slug>.<type>-<n>.md) with a known type; the ignored names are skipped. The
-#   rule covers files inside the held/ subdirectory too, since a held fragment is
+#   <slug>.<type>-<n>.md) with a known type, and its text does not start with the
+#   list marker `- `, which the release assembly adds; the ignored names are
+#   skipped. The rule covers files inside the held/ subdirectory too, since a held fragment is
 #   restored to the top level at a later release; held/ is the only subdirectory
 #   changelog.d/ may carry.
 # - Presence (--changed-status FILE): FILE lists the changed entries as
@@ -79,12 +80,17 @@ holdDirName="held"
 # each violation by its path relative to changelog.d/ so a held/ fragment is
 # distinguishable from a top-level one.
 check_fragment_names() {
-  local dir="$1" file relative base
+  local dir="$1" file relative base first_line
   [[ -d "$dir" ]] || return 0
   while IFS= read -r file; do
     base="$(basename "$file")"
     [[ " $IGNORE " == *" $base "* ]] && continue
     relative="${file#"$CHANGELOG_DIR"/}"
+    first_line=""
+    IFS= read -r first_line <"$file" || true
+    if [[ "$first_line" == "- "* ]]; then
+      report "changelog.d/$relative: starts with '- '; write the entry text without the list marker"
+    fi
     if [[ ! "$base" =~ ^[0-9]+\.($TYPES)(-[0-9]+)?\.md$ ]]; then
       if [[ "$base" =~ ^[0-9]+\.([a-z]+)(-[0-9]+)?\.md$ ]]; then
         report "changelog.d/$relative: unknown type '${BASH_REMATCH[1]}'"

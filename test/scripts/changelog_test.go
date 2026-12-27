@@ -104,6 +104,25 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "changelog.d/held/note.md: does not match")
 	})
 
+	for _, name := range []string{"432.added.md", "held/432.added.md"} {
+		t.Run("list marker: "+name, func(t *testing.T) {
+			t.Parallel()
+			dir := newChangelogFixture(t, name)
+			writeDoc(t, filepath.Join(dir, "changelog.d", name), "- An entry. (#432)\n")
+			result := runChangelog(t, dir)
+			assertStatus(t, result, 1)
+			assertContains(t, "output", changelogOutput(result), "changelog.d/"+name+": starts with '- '")
+		})
+	}
+
+	t.Run("list marker below the first line", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		writeDoc(t, filepath.Join(dir, "changelog.d", "432.added.md"), "An entry:\n  - a detail. (#432)\n")
+		result := runChangelog(t, dir)
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("unexpected subdirectory", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "sub/432.added.md")
@@ -468,7 +487,7 @@ func writeChangelogFile(tb testing.TB, path string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		tb.Fatalf("create %s: %v", filepath.Dir(path), err)
 	}
-	writeDoc(tb, path, "- x\n")
+	writeDoc(tb, path, "x\n")
 }
 
 // changelogAdded lists the given paths as added files.
