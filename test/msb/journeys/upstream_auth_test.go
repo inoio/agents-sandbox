@@ -121,6 +121,11 @@ func TestImportedKeyProblem(t *testing.T) {
 			[]StubRequest{turn(credential("Bearer $MSB_" + facts.envVar))},
 			"not substituted",
 		},
+		{
+			"a side request before the turn",
+			[]StubRequest{turn(func(r *StubRequest) { r.Side = true }), turn(nil)},
+			"",
+		},
 		{"one bad turn", []StubRequest{turn(nil), turn(credential("Bearer other"))}, "no authorization header"},
 	}
 	for _, test := range tests {
@@ -204,8 +209,11 @@ func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 		StepAssertImportedSecretScope(), StepAssertVMHoldsOnlyTheImportedPlaceholder(),
 		StepAssertImportedKeyReachedProvider(), StepAssertVMConfigHoldsNoImportedKey(),
 	} {
-		if err := step.Run(&Context{Agent: "goose"}); err == nil {
-			t.Errorf("%s: no error for a harness without a setup", step.Name)
+		if err := step.Run(
+			&Context{Agent: "goose"},
+		); err == nil ||
+			!strings.Contains(err.Error(), "no setup for goose") {
+			t.Errorf("%s: error %v for a harness without a setup", step.Name, err)
 		}
 	}
 }
@@ -257,5 +265,128 @@ func TestAStandInIsReachable(t *testing.T) {
 	c.HostEnv = map[string]string{upstreamProxyAddressEnv: "127.0.0.1:1"}
 	if !stubReachable(c) {
 		t.Error("a stand-in behind the proxy is not reachable")
+	}
+}
+
+// Each thing the stand-in cannot write stops the step with its cause.
+func TestProviderStandInReportsWhatItCannotWrite(t *testing.T) {
+	blockedBy := func(directory bool, name string) string {
+		home := t.TempDir()
+		path := filepath.Join(home, name)
+		var err error
+		if directory {
+			err = os.Mkdir(path, 0o700)
+		} else {
+			err = os.WriteFile(path, nil, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+	for _, test := range []struct{ home, want string }{
+		{filepath.Join(blockedBy(false, "file"), "file"), "seed the home"},
+		{blockedBy(true, "stand-in-ca.pem"), "write the stand-in CA"},
+		{blockedBy(false, "stand-in-certs"), "create the empty certificate directory"},
+	} {
+		err := StepSeedProviderStandIn().Run(&Context{TB: t, Agent: claudeCodeAgentName, Home: test.home})
+		_, isPathError := errors.AsType[*fs.PathError](err)
+		if !isPathError || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("error %v, want %q with its cause", err, test.want)
+		}
+	}
+}
+
+func TestStandInTrustIsTheOwnersAlone(t *testing.T) {
+	trust, err := writeStandInTrust(t.TempDir(), []byte("a CA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]fs.FileMode{trust.file: 0o600, trust.directory: 0o700} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s: mode %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+}
+
+type unreadableAddressStub struct{ StubProvider }
+
+func (unreadableAddressStub) Addr() string { return "://" }
+
+func TestStandInProxyRefusesAnUnreadableStubAddress(t *testing.T) {
+	_, err := startStandInProxy(t, unreadableAddressStub{})
+	_, isURLError := errors.AsType[*url.Error](err)
+	if !isURLError || !strings.Contains(err.Error(), "read the stub's address") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestHostSetupReportsAHomeItCannotWrite(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(home, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := StepSeedUpstreamHostSetup().Run(&Context{Agent: codexAgentName, Harness: codexHarness, Home: home})
+	if err == nil {
+		t.Error("no error for an unwritable home")
+	}
+}
+
+func TestImportedSecretScopeRefusesAScopeWithoutTheSecret(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(driver.ProjectDir(root, claudeCodeAgentName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c := &Context{TB: t, Root: root, Agent: claudeCodeAgentName, Harness: claudeCodeHarness, Home: t.TempDir()}
+	if err := StepAssertImportedSecretScope().Run(c); err == nil {
+		t.Error("no error for a scope that declares no secret")
+	}
+}
+
+func TestImportedKeyCheckNeedsAStub(t *testing.T) {
+	err := StepAssertImportedKeyReachedProvider().Run(&Context{Agent: codexAgentName})
+	if err == nil || !strings.Contains(err.Error(), "no stub provider") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestVMConfigCheckReportsAShellThatDoesNotRun(t *testing.T) {
+	failure := errors.New("no shell")
+	step := stepAssertVMConfigHoldsNoImportedKeyWithRunner(
+		func(*Context, string) (int, *driver.Session, error) { return 0, nil, failure },
+	)
+	if err := step.Run(&Context{Agent: codexAgentName}); !errors.Is(err, failure) {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestAStubIsReachableOnlyWhenSeededAndRouted(t *testing.T) {
+	stub := startTestStub(t)
+	for _, test := range []struct {
+		name string
+		c    *Context
+		want bool
+	}{
+		{"the host network", &Context{Stub: stub, Spec: driver.Spec{Network: hostNetwork}}, true},
+		{"no stub", &Context{Spec: driver.Spec{Network: hostNetwork}}, false},
+	} {
+		if got := stubReachable(test.c); got != test.want {
+			t.Errorf("%s: reachable = %v", test.name, got)
+		}
+	}
+}
+
+func TestImportedSecretScopeReportsAProjectItCannotName(t *testing.T) {
+	c := &Context{TB: t, Root: filepath.Join(t.TempDir(), "absent"), Agent: claudeCodeAgentName, Home: t.TempDir()}
+	_, cause := journeyScopeDir(c)
+	if cause == nil {
+		t.Fatal("the absent project has a scope dir")
+	}
+	if err := StepAssertImportedSecretScope().Run(c); err == nil || err.Error() != cause.Error() {
+		t.Errorf("error %v, want %v", err, cause)
 	}
 }

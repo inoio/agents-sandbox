@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -25,8 +24,9 @@ type upstreamAuth struct {
 	headerFields []string
 	// envVar names the imported secret and value is the synthetic key.
 	envVar, value string
-	// vmConfigReference is what the VM's managed config names the key by.
-	vmConfigReference string
+	// vmConfigPath is the config the launcher manages in the VM's home, and
+	// vmConfigReference what it names the key by.
+	vmConfigPath, vmConfigReference string
 	// hostConfig is the host setup the import reads.
 	hostConfig func(*Context) (map[string]string, error)
 	// hostEnv are the host variables that setup refers to.
@@ -49,12 +49,12 @@ const (
 // upstreamAuths are the harnesses the imported-key journey drives.
 var upstreamAuths = map[string]upstreamAuth{
 	opencode2AgentName: {
-		host:         claudeSeedKeyHost,
-		header:       "x-api-key",
-		headerFields: []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
-		envVar:       upstreamAnthropicVar,
-		value:        upstreamOpenCodeKey,
-
+		host:              claudeSeedKeyHost,
+		header:            "x-api-key",
+		headerFields:      []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
+		envVar:            upstreamAnthropicVar,
+		value:             upstreamOpenCodeKey,
+		vmConfigPath:      opencodeHostConfigRelPath,
 		vmConfigReference: envsecret.PlaceholderFor(upstreamAnthropicVar),
 		hostConfig: func(*Context) (map[string]string, error) {
 			return map[string]string{opencodeHostConfigRelPath: `{
@@ -71,12 +71,12 @@ var upstreamAuths = map[string]upstreamAuth{
 		},
 	},
 	claudeCodeAgentName: {
-		host:         claudeSeedKeyHost,
-		header:       "x-api-key",
-		headerFields: []string{"x-api-key"},
-		envVar:       claudeSeedKeyEnvVar,
-		value:        claudeSeedKeyValue,
-
+		host:              claudeSeedKeyHost,
+		header:            "x-api-key",
+		headerFields:      []string{"x-api-key"},
+		envVar:            claudeSeedKeyEnvVar,
+		value:             claudeSeedKeyValue,
+		vmConfigPath:      claudeSeedSettingsRelPath,
 		vmConfigReference: envsecret.PlaceholderFor(claudeSeedKeyEnvVar),
 		hostConfig: func(c *Context) (map[string]string, error) {
 			return c.Harness.Learn.HostConfig(""), nil
@@ -100,6 +100,7 @@ var upstreamAuths = map[string]upstreamAuth{
 		headerFields: []string{"authorization"},
 		envVar:       upstreamCodexEnvVar,
 		value:        upstreamCodexKey,
+		vmConfigPath: codexSeedConfigRelPath,
 		// codex's config names the variable that holds the placeholder.
 		vmConfigReference: upstreamCodexEnvVar,
 		hostConfig: func(*Context) (map[string]string, error) {
@@ -242,11 +243,13 @@ func StepSeedProviderStandIn() Step {
 				return err
 			}
 			provider, err := startProviderStandIn(c.TB, facts.host)
+			// gomutants:disable-next-line BRANCH_IF reason="fails only on a broken system random source or a refused loopback port, which a test cannot provoke"
 			if err != nil {
 				return err
 			}
 			c.Stub = provider
 			proxy, err := startStandInProxy(c.TB, provider)
+			// gomutants:disable-next-line BRANCH_IF reason="a started stub has a readable address, and a refused loopback port cannot be provoked"
 			if err != nil {
 				return err
 			}
@@ -257,16 +260,10 @@ func StepSeedProviderStandIn() Step {
 			if err != nil {
 				return err
 			}
-			for _, variable := range [][2]string{
-				{upstreamCAEnv, trust.file},
-				{upstreamCADirEnv, trust.directory},
-				{upstreamProxyProtocolEnv, "http-connect"},
-				{upstreamProxyAddressEnv, proxy},
-			} {
-				if err = StepSetHostEnv(variable[0], variable[1]).Run(c); err != nil {
-					return err
-				}
-			}
+			c.setHostEnv(upstreamCAEnv, trust.file)
+			c.setHostEnv(upstreamCADirEnv, trust.directory)
+			c.setHostEnv(upstreamProxyProtocolEnv, "http-connect")
+			c.setHostEnv(upstreamProxyAddressEnv, proxy)
 			return nil
 		},
 	}
@@ -318,9 +315,7 @@ func StepSeedUpstreamHostSetup() Step {
 			return err
 		}
 		for name, value := range facts.hostEnv {
-			if err = StepSetHostEnv(name, value).Run(c); err != nil {
-				return err
-			}
+			c.setHostEnv(name, value)
 		}
 		return StepSeedHostConfig(facts.hostConfig).Run(c)
 	}}
@@ -390,15 +385,7 @@ func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner
 				if err != nil {
 					return err
 				}
-				profile, ok := agent.Lookup(c.Agent)
-				if !ok {
-					return fmt.Errorf("unknown agent %q", c.Agent)
-				}
-				unit, ok := agent.ConfigUnitOf(profile)
-				if !ok {
-					return fmt.Errorf("agent %s declares no config unit", c.Agent)
-				}
-				managed := "~/" + unit.ManagedPath()
+				managed := "~/" + facts.vmConfigPath
 				// The shell history is left out: the journey's own checks type the key
 				// into a shell of the VM.
 				command := "test -f " + managed +

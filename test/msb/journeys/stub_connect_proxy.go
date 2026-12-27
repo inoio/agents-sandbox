@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -19,12 +20,11 @@ const interceptedPort = "443"
 // asked for, and refuses the others. A sandbox using it as its outbound proxy
 // therefore reaches nothing but upstream. It returns the proxy's host:port.
 func startConnectProxy(tb driver.TB, upstream string) (string, error) {
-	tb.Helper()
-
 	//testenv:allow the proxy is a real host-side listener the sandbox runtime dials
 	listener, err := new(net.ListenConfig).Listen(
 		context.Background(), "tcp", net.JoinHostPort(stubLoopback, "0"),
 	)
+	// gomutants:disable-next-line BRANCH_IF reason="listening on an ephemeral loopback port cannot be made to fail in a test"
 	if err != nil {
 		return "", fmt.Errorf("start the CONNECT proxy: %w", err)
 	}
@@ -47,7 +47,8 @@ func (p connectProxy) ServeHTTP(response http.ResponseWriter, request *http.Requ
 		http.Error(response, "stub proxy: only CONNECT", http.StatusMethodNotAllowed)
 		return
 	}
-	if _, port, err := net.SplitHostPort(request.Host); err != nil || port != interceptedPort {
+	// A target without a port splits into an empty one.
+	if _, port, _ := net.SplitHostPort(request.Host); port != interceptedPort {
 		http.Error(response, "stub proxy: only port "+interceptedPort, http.StatusForbidden)
 		return
 	}
@@ -64,19 +65,19 @@ func (p connectProxy) ServeHTTP(response http.ResponseWriter, request *http.Requ
 		return
 	}
 	defer func() { _ = client.Close() }()
-	if _, err = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-		return
-	}
+	// A failed write leaves a dead client, which ends the splice.
+	_, _ = io.WriteString(client, "HTTP/1.1 200 Connection established\r\n\r\n")
 	splice(client, buffered.Reader, upstream)
 }
 
 // splice copies both directions of a tunnel until one of them ends; fromClient
 // reads what the client already sent beside what follows.
 func splice(client net.Conn, fromClient io.Reader, upstream net.Conn) {
-	done := make(chan struct{}, 2)
+	done := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(done) })
 	forward := func(destination io.Writer, source io.Reader) {
 		_, _ = io.Copy(destination, source)
-		done <- struct{}{}
+		finish()
 	}
 	go forward(upstream, fromClient)
 	go forward(client, upstream)
