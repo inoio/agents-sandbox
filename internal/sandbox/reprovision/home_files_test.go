@@ -215,14 +215,29 @@ func TestUnappliedHomeFilesWithoutConfigFiles(t *testing.T) {
 	}
 }
 
-func TestProvisionWritesRecordedHomeFilesAgainWhenTheRunRewritesThem(t *testing.T) {
-	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
-	cf := homeConfigFiles(map[string]string{gitconfigFile: "b"})
-	cf.RewriteHomeFiles = true
+func TestProvisionWritesHomeFilesAgainAfterTheyAreForgotten(t *testing.T) {
+	fs := newProvisionTestFS(map[string][]byte{writtenHomeFilesPath: []byte("{}")})
+	sb := &msbtest.MockSandbox{FSValue_: fs}
 
-	writes, messages := provisionAndCollect(t, cf, afterStart)
+	if err := ForgetWrittenHomeFiles(context.Background(), sb); err != nil {
+		t.Fatalf("ForgetWrittenHomeFiles: %v", err)
+	}
+	if err := Provision(context.Background(), sb, homeConfigFiles(map[string]string{gitconfigFile: "b"}),
+		testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
 
-	if string(writes[gitconfigFile]) != "b" || len(messages) != 0 {
-		t.Errorf("writes = %q, messages = %v; want the home file and no notice", writes, messages)
+	if string(fs.Writes[gitconfigFile]) != "b" {
+		t.Errorf("writes = %q, want the home file", fs.Writes)
+	}
+}
+
+func TestForgetWrittenHomeFilesReportsARecordItCannotRemove(t *testing.T) {
+	fs := newProvisionTestFS(map[string][]byte{writtenHomeFilesPath: []byte("{}")})
+
+	err := ForgetWrittenHomeFiles(context.Background(), &msbtest.MockSandbox{FSValue_: unremovableFS{fs}})
+
+	if !errors.Is(err, errRemove) {
+		t.Errorf("ForgetWrittenHomeFiles = %v, want the failed removal", err)
 	}
 }

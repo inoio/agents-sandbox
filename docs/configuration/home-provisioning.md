@@ -44,6 +44,9 @@ A change on the host therefore does not reach a running VM. The launcher names t
 that retries the boot hooks of an interrupted mount restart writes the files again, since the hook scripts are among
 them.
 
+A VM started by an older launcher has no record of the files written at its start, so the first attach to it writes the
+home files once more, over what was changed in them inside the VM. Copy out edits you want to keep before you upgrade.
+
 Removing a `home:` entry leaves the file in the VM, unless the launcher manages that path itself. These take effect at
 the next run, an attach included:
 

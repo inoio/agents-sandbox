@@ -852,6 +852,14 @@ func TestSetUpSandboxWritesHookScriptsWheneverItRunsBootHooks(t *testing.T) {
 			pending: ownedPendingLiveModify(LiveModifyMounts, "mount-token", func() error { return nil }),
 			writes:  true,
 		},
+		"superseded mount record": {
+			boot: VMBootConnected,
+			pending: LiveModifyPending{
+				Kind:       LiveModifyMounts,
+				Token:      "mount-token",
+				StillOwner: func() (bool, error) { return false, nil },
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			seams := healthyOpencodeDaemon(t)
@@ -883,6 +891,37 @@ func TestSetUpSandboxWritesHookScriptsWheneverItRunsBootHooks(t *testing.T) {
 				t.Errorf("wrote the hook script = %v, want %v", wrote, tc.writes)
 			}
 		})
+	}
+}
+
+type removeFailingFS struct{ *msbtest.TestFS }
+
+var errRemoveBoom = errors.New("remove boom")
+
+func (removeFailingFS) Remove(context.Context, string) error { return errRemoveBoom }
+
+// Provisioning over a record that cannot be removed would skip the hook scripts.
+func TestSetUpSandboxFailsWhenItCannotForgetTheWrittenHomeFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	fs := newSetupTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")})
+	ui := &termiotest.Mock{}
+
+	_, err := SetUpSandbox(context.Background(), SandboxSetup{
+		Key:         testVMKey(),
+		Sandbox:     &msbtest.MockSandbox{Name_: "vm", FSValue_: removeFailingFS{fs}},
+		Agent:       opencodeResolved(t),
+		ConfigFiles: &reprovision.ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.a": []byte("a")}},
+		UI:          ui,
+		Boot:        VMBootStarted,
+		GuestCWD:    mounts.WorkspaceMountPath,
+		Seams:       healthyOpencodeDaemon(t),
+	})
+
+	if !errors.Is(err, errRemoveBoom) {
+		t.Errorf("SetUpSandbox error = %v, want the failed removal", err)
+	}
+	if len(fs.Writes) != 0 {
+		t.Errorf("writes = %q, want none", fs.Writes)
 	}
 }
 
@@ -1998,7 +2037,7 @@ func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
 			Token: "env-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return loseDuringStartup && checks == 1, nil
+				return loseDuringStartup && checks <= 2, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}
@@ -2067,7 +2106,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "env-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks == 1, nil
+				return checks <= 2, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}
@@ -2139,7 +2178,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "mount-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks == 1, nil
+				return checks <= 2, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}
@@ -2291,7 +2330,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "mount-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks <= 3, nil
+				return checks <= 4, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}

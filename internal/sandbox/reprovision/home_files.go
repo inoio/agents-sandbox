@@ -1,6 +1,7 @@
 package reprovision
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -15,6 +17,16 @@ import (
 // lives on the /tmp tmpfs, which every start empties, so a home file is written
 // once per start and what the agent writes to it survives every attach.
 const writtenHomeFilesPath = "/tmp/agents-sandbox-home-files.json"
+
+// ForgetWrittenHomeFiles removes the record of this VM start, so the next
+// Provision writes every home file.
+func ForgetWrittenHomeFiles(ctx context.Context, sb msb.SandboxExecutor) error {
+	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: sb.FS(), written: nil}
+	if err := store.remove(writtenHomeFilesPath); err != nil {
+		return fmt.Errorf("forget the written home files: %w", err)
+	}
+	return nil
+}
 
 // homeFileDigests maps each home file to a digest of its host content, mode and
 // keep-login flag.
@@ -71,13 +83,12 @@ func (cf *ConfigFiles) UnappliedHomeFiles() []string {
 }
 
 // homeFilesForThisRun returns the home files to write and the record to store
-// once they are written. After the first provisioning of a VM start it returns
-// neither, and marks and names the files changed on the host since, unless the
-// run rewrites them (ConfigFiles.RewriteHomeFiles).
+// once they are written. While there is a record of this VM start it returns
+// neither, and marks and names the files changed on the host since.
 func homeFilesForThisRun(
 	read func(string) ([]byte, bool), cf *ConfigFiles, ui termio.Logger,
 ) (map[string][]byte, []byte) {
-	if written, recorded := readWrittenHomeFiles(read); recorded && !cf.RewriteHomeFiles {
+	if written, recorded := readWrittenHomeFiles(read); recorded {
 		cf.unappliedHomeFiles = homeFilesChangedSince(cf, written)
 		if len(cf.unappliedHomeFiles) > 0 {
 			ui.Infof("%s", unappliedHomeFilesNotice(cf.unappliedHomeFiles))
