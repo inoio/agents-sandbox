@@ -84,7 +84,7 @@ func TestSessionReaperDoesNotAcceptACloseWithoutACompletionWait(t *testing.T) {
 		t.Fatalf("open pty: %v", err)
 	}
 	defer slave.Close()
-	sessions := []*Session{{master: master, fd: int(master.Fd()), cancel: func() {}, waitDone: completion}}
+	sessions := []*Session{{master: master, cancel: func() {}, waitDone: completion}}
 
 	previous := awaitCompletion
 	completed := make(chan struct{})
