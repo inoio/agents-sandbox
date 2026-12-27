@@ -83,9 +83,10 @@ func TestProvisionNamesHomeFilesChangedOnTheHostSinceTheVMStarted(t *testing.T) 
 		"content": {func(cf *ConfigFiles) { cf.HomeFiles[gitconfigFile] = []byte("b") }, ": .gitconfig"},
 		"mode":    {func(cf *ConfigFiles) { cf.Modes[gitconfigFile] = 0o700 }, ": .gitconfig"},
 		"added": {func(cf *ConfigFiles) {
-			cf.HomeFiles[sshConfigFile] = []byte("b")
-			cf.HomeFiles[gitconfigFile] = []byte("b")
-		}, ": .gitconfig, .ssh/config"},
+			for _, target := range []string{".e", ".c", ".ssh/config", ".d", ".a", ".b"} {
+				cf.HomeFiles[filepath.Join(VMHomeDir, target)] = []byte("b")
+			}
+		}, ": .a, .b, .c, .d, .e, .ssh/config"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
@@ -183,6 +184,9 @@ func TestLoadConfigFilesDoesNotRemoveHomeTargets(t *testing.T) {
 
 	if len(cf.HomeFiles) != 2 {
 		t.Fatalf("HomeFiles = %v, want both targets", cf.HomeFiles)
+	}
+	if slices.Contains(cf.Remove, "") {
+		t.Errorf("Remove = %q, want no empty path", cf.Remove)
 	}
 	for target := range cf.HomeFiles {
 		if slices.Contains(cf.Remove, target) {
