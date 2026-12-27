@@ -854,7 +854,7 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
 			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
 		describeConsents([]transfer.Consent{
-			{Kind: transfer.ConsentProvider, Provider: "custom"},
+			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
 			{
 				Kind:     transfer.ConsentAPIKey,
 				Provider: "anthropic",
@@ -872,8 +872,28 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic reaching "+
-		"api.anthropic.com", findings[0].Evidence.Summary)
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic",
+		findings[0].Evidence.Summary)
+}
+
+func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T) {
+	const model = "openrouter/anthropic/claude-fable-5"
+	facts, _ := strictFacts(t, `{"model":"openai/gpt-4o"}`, `{"model":"`+model+`"}`)
+	genericSnippet(t, facts, "opencode.jsonc",
+		`{"provider":{"openrouter":{"options":{"baseURL":"https://proxy.example/api/v1"}}}}`)
+
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	layers := facts.snippetLayers("opencode.jsonc")
+	provisioned := facts.provisionedWith(layers, managedContent(t, findings))
+	endpoint := lookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
+	require.NotNil(t, endpoint)
+	require.Equal(t, "https://proxy.example/api/v1", endpoint.Scalar)
+	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
+	require.NotContains(t, findings[0].Evidence.Summary, "openrouter.ai")
+	require.NotContains(t, findings[0].Evidence.Summary, "proxy.example")
 }
 
 func TestStrictWriteBackWithoutASnippetRequiresTheSecretsOfUnchangedReferences(t *testing.T) {

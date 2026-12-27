@@ -948,6 +948,8 @@ func jsonObjectWithinCap(content []byte) (*configdecode.TransferDocument, bool) 
 }
 
 // describeConsents names the additions that require an explicit decision.
+// Provider targets name the provider only because the final merge can supply a
+// different endpoint; API-key consent still names its checked host.
 func describeConsents(consents []transfer.Consent) string {
 	described := make([]string, 0, len(consents))
 	for _, consent := range consents {
@@ -971,7 +973,7 @@ func describeConsents(consents []transfer.Consent) string {
 				what += " (secret " + consent.EnvVar + ")"
 			}
 		}
-		if consent.Host != "" {
+		if consent.Host != "" && consent.Kind != transfer.ConsentProvider {
 			what += fmt.Sprintf(" reaching %s", consent.Host)
 		}
 		described = append(described, what)
