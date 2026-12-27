@@ -682,3 +682,13 @@ func TestAddNodeNamesWhatImportedSettingsNeedInAnExistingDockerfile(t *testing.T
 		})
 	}
 }
+
+func TestNodeAdditionKeepsADeclinedAnswerForTheSettings(t *testing.T) {
+	projectDockerfile(t, "")
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}
+	addition := newNodeAddition(configpaths.Get())
+
+	require.False(t, addition.offer(ui, nodeHook))
+	require.False(t, addition.offerSettings(ui, []string{"`statusLine`: node s.js"}))
+	require.Len(t, ui.ConfirmCalls, 1)
+}

@@ -243,13 +243,26 @@ func (t *lineTexts) command(node *configdecode.TransferValue, shell bool) (strin
 			return "", false, named
 		}
 		part := word.Scalar
-		if (argv || len(words) > 1) && (part == "" || strings.ContainsAny(part, ` "'\`)) {
-			part = strconv.Quote(part)
+		if argv || len(words) > 1 {
+			part = quoteArgument(part)
 		}
 		texts = append(texts, part)
 	}
 	text := strings.Join(texts, " ")
 	return text, len(texts) > 0 && t.showable(text), named
+}
+
+// quoteArgument is an argument as a command line spells it, so that a shell
+// reads it as the literal it is.
+func quoteArgument(argument string) string {
+	switch {
+	case strings.ContainsAny(argument, "$`;|&<>()"):
+		return "'" + strings.ReplaceAll(argument, "'", `'\''`) + "'"
+	case argument == "" || strings.ContainsAny(argument, ` "'\`):
+		return strconv.Quote(argument)
+	default:
+		return argument
+	}
 }
 
 func wordsOf(node *configdecode.TransferValue) []*configdecode.TransferValue {

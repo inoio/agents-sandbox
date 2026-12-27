@@ -377,3 +377,14 @@ func TestNodejsNeedsNode(t *testing.T) {
 
 	require.Equal(t, ProgramCheck{Notes: nil, Scripts: nil, NeedsNode: true}, check)
 }
+
+func TestSeedReadsNoShellSyntaxInTheArgumentsOfAServer(t *testing.T) {
+	var offers []SummaryOffer
+
+	_, _, _ = claudeCodeStrictSeedWith(t,
+		`{"mcpServers":{"tool":{"command":"python3","args":["x;npm","$(node --version)"]}}}`,
+		SeedOptions{ChooseSettings: takePrograms(&offers)})
+
+	require.Equal(t, ProgramCheck{Notes: nil, Scripts: nil, NeedsNode: false},
+		programCheck(t, offers, "mcpServers.tool"))
+}

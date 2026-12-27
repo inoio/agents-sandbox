@@ -382,3 +382,20 @@ func TestLineTextsKeepAReasonThatNamesNoConfigText(t *testing.T) {
 
 	require.Equal(t, "runs a program", texts.reason(runsProgram("runs a program")))
 }
+
+func TestLineTextKeepsAnArgumentAShellWouldExpandLiteral(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	for content, want := range map[string]string{
+		`["a", "$(node -v)"]`:                `a '$(node -v)'`,
+		"[\"a\", \"`id`\"]":                  "a '`id`'",
+		`["a", "x;npm"]`:                     `a 'x;npm'`,
+		`{"command": "a", "args": ["$'b'"]}`: `a '$'\''b'\'''`,
+		`"a $(id)"`:                          `a $(id)`,
+	} {
+		text, whole, _ := texts.command(parsedValue(t, content), false)
+		require.True(t, whole, content)
+		require.Equal(t, want, text, content)
+	}
+}

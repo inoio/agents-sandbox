@@ -30,12 +30,13 @@ var writeFileContent = (*os.File).Write
 // existing Dockerfile is the user's to change.
 type nodeAddition struct {
 	paths configpaths.ConfigPaths
-	// agreed reports that the user consented to the launcher creating the file.
-	agreed bool
+	// asked reports that the user was asked about the file, and agreed that
+	// they consented to the launcher creating it.
+	asked, agreed bool
 }
 
 func newNodeAddition(paths configpaths.ConfigPaths) *nodeAddition {
-	return &nodeAddition{paths: paths, agreed: false}
+	return &nodeAddition{paths: paths, asked: false, agreed: false}
 }
 
 // creatable returns the project Dockerfile the launcher may create, or ok false
@@ -80,8 +81,11 @@ func (n *nodeAddition) offerSettings(ui loggerPrompterUI, settings []string) boo
 // where; elsewhere it is imported and addNode says what it needs.
 func (n *nodeAddition) offerFor(ui loggerPrompterUI, subject string, needing []string) bool {
 	path, ok := n.creatable()
-	if !ok || n.agreed {
+	if !ok {
 		return true
+	}
+	if n.asked {
+		return n.agreed
 	}
 	lines := []string{"These " + subject + " need node, which the sandbox image lacks:"}
 	lines = append(lines, needing...)
@@ -89,7 +93,7 @@ func (n *nodeAddition) offerFor(ui loggerPrompterUI, subject string, needing []s
 		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(image.NodeDockerfile),
 		"The file is part of your project: if you commit it, your team gets node in the image too.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
-	n.agreed = err == nil && accepted
+	n.asked, n.agreed = true, err == nil && accepted
 	return n.agreed
 }
 
