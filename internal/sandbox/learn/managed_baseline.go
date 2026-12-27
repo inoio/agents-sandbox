@@ -402,7 +402,7 @@ func provisionedEffect(
 ) (*configdecode.TransferDocument, error) {
 	effect, refusal := transfer.UnitEffect(policy, files)
 	if refusal != nil {
-		return nil, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
+		return nil, errors.New(transfer.RenderUnitRefusal(*refusal))
 	}
 	return effect, nil
 }

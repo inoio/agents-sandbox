@@ -68,6 +68,87 @@ func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
 	}
 }
 
+func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) {
+	t.Parallel()
+	members := []UnitDocument{
+		parsedUnitMember(t, "first.json", `{"theme":"dark"}`),
+		parsedUnitMember(t, "second.json", `{"share":"manual"}`),
+		parsedUnitMember(t, "third.json", `{"share":"auto"}`),
+	}
+
+	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
+
+	require.Equal(t, &UnitRefusal{
+		File:            "third.json",
+		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"share"}, Offset: -1},
+		ConflictingFile: "second.json",
+	}, refusal)
+}
+
+func TestMergeUnitOverlapAdviceCoversMoreThanTheKnownPair(t *testing.T) {
+	t.Parallel()
+	members := []UnitDocument{
+		parsedUnitMember(t, "first.json", `{"share":"manual"}`),
+		parsedUnitMember(t, "second.json", `{"share":"auto"}`),
+		parsedUnitMember(t, "third.json", `{"share":"always"}`),
+	}
+
+	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
+
+	text := RenderUnitRefusal(*refusal)
+	require.Equal(t, "the setting under `share` is set in more than one config file: `first.json` and `second.json`. "+
+		"Keep it (under either spelling) in only one of the config files, then start a new learning session to record a "+
+		"baseline.", text)
+	require.NotContains(t, text, "third.json", "the refusal only knows the first conflicting pair")
+}
+
+func TestUnitEffectRefusalDoesNotShowUserChosenMapKeys(t *testing.T) {
+	t.Parallel()
+	const secretValue = "quiet-river-amber"
+	for name, tc := range map[string]struct {
+		first     string
+		second    string
+		knownPath string
+	}{
+		"provider id": {
+			first:     `{"provider":{"` + secretValue + `":{"name":"first"}}}`,
+			second:    `{"provider":{"` + secretValue + `":{"name":"second"}}}`,
+			knownPath: "provider",
+		},
+		"MCP server id": {
+			first:     `{"mcp":{"servers":{"` + secretValue + `":{"url":"https://first.example"}}}}`,
+			second:    `{"mcp":{"servers":{"` + secretValue + `":{"url":"https://second.example"}}}}`,
+			knownPath: "mcp",
+		},
+		"agent id": {
+			first:     `{"agent":{"` + secretValue + `":{"model":"first"}}}`,
+			second:    `{"agent":{"` + secretValue + `":{"model":"second"}}}`,
+			knownPath: "agent",
+		},
+		"unreviewed map key": {
+			first:  `{"` + secretValue + `":{"setting":"first"}}`,
+			second: `{"` + secretValue + `":{"setting":"second"}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+				{Path: unitJSON, Content: []byte(tc.first)},
+				{Path: unitJSONC, Content: []byte(tc.second)},
+			})
+
+			require.NotNil(t, refusal)
+			text := RenderUnitRefusal(*refusal)
+			if tc.knownPath != "" {
+				require.Contains(t, text, tc.knownPath)
+			}
+			require.Contains(t, text, unitJSON)
+			require.Contains(t, text, unitJSONC)
+			require.NotContains(t, text, secretValue)
+		})
+	}
+}
+
 func TestUnitEffectRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
 	t.Parallel()
 	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
@@ -88,6 +169,43 @@ func TestUnitEffectLeavesOutAnUncopiedMemberWithoutAFixedSetting(t *testing.T) {
 
 	require.Nil(t, refusal)
 	require.JSONEq(t, `{"model":"a/m"}`, encodedEffect(t, effect))
+}
+
+func TestUnitEffectSplitSpellingNamesTheMemberFilesAndBaselineRecovery(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		first  string
+		second string
+		want   string
+	}{
+		"permission aliases": {
+			first:  `{"permission":{"edit":"deny"}}`,
+			second: `{"permissions":{"edit":"deny"}}`,
+			want: "the setting under `permissions` is set in more than one config file: `" + unitJSON + "` and `" +
+				unitJSONC + "`. Keep it (under either spelling) in only one of the config files, then start a new learning " +
+				"session to record a baseline.",
+		},
+		"MCP aliases omit the server id": {
+			first:  `{"mcp":{"context7":{"url":"https://mcp.context7.com/mcp"}}}`,
+			second: `{"mcp":{"servers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}}`,
+			want: "the setting under `mcp` is set in more than one config file: `" + unitJSON + "` and `" +
+				unitJSONC + "`. Keep it (under either spelling) in only one of the config files, then start a new learning " +
+				"session to record a baseline.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+				{Path: unitJSON, Content: []byte(tc.first)},
+				{Path: unitJSONC, Content: []byte(tc.second)},
+			})
+
+			require.NotNil(t, refusal)
+			text := RenderUnitRefusal(*refusal)
+			require.Equal(t, tc.want, text)
+			require.NotContains(t, text, "context7")
+		})
+	}
 }
 
 func TestUnitEffectRefusesAMemberThatDoesNotParse(t *testing.T) {
@@ -162,7 +280,11 @@ func TestUnitEffectRefusesAnObjectOverAnotherMembersValue(t *testing.T) {
 		{Path: unitJSONC, Content: []byte(`{"compaction":{"auto":true}}`)},
 	})
 
-	require.Equal(t, &UnitRefusal{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}, refusal)
+	require.Equal(t, &UnitRefusal{
+		File:            unitJSONC,
+		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"compaction"}, Offset: -1},
+		ConflictingFile: unitJSON,
+	}, refusal)
 }
 
 func writeHome(t *testing.T, home, rel, content string) {
@@ -205,19 +327,35 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 	t.Parallel()
 	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
 	for name, test := range map[string]struct {
-		members []string
-		files   []string
-		file    string
-		reason  TransferReason
+		members         []string
+		files           []string
+		file            string
+		reason          TransferReason
+		conflictingFile string
 	}{
 		"both spellings of one pair": {
-			members: []string{`{"permission":{"edit":"deny"}}`, `{"permissions":[]}`},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			members:         []string{`{"permission":{"edit":"deny"}}`, `{"permissions":[]}`},
+			file:            unitJSONC,
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: unitJSON,
 		},
 		"a spelling split past an uncopied member": {
-			members: []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
-			files:   []string{unitConfig, unitJSONC},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			members:         []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
+			files:           []string{unitConfig, unitJSONC},
+			file:            unitJSONC,
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: unitConfig,
+		},
+		"repeated first spelling keeps its first member": {
+			members: []string{
+				`{"permission":{"bash":"ask"}}`,
+				`{"permission":{"edit":"deny"}}`,
+				`{"permissions":[]}`,
+			},
+			files:           []string{"first.json", "later.json", "second.json"},
+			file:            "second.json",
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: "first.json",
 		},
 		"one provider in two members": {
 			members: []string{`{"provider":{"openai":{}}}`, `{"provider":{"openai":{}}}`},
@@ -229,7 +367,7 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 		},
 		"two spellings of one MCP server": {
 			members: []string{`{"mcp":{"context7":` + remote + `}}`, `{"mcp":{"servers":{"context7":` + remote + `}}}`},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			file:    unitJSONC, reason: ReasonAmbiguousDocument, conflictingFile: unitJSON,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -248,6 +386,11 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 			require.NotNil(t, refusal)
 			require.Equal(t, test.reason, refusal.Refusal.Reason)
 			require.Equal(t, test.file, refusal.File)
+			require.Equal(t, test.conflictingFile, refusal.ConflictingFile)
+			if test.conflictingFile != "" {
+				require.NotEmpty(t, refusal.ConflictingFile)
+				require.NotEmpty(t, refusal.Refusal.Location)
+			}
 		})
 	}
 }

@@ -22,6 +22,10 @@ type UnitFile struct {
 type UnitRefusal struct {
 	File    string
 	Refusal TransferRefusal
+	// ConflictingFile is the member that holds the overlapping value or spelling.
+	// It can equal File when both spellings are in one member.
+	//exhaustruct:optional
+	ConflictingFile string
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
@@ -67,9 +71,11 @@ func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.Tra
 			Kind: configdecode.TransferObject, Scalar: "", Tag: "", Members: nil, Elements: nil, Offset: -1,
 		},
 	}
-	for _, member := range members {
-		if !mergeDisjoint(policy, effect.Root, member.Document.Root, nil) {
-			return nil, &UnitRefusal{File: member.File, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+	for index, member := range members {
+		conflictPath, disjoint := mergeDisjoint(policy, effect.Root, member.Document.Root, nil)
+		if !disjoint {
+			conflictingFile := memberHoldingPath(members[:index], conflictPath)
+			return nil, unitOverlapRefusal(policy, conflictingFile, member.File, conflictPath)
 		}
 	}
 	if refusal := splitSpelling(policy, members); refusal != nil {
@@ -79,8 +85,11 @@ func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.Tra
 }
 
 // mergeDisjoint merges source's members into target, recursing into objects
-// both hold, and reports false when both hold one value or one ordered group.
-func mergeDisjoint(policy TransferPolicy, target, source *configdecode.TransferValue, keyPath []string) bool {
+// both hold, and returns the overlapping path when both hold one value or one
+// ordered group.
+func mergeDisjoint(
+	policy TransferPolicy, target, source *configdecode.TransferValue, keyPath []string,
+) ([]string, bool) {
 	for _, member := range source.Members {
 		memberPath := append(slices.Clone(keyPath), member.Key)
 		index := slices.IndexFunc(target.Members, func(existing configdecode.TransferMember) bool {
@@ -95,13 +104,36 @@ func mergeDisjoint(policy TransferPolicy, target, source *configdecode.TransferV
 		existing := target.Members[index].Value
 		if existing.Kind != configdecode.TransferObject || member.Value.Kind != configdecode.TransferObject ||
 			policy.Compare(memberPath) == CompareOrderedGroup {
-			return false
+			return memberPath, false
 		}
-		if !mergeDisjoint(policy, existing, member.Value, memberPath) {
-			return false
+		if conflictPath, disjoint := mergeDisjoint(policy, existing, member.Value, memberPath); !disjoint {
+			return conflictPath, false
 		}
 	}
-	return true
+	return nil, true
+}
+
+// memberHoldingPath finds the prior member that contributed a path already held in the merged target.
+func memberHoldingPath(members []UnitDocument, keyPath []string) string {
+	index := slices.IndexFunc(members, func(member UnitDocument) bool {
+		return lookupMember(member.Document, keyPath...) != nil
+	})
+	return members[index].File
+}
+
+func unitOverlapRefusal(policy TransferPolicy, conflictingFile, file string, keyPath []string) *UnitRefusal {
+	refusal := FileRefusal(ReasonAmbiguousDocument)
+	refusal.Location = leadingStaticPath(policy, keyPath)
+	return &UnitRefusal{File: file, Refusal: refusal, ConflictingFile: conflictingFile}
+}
+
+// leadingStaticPath keeps only the schema-known root segment of a non-empty
+// overlap path. Map keys and everything below the root stay out.
+func leadingStaticPath(policy TransferPolicy, keyPath []string) []string {
+	if !policy.StaticSegment(keyPath[:1]) {
+		return nil
+	}
+	return slices.Clone(keyPath[:1])
 }
 
 // HoldsComparedPath reports whether any path in the tree is one the policy's
@@ -138,21 +170,24 @@ func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 	return nil
 }
 
-// splitSpelling refuses members that hold both spellings of one pair, naming
-// the first member holding the second spelling.
+// splitSpelling refuses members that hold both spellings of one pair.
 func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 	for _, pair := range policy.SpellingPairs() {
 		first, second := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
-		var holdsFirst bool
+		var firstFile string
 		var secondFile string
 		for _, member := range members {
-			holdsFirst = holdsFirst || lookupMember(member.Document, first...) != nil
+			if firstFile == "" && lookupMember(member.Document, first...) != nil {
+				firstFile = member.File
+			}
 			if secondFile == "" && lookupMember(member.Document, second...) != nil {
 				secondFile = member.File
 			}
 		}
-		if holdsFirst && secondFile != "" {
-			return &UnitRefusal{File: secondFile, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+		if firstFile != "" && secondFile != "" {
+			refusal := FileRefusal(ReasonAmbiguousDocument)
+			refusal.Location = leadingStaticPath(policy, second)
+			return &UnitRefusal{File: secondFile, Refusal: refusal, ConflictingFile: firstFile}
 		}
 	}
 	return nil

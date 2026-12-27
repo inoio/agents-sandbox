@@ -287,7 +287,17 @@ func TestCheckSavedReadsTheOtherMembersOfTheUnit(t *testing.T) {
 	changes := [][]string{{"snapshot"}}
 
 	require.Empty(t, result.CheckSaved([]byte(`{"snapshot":true}`), changes))
-	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}},
+	require.Equal(t, []UnitRefusal{
+		{
+			File: unitJSONC,
+			Refusal: TransferRefusal{
+				Reason:   ReasonAmbiguousDocument,
+				Location: []string{"compaction"},
+				Offset:   -1,
+			},
+			ConflictingFile: unitJSON,
+		},
+	},
 		result.CheckSaved([]byte(`{"snapshot":true,"compaction":{"auto":false}}`), changes))
 	require.Equal(
 		t,
