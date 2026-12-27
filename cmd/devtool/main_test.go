@@ -164,12 +164,27 @@ func runMainHelper(t *testing.T) (string, int) {
 
 func TestMainHelperProcess(t *testing.T) {
 	//testenv:allow reads the helper-process guard the child sets
-	if os.Getenv("GO_WANT_MAIN_HELPER") != "1" {
+	switch {
+	case os.Getenv("GO_WANT_MAIN_HELPER") == "1":
+		os.Args = []string{"devtool"}
+	case os.Getenv("GO_WANT_MAIN_CANCEL_HELPER") == "1":
+		os.Args = []string{"devtool", "pr-review-state"}
+	default:
 		t.Skip("helper process only")
 	}
-	os.Args = []string{"devtool"}
 	main()
 	os.Exit(0)
+}
+
+func TestMainCancellationEntry(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=TestMainHelperProcess")
+	//testenv:allow the re-exec'd helper child inherits the parent environment
+	cmd.Env = append(os.Environ(), "GO_WANT_MAIN_CANCEL_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exitErr.ExitCode() != 2 {
+		t.Fatalf("err = %v, output = %s; want exit 2", err, out)
+	}
 }
 
 func TestRunNoArgs(t *testing.T) {

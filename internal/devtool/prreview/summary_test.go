@@ -456,6 +456,9 @@ func TestSummaryEdgeCases(t *testing.T) {
 	if got := promptBlock("no prompt marker here"); got != "" {
 		t.Fatalf("promptBlock = %q, want empty", got)
 	}
+	if got := promptBlock("Prompt to fix all issues\nno fenced code"); got != "" {
+		t.Fatalf("promptBlock missing fence = %q, want empty", got)
+	}
 	body := "<!-- coderabbit-ai-generated:v1 -->\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
 		"<!-- final_review_risk_start -->\n" +
@@ -495,6 +498,15 @@ func TestSummaryEdgeCases(t *testing.T) {
 	commentSelected := selectReviewBody(nil, comments, unitHead)
 	if commentSelected == nil || commentSelected.SubmittedAt != "2026-01-01T00:00:00Z" {
 		t.Fatalf("comment fallback = %+v, want CreatedAt submitted time", commentSelected)
+	}
+	olderComments := []gh.IssueComment{{
+		User:      gh.User{Login: "coderabbitai[bot]"},
+		Body:      unitSummaryComment(unitOlder),
+		UpdatedAt: "2026-01-01T00:00:00Z",
+	}}
+	fallback := selectReviewBody(nil, olderComments, unitHead)
+	if fallback == nil || fallback.CommitID != unitOlder || fallback.AtHead {
+		t.Fatalf("last-resort comment fallback = %+v, want older comment", fallback)
 	}
 	if got := threadTitle("plain text without a heading"); got != "" {
 		t.Fatalf("threadTitle = %q, want empty", got)

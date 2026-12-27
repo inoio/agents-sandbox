@@ -34,7 +34,6 @@ var (
 	rateLimitHeadingPattern     = regexp.MustCompile(`^>\s*##\s+Review limit reached\s*$`)
 	riskStartPattern            = regexp.MustCompile(`^<!--\s*final_review_risk_start\s*-->$`)
 	riskEndPattern              = regexp.MustCompile(`^<!--\s*final_review_risk_end\s*-->$`)
-	coverageLinePattern         = regexp.MustCompile(`^<!--\s*final_review_risk_coverage:\s*\{[^}]*\}\s*-->$`)
 	coverageCapturePattern      = regexp.MustCompile(`^<!--\s*final_review_risk_coverage:\s*(\{[^}]*\})\s*-->$`)
 	tooManyFilesPattern         = regexp.MustCompile(`^>\s*(?:#{1,6}\s*)?(?:\*\*)?Too many files!(?:\*\*)?(?:\s|$)`)
 	fenceOpenPattern            = regexp.MustCompile("^ {0,3}(```|~~~)")
@@ -198,9 +197,6 @@ func CodeRabbitSummaryCommit(body string) string {
 	}
 	commit := ""
 	for _, line := range riskLines(body) {
-		if !coverageLinePattern.MatchString(line) {
-			continue
-		}
 		match := coverageCapturePattern.FindStringSubmatch(line)
 		if len(match) < 2 {
 			continue
@@ -459,10 +455,7 @@ func selectReviewBody(reviews []stateReview, comments []gh.IssueComment, head st
 		})
 	}
 	if !found {
-		selected, found = latestReviewCandidate(candidates, func(reviewCandidate) bool { return true })
-	}
-	if !found {
-		return nil
+		selected, _ = latestReviewCandidate(candidates, func(reviewCandidate) bool { return true })
 	}
 	return buildReviewBody(selected, head)
 }

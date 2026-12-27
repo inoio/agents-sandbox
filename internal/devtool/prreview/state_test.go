@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1499,6 +1500,34 @@ func TestStateEdgeCases(t *testing.T) {
 		})
 		if result.Exit == 0 {
 			t.Fatalf("GateResult = %+v, want failure", result)
+		}
+	})
+
+	t.Run("snapshot encode failure", func(t *testing.T) {
+		previous := marshalStateSnapshot
+		marshalStateSnapshot = func(any, string, string) ([]byte, error) {
+			return nil, errors.New("encode failed")
+		}
+		t.Cleanup(func() { marshalStateSnapshot = previous })
+		code, _, stderr, _, _, _ := runStateForTest(t, newFakeStateGH(), StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		})
+		if code != 1 || !strings.Contains(stderr, "could not encode the snapshot") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+
+	t.Run("snapshot write failure", func(t *testing.T) {
+		previous := writeStateSnapshot
+		writeStateSnapshot = func(string, []byte, os.FileMode) error {
+			return errors.New("write failed")
+		}
+		t.Cleanup(func() { writeStateSnapshot = previous })
+		code, _, stderr, _, _, _ := runStateForTest(t, newFakeStateGH(), StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		})
+		if code != 1 || !strings.Contains(stderr, "could not write the snapshot") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
 		}
 	})
 

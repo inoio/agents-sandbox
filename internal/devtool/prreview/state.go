@@ -34,6 +34,11 @@ type StateOptions struct {
 // review gate in-process, and tests replace it to isolate state from git.
 var gateCall = evaluateGateCall
 
+var (
+	marshalStateSnapshot = json.MarshalIndent
+	writeStateSnapshot   = os.WriteFile
+)
+
 func evaluateGateCall(ctx context.Context, options GateOptions, deps Deps) GateResult {
 	return EvaluateGate(ctx, options, deps)
 }
@@ -68,14 +73,14 @@ func State(ctx context.Context, options StateOptions, deps Deps, stdout, stderr 
 		GeneratedAt: deps.Clock.Now().UTC().Format("2006-01-02T15:04:05Z"),
 		Pulls:       pulls,
 	}
-	data, err := json.MarshalIndent(snapshot, "", "  ")
+	data, err := marshalStateSnapshot(snapshot, "", "  ")
 	if err != nil {
 		fmt.Fprintf(stderr, "pr-review-state: could not encode the snapshot: %v\n", err)
 		return 1
 	}
 	data = append(data, '\n')
 	snapshotPath := filepath.Join(dir, "snapshot.json")
-	if err := os.WriteFile(snapshotPath, data, 0o600); err != nil {
+	if err := writeStateSnapshot(snapshotPath, data, 0o600); err != nil {
 		fmt.Fprintf(stderr, "pr-review-state: could not write the snapshot: %v\n", err)
 		return 1
 	}
