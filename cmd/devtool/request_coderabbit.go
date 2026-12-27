@@ -48,7 +48,7 @@ func runRequestCoderabbit(ctx context.Context, args []string, stdout, stderr io.
 }
 
 func parseRequestCoderabbitArgs(args []string) (coderabbit.RequestOptions, prReviewParseOutcome, string) {
-	options := coderabbit.RequestOptions{PullRequest: 0, Comment: false}
+	var options coderabbit.RequestOptions
 	prText := ""
 	for _, argument := range args {
 		switch {
@@ -73,5 +73,6 @@ func parseRequestCoderabbitArgs(args []string) (coderabbit.RequestOptions, prRev
 		return options, prReviewParseError, "expected a pull request number: " + prText
 	}
 	options.PullRequest = number
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return options, prReviewParseOK, ""
 }
