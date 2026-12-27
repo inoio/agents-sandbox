@@ -14,6 +14,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
+// unnamedSource stands for the variable of a credential that only its key
+// or flag names.
+const unnamedSource = "a credential of your settings"
+
 // screenedValue is a value no copied file may carry, and the variable that
 // holds it.
 type screenedValue struct{ variable, value string }
@@ -39,6 +43,18 @@ func (screen secretScreen) withCredentials(credentials []readback.Credential) se
 	return screen
 }
 
+// withUnnamed adds those of values that no variable holds already.
+func (screen secretScreen) withUnnamed(values []string) secretScreen {
+	for _, value := range values {
+		if !slices.ContainsFunc(screen, func(screened screenedValue) bool {
+			return screened.value == strings.TrimSpace(value)
+		}) {
+			screen = screen.with(unnamedSource, value)
+		}
+	}
+	return screen
+}
+
 // variablesIn returns the variables whose value content holds, sorted.
 func (screen secretScreen) variablesIn(content []byte) []string {
 	var variables []string
@@ -57,7 +73,8 @@ func (run seedRun) rescreen(hostHome string, policy transfer.TransferPolicy) {
 }
 
 // secretScreenOf screens for the host values of the variables the config unit
-// names and for the credentials it holds literally. It reads the unit's files
+// names and for the credentials it holds literally, also those only a key or a
+// flag names. It reads the unit's files
 // at their home paths, through any link, as the copied files are reached. It
 // also returns the files that exist and cannot be read, whose secrets the screen
 // lacks.
@@ -65,7 +82,7 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 	// An agent without a unit has no file to read.
 	unit, _ := agent.ConfigUnitOf(run.profile)
 	var screen secretScreen
-	var unreadable []string
+	var unreadable, named []string
 	for _, path := range unit.HomePaths() {
 		hostPath := filepath.Join(hostHome, path)
 		content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
@@ -81,8 +98,10 @@ func (run seedRun) secretScreenOf(hostHome string, policy transfer.TransferPolic
 		screen = screen.withCredentials(readback.InlineCredentialsIn(path, content))
 		// Every file walks as the managed one, which the never-copied one is not.
 		screen = screen.withCredentials(transfer.ClassifiedCredentials(policy, unit.ManagedPath(), content))
+		named = append(named, transfer.NamedCredentials(path, content)...)
 	}
-	return screen, unreadable
+	// Last, so that a value with a variable is reported by it.
+	return screen.withUnnamed(named), unreadable
 }
 
 // exists reports whether there is something at path, or it cannot be ruled out.

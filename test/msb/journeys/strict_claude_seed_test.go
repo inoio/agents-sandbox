@@ -184,3 +184,36 @@ func TestHookAnswerDeclinesOnlyTheHookToBeLeftOut(t *testing.T) {
 		t.Errorf("answer = %q, want y", got)
 	}
 }
+
+func TestSummaryNumberFindsTheNumberOfASetting(t *testing.T) {
+	summary := "Leave out:\r\n    8  statusLineX  x\r\n    9  statusLine   ~/s.sh\r\n"
+
+	number, err := summaryNumber(summary, "statusLine")
+	if err != nil || number != "9" {
+		t.Errorf("number = %q, %v", number, err)
+	}
+	if _, err := summaryNumber(summary, "model"); err == nil {
+		t.Error("want an error for a setting without a number")
+	}
+}
+
+func TestClaudeSeedHostConfigHoldsAStatusLineAndItsScript(t *testing.T) {
+	files, err := claudeSeedHostConfig(&Context{Harness: claudeCodeHarness})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		StatusLine struct {
+			Command string `json:"command"`
+		} `json:"statusLine"`
+	}
+	if err := json.Unmarshal([]byte(files[claudeSeedSettingsRelPath]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings.StatusLine.Command != claudeSeedStatusCommand {
+		t.Errorf("statusLine command = %q", settings.StatusLine.Command)
+	}
+	if files[claudeSeedStatusRelPath] != claudeSeedStatusScript {
+		t.Errorf("status script = %q", files[claudeSeedStatusRelPath])
+	}
+}

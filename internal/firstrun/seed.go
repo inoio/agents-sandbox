@@ -199,6 +199,7 @@ func (run seedRun) seedHeuristic(
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         nil,
 		NodeHooks:              nil,
+		NodeSettings:           nil,
 		CreatedSecrets:         nil,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
@@ -233,7 +234,7 @@ func (run seedRun) seedStrict(
 	var leftOutSettings []string
 	var droppedState []string
 	var leftOutHooks, nodeHooks []transfer.Hook
-	var leftOutPlugins []string
+	var leftOutPlugins, nodeSettings []string
 	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
@@ -289,7 +290,7 @@ func (run seedRun) seedStrict(
 			leftOutPlugins = decl.leftOutPlugins
 			// A refused member leaves nothing admitted, so no hook was imported.
 			if len(admitted) > 0 {
-				nodeHooks = decl.nodeHooks
+				nodeHooks, nodeSettings = decl.nodeHooks, decl.nodeSettings
 			}
 			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
@@ -309,6 +310,7 @@ func (run seedRun) seedStrict(
 		CodexHooks:             HookImport{}, //exhaustruct:ignore // the caller adds the import
 		LeftOutPlugins:         leftOutPlugins,
 		NodeHooks:              nodeHooks,
+		NodeSettings:           nodeSettings,
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
@@ -535,6 +537,9 @@ func (run seedRun) hostVariable(name string) string {
 type SeedResult struct {
 	// NodeHooks are the imported hooks that need node.
 	NodeHooks []transfer.Hook
+	// NodeSettings names the imported settings that need node, with their
+	// commands.
+	NodeSettings []string
 	// LeftOutSettings names the settings the import summary left out.
 	LeftOutSettings []string
 	// ImportDeclined is true when the user chose to import nothing of the config.

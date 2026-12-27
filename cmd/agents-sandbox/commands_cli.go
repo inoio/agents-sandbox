@@ -263,14 +263,15 @@ func seedOptions(
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns:        tier.Patterns,
-		ChooseSettings:  nil,
-		SelectHooks:     nil,
-		ImportNodeHooks: nil,
-		CreateSecrets:   nil,
-		SelectPlugin:    nil,
-		LookupEnv:       nil,
-		OnLockWait:      func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
+		Patterns:           tier.Patterns,
+		ChooseSettings:     nil,
+		SelectHooks:        nil,
+		ImportNodeHooks:    nil,
+		ImportNodeSettings: nil,
+		CreateSecrets:      nil,
+		SelectPlugin:       nil,
+		LookupEnv:          nil,
+		OnLockWait:         func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
 		options.ChooseSettings = func(offer firstrun.SummaryOffer) firstrun.SummaryAnswer {
@@ -278,6 +279,9 @@ func seedOptions(
 		}
 		options.ImportNodeHooks = func(hooks []transfer.Hook) bool {
 			return node.offer(ui, hooks)
+		}
+		options.ImportNodeSettings = func(settings []string) bool {
+			return node.offerSettings(ui, settings)
 		}
 		options.SelectHooks = func(offer firstrun.HookOffer) ([]transfer.Hook, bool) {
 			return selectRunnableHooks(ui, offer)

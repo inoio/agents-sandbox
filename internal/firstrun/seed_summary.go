@@ -21,6 +21,8 @@ type SummaryOffer struct {
 	// Hidden marks the settings the hook or plugin questions decided, which the
 	// summary does not list.
 	Hidden map[int]bool
+	// Programs says, per setting that runs a program, what it needs.
+	Programs map[int]ProgramCheck
 }
 
 // SummaryAnswer is the user's answer to a SummaryOffer.
@@ -36,7 +38,12 @@ type SummaryAnswer struct {
 // takeEverySetting answers a SummaryOffer with the largest choice that can
 // import: it leaves out only what cannot be taken over and what depends on it.
 func takeEverySetting(offer SummaryOffer) SummaryAnswer {
-	var leftOut []int
+	return SummaryAnswer{LeftOut: leavingOut(offer, nil), ImportNothing: false, Refusal: ""}
+}
+
+// leavingOut is leftOut together with what cannot be taken over and what
+// cannot stay without what is left out.
+func leavingOut(offer SummaryOffer, leftOut []int) []int {
 	for grown := true; grown; {
 		grown = false
 		for index, setting := range offer.Review(leftOut).Settings {
@@ -46,7 +53,7 @@ func takeEverySetting(offer SummaryOffer) SummaryAnswer {
 			}
 		}
 	}
-	return SummaryAnswer{LeftOut: leftOut, ImportNothing: false, Refusal: ""}
+	return leftOut
 }
 
 // offerSettings shows the import summary of the unit and records the answer.
@@ -75,7 +82,8 @@ func (run seedRun) offerSettings(
 		Review: func(leftOut []int) transfer.ImportReview {
 			return transfer.ReviewImport(request, leftOut)
 		},
-		Hidden: nil,
+		Hidden:   nil,
+		Programs: nil,
 	}
 	for _, file := range request.Files {
 		offer.HostPaths = append(offer.HostPaths, file.Path)
@@ -91,6 +99,7 @@ func (run seedRun) offerSettings(
 	if len(offer.Hidden) == len(review.Settings) {
 		return
 	}
+	offer.Programs = run.checkPrograms(review, offer.Hidden)
 	if opts.ChooseSettings == nil {
 		collected.refusal = run.refusalWithoutAsking(review, offer.Hidden)
 		return
@@ -103,8 +112,19 @@ func (run seedRun) offerSettings(
 		collected.importNothing = true
 		collected.scripts = nil
 	default:
-		collected.record(offer, offer.Review(answer.LeftOut))
+		collected.record(offer, withNodeAccepted(offer, answer.LeftOut, opts))
 	}
+}
+
+// withNodeAccepted is the choice that leaves out leftOut. Settings that need
+// node are asked about, and left out too when node is turned down.
+func withNodeAccepted(offer SummaryOffer, leftOut []int, opts SeedOptions) transfer.ImportReview {
+	review := offer.Review(leftOut)
+	needing, named := nodeSettings(offer, review)
+	if len(needing) == 0 || opts.ImportNodeSettings == nil || opts.ImportNodeSettings(named) {
+		return review
+	}
+	return offer.Review(leavingOut(offer, slices.Concat(leftOut, needing)))
 }
 
 // coveredSettings marks the settings the hook and plugin questions decided: the
@@ -128,6 +148,7 @@ func coveredSettings(review transfer.ImportReview, collected declarations) map[i
 // settings need authorized and the secrets they store.
 func (collected *declarations) record(offer SummaryOffer, review transfer.ImportReview) {
 	collected.leftOut = review.LeftOutPaths
+	_, collected.nodeSettings = nodeSettings(offer, review)
 	for index, setting := range review.Settings {
 		if offer.Hidden[index] {
 			continue
@@ -136,6 +157,7 @@ func (collected *declarations) record(offer SummaryOffer, review transfer.Import
 			collected.leftOutNames = append(collected.leftOutNames, setting.Name)
 			continue
 		}
+		collected.scripts = append(collected.scripts, offer.Programs[index].Scripts...)
 		collected.headerSecrets = append(collected.headerSecrets, setting.Secrets...)
 		for _, consent := range setting.Consent {
 			collected.authorize(consentPattern(consent))

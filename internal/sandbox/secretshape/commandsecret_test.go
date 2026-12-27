@@ -1,6 +1,7 @@
 package secretshape
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -312,4 +313,45 @@ func TestCommandStringLeaksValueScalesWithManyReferences(t *testing.T) {
 	t.Parallel()
 	command := "curl alice:" + strings.Repeat(`$X""`, 40000) + "@example.com"
 	require.NotPanics(t, func() { _ = commandStringLeaksValue(command) })
+}
+
+func TestSecretFlagValuesAreTheLiteralsPassedThroughSecretFlags(t *testing.T) {
+	t.Parallel()
+
+	for command, want := range map[string][]string{
+		"tool --api-key first-value --verbose":               {"first-value"},
+		"tool --token zz-value --secret aa-value":            {"aa-value", "zz-value"},
+		"tool --token /etc/keys/token":                       nil,
+		"tool --api-key=joined-value":                        {"joined-value"},
+		"tool --token; other plain-word":                     nil,
+		"tool --token":                                       nil,
+		"tool --password --non-interactive":                  nil,
+		"tool --password-stdin plain-word":                   nil,
+		"tool --name plain-word":                             nil,
+		"tool plain-word --verbose":                          nil,
+		`tool --token $TOKEN --secret "$(cat key)"`:          nil,
+		"tool --token `cat key` done":                        nil,
+		"tool --token=\"$(cat key)\" --secret \"`cat key`\"": nil,
+		`tool --token=$(cat key)`:                            nil,
+		`tool --token '$(separate-value)'`:                   {"$(separate-value)"},
+		`tool --token='$(joined-value)'`:                     {"$(joined-value)"},
+		"tool --token '`backtick-value`'":                    {"`backtick-value`"},
+		`tool --token '$plainvariable'`:                      nil,
+		`tool --token "\$(escaped-value)"`:                   {"$(escaped-value)"},
+		`sh -c 'tool --token quoted-value'`:                  {"quoted-value"},
+		"tool $(other --token substituted-value)":            {"substituted-value"},
+	} {
+		require.Equal(t, want, SecretFlagValues(command), command)
+	}
+}
+
+func TestSecretFlagValuesAreReadAsDeepAsCommandsAreQuoted(t *testing.T) {
+	t.Parallel()
+	command := "tool --token deep-value"
+	for range quotedCommandDepth {
+		command = "sh -c " + strconv.Quote(command)
+	}
+
+	require.Equal(t, []string{"deep-value"}, SecretFlagValues(command))
+	require.Empty(t, SecretFlagValues("sh -c "+strconv.Quote(command)))
 }

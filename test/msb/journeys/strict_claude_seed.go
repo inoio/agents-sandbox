@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -67,6 +68,14 @@ const (
 	claudeSeedToolingWarnings = claudeSeedToolingCommand + "\n" +
 		"    reads HOOK_TOKEN, which the sandbox will not have\n" +
 		"    calls prettier, which the default sandbox image lacks\n"
+	// A status line calling a script of the host, which the user switches on in
+	// the import summary.
+	claudeSeedStatusRelPath = ".claude/hooks/journeys-status.sh"
+	claudeSeedStatusCommand = "~/" + claudeSeedStatusRelPath
+	claudeSeedStatusFile    = "journeys-status.txt"
+	claudeSeedStatusContent = "imported-status-line-ran"
+	claudeSeedStatusScript  = "#!/bin/sh\nprintf " + claudeSeedStatusContent + " > " + guestWorkspace + "/" +
+		claudeSeedStatusFile + "\necho journeys-status\n"
 	// A hook that needs node, for which the seed offers to create the project
 	// Dockerfile.
 	claudeSeedNodeRelPath = ".claude/hooks/journeys-node.js"
@@ -151,12 +160,14 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 		"Notification": hook("", claudeSeedHostCommand),
 		"Stop":         hook("", claudeSeedNotifyCommand),
 	}
+	settings["statusLine"] = map[string]any{"type": "command", "command": claudeSeedStatusCommand}
 	files[claudeSeedSettingsRelPath] = mustJSON(settings)
 	files[claudeSeedFormatterRelPath] = claudeSeedFormatter
 	files[claudeSeedGuardRelPath] = claudeSeedGuard
 	files[claudeSeedContextRelPath] = claudeSeedContext
 	files[claudeSeedNodeRelPath] = claudeSeedNodeScript
 	files[claudeSeedToolingRelPath] = claudeSeedTooling
+	files[claudeSeedStatusRelPath] = claudeSeedStatusScript
 	return files, nil
 }
 
@@ -170,7 +181,8 @@ func claudeSeedHostConfig(c *Context) (map[string]string, error) {
 // (#1374): the seed offers those that can run in the sandbox, with their
 // scripts, warns about the host variable and program one of them will miss,
 // and leaves out the one that needs the host desktop. The user chooses hook by
-// hook and declines one, which is not imported. A later session
+// hook and declines one, which is not imported. The status line, a program the
+// summary leaves out, is switched on there and comes with its script. A later session
 // against the stub shows that claude-code runs the imported hooks without
 // asking: a formatter on PostToolUse, a command guard on PreToolUse, a context
 // hook on SessionStart, a hook run by node, for which a project Dockerfile is
@@ -199,7 +211,9 @@ var strictClaudeSeedJourney = Journey{
 		When(StepChooseHooksOneByOne(claudeSeedRunnableHooks, claudeSeedDeclinedCommand)),
 		Then(StepAssertNodeOffer()),
 		When(StepAcceptNodeOffer()),
-		Then(StepAcceptImportSummary("model", claudeSeedKeyEnvVar, "stored as a secret for "+claudeSeedKeyHost)),
+		When(StepSwitchOnInImportSummary("statusLine")),
+		Then(StepAcceptImportSummary("model", claudeSeedKeyEnvVar, "stored as a secret for "+claudeSeedKeyHost,
+			"copies its script "+claudeSeedStatusCommand)),
 		And(StepExitHarnessSetup()),
 		Then(StepAssertClaudeAsksToApproveTheKey()),
 		When(StepApproveClaudeKey()),
@@ -214,6 +228,7 @@ var strictClaudeSeedJourney = Journey{
 		And(StepClearProjectFixture(claudeSeedDeclinedFile)),
 		And(StepClearProjectFixture(claudeSeedAllowedFile)),
 		And(StepClearProjectFixture(claudeSeedForbiddenFile)),
+		And(StepClearProjectFixture(claudeSeedStatusFile)),
 		And(stepWriteProjectHookSettings()),
 		And(StepClearProjectFixture(claudeSeedNodeFile)),
 		// The journey launches with --no-rebuild, which would keep the image
@@ -234,6 +249,7 @@ var strictClaudeSeedJourney = Journey{
 		And(StepAssertProjectFile(claudeSeedHookFile, claudeSeedHookContent)),
 		And(StepAssertProjectFile(claudeSeedNodeFile, claudeSeedNodeContent)),
 		And(StepAssertNoProjectFile(claudeSeedDeclinedFile)),
+		And(StepAssertProjectFile(claudeSeedStatusFile, claudeSeedStatusContent)),
 		And(StepAssertNotified(claudeSeedNotifyClient, claudeSeedNotifyTitle)),
 		And(StepAssertReplyShown()),
 		When(StepScriptShellCommand("touch " + claudeSeedForbiddenFile)),
@@ -305,6 +321,47 @@ func stepBuildProjectImage() Step {
 		}
 		return nil
 	}}
+}
+
+// StepSwitchOnInImportSummary waits for the import summary and switches the
+// setting named, which it leaves out, to be taken over.
+func StepSwitchOnInImportSummary(name string) Step {
+	return Step{Name: "the user switches on " + name + " in the import summary", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		if err := ses.WaitForMarker(importSummaryClosing, scaled(secretOfferTimeout)); err != nil {
+			return fmt.Errorf("the import summary was not asked: %w", err)
+		}
+		number, numberErr := summaryNumber(driver.StripANSI(ses.Output()), name)
+		if numberErr != nil {
+			return fmt.Errorf("%w:\n%s", numberErr, ses.OutputTail())
+		}
+		if err := answerAndWait(c, ses, "c", "Numbers to switch"); err != nil {
+			return fmt.Errorf("switching %s on: %w", name, err)
+		}
+		return answerAndWait(c, ses, number, importSummaryClosing)
+	}}
+}
+
+// answerAndWait writes line and waits for marker to show in what follows.
+func answerAndWait(c *Context, ses *driver.Session, line, marker string) error {
+	asked := len(ses.Output())
+	if err := writeLine(c, line); err != nil {
+		return err
+	}
+	_, err := waitForFirstMarker(ses, []string{marker}, asked, scaled(secretOfferTimeout))
+	return err
+}
+
+// summaryNumber is the number the import summary lists the setting under.
+func summaryNumber(summary, name string) (string, error) {
+	listed := regexp.MustCompile(`(?m)^\s*(\d+)\s+` + regexp.QuoteMeta(name) + `\s`).FindStringSubmatch(summary)
+	if listed == nil {
+		return "", fmt.Errorf("the import summary does not number %s", name)
+	}
+	return listed[1], nil
 }
 
 // StepAssertNodeOffer waits for the question to add node to the image and

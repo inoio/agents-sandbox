@@ -197,13 +197,13 @@ func TestLineTextShowsACommandOnlyWhole(t *testing.T) {
 		`{"command": "npx", "args": ["a b"]}`:  `npx "a b"`,
 		`["` + strings.Repeat("a", 200) + `"]`: strings.Repeat("a", 200),
 	} {
-		text, whole := texts.command(parsedValue(t, content))
+		text, whole, _ := texts.command(parsedValue(t, content), false)
 		require.True(t, whole, content)
 		require.Equal(t, want, text)
 	}
 	half := `"` + strings.Repeat("a", 100) + `"`
 	for _, content := range []string{`[]`, `{}`, `[1]`, `["a \n", "b"]`, `[` + half + `, ` + half + `]`} {
-		_, whole := texts.command(parsedValue(t, content))
+		_, whole, _ := texts.command(parsedValue(t, content), false)
 		require.False(t, whole, content)
 	}
 }
@@ -311,7 +311,7 @@ func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {
 		`{"command": ["a b"], "args": []}`:         `"a b"`,
 		`{"command": "a b", "headersHelper": "c"}`: `"a b" c`,
 	} {
-		text, whole := texts.command(parsedValue(t, content))
+		text, whole, _ := texts.command(parsedValue(t, content), false)
 		require.True(t, whole, content)
 		require.Equal(t, want, text, content)
 	}
@@ -381,4 +381,21 @@ func TestLineTextsKeepAReasonThatNamesNoConfigText(t *testing.T) {
 	texts := &lineTexts{secrets: []string{""}}
 
 	require.Equal(t, "runs a program", texts.reason(runsProgram("runs a program")))
+}
+
+func TestLineTextKeepsAnArgumentAShellWouldExpandLiteral(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{}
+
+	for content, want := range map[string]string{
+		`["a", "$(node -v)"]`:                `a '$(node -v)'`,
+		"[\"a\", \"`id`\"]":                  "a '`id`'",
+		`["a", "x;npm"]`:                     `a 'x;npm'`,
+		`{"command": "a", "args": ["$'b'"]}`: `a '$'\''b'\'''`,
+		`"a $(id)"`:                          `a $(id)`,
+	} {
+		text, whole, _ := texts.command(parsedValue(t, content), false)
+		require.True(t, whole, content)
+		require.Equal(t, want, text, content)
+	}
 }

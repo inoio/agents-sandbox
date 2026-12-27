@@ -81,6 +81,8 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 		}
 	}
 	line.Shown = t.shown(setting, len(line.Consent) == 0)
+	line.Commands, line.CommandHidden = t.commands(setting)
+	line.CopiesScript = setting.part.effect.copiesScript
 	line.Value = t.value(setting, names)
 }
 
@@ -123,7 +125,7 @@ func (t *lineTexts) shown(setting unitSetting, reviewed bool) string {
 		case setting.part.effect.withholdsValue || t.isStored(setting.file, setting.part.paths[index]):
 			continue
 		case setting.part.effect.kind == EffectRunsProgram:
-			text, whole = t.command(node)
+			text, whole, _ = t.command(node, setting.part.effect.shellCommand)
 		case reviewed:
 			text, whole = t.plain(node)
 		}
@@ -192,15 +194,40 @@ func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
 	return text, t.showable(text)
 }
 
+// commands are the command lines of a setting that runs a program, leaving out
+// those that cannot be shown whole, which hidden reports.
+func (t *lineTexts) commands(setting unitSetting) ([]string, bool) {
+	if setting.part.effect.kind != EffectRunsProgram {
+		return nil, false
+	}
+	var commands []string
+	hidden := false
+	for _, node := range setting.part.nodes {
+		command, whole, named := t.command(node, setting.part.effect.shellCommand)
+		if whole {
+			commands = append(commands, command)
+		}
+		if named && !whole {
+			hidden = true
+		}
+	}
+	return commands, hidden
+}
+
 // command is the command line a program setting runs: the command members of a
-// table with its arguments, or the value itself; false when any of it cannot be
-// shown whole.
-func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
+// table with its arguments, only "command" where a shell reads it, or the value
+// itself. The first result is false when any of it cannot be shown, and the
+// second is true when there is command text at all.
+func (t *lineTexts) command(node *configdecode.TransferValue, shell bool) (string, bool, bool) {
 	var words []*configdecode.TransferValue
 	// A lone string is a command line; the elements of a list are arguments.
 	argv := node.Kind == configdecode.TransferArray
 	if node.Kind == configdecode.TransferObject {
-		for _, name := range append(slices.Clone(mcpServerCommands), "args") {
+		names := append(slices.Clone(mcpServerCommands), "args")
+		if shell {
+			names = []string{"command"}
+		}
+		for _, name := range names {
 			if member := lookupChild(node, name); member != nil {
 				argv = argv || len(member.Elements) > 0
 				words = append(words, wordsOf(member)...)
@@ -209,19 +236,35 @@ func (t *lineTexts) command(node *configdecode.TransferValue) (string, bool) {
 	} else {
 		words = wordsOf(node)
 	}
+	named := slices.ContainsFunc(words, func(word *configdecode.TransferValue) bool {
+		return word.Kind == configdecode.TransferString
+	})
 	texts := make([]string, 0, len(words))
 	for _, word := range words {
 		if word.Kind != configdecode.TransferString || !t.showable(word.Scalar) {
-			return "", false
+			return "", false, named
 		}
-		text := word.Scalar
-		if (argv || len(words) > 1) && (text == "" || strings.ContainsAny(text, ` "'\`)) {
-			text = strconv.Quote(text)
+		part := word.Scalar
+		if argv || len(words) > 1 {
+			part = quoteArgument(part)
 		}
-		texts = append(texts, text)
+		texts = append(texts, part)
 	}
 	text := strings.Join(texts, " ")
-	return text, len(texts) > 0 && t.showable(text)
+	return text, len(texts) > 0 && t.showable(text), named
+}
+
+// quoteArgument is an argument as a command line spells it, so that a shell
+// reads it as the literal it is.
+func quoteArgument(argument string) string {
+	switch {
+	case strings.ContainsAny(argument, "$`;|&<>()"):
+		return "'" + strings.ReplaceAll(argument, "'", `'\''`) + "'"
+	case argument == "" || strings.ContainsAny(argument, ` "'\`):
+		return strconv.Quote(argument)
+	default:
+		return argument
+	}
 }
 
 func wordsOf(node *configdecode.TransferValue) []*configdecode.TransferValue {

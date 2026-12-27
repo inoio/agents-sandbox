@@ -229,8 +229,9 @@ Scenario: strict-claude-seed
   # check
   Then the seed offers to add node to the image
   When the user adds node to the image
+  When the user switches on statusLine in the import summary
   # check
-  Then the user accepts the import summary, which names model, ANTHROPIC_API_KEY, stored as a secret for api.anthropic.com
+  Then the user accepts the import summary, which names model, ANTHROPIC_API_KEY, stored as a secret for api.anthropic.com, copies its script ~/.claude/hooks/journeys-status.sh
   And the user leaves the harness's own setup, if it shows one
   # check
   Then claude-code asks whether to use the seeded key
@@ -248,6 +249,7 @@ Scenario: strict-claude-seed
   And the project holds no journeys-declined.txt left by a previous run
   And the project holds no journeys-allowed.txt left by a previous run
   And the project holds no journeys-forbidden.txt left by a previous run
+  And the project holds no journeys-status.txt left by a previous run
   And the project's own settings check commands with a program the sandbox lacks
   And the project holds no journeys-node.txt left by a previous run
   And the project's image is built with the added node
@@ -270,6 +272,8 @@ Scenario: strict-claude-seed
   And "journeys-node.txt" is in the project on the host, owned by the host user
   # check
   And the project holds no "journeys-declined.txt"
+  # check
+  And "journeys-status.txt" is in the project on the host, owned by the host user
   # check
   And the hook notifier shows "agents-sandbox: journeys-hook"
   # check

@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
@@ -626,4 +628,67 @@ func TestAddNodeSaysWhichFailedCheckStillBlocks(t *testing.T) {
 			t.Errorf("%s: warnings = %q", name, warnings)
 		}
 	}
+}
+
+func TestNodeAdditionOffersAndAddsNodeForImportedSettings(t *testing.T) {
+	path := projectDockerfile(t, "")
+	ui := acceptingUI()
+	addition := newNodeAddition(configpaths.Get())
+	options := seedOptions(ui, configpaths.Get(), "slug", "claude-code", addition)
+
+	require.True(t, options.ImportNodeSettings([]string{"`statusLine`: node s.js"}))
+	require.True(t, options.ImportNodeHooks(nodeHook))
+
+	require.Len(t, ui.ConfirmCalls, 1, "one Dockerfile covers both")
+	require.Contains(t, ui.ConfirmCalls[0], "These settings need node")
+	require.Contains(t, ui.ConfirmCalls[0], "`statusLine`: node s.js")
+	addNode(ui, addition, firstrun.SeedResult{NodeSettings: []string{"`statusLine`: node s.js"}})
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, image.NodeDockerfile, string(content))
+}
+
+func TestAddNodeNamesWhatImportedSettingsNeedInAnExistingDockerfile(t *testing.T) {
+	projectDockerfile(t, "FROM agents-sandbox/runner-base:latest\n")
+	for name, test := range map[string]struct {
+		seeded firstrun.SeedResult
+		wants  []string
+		absent string
+	}{
+		"settings alone": {
+			seeded: firstrun.SeedResult{NodeSettings: []string{"`statusLine`: node s.js"}},
+			wants:  []string{"these imported settings need node", "`statusLine`: node s.js", "do not work."},
+			absent: "PreToolUse",
+		},
+		"hooks and settings": {
+			seeded: firstrun.SeedResult{NodeHooks: nodeHook, NodeSettings: []string{"`statusLine`: node s.js"}},
+			wants: []string{
+				"these imported hooks and settings need node", "node ~/.claude/hooks/done.js",
+				"`statusLine`: node s.js", "do not work, and a PreToolUse check",
+			},
+			absent: "--setup",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+
+			addNode(ui, newNodeAddition(configpaths.Get()), test.seeded)
+
+			warnings := strings.Join(ui.WarnCalls, "\n")
+			for _, want := range test.wants {
+				require.Contains(t, warnings, want)
+			}
+			require.NotContains(t, warnings, test.absent)
+		})
+	}
+}
+
+func TestNodeAdditionKeepsADeclinedAnswerForTheSettings(t *testing.T) {
+	projectDockerfile(t, "")
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: false}
+	addition := newNodeAddition(configpaths.Get())
+
+	require.False(t, addition.offer(ui, nodeHook))
+	require.False(t, addition.offerSettings(ui, []string{"`statusLine`: node s.js"}))
+	require.Len(t, ui.ConfirmCalls, 1)
 }

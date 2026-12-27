@@ -137,3 +137,27 @@ func TestCodexSetsNoVariableOfClaudeCode(t *testing.T) {
 	require.Equal(t, []string{"CLAUDE_PROJECT_DIR"},
 		hookcheck.Codex.ScriptNeeds("~/.codex/hooks/x.sh", []byte("cd $CLAUDE_PROJECT_DIR\n")).Variables)
 }
+
+func TestProgramsAreThoseTheImageLacks(t *testing.T) {
+	require.Equal(t, []string{"node", "npx"},
+		hookcheck.ClaudeCode.Programs(`jq . && node x.js; npx -y server`))
+	require.Empty(t, hookcheck.ClaudeCode.Programs("jq -r .model | head -1"))
+	require.Empty(t, hookcheck.ClaudeCode.Programs("node 'unterminated"))
+}
+
+func TestNamesHostPathFindsFilesOutsideTheSandbox(t *testing.T) {
+	for command, want := range map[string]bool{
+		"~/bin/status.sh":                 true,
+		"sh /home/u/status.sh":            true,
+		"cat $HOME/.gitconfig":            true,
+		"jq -r .model":                    false,
+		"scripts/status.sh":               false,
+		"./scripts/status.sh":             true,
+		"/workspace/status.sh >/dev/null": false,
+		"echo 'unterminated":              false,
+		"cat /etc/x; echo 'unterminated":  false,
+		"cat /etc/x y":                    true,
+	} {
+		require.Equal(t, want, hookcheck.NamesHostPath(command), command)
+	}
+}

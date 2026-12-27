@@ -35,6 +35,10 @@ const (
 	maxValueWidth = 40
 )
 
+// programWarning stands below a summary that lists a setting running a program.
+const programWarning = "A setting that runs a program runs in the sandbox without asking you, with access to " +
+	"/workspace and to the secrets the sandbox can use."
+
 // settingState is where one setting of the summary currently stands.
 type settingState int
 
@@ -250,15 +254,16 @@ type summaryRow struct {
 func (s *importSummary) render(notes []string) string {
 	var take, leave, decide []summaryRow
 	var harmless []string
-	unreviewed := false
+	unreviewed, runsProgram := false, false
 	for position, index := range s.numbered {
 		setting := s.review.Settings[index]
 		row := summaryRow{
 			number: strconv.Itoa(position + 1),
 			name:   setting.Name,
 			value:  s.value(setting),
-			reason: s.reason(setting, s.states[index]),
+			reason: s.reason(index, s.states[index]),
 		}
+		runsProgram = runsProgram || setting.Effect == transfer.EffectRunsProgram
 		unreviewed = unreviewed || len(setting.Consent) > 0
 		switch s.states[index] {
 		case stateTake:
@@ -303,6 +308,9 @@ func (s *importSummary) render(notes []string) string {
 		lines = append(lines, "", "Taking over a setting that is `not reviewed` also saves its name to "+
 			"learn.safe-key-patterns for this repository.")
 	}
+	if runsProgram {
+		lines = append(lines, "", programWarning)
+	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -342,7 +350,8 @@ func (s *importSummary) value(setting transfer.ImportSetting) string {
 
 // reason says what the setting does, what leaving it out changes, and what
 // applies without it.
-func (s *importSummary) reason(setting transfer.ImportSetting, state settingState) string {
+func (s *importSummary) reason(index int, state settingState) string {
+	setting := s.review.Settings[index]
 	var parts []string
 	reason := setting.Reason
 	if len(setting.Consent) > 0 {
@@ -351,6 +360,7 @@ func (s *importSummary) reason(setting transfer.ImportSetting, state settingStat
 	if reason != "" {
 		parts = append(parts, reason)
 	}
+	parts = append(parts, s.offer.Programs[index].Notes...)
 	if state == stateLeave {
 		if setting.LeftOutWarning != "" {
 			parts = append(parts, setting.LeftOutWarning)
@@ -548,7 +558,7 @@ func (s *importSummary) repeatChoices(ui importSummaryUI) {
 		}
 		if setting.Effect == transfer.EffectLoosens || setting.Effect == transfer.EffectRunsProgram ||
 			len(setting.Consent) > 0 || setting.Warning != "" {
-			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(setting, s.states[index]))
+			ui.Warnf("first-run setup: taking over %s: %s", setting.Name, s.reason(index, s.states[index]))
 		}
 	}
 }
