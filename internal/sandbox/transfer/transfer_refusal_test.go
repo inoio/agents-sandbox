@@ -247,8 +247,8 @@ func TestRenderUnitRefusalForAnOverlapNamesTheSettingAndBothFiles(t *testing.T) 
 		},
 	}
 
-	require.Equal(t, "the setting `provider.<key 1>.options.apiKey` is set in both `"+unitJSON+
-		"` and `"+unitJSONC+"`; remove it from either file so only one sets it.", RenderUnitRefusal(refusal))
+	require.Equal(t, "the setting `provider.<key 1>.options.apiKey` is split across `"+unitJSON+
+		"` and `"+unitJSONC+"`; remove it from either file so it has one definition.", RenderUnitRefusal(refusal))
 }
 
 func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T) {

@@ -23,7 +23,8 @@ type UnitFile struct {
 type UnitRefusal struct {
 	File    string
 	Refusal TransferRefusal
-	// ConflictingFile is the other unit member that sets the refused location.
+	// ConflictingFile is the other unit member that sets the refused location or
+	// its alternate spelling.
 	// It is empty when the refusal is not an overlap between members.
 	//exhaustruct:optional
 	ConflictingFile string
@@ -38,11 +39,13 @@ type UnitRefusal struct {
 // reviewed fact.
 func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
 	var members []UnitDocument
+	var screeningMembers []UnitDocument
 	for _, file := range files {
 		document, refusal := parseUnitDocument(file)
 		if refusal != nil {
 			return nil, refusal
 		}
+		screeningMembers = append(screeningMembers, UnitDocument{File: file.Path, Document: document})
 		if !policy.FileSupported(file.Path) {
 			if HoldsComparedPath(policy, document.Root, nil) {
 				return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
@@ -51,7 +54,7 @@ func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.Transfer
 		}
 		members = append(members, UnitDocument{File: file.Path, Document: document})
 	}
-	return MergeUnit(policy, members)
+	return mergeUnit(policy, members, screeningMembers)
 }
 
 // UnitDocument is a parsed unit member the transfer copies, by its path.
@@ -65,6 +68,12 @@ type UnitDocument struct {
 // spellings of one pair. The seed and the write-back both decide a unit's shape
 // here.
 func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.TransferDocument, *UnitRefusal) {
+	return mergeUnit(policy, members, members)
+}
+
+func mergeUnit(
+	policy TransferPolicy, members, screeningMembers []UnitDocument,
+) (*configdecode.TransferDocument, *UnitRefusal) {
 	effect := &configdecode.TransferDocument{
 		Format: configdecode.FormatJSON,
 		Root: &configdecode.TransferValue{
@@ -76,10 +85,10 @@ func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.Tra
 		conflictPath, disjoint := mergeDisjoint(policy, effect.Root, member.Document.Root, nil)
 		if !disjoint {
 			conflictingFile := memberHoldingPath(members[:index], conflictPath)
-			return nil, unitOverlapRefusal(policy, members, conflictingFile, member.File, conflictPath)
+			return nil, unitOverlapRefusal(policy, screeningMembers, conflictingFile, member.File, conflictPath)
 		}
 	}
-	if refusal := splitSpelling(policy, members); refusal != nil {
+	if refusal := splitSpelling(policy, members, screeningMembers); refusal != nil {
 		return nil, refusal
 	}
 	return effect, nil
@@ -122,10 +131,10 @@ func memberHoldingPath(members []UnitDocument, keyPath []string) string {
 }
 
 func unitOverlapRefusal(
-	policy TransferPolicy, members []UnitDocument, conflictingFile, file string, keyPath []string,
+	policy TransferPolicy, screeningMembers []UnitDocument, conflictingFile, file string, keyPath []string,
 ) *UnitRefusal {
 	refusal := FileRefusal(ReasonAmbiguousDocument)
-	refusal.Location = renderUnitLocation(policy, members, keyPath)
+	refusal.Location = renderUnitLocation(policy, screeningMembers, keyPath)
 	return &UnitRefusal{File: file, Refusal: refusal, ConflictingFile: conflictingFile}
 }
 
@@ -169,7 +178,7 @@ func HoldsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, 
 // another's secret away from the host it is scoped to. It names the member
 // that completes the split. A member the transfer never copies may take part.
 func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
-	if refusal := splitSpelling(policy, members); refusal != nil {
+	if refusal := splitSpelling(policy, members, members); refusal != nil {
 		return refusal
 	}
 	documents := make([]*configdecode.TransferDocument, 0, len(members))
@@ -186,20 +195,30 @@ func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 }
 
 // splitSpelling refuses members that hold both spellings of one pair, naming
-// the first member holding the second spelling.
-func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
+// the member holding each spelling when they are different.
+func splitSpelling(
+	policy TransferPolicy, members, screeningMembers []UnitDocument,
+) *UnitRefusal {
 	for _, pair := range policy.SpellingPairs() {
 		first, second := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
-		var holdsFirst bool
+		var firstFile string
 		var secondFile string
 		for _, member := range members {
-			holdsFirst = holdsFirst || lookupMember(member.Document, first...) != nil
+			if firstFile == "" && lookupMember(member.Document, first...) != nil {
+				firstFile = member.File
+			}
 			if secondFile == "" && lookupMember(member.Document, second...) != nil {
 				secondFile = member.File
 			}
 		}
-		if holdsFirst && secondFile != "" {
-			return &UnitRefusal{File: secondFile, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+		if firstFile != "" && secondFile != "" {
+			refusal := FileRefusal(ReasonAmbiguousDocument)
+			refusal.Location = renderUnitLocation(policy, screeningMembers, second)
+			conflictingFile := ""
+			if firstFile != secondFile {
+				conflictingFile = firstFile
+			}
+			return &UnitRefusal{File: secondFile, Refusal: refusal, ConflictingFile: conflictingFile}
 		}
 	}
 	return nil

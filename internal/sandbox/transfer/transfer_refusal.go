@@ -306,14 +306,15 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 	return ""
 }
 
-// RenderUnitRefusal gives a cross-file setting overlap an actionable, value-free
-// explanation. Other refusals keep the file and reason form used for diagnostics.
+// RenderUnitRefusal gives a cross-file setting overlap or spelling split an
+// actionable, value-free explanation. Other refusals keep the file and reason
+// form used for diagnostics.
 func RenderUnitRefusal(refusal UnitRefusal) string {
 	if refusal.ConflictingFile == "" || len(refusal.Refusal.Location) == 0 {
 		return refusal.File + ": " + string(refusal.Refusal.Reason)
 	}
-	return "the setting `" + strings.Join(refusal.Refusal.Location, ".") + "` is set in both `" +
-		refusal.ConflictingFile + "` and `" + refusal.File + "`; remove it from either file so only one sets it."
+	return "the setting `" + strings.Join(refusal.Refusal.Location, ".") + "` is split across `" +
+		refusal.ConflictingFile + "` and `" + refusal.File + "`; remove it from either file so it has one definition."
 }
 
 // locationClause renders " (at `a.<key 1>`)", or nothing for no location.

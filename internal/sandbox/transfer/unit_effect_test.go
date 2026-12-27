@@ -18,6 +18,16 @@ const (
 	unitConfig = ".config/opencode/config.json"
 )
 
+type splitSpellingTestPolicy struct{ TransferPolicy }
+
+func (splitSpellingTestPolicy) SpellingPairs() [][2]string {
+	return [][2]string{{"left.correcthorse", "right.correcthorse"}}
+}
+
+func (splitSpellingTestPolicy) StaticSegment(keyPath []string) bool {
+	return len(keyPath) == 1 && (keyPath[0] == "left" || keyPath[0] == "right")
+}
+
 func encodedEffect(t *testing.T, document *configdecode.TransferDocument) string {
 	t.Helper()
 	encoded, err := configdecode.Encode(document)
@@ -105,6 +115,20 @@ func TestUnitEffectRefusalPathHidesCredentialsFromEveryMember(t *testing.T) {
 	require.NotContains(t, RenderUnitRefusal(*refusal), credential)
 }
 
+func TestUnitEffectRefusalPathHidesCredentialsFromUncopiedMembers(t *testing.T) {
+	t.Parallel()
+	const credential = "correcthorse"
+	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"password":"` + credential + `"}`)},
+		{Path: unitJSON, Content: []byte(`{"provider":{"` + credential + `":{"name":"first"}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"` + credential + `":{"name":"second"}}}`)},
+	})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, []string{"provider", "<key 1>", "name"}, refusal.Refusal.Location)
+	require.NotContains(t, RenderUnitRefusal(*refusal), credential)
+}
+
 func TestRenderUnitLocationKeepsOnlySafeSettingSegments(t *testing.T) {
 	t.Parallel()
 	const credential = "secret-provider-value"
@@ -166,6 +190,28 @@ func TestUnitEffectLeavesOutAnUncopiedMemberWithoutAFixedSetting(t *testing.T) {
 
 	require.Nil(t, refusal)
 	require.JSONEq(t, `{"model":"a/m"}`, encodedEffect(t, effect))
+}
+
+func TestUnitEffectSplitSpellingNamesBothMembersAndScreensTheSetting(t *testing.T) {
+	t.Parallel()
+	const credential = "correcthorse"
+	policy := splitSpellingTestPolicy{TransferPolicy: opencode2TransferPolicy()}
+	_, refusal := UnitEffect(policy, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"password":"` + credential + `"}`)},
+		{Path: unitJSON, Content: []byte(`{"left":{"` + credential + `":true}}`)},
+		{Path: unitJSONC, Content: []byte(`{"right":{"` + credential + `":true}}`)},
+	})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, []string{unitJSON, unitJSONC}, []string{refusal.ConflictingFile, refusal.File})
+	require.Equal(t, []string{"right", "<key 1>"}, refusal.Refusal.Location)
+
+	text := RenderUnitRefusal(*refusal)
+	require.Contains(t, text, "right.<key 1>")
+	require.Contains(t, text, "is split across")
+	require.Contains(t, text, unitJSON)
+	require.Contains(t, text, unitJSONC)
+	require.NotContains(t, text, credential)
 }
 
 func TestUnitEffectRefusesAMemberThatDoesNotParse(t *testing.T) {
@@ -287,19 +333,35 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 	t.Parallel()
 	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
 	for name, test := range map[string]struct {
-		members []string
-		files   []string
-		file    string
-		reason  TransferReason
+		members         []string
+		files           []string
+		file            string
+		reason          TransferReason
+		conflictingFile string
 	}{
 		"both spellings of one pair": {
-			members: []string{`{"permission":{"edit":"deny"}}`, `{"permissions":[]}`},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			members:         []string{`{"permission":{"edit":"deny"}}`, `{"permissions":[]}`},
+			file:            unitJSONC,
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: unitJSON,
 		},
 		"a spelling split past an uncopied member": {
-			members: []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
-			files:   []string{unitConfig, unitJSONC},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			members:         []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
+			files:           []string{unitConfig, unitJSONC},
+			file:            unitJSONC,
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: unitConfig,
+		},
+		"repeated first spelling keeps its first member": {
+			members: []string{
+				`{"permission":{"bash":"ask"}}`,
+				`{"permission":{"edit":"deny"}}`,
+				`{"permissions":[]}`,
+			},
+			files:           []string{"first.json", "later.json", "second.json"},
+			file:            "second.json",
+			reason:          ReasonAmbiguousDocument,
+			conflictingFile: "first.json",
 		},
 		"one provider in two members": {
 			members: []string{`{"provider":{"openai":{}}}`, `{"provider":{"openai":{}}}`},
@@ -311,7 +373,7 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 		},
 		"two spellings of one MCP server": {
 			members: []string{`{"mcp":{"context7":` + remote + `}}`, `{"mcp":{"servers":{"context7":` + remote + `}}}`},
-			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+			file:    unitJSONC, reason: ReasonAmbiguousDocument, conflictingFile: unitJSON,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -330,6 +392,11 @@ func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
 			require.NotNil(t, refusal)
 			require.Equal(t, test.reason, refusal.Refusal.Reason)
 			require.Equal(t, test.file, refusal.File)
+			require.Equal(t, test.conflictingFile, refusal.ConflictingFile)
+			if test.conflictingFile != "" {
+				require.NotEmpty(t, refusal.ConflictingFile)
+				require.NotEmpty(t, refusal.Refusal.Location)
+			}
 		})
 	}
 }
