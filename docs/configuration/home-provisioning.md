@@ -32,6 +32,17 @@ Targets must stay within the VM home
 directory, so `~/fdsa` should be written as `fdsa`), and the active agent's merged-config path is reserved (for
 opencode2, `.config/opencode/opencode.jsonc`) — it cannot be provisioned via `home:`.
 
+## When home files are written
+
+Home files are written when the sandbox VM starts: when it is created, recreated, booted from a stopped or crashed
+state, or restarted for a mount change. Attaching another `run` or `shell` to a running VM does not write them again, so
+what the agent or you changed in such a file inside the VM stays. The next start writes the host content over it; the two
+are not merged.
+
+A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach; run
+`agents-sandbox stop` and start again to apply them. Removing a `home:` entry does not delete the file in the VM. If
+writing the files fails, the next attach tries again.
+
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 
 ```yaml
@@ -105,7 +116,7 @@ Rules:
   expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown
   phases while resolving config and trust, before lifecycle commands such as `stop` can run, so restore the manifest
   first.
-- `keep-login: true` provisions the file on every start like any home file, except while the file in the VM holds a
+- `keep-login: true` provisions the file on every VM start like any home file, except while the file in the VM holds a
   login the agent renews itself (a non-empty refresh token, such as a ChatGPT or OAuth sign-in made in the VM). That
   file is left in place, so the sign-in is not overwritten. Learn mode writes such an entry when it moves a
   plain-text API key into a secret. `config provision --target` applies the same rule to the file in the target

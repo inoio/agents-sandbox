@@ -327,11 +327,12 @@ or other secret settings changed`).
 A sandbox created by an earlier agents-sandbox version has no record of its previous settings, so its first change
 reads `(previous value not recorded)` and lists only the new entries.
 
-Agent/home config files are provisioned into the VM on every startup, so a change is picked up by the next daemon start
-even when the current daemon is kept running. Agent-config changes, and environment-only changes for an agent that runs
+Agent config files are provisioned into the VM on every run, so a change is picked up by the next daemon start even when
+the current daemon is kept running. Agent-config changes, and environment-only changes for an agent that runs
 a daemon, prompt for a server restart when another client is attached; for a daemonless agent the env change applies
 without a prompt and an agent-config change is named in one info line and written for the agent's next start;
-`home:` file changes are applied on the next startup without any prompt, since they do not require the daemon to restart.
+`home:` file changes are applied at the next VM start, without any prompt; see
+[Home provisioning]({% link configuration/home-provisioning.md %}#when-home-files-are-written).
 
 #### Parallel Sessions
 

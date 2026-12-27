@@ -261,6 +261,9 @@ type ConfigFiles struct {
 	// "" otherwise.
 	SuggestedSnippetDir string
 	Keys                []string // merged config path first (when snippets exist), then the remaining VM paths sorted
+	// unappliedHomeFiles is set by Provision: the home files changed on the host
+	// that the running VM keeps until its next start.
+	unappliedHomeFiles []string
 	// homeProvisioned is set by Provision: it wrote every file into the
 	// sandbox and reconciled the main config.
 	homeProvisioned bool
@@ -386,7 +389,11 @@ func LoadConfigFilesForHost(
 	if !provisionHostConfig {
 		remove = append(remove, subject.provisionDestinations(hostHome)...)
 	}
-	remove = withoutPath(remove, merged.path)
+	// A home target is never removed: an attach does not write it again, and its
+	// keep-login check reads the current content.
+	remove = slices.DeleteFunc(withoutPath(remove, merged.path), func(path string) bool {
+		return isExplicitTarget(path, []map[string][]byte{homeFiles})
+	})
 	keys := configKeys(merged.path, merged.hasSnippets, homeFiles, mirror, provisioned)
 	if src.Fallback != "" {
 		legacyUserDirs, legacyProject := SourceDirs(src)
@@ -422,6 +429,7 @@ func LoadConfigFilesForHost(
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
+		unappliedHomeFiles:  nil,
 		homeProvisioned:     false,
 	}, nil
 }
@@ -856,8 +864,8 @@ func (cf *ConfigFiles) ComparedPaths() []string {
 // from the VM state: the merged config first (compared semantically), then the
 // verbatim mirror files that differ or are missing (byte-for-byte), sorted. Any
 // returned path triggers a daemon restart. Home and drop-in files are
-// intentionally ignored: they are provisioned on every startup and do not
-// require a daemon restart. The merged config is compared with the launcher's
+// intentionally ignored and never restart the daemon: home files apply at the
+// next VM start, drop-in files are written on every run. The merged config is compared with the launcher's
 // recorded base (vmData[cf.MergedBasePath]), so the agent's own writes to its
 // main config are not a change; a VM with no recorded base compares the file
 // itself, except for a keyless launcher document, which owns nothing and so is
