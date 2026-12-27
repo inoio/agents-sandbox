@@ -26,6 +26,29 @@ func upgradeHostConfig(c *Context) (map[string]string, error) {
 	return files, nil
 }
 
+// upgradeUnreviewedSetting is a setting the strict policy does not review, so
+// only the default copy would save it.
+const upgradeUnreviewedSetting = "username"
+
+// StepChangeReviewedAndUnreviewedSettingsInGuest turns compaction off and adds
+// upgradeUnreviewedSetting in the managed config inside the VM. It is one shell
+// command because a connecting shell provisions the home again, which would
+// undo a change made from an earlier one.
+func StepChangeReviewedAndUnreviewedSettingsInGuest() Step {
+	return stepChangeReviewedAndUnreviewedWithRunner(runInShellAside)
+}
+
+func stepChangeReviewedAndUnreviewedWithRunner(runShell worktreeShellRunner) Step {
+	const name = "the user turns compaction off and adds an unreviewed setting in the agent's config"
+	return Step{Name: name, Run: func(c *Context) error {
+		const key = `"` + upgradeUnreviewedSetting + `"`
+		command := turnOffCompactionCommand +
+			" && sed -i '0,/{/s/{/{" + key + `:"journeys",/' ` + strictWriteBackGuestConfig +
+			" && grep -q '" + key + "' " + strictWriteBackGuestConfig
+		return changeGuestConfig(c, runShell, command)
+	}}
+}
+
 // StepProvideNoProviderFile drops the stub's `home:` provider file, so the
 // provider comes from the host's config alone. The strict transfer refuses a
 // config unit in which two files set the same provider.
@@ -67,11 +90,12 @@ var upgradeJourney = Journey{
 		When(StepSendPrompt("journeys upgrade turn")),
 		Then(StepAssertStubServed()),
 		And(StepAssertReplyShown()),
-		When(StepTurnOffCompactionInGuest()),
+		When(StepChangeReviewedAndUnreviewedSettingsInGuest()),
 		And(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
 		Then(StepAssertScopeWritten(uc4Scope)),
 		And(StepAssertCompactionSavedOff()),
+		And(StepAssertUnreviewedSettingLeftOut()),
 	},
 }
 
@@ -79,22 +103,48 @@ var upgradeJourney = Journey{
 // to the per-slug managed config.
 func StepAssertCompactionSavedOff() Step {
 	return AsCheck(Step{Name: "the per-slug managed config holds the changed setting", Run: func(c *Context) error {
-		dir, err := journeyScopeDir(c)
+		path, got, err := readManagedOpencodeConfig(c)
 		if err != nil {
 			return err
-		}
-		path := filepath.Join(dir, strictWriteBackManagedFile)
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read the managed config: %w", err)
-		}
-		var got map[string]any
-		if err := json.Unmarshal(data, &got); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
 		}
 		if want := strictWriteBackWant["compaction"]; !reflect.DeepEqual(got["compaction"], want) {
 			return fmt.Errorf("%s holds compaction %v, want %v", path, got["compaction"], want)
 		}
 		return nil
 	}})
+}
+
+// StepAssertUnreviewedSettingLeftOut asserts the write-back was the strict one:
+// the per-slug managed config does not hold upgradeUnreviewedSetting.
+func StepAssertUnreviewedSettingLeftOut() Step {
+	return AsCheck(
+		Step{Name: "the per-slug managed config leaves out the unreviewed setting", Run: func(c *Context) error {
+			path, got, err := readManagedOpencodeConfig(c)
+			if err != nil {
+				return err
+			}
+			if value, saved := got[upgradeUnreviewedSetting]; saved {
+				return fmt.Errorf("%s holds the unreviewed %s %v", path, upgradeUnreviewedSetting, value)
+			}
+			return nil
+		}},
+	)
+}
+
+// readManagedOpencodeConfig reads opencode2's per-slug managed config.
+func readManagedOpencodeConfig(c *Context) (string, map[string]any, error) {
+	dir, err := journeyScopeDir(c)
+	if err != nil {
+		return "", nil, err
+	}
+	path := filepath.Join(dir, strictWriteBackManagedFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the managed config: %w", err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		return "", nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return path, document, nil
 }

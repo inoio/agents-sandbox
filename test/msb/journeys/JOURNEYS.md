@@ -38,12 +38,11 @@ Scenario: uc1-learn-by-using
 
 ## uc4-learn-from-host
 
-Runs on: opencode2, pi, oh-my-pi
+Runs on: opencode2, pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
-- codex: the strict import leaves out a codex provider that holds a key for a local host, which the stub is; strict-codex-seed and imported-key-upstream drive codex's import
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 
 ```gherkin
@@ -52,12 +51,12 @@ Scenario: uc4-learn-from-host
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
-  And the strict config transfer is on
+  And the strict config transfer is on, except on codex
   And the host holds the harness's own config
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
-  And the user accepts what a strict import asks, if the harness has one
+  And the user accepts what a strict import asks, if the harness has one, except on codex
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -106,13 +105,15 @@ Scenario: strict-upgrade-from-default-copy
   Then the stub provider served the turn
   # check
   And the harness shows the stub's reply
-  When the user turns compaction off in the agent's config
+  When the user turns compaction off and adds an unreviewed setting in the agent's config
   And the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   # check
   Then the per-slug scope holds the learned credential
   # check
   And the per-slug managed config holds the changed setting
+  # check
+  And the per-slug managed config leaves out the unreviewed setting
 ```
 
 ## config-learn-replay
@@ -142,6 +143,8 @@ Scenario: config-learn-replay
   And the user applies every proposal
   # check
   Then the per-slug scope holds the learned credential
+  # check
+  And a strict replay writes no managed config
   # check
   And the learn artefact is deleted
   # check

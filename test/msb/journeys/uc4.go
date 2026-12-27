@@ -45,21 +45,24 @@ var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: n
 // when --learn is already set, so the menu (and its host-seed choice) would
 // never be offered. The stub is started before the host config so the host
 // config's provider baseURL can carry the stub's runtime address.
+//
+// codex takes the default copy: its strict import leaves out a provider that
+// holds a key for a local host, which the stub is.
 var uc4Journey = Journey{
 	Name:      "uc4-learn-from-host",
-	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName},
+	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("uc4")),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
-		And(StepEnableStrictConfigTransfer()),
+		And(ExceptOn(codexAgentName, StepEnableStrictConfigTransfer())),
 		And(StepSeedHostConfig(uc4HostConfig)),
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
-		And(StepAnswerStrictImport()),
+		And(ExceptOn(codexAgentName, StepAnswerStrictImport())),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(uc4Prompt)),
@@ -68,4 +71,17 @@ var uc4Journey = Journey{
 		Then(StepAssertScopeWritten(uc4Scope)),
 		And(StepAssertScopeExcludesHostLoginStore()),
 	},
+}
+
+// ExceptOn skips step in the named harness's cell.
+func ExceptOn(agentName string, step Step) Step {
+	run := step.Run
+	step.Name += ", except on " + agentName
+	step.Run = func(c *Context) error {
+		if c.Agent == agentName {
+			return nil
+		}
+		return run(c)
+	}
+	return step
 }

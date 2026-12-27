@@ -6,8 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -132,5 +134,73 @@ func TestStepAssertCompactionSavedOffNeedsAProject(t *testing.T) {
 	_, cause := journeyScopeDir(c)
 	if err := StepAssertCompactionSavedOff().Run(c); cause == nil || err == nil || err.Error() != cause.Error() {
 		t.Errorf("error = %v, want %v", err, cause)
+	}
+}
+
+func TestStepAssertUnreviewedSettingLeftOut(t *testing.T) {
+	cases := map[string]struct{ content, want string }{
+		"left out":  {content: `{"compaction":{"auto":false}}`, want: ""},
+		"saved":     {content: `{"username":"journeys"}`, want: "opencode.jsonc holds the unreviewed username"},
+		"no config": {content: "", want: "read the managed config"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := upgradeContext(t, opencode2AgentName, opencode2Harness)
+			dir, err := journeyScopeDir(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.content != "" {
+				writeTestFile(t, filepath.Join(dir, strictWriteBackManagedFile), tc.content)
+			}
+			err = StepAssertUnreviewedSettingLeftOut().Run(c)
+			if tc.want == "" && err != nil {
+				t.Errorf("error = %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The command runs against a local copy of the guest config, so the sed that
+// runs in the VM is what is asserted.
+func TestStepChangeReviewedAndUnreviewedSettings(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "opencode.jsonc")
+	writeTestFile(t, config, "{\n  \"compaction\": {\"auto\": true}\n}\n")
+	step := stepChangeReviewedAndUnreviewedWithRunner(func(_ *Context, command string) (int, *driver.Session, error) {
+		command = strings.ReplaceAll(command, strictWriteBackGuestConfig, config)
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", command)
+		code, err := ses.WaitExit(10 * time.Second)
+		return code, ses, err
+	})
+	if err := step.Run(&Context{TB: t}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("%v in %s", err, data)
+	}
+	if document[upgradeUnreviewedSetting] != "journeys" ||
+		!reflect.DeepEqual(document["compaction"], strictWriteBackWant["compaction"]) {
+		t.Errorf("config = %s", data)
+	}
+	if err := step.Run(&Context{TB: t}); err == nil || !strings.Contains(err.Error(), "exited 1") {
+		t.Errorf("a config without the provisioned value: %v", err)
+	}
+}
+
+func TestStepChangeReviewedAndUnreviewedSettingsReportsTheShellFailure(t *testing.T) {
+	failure := errors.New("no shell")
+	step := stepChangeReviewedAndUnreviewedWithRunner(func(*Context, string) (int, *driver.Session, error) {
+		return 0, nil, failure
+	})
+	if err := step.Run(&Context{TB: t}); !errors.Is(err, failure) {
+		t.Errorf("error = %v", err)
 	}
 }

@@ -8,7 +8,7 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, 
 ## Journey suite v1 (learn mode)
 
 UC1, UC4, `config learn`, the attribution and the login-key journeys run with `experimental.strict-config-transfer`
-on. pi and oh-my-pi have no reviewed policy, so their cells still drive the default copy.
+on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their cells still drive the default copy.
 
 - **UC1** — fresh install, no host config: the menu offers "Learn by using it"; drive the stub
   provider, exit, assert the exit prompt ("Review and save / Save all / Not now"), accept, and assert
@@ -17,8 +17,8 @@ on. pi and oh-my-pi have no reviewed policy, so their cells still drive the defa
   nothing changed (see below).
 - **UC4** — host config present: assert the menu offers "Learn from my host setup" and that
   `firstrun.SeedFromHost` pre-populates the per-slug scope (static secrets placeholdered, login stores
-  dropped) before the session. opencode2 answers the strict import's summary and endpoint question. codex has no
-  cell: the strict import leaves out a provider that holds a key for a local host, which the stub is.
+  dropped) before the session. opencode2 answers the strict import's summary and endpoint question. codex runs
+  with the switch off: its strict import leaves out a provider that holds a key for a local host, which the stub is.
 - **`config learn`** — replay a finished session (owning process gone) through the review path.
   **Call:** seed the `state.LearnSession` record and a real home volume (what the CLI tests already
   do) rather than abnormally killing a launcher mid-turn. Avoids an abnormal-kill path and a leaked
@@ -89,11 +89,13 @@ the changed-config write-back: the host-seed choice runs `firstrun.SeedFromHost`
 which writes the placeholdered managed config (and the login store it drops) ahead of the baseline, so
 the assertion does not depend on the session editing anything. The `config learn` replay asserts the secret
 only: its seeded baseline is empty (the journey cannot synthesize the run's real baseline, whose hashes live
-only in the volume), and without one the strict write-back writes no managed config.
+only in the volume), and without one the strict write-back writes no managed config, which the replay asserts for
+the harnesses with a reviewed policy.
 
 **Upgrade journey.** `strict-upgrade-from-default-copy` (`test/msb/journeys/upgrade.go`, opencode2) takes the host
 config over with the switch off, turns it on, and runs `run --learn` on the per-slug config the default copy wrote:
-a turn reaches the stub, and "Save all" after a change in the VM keeps the copied provider and adds the change. It
+a turn reaches the stub, and "Save all" after a change in the VM keeps the copied provider and adds the change. A second change, to a setting
+the strict policy does not review, must stay out, which only the strict write-back does. It
 drops the stub's `home:` provider file, since the strict transfer refuses a config unit in which two files set one
 provider (#1495). It runs under `host`, so the first session's turn reaches the stub and the learned policy keeps it.
 
