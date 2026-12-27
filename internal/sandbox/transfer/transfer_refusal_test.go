@@ -236,7 +236,7 @@ func TestRenderUnitRefusalWithoutAnOverlapKeepsItsFileAndReason(t *testing.T) {
 	require.Equal(t, unitJSON+": ambiguous-document", RenderUnitRefusal(refusal))
 }
 
-func TestRenderUnitRefusalForAnOverlapNamesTheReviewedPathPartAndBothFiles(t *testing.T) {
+func TestRenderUnitRefusalForAnOverlapNamesTheReviewedPathPartAndBaselineRecovery(t *testing.T) {
 	t.Parallel()
 	refusal := UnitRefusal{
 		File:            unitJSONC,
@@ -247,8 +247,11 @@ func TestRenderUnitRefusalForAnOverlapNamesTheReviewedPathPartAndBothFiles(t *te
 		},
 	}
 
-	require.Equal(t, "a setting under `provider` is set in both `"+unitJSON+
-		"` and `"+unitJSONC+"`; remove it from either file so it has one definition.", RenderUnitRefusal(refusal))
+	text := RenderUnitRefusal(refusal)
+	require.Equal(t, "the setting under `provider` is set in more than one config file: `"+unitJSON+
+		"` and `"+unitJSONC+"`. Keep it (under either spelling) in only one of the config files, then start a new "+
+		"learning session to record a baseline.", text)
+	require.NotContains(t, text, "warning")
 }
 
 func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T) {
@@ -263,7 +266,9 @@ func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T)
 		},
 		"missing setting": {
 			refusal: UnitRefusal{File: unitJSONC, ConflictingFile: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)},
-			want:    "a setting is set in both `" + unitJSON + "` and `" + unitJSONC + "`; remove it from either file so it has one definition.",
+			want: "the setting is set in more than one config file: `" + unitJSON + "` and `" + unitJSONC +
+				"`. Keep it (under either spelling) in only one of the config files, then start a new learning session to " +
+				"record a baseline.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -273,32 +278,21 @@ func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T)
 	}
 }
 
-func TestRenderUnitRefusalForSpellingWithAnEmptyLabelStillNamesFiles(t *testing.T) {
+func TestRenderUnitRefusalForSameFileSpellingsNamesTheFileAndBaselineRecovery(t *testing.T) {
 	t.Parallel()
-	for name, refusal := range map[string]UnitRefusal{
-		"current spelling empty": {
-			File:            unitJSONC,
-			ConflictingFile: unitJSON,
-			Refusal:         FileRefusal(ReasonAmbiguousDocument),
-			OtherSpelling:   []string{"permission"},
+	refusal := UnitRefusal{
+		File:            unitJSONC,
+		ConflictingFile: unitJSONC,
+		Refusal: TransferRefusal{
+			Reason:   ReasonAmbiguousDocument,
+			Location: []string{"permissions"},
+			Offset:   -1,
 		},
-		"other spelling empty": {
-			File:            unitJSONC,
-			ConflictingFile: unitJSON,
-			Refusal: TransferRefusal{
-				Reason:   ReasonAmbiguousDocument,
-				Location: []string{"permissions"},
-				Offset:   -1,
-			},
-			OtherSpelling: []string{""},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, "the setting has conflicting spellings in `"+unitJSONC+"` and `"+unitJSON+
-				"`; remove one spelling so it has one definition.", RenderUnitRefusal(refusal))
-		})
 	}
+
+	require.Equal(t, "the setting under `permissions` has conflicting spellings in `"+unitJSONC+
+		"`. Keep it (under either spelling) in only one of the config files, then start a new learning session to "+
+		"record a baseline.", RenderUnitRefusal(refusal))
 }
 
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {

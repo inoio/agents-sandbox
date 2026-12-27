@@ -327,31 +327,23 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 	return ""
 }
 
-// RenderUnitRefusal explains a cross-file overlap using only the policy's
-// static path segments. Other refusals keep the file and reason form used for
-// diagnostics.
+// RenderUnitRefusal explains a unit overlap using only the policy's static path
+// segments. Other refusals keep the file and reason form used for diagnostics.
 func RenderUnitRefusal(refusal UnitRefusal) string {
 	if refusal.ConflictingFile == "" {
 		return refusal.File + ": " + string(refusal.Refusal.Reason)
 	}
-	if len(refusal.OtherSpelling) > 0 {
-		spelling := strings.Join(refusal.Refusal.Location, ".")
-		otherSpelling := strings.Join(refusal.OtherSpelling, ".")
-		if spelling != "" && otherSpelling != "" {
-			return "the spelling `" + spelling + "` in `" + refusal.File + "` and `" +
-				otherSpelling + "` in `" + refusal.ConflictingFile +
-				"` conflict; remove one spelling so the setting has one definition."
-		}
-		return "the setting has conflicting spellings in `" + refusal.File + "` and `" + refusal.ConflictingFile +
-			"`; remove one spelling so it has one definition."
+	setting := "the setting"
+	if len(refusal.Refusal.Location) > 0 {
+		setting += " under `" + strings.Join(refusal.Refusal.Location, ".") + "`"
 	}
-	location := strings.Join(refusal.Refusal.Location, ".")
-	if location == "" {
-		return "a setting is set in both `" + refusal.ConflictingFile + "` and `" + refusal.File +
-			"`; remove it from either file so it has one definition."
+	keepOne := "Keep it (under either spelling) in only one of the config files, then start a new learning session to " +
+		"record a baseline."
+	if refusal.ConflictingFile == refusal.File {
+		return setting + " has conflicting spellings in `" + refusal.File + "`. " + keepOne
 	}
-	return "a setting under `" + location + "` is set in both `" + refusal.ConflictingFile + "` and `" + refusal.File +
-		"`; remove it from either file so it has one definition."
+	return setting + " is set in more than one config file: `" + refusal.ConflictingFile + "` and `" + refusal.File +
+		"`. " + keepOne
 }
 
 // locationClause renders " (at `a.<key 1>`)", or nothing for no location.

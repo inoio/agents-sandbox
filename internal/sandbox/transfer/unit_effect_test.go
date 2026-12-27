@@ -71,18 +71,23 @@ func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
 func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) {
 	t.Parallel()
 	members := []UnitDocument{
-		parsedUnitMember(t, "first.json", `{"theme":"dark"}`),
-		parsedUnitMember(t, "second.json", `{"share":"manual"}`),
-		parsedUnitMember(t, "third.json", `{"share":"auto"}`),
+		parsedUnitMember(t, "first.json", `{"share":"manual"}`),
+		parsedUnitMember(t, "second.json", `{"share":"auto"}`),
+		parsedUnitMember(t, "third.json", `{"share":"always"}`),
 	}
 
 	_, refusal := MergeUnit(opencode2TransferPolicy(), members)
 
 	require.Equal(t, &UnitRefusal{
-		File:            "third.json",
+		File:            "second.json",
 		Refusal:         TransferRefusal{Reason: ReasonAmbiguousDocument, Location: []string{"share"}, Offset: -1},
-		ConflictingFile: "second.json",
+		ConflictingFile: "first.json",
 	}, refusal)
+	text := RenderUnitRefusal(*refusal)
+	require.Equal(t, "the setting under `share` is set in more than one config file: `first.json` and `second.json`. "+
+		"Keep it (under either spelling) in only one of the config files, then start a new learning session to record a "+
+		"baseline.", text)
+	require.NotContains(t, text, "third.json", "the refusal only knows the first conflicting pair")
 }
 
 func TestUnitEffectRefusalDoesNotShowUserChosenMapKeys(t *testing.T) {
@@ -132,13 +137,6 @@ func TestUnitEffectRefusalDoesNotShowUserChosenMapKeys(t *testing.T) {
 	}
 }
 
-func TestKnownSpellingPathStopsBeforeCandidateControlledSegment(t *testing.T) {
-	t.Parallel()
-	got := knownSpellingPath(opencode2TransferPolicy(), []string{"provider", "quiet-river-amber", "options"})
-
-	require.Equal(t, []string{"provider"}, got)
-}
-
 func TestUnitEffectRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
 	t.Parallel()
 	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
@@ -161,7 +159,7 @@ func TestUnitEffectLeavesOutAnUncopiedMemberWithoutAFixedSetting(t *testing.T) {
 	require.JSONEq(t, `{"model":"a/m"}`, encodedEffect(t, effect))
 }
 
-func TestUnitEffectSplitSpellingNamesEachKnownSpellingAndItsFile(t *testing.T) {
+func TestUnitEffectSplitSpellingNamesTheMemberFilesAndBaselineRecovery(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		first  string
@@ -171,14 +169,16 @@ func TestUnitEffectSplitSpellingNamesEachKnownSpellingAndItsFile(t *testing.T) {
 		"permission aliases": {
 			first:  `{"permission":{"edit":"deny"}}`,
 			second: `{"permissions":{"edit":"deny"}}`,
-			want: "the spelling `permissions` in `" + unitJSONC + "` and `permission` in `" + unitJSON +
-				"` conflict; remove one spelling so the setting has one definition.",
+			want: "the setting under `permissions` is set in more than one config file: `" + unitJSON + "` and `" +
+				unitJSONC + "`. Keep it (under either spelling) in only one of the config files, then start a new learning " +
+				"session to record a baseline.",
 		},
 		"MCP aliases omit the server id": {
 			first:  `{"mcp":{"context7":{"url":"https://mcp.context7.com/mcp"}}}`,
 			second: `{"mcp":{"servers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}}`,
-			want: "the spelling `mcp.servers` in `" + unitJSONC + "` and `mcp` in `" + unitJSON +
-				"` conflict; remove one spelling so the setting has one definition.",
+			want: "the setting under `mcp` is set in more than one config file: `" + unitJSON + "` and `" +
+				unitJSONC + "`. Keep it (under either spelling) in only one of the config files, then start a new learning " +
+				"session to record a baseline.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

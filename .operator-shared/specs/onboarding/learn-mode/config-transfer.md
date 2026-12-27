@@ -124,12 +124,14 @@ structural and secrecy checks.
   special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
   decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
-  heuristic fallback. When baseline capture refuses because two unit members set the same setting, the launch warning
-  names only the leading schema-known, reviewed path component, if one exists, and both member files; it never prints a
-  provider, server, agent, or other candidate-controlled map key. For split spellings, it names each distinct reviewed
-  spelling with its member file. It never prints config values. If after-run finds a changed unit member without a
-  baseline, its message tells the user to resolve the cause shown in the launch or provisioning warning before starting
-  another learning run. The comparison runs on every strict
+  heuristic fallback. When baseline capture refuses because two unit members set the same setting, the refusal names only
+  the leading schema-known, reviewed path component, if one exists, and the member files it knows; it never prints a
+  provider, server, agent, or other candidate-controlled map key or config values. For a cross-file overlap, it says the
+  setting is set in more than one config file and names those files. It tells the user to keep it (under either spelling)
+  in only one config file, then start a new learning session to record a baseline, so the advice does not depend on a
+  launch warning having been shown. If after-run finds a changed unit member without a baseline, its separate
+  baseline-missing message tells the user to resolve the cause shown in the launch or provisioning warning before
+  starting another learning run. The comparison runs on every strict
   analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
   generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
   the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run

@@ -26,9 +26,6 @@ type UnitRefusal struct {
 	// It can equal File when both spellings are in one member.
 	//exhaustruct:optional
 	ConflictingFile string
-	// OtherSpelling is the known spelling held in ConflictingFile for a spelling split.
-	//exhaustruct:optional
-	OtherSpelling []string
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
@@ -139,32 +136,6 @@ func leadingStaticPath(policy TransferPolicy, keyPath []string) []string {
 	return slices.Clone(keyPath[:1])
 }
 
-// knownSpellingPath keeps policy-declared path segments and stops before a
-// candidate-controlled segment.
-func knownSpellingPath(policy TransferPolicy, keyPath []string) []string {
-	for index := range keyPath {
-		if !policy.StaticSegment(keyPath[:index+1]) {
-			return slices.Clone(keyPath[:index])
-		}
-	}
-	return slices.Clone(keyPath)
-}
-
-// distinctSpellingPaths omits a shared final segment, which is the server id in
-// the MCP spelling pairs. Policy spelling pairs have a static root.
-func distinctSpellingPaths(
-	policy TransferPolicy, first, second []string,
-) ([]string, []string) {
-	firstKnown := knownSpellingPath(policy, first)
-	secondKnown := knownSpellingPath(policy, second)
-	firstLastIndex := len(firstKnown) - 1
-	secondLastIndex := len(secondKnown) - 1
-	if firstKnown[firstLastIndex] != secondKnown[secondLastIndex] {
-		return firstKnown, secondKnown
-	}
-	return slices.Clone(firstKnown[:firstLastIndex]), slices.Clone(secondKnown[:secondLastIndex])
-}
-
 // HoldsComparedPath reports whether any path in the tree is one the policy's
 // write-back compares.
 func HoldsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
@@ -199,8 +170,7 @@ func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 	return nil
 }
 
-// splitSpelling refuses members that hold both spellings of one pair, naming
-// each known spelling with the member that holds it.
+// splitSpelling refuses members that hold both spellings of one pair.
 func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 	for _, pair := range policy.SpellingPairs() {
 		first, second := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
@@ -216,12 +186,8 @@ func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 		}
 		if firstFile != "" && secondFile != "" {
 			refusal := FileRefusal(ReasonAmbiguousDocument)
-			otherSpelling, spelling := distinctSpellingPaths(policy, first, second)
-			refusal.Location = spelling
-			return &UnitRefusal{
-				File: secondFile, Refusal: refusal, ConflictingFile: firstFile,
-				OtherSpelling: otherSpelling,
-			}
+			refusal.Location = leadingStaticPath(policy, second)
+			return &UnitRefusal{File: secondFile, Refusal: refusal, ConflictingFile: firstFile}
 		}
 	}
 	return nil
