@@ -941,13 +941,19 @@ func TestReviewImportNeverPreselectsACommandThatASavedPatternCovers(t *testing.T
 func TestReviewImportMarksACommandItCannotShow(t *testing.T) {
 	result := review(t, claudeCodePolicy{}, claudeSettings(`{
   "statusLine": {"type": "command", "command": "a\nb"},
-  "mcpServers": {"tool": {"command": "tool", "args": ["`+strings.Repeat("a ", 101)+`"]}},
+  "mcpServers": {"tool": {"command": "tool", "args": ["`+strings.Repeat("a ", 101)+`"]},
+    "long": {"command": "tool", "args": ["`+strings.Repeat("a", 150)+`", "`+strings.Repeat("b", 150)+`"]}},
   "hooks": {"Stop": []},
+  "subagentStatusLine": {"type": "command", "command": 5},
+  "fileSuggestion": {"type": "command", "command": "`+strings.Repeat("a", 201)+`"},
   "model": "claude-sonnet-4-5"
 }`))
 
 	require.True(t, namedSetting(t, result, "statusLine").CommandHidden)
 	require.True(t, namedSetting(t, result, "mcpServers.tool").CommandHidden)
+	require.True(t, namedSetting(t, result, "fileSuggestion").CommandHidden)
+	require.True(t, namedSetting(t, result, "mcpServers.long").CommandHidden)
+	require.False(t, namedSetting(t, result, "subagentStatusLine").CommandHidden)
 	require.False(t, namedSetting(t, result, "hooks").CommandHidden)
 	require.False(t, namedSetting(t, result, "model").CommandHidden)
 }

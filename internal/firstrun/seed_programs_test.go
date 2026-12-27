@@ -315,6 +315,11 @@ func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 			files: map[string]string{},
 			note:  "its script is not copied: the script is missing" + runsThere,
 		},
+		"another file there": {
+			existing: "other project file",
+			files:    map[string]string{},
+			note:     "its script is not copied: the script is missing",
+		},
 		"nothing there": {
 			files: map[string]string{},
 			note:  "its script is not copied: the script is missing",
@@ -335,6 +340,12 @@ func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 				writeScriptFile(
 					t,
 					filepath.Join(scopes[0].AgentConfigDir("claude"), "hooks", "status.sh"),
+					"#!/bin/sh\n",
+				)
+			case test.existing == "other project file":
+				writeScriptFile(
+					t,
+					filepath.Join(scopes[0].AgentConfigDir("claude"), "hooks", "other.sh"),
 					"#!/bin/sh\n",
 				)
 			case test.home:

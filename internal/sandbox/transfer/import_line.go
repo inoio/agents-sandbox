@@ -207,7 +207,9 @@ func (t *lineTexts) commands(setting unitSetting) ([]string, bool) {
 		if whole {
 			commands = append(commands, command)
 		}
-		hidden = hidden || named && !whole
+		if named && !whole {
+			hidden = true
+		}
 	}
 	return commands, hidden
 }

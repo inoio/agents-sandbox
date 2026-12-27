@@ -124,8 +124,9 @@ func (s *hookScripts) occupied(path string) bool {
 	if _, err := os.Lstat(s.target(path)); err == nil {
 		return true
 	}
-	homeFiles, err := s.homeFiles()
-	if _, supplied := homeFiles[s.vmPath(path)]; err == nil && supplied {
+	// Entries that cannot be read name no file.
+	homeFiles, _ := s.homeFiles()
+	if _, supplied := homeFiles[s.vmPath(path)]; supplied {
 		return true
 	}
 	return slices.ContainsFunc(s.projectFiles(), func(file configmerge.MirrorEntry) bool {
