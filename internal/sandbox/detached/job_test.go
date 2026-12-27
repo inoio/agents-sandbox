@@ -553,6 +553,31 @@ func TestKillJobsStopsWaitingWhenCancelled(t *testing.T) {
 		if elapsed := killJobsElapsed(ctx, jobExitingAfter(time.Hour), &ui); elapsed != time.Second {
 			t.Errorf("killJobs returned after %s, want the cancellation (1s)", elapsed)
 		}
+		if strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "did not exit") {
+			t.Errorf("a cancellation must not be reported as a timeout: %v", ui.VerboseCalls)
+		}
+	})
+}
+
+// The bound covers the inspection itself, not only the pauses between polls.
+func TestKillJobsBoundsAStalledInspection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		job := &msbtest.MockJob{InspectFn: func(ctx context.Context) (*msb.JobInfo, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Hour):
+				return nil, errors.New("inspection was not bounded")
+			}
+		}}
+
+		if elapsed := killJobsElapsed(context.Background(), job, &ui); elapsed != 10*time.Second {
+			t.Errorf("killJobs returned after %s, want the 10s bound", elapsed)
+		}
+		if !slices.Contains(ui.VerboseCalls, "job stale did not exit within 10s") {
+			t.Errorf("expected a timeout note, got %v", ui.VerboseCalls)
+		}
 	})
 }
 
