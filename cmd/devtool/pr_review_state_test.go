@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -32,6 +33,159 @@ func stubState(t *testing.T, capture *stateCapture) {
 		_, _ = io.WriteString(stderr, "state-err\n")
 		return capture.status
 	})
+}
+
+func TestParsePrReviewStateArgs(t *testing.T) {
+	cases := []struct {
+		name        string
+		args        []string
+		want        prreview.StateOptions
+		wantOutcome prReviewParseOutcome
+		wantMessage string
+	}{
+		{
+			"short help",
+			[]string{"-h"},
+			prreview.StateOptions{},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"long help",
+			[]string{"--help"},
+			prreview.StateOptions{},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"help keeps earlier options",
+			[]string{"--attention", "--help"},
+			prreview.StateOptions{Attention: true},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"named pull requests",
+			[]string{"12", "34", "--attention", "--no-gate"},
+			prreview.StateOptions{
+				Attention: true, NoGate: true, PullRequests: []int{12, 34},
+			},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"search keeps following options",
+			[]string{"--search", "label:bug", "--attention"},
+			prreview.StateOptions{Attention: true, Search: "label:bug"},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"mine",
+			[]string{"--mine"},
+			prreview.StateOptions{Mine: true},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"no arguments",
+			nil,
+			prreview.StateOptions{},
+			prReviewParseError,
+			"expected a pull request number or a discovery flag",
+		},
+		{
+			"bad number",
+			[]string{"zero"},
+			prreview.StateOptions{},
+			prReviewParseError,
+			"expected a pull request number or a discovery flag, got: zero",
+		},
+		{
+			"unknown option",
+			[]string{"--bogus"},
+			prreview.StateOptions{},
+			prReviewParseError,
+			"expected a pull request number or a discovery flag, got: --bogus",
+		},
+		{
+			"duplicate no-gate",
+			[]string{"--no-gate", "--no-gate"},
+			prreview.StateOptions{NoGate: true},
+			prReviewParseError,
+			"--no-gate given more than once",
+		},
+		{
+			"duplicate mine",
+			[]string{"--mine", "--mine"},
+			prreview.StateOptions{Mine: true},
+			prReviewParseError,
+			"--mine given more than once",
+		},
+		{
+			"duplicate search",
+			[]string{"--search", "a", "--search", "b"},
+			prreview.StateOptions{Search: "a"},
+			prReviewParseError,
+			"--search given more than once",
+		},
+		{
+			"search missing query",
+			[]string{"--search"},
+			prreview.StateOptions{},
+			prReviewParseError,
+			"--search needs a query",
+		},
+		{
+			"search empty query",
+			[]string{"--search", ""},
+			prreview.StateOptions{},
+			prReviewParseError,
+			"--search needs a query",
+		},
+		{
+			"search flag as query",
+			[]string{"--search", "--attention"},
+			prreview.StateOptions{},
+			prReviewParseError,
+			"--search needs a query",
+		},
+		{
+			"mine and search",
+			[]string{"--mine", "--search", "label:bug"},
+			prreview.StateOptions{Mine: true, Search: "label:bug"},
+			prReviewParseError,
+			"--mine and --search are mutually exclusive",
+		},
+		{
+			"numbers with mine",
+			[]string{"42", "--mine"},
+			prreview.StateOptions{Mine: true, PullRequests: []int{42}},
+			prReviewParseError,
+			"pull request numbers are not allowed with --mine or --search",
+		},
+		{
+			"numbers with search",
+			[]string{"42", "--search", "label:bug"},
+			prreview.StateOptions{Search: "label:bug", PullRequests: []int{42}},
+			prReviewParseError,
+			"pull request numbers are not allowed with --mine or --search",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, outcome, message := parsePrReviewStateArgs(testCase.args)
+			if !reflect.DeepEqual(got, testCase.want) ||
+				outcome != testCase.wantOutcome ||
+				message != testCase.wantMessage {
+				t.Fatalf(
+					"parsePrReviewStateArgs(%v) = (%+v, %d, %q), want (%+v, %d, %q)",
+					testCase.args, got, outcome, message,
+					testCase.want, testCase.wantOutcome, testCase.wantMessage,
+				)
+			}
+		})
+	}
 }
 
 func TestRunPrReviewState(t *testing.T) {

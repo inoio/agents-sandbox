@@ -127,6 +127,7 @@ func parsePrReviewGateArgs(args []string) (prreview.GateOptions, prReviewParseOu
 		}
 		options.ExpectedHead = args[1]
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return options, prReviewParseOK, ""
 }
 

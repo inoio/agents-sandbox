@@ -82,6 +82,7 @@ type waitForReviewArgs struct {
 }
 
 func emptyWaitForReviewArgs() waitForReviewArgs {
+	// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero waitForReviewArgs equals *new(waitForReviewArgs)"
 	return waitForReviewArgs{PullRequest: 0, HeadSHA: "", TimeoutSeconds: 0}
 }
 
@@ -129,9 +130,11 @@ func runWaitForReview(
 func parseWaitForReviewArgs(args []string) (waitForReviewArgs, prReviewParseOutcome, string) {
 	empty := emptyWaitForReviewArgs()
 	if len(args) == 1 && (args[0] == helpShort || args[0] == helpLong) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseHelp, ""
 	}
 	if len(args) < 2 || len(args) > 3 {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseError, "expected a pull request number, a head commit, and an optional timeout"
 	}
 	prText := args[0]
@@ -141,23 +144,28 @@ func parseWaitForReviewArgs(args []string) (waitForReviewArgs, prReviewParseOutc
 		timeoutText = args[2]
 	}
 	if !isPositiveWholeNumber(prText) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseError, "expected a pull request number: " + prText
 	}
 	pullRequest, err := strconv.Atoi(prText)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseError, "expected a pull request number: " + prText
 	}
 	if !isLowercaseHeadSHA(headText) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseError, "expected a full 40-character head commit: " + headText
 	}
 	timeoutSeconds, ok := parseWholeSecondsAllowZero(timeoutText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero waitForReviewArgs, identical to *new(waitForReviewArgs)"
 		return empty, prReviewParseError, "expected a timeout in whole seconds: " + timeoutText
 	}
 	return waitForReviewArgs{
 		PullRequest:    pullRequest,
 		HeadSHA:        headText,
 		TimeoutSeconds: timeoutSeconds,
+		// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	}, prReviewParseOK, ""
 }
 
@@ -175,16 +183,13 @@ func isLowercaseHeadSHA(value string) bool {
 }
 
 func parseWholeSecondsAllowZero(value string) (int64, bool) {
-	if value == "" {
+	// ParseInt accepts a leading sign; only an unsigned digit string is valid here.
+	if value == "" || value[0] == '+' || value[0] == '-' {
 		return 0, false
 	}
-	for index := range len(value) {
-		if value[index] < '0' || value[index] > '9' {
-			return 0, false
-		}
-	}
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="the maxSeconds bound fits in 33 bits, so a 63-bit parse limit rejects the same digit strings as 64-bit"
 	parsed, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || parsed < 0 {
+	if err != nil {
 		return 0, false
 	}
 	const maxSeconds = int64(time.Duration(1<<63-1) / time.Second)

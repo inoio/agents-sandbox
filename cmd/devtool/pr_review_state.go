@@ -97,6 +97,7 @@ func parsePrReviewStateArgs(args []string) (prreview.StateOptions, prReviewParse
 	if message := validateStateOptions(options); message != "" {
 		return options, prReviewParseError, message
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return options, prReviewParseOK, ""
 }
 
@@ -109,39 +110,47 @@ func applyStateOption(
 	argument := args[index]
 	switch argument {
 	case helpShort, helpLong:
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 		return prReviewParseHelp, "", 0
 	case "--attention":
 		options.Attention = true
 	case "--no-gate":
 		if seen.noGate {
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 			return prReviewParseError, "--no-gate given more than once", 0
 		}
 		seen.noGate = true
 		options.NoGate = true
 	case "--mine":
 		if seen.mine {
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 			return prReviewParseError, "--mine given more than once", 0
 		}
 		seen.mine = true
 		options.Mine = true
 	case "--search":
 		if index+1 >= len(args) || args[index+1] == "" || strings.HasPrefix(args[index+1], "--") {
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 			return prReviewParseError, "--search needs a query", 0
 		}
 		if seen.search {
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 			return prReviewParseError, "--search given more than once", 0
 		}
 		seen.search = true
 		options.Search = args[index+1]
+		// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 		return prReviewParseOK, "", 1
 	default:
 		number, ok := parsePullRequestNumber(argument)
 		if !ok {
 			return prReviewParseError,
+				// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="consumed is discarded because a non-OK outcome returns before the index is advanced"
 				"expected a pull request number or a discovery flag, got: " + argument, 0
 		}
 		options.PullRequests = append(options.PullRequests, number)
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return prReviewParseOK, "", 0
 }
 

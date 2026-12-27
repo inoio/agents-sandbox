@@ -42,6 +42,78 @@ func stubWaitForReview(t *testing.T, capture *waitForReviewCapture) {
 	})
 }
 
+func TestEmptyWaitForReviewArgs(t *testing.T) {
+	if got := emptyWaitForReviewArgs(); got != (waitForReviewArgs{}) {
+		t.Fatalf("emptyWaitForReviewArgs() = %+v, want zero value", got)
+	}
+}
+
+func TestIsLowercaseHeadSHA(t *testing.T) {
+	for _, value := range []string{
+		strings.Repeat("0", 40),
+		strings.Repeat("9", 40),
+		strings.Repeat("a", 40),
+		strings.Repeat("f", 40),
+		"0123456789abcdef0123456789abcdef01234567",
+	} {
+		if !isLowercaseHeadSHA(value) {
+			t.Errorf("isLowercaseHeadSHA(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"",
+		"abc",
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		strings.Repeat("A", 40),
+		strings.Repeat("F", 40),
+		strings.Repeat("g", 40),
+		strings.Repeat("G", 40),
+		strings.Repeat(":", 40),
+		strings.Repeat("/", 40),
+		strings.Repeat("!", 40),
+		strings.Repeat("a", 39) + ":",
+		strings.Repeat("a", 19) + "/" + strings.Repeat("a", 20),
+	} {
+		if isLowercaseHeadSHA(value) {
+			t.Errorf("isLowercaseHeadSHA(%q) = true, want false", value)
+		}
+	}
+}
+
+func TestParseWholeSecondsAllowZero(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  int64
+	}{
+		{"0", 0},
+		{"9", 9},
+		{"08", 8},
+		{"30", 30},
+		{"9223372036", 9223372036},
+	} {
+		got, ok := parseWholeSecondsAllowZero(testCase.value)
+		if !ok || got != testCase.want {
+			t.Errorf(
+				"parseWholeSecondsAllowZero(%q) = (%d, %v), want (%d, true)",
+				testCase.value, got, ok, testCase.want,
+			)
+		}
+	}
+	for _, value := range []string{
+		"", "abc", "-1", "-0", "+1", "+0", "1.5", "1a", "9223372037",
+		strings.Repeat("9", 400),
+	} {
+		got, ok := parseWholeSecondsAllowZero(value)
+		if ok || got != 0 {
+			t.Errorf(
+				"parseWholeSecondsAllowZero(%q) = (%d, %v), want (0, false)",
+				value, got, ok,
+			)
+		}
+	}
+}
+
 func TestRunWaitForReviewHelp(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		var capture waitForReviewCapture

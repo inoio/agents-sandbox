@@ -93,6 +93,7 @@ func runWaitForChecks(
 		}
 		maxBackoffSeconds = value
 	}
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="assigning an equal interval to maxBackoffSeconds is idempotent"
 	if parsed.IntervalSeconds > maxBackoffSeconds {
 		maxBackoffSeconds = parsed.IntervalSeconds
 	}
@@ -200,17 +201,15 @@ func validateWaitForChecksArgs(
 	}
 	parsed.TimeoutSeconds = timeout
 	parsed.IntervalSeconds = interval
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return parsed, prReviewParseOK, ""
 }
 
 func isPositiveWholeNumber(value string) bool {
-	if value == "" || value[0] < '1' || value[0] > '9' {
+	if value == "" || value[0] < '1' {
 		return false
 	}
 	for index := range len(value) {
-		if index == 0 {
-			continue
-		}
 		if value[index] < '0' || value[index] > '9' {
 			return false
 		}
@@ -222,10 +221,9 @@ func parsePositiveWholeSeconds(value string) (int64, bool) {
 	if !isPositiveWholeNumber(value) {
 		return 0, false
 	}
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, false
-	}
+	// ParseInt clamps an out-of-range value to the max int64, which maxSeconds rejects.
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="the maxSeconds bound fits in 33 bits, so a 63-bit parse limit rejects the same digit strings as 64-bit"
+	parsed, _ := strconv.ParseInt(value, 10, 64)
 	const maxSeconds = int64(time.Duration(1<<63-1) / time.Second)
 	if parsed > maxSeconds {
 		return 0, false

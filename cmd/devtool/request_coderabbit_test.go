@@ -34,6 +34,151 @@ func stubRequestCoderabbit(t *testing.T, capture *requestCoderabbitCapture) {
 	})
 }
 
+func TestParseRequestCoderabbitArgs(t *testing.T) {
+	zero := coderabbit.RequestOptions{}
+	cases := []struct {
+		name        string
+		args        []string
+		want        coderabbit.RequestOptions
+		wantOutcome prReviewParseOutcome
+		wantMessage string
+	}{
+		{
+			"short help",
+			[]string{"-h"},
+			zero,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"long help",
+			[]string{"--help"},
+			zero,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"help keeps earlier options",
+			[]string{"--comment", "--help"},
+			coderabbit.RequestOptions{Comment: true},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"pull request",
+			[]string{"42"},
+			coderabbit.RequestOptions{PullRequest: 42},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"pull request with comment",
+			[]string{"42", "--comment"},
+			coderabbit.RequestOptions{PullRequest: 42, Comment: true},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"no arguments",
+			nil,
+			zero,
+			prReviewParseError,
+			"expected a pull request number",
+		},
+		{
+			"comment without pull request",
+			[]string{"--comment"},
+			coderabbit.RequestOptions{Comment: true},
+			prReviewParseError,
+			"expected a pull request number",
+		},
+		{
+			"empty argument",
+			[]string{""},
+			zero,
+			prReviewParseError,
+			"expected a pull request number",
+		},
+		{
+			"non-numeric pull request",
+			[]string{"zero"},
+			zero,
+			prReviewParseError,
+			"expected a pull request number: zero",
+		},
+		{
+			"non-numeric pull request after comment",
+			[]string{"--comment", "zero"},
+			coderabbit.RequestOptions{Comment: true},
+			prReviewParseError,
+			"expected a pull request number: zero",
+		},
+		{
+			"unknown option",
+			[]string{"42", "--label"},
+			zero,
+			prReviewParseError,
+			"unknown option --label",
+		},
+		{
+			"unknown option before pull request",
+			[]string{"--label"},
+			zero,
+			prReviewParseError,
+			"unknown option --label",
+		},
+		{
+			"unknown option after comment",
+			[]string{"--comment", "--label"},
+			coderabbit.RequestOptions{Comment: true},
+			prReviewParseError,
+			"unknown option --label",
+		},
+		{
+			"single dash option",
+			[]string{"-"},
+			zero,
+			prReviewParseError,
+			"unknown option -",
+		},
+		{
+			"single dash with letter",
+			[]string{"-x"},
+			zero,
+			prReviewParseError,
+			"unknown option -x",
+		},
+		{
+			"extra argument",
+			[]string{"42", "extra"},
+			zero,
+			prReviewParseError,
+			"unexpected argument extra",
+		},
+		{
+			"extra argument after comment",
+			[]string{"--comment", "42", "extra"},
+			coderabbit.RequestOptions{Comment: true},
+			prReviewParseError,
+			"unexpected argument extra",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, outcome, message := parseRequestCoderabbitArgs(testCase.args)
+			if got != testCase.want ||
+				outcome != testCase.wantOutcome ||
+				message != testCase.wantMessage {
+				t.Fatalf(
+					"parseRequestCoderabbitArgs(%v) = (%+v, %d, %q), want (%+v, %d, %q)",
+					testCase.args, got, outcome, message,
+					testCase.want, testCase.wantOutcome, testCase.wantMessage,
+				)
+			}
+		})
+	}
+}
+
 func TestRunRequestCoderabbit(t *testing.T) {
 	t.Run("help", func(t *testing.T) {
 		for _, arg := range []string{"-h", "--help"} {

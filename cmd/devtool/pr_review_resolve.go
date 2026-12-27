@@ -48,35 +48,43 @@ func runPrReviewResolve(ctx context.Context, args []string, stdout, stderr io.Wr
 func parsePrReviewResolveArgs(args []string) (prreview.ResolveOptions, prReviewParseOutcome, string) {
 	empty := prreview.ResolveOptions{PullRequest: 0, ThreadID: "", Reply: "", PrintFixingCommit: false}
 	if len(args) > 0 && (args[0] == helpShort || args[0] == helpLong) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseHelp, ""
 	}
 	if len(args) < 2 {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError,
 			"expected <PR> <THREAD_ID> (--reply <TEXT> | --reply-file <PATH> | --print-fixing-commit)"
 	}
 	prText, thread := args[0], args[1]
 	rest := args[2:]
 	if len(rest) == 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError, "--reply, --reply-file, or --print-fixing-commit is required"
 	}
-	options := prreview.ResolveOptions{PullRequest: 0, ThreadID: thread, Reply: "", PrintFixingCommit: false}
+	options := empty
+	options.ThreadID = thread
 	switch rest[0] {
 	case "--reply":
 		if len(rest) < 2 {
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 			return empty, prReviewParseError, "--reply needs a text"
 		}
 		options.Reply = rest[1]
 		rest = rest[2:]
 	case "--reply-file":
 		if len(rest) < 2 {
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 			return empty, prReviewParseError, "--reply-file needs a path"
 		}
 		replyFile := rest[1]
 		content, err := readReplyFile(replyFile)
 		if err != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 			return empty, prReviewParseError, "cannot read --reply-file " + replyFile
 		}
 		if content == "" {
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 			return empty, prReviewParseError, "--reply-file " + replyFile + " is empty"
 		}
 		options.Reply = content
@@ -85,21 +93,26 @@ func parsePrReviewResolveArgs(args []string) (prreview.ResolveOptions, prReviewP
 		options.PrintFixingCommit = true
 		rest = rest[1:]
 	default:
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError,
 			"unknown option " + rest[0] + "; expected --reply, --reply-file, or --print-fixing-commit"
 	}
 	if len(rest) > 0 {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError,
 			"unexpected argument " + rest[0] + "; pass only one of --reply, --reply-file, or --print-fixing-commit"
 	}
 	number, ok := parsePullRequestNumber(prText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError, "expected a pull request number: " + prText
 	}
 	if thread == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero ResolveOptions, identical to *new(prreview.ResolveOptions)"
 		return empty, prReviewParseError, "thread id must not be empty"
 	}
 	options.PullRequest = number
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	return options, prReviewParseOK, ""
 }
 

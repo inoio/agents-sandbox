@@ -33,6 +33,113 @@ func stubRecord(t *testing.T, capture *recordCapture) {
 	})
 }
 
+func TestParsePrReviewRecordArgs(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	bodyPath := "/tmp/body.md"
+	zero := prreview.RecordOptions{}
+	cases := []struct {
+		name        string
+		args        []string
+		want        prreview.RecordOptions
+		wantOutcome prReviewParseOutcome
+		wantMessage string
+	}{
+		{
+			"short help",
+			[]string{"-h"},
+			zero,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"long help",
+			[]string{"--help"},
+			zero,
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"success",
+			[]string{"42", "delegated", sha, "--body-file", bodyPath},
+			prreview.RecordOptions{
+				PullRequest: 42, Source: "delegated", SHA: sha, BodyFile: bodyPath,
+			},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"no arguments",
+			nil,
+			zero,
+			prReviewParseError,
+			"expected <PR> <SOURCE> <SHA> --body-file <FILE>",
+		},
+		{
+			"too few arguments",
+			[]string{"42", "delegated"},
+			zero,
+			prReviewParseError,
+			"expected <PR> <SOURCE> <SHA> --body-file <FILE>",
+		},
+		{
+			"missing body flag",
+			[]string{"42", "delegated", sha},
+			zero,
+			prReviewParseError,
+			"--body-file is required",
+		},
+		{
+			"wrong body flag",
+			[]string{"42", "delegated", sha, "--other", bodyPath},
+			zero,
+			prReviewParseError,
+			"--body-file is required",
+		},
+		{
+			"body flag without file",
+			[]string{"42", "delegated", sha, "--body-file"},
+			zero,
+			prReviewParseError,
+			"--body-file needs a file",
+		},
+		{
+			"unexpected argument",
+			[]string{"42", "delegated", sha, "--body-file", bodyPath, "extra"},
+			zero,
+			prReviewParseError,
+			"unexpected arguments: extra",
+		},
+		{
+			"two unexpected arguments",
+			[]string{"42", "delegated", sha, "--body-file", bodyPath, "one", "two"},
+			zero,
+			prReviewParseError,
+			"unexpected arguments: one two",
+		},
+		{
+			"bad pull request",
+			[]string{"zero", "delegated", sha, "--body-file", bodyPath},
+			zero,
+			prReviewParseError,
+			"expected a pull request number: zero",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, outcome, message := parsePrReviewRecordArgs(testCase.args)
+			if got != testCase.want ||
+				outcome != testCase.wantOutcome ||
+				message != testCase.wantMessage {
+				t.Fatalf(
+					"parsePrReviewRecordArgs(%v) = (%+v, %d, %q), want (%+v, %d, %q)",
+					testCase.args, got, outcome, message,
+					testCase.want, testCase.wantOutcome, testCase.wantMessage,
+				)
+			}
+		})
+	}
+}
+
 func TestRunPrReviewRecord(t *testing.T) {
 	t.Run("help", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
