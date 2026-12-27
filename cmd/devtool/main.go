@@ -248,13 +248,23 @@ func commandHonorsCancellation(args []string) bool {
 }
 
 func main() {
-	if !commandHonorsCancellation(os.Args[1:]) {
-		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
-	}
-	os.Exit(runCancellationAware(
+	os.Exit(runEntry(
 		os.Args[1:], os.Stdout, os.Stderr, os.Getenv,
 		signal.Notify, signal.Stop,
 	))
+}
+
+func runEntry(
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+	notify func(chan<- os.Signal, ...os.Signal),
+	stop func(chan<- os.Signal),
+) int {
+	if !commandHonorsCancellation(args) {
+		return run(args, stdout, stderr, getenv)
+	}
+	return runCancellationAware(args, stdout, stderr, getenv, notify, stop)
 }
 
 func runCancellationAware(
@@ -266,8 +276,10 @@ func runCancellationAware(
 ) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the function handles one signal and returns, so a second queued slot is never read"
 	signals := make(chan os.Signal, 1)
 	notify(signals, syscall.SIGTERM, os.Interrupt)
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="one goroutine sends exactly one result and every select path receives it, so the buffer capacity only changes blocking timing"
 	results := make(chan int, 1)
 	go func() {
 		results <- runContext(ctx, args, stdout, stderr, getenv)

@@ -1593,6 +1593,53 @@ func TestCommandHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestRunEntry(t *testing.T) {
+	t.Run("non-cancellation-aware command runs directly", func(t *testing.T) {
+		notifyCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runEntry(
+			[]string{"bogus"},
+			&stdout,
+			&stderr,
+			envMap(),
+			func(chan<- os.Signal, ...os.Signal) { notifyCalled = true },
+			func(chan<- os.Signal) { t.Error("stop called for a direct command") },
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if notifyCalled {
+			t.Error("signal notify was registered for a direct command")
+		}
+		if stderr.String() != "devtool: unknown subcommand: bogus\n" {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("cancellation-aware command runs through the signal wrapper", func(t *testing.T) {
+		var capture waitForReviewCapture
+		capture.status = 7
+		stubWaitForReview(t, &capture)
+		notifyCalled := false
+		stopCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runEntry(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout,
+			&stderr,
+			envMap(),
+			func(chan<- os.Signal, ...os.Signal) { notifyCalled = true },
+			func(chan<- os.Signal) { stopCalled = true },
+		)
+		if status != 7 {
+			t.Fatalf("status = %d, want 7", status)
+		}
+		if !notifyCalled || !stopCalled {
+			t.Errorf("notifyCalled = %v stopCalled = %v, want both true", notifyCalled, stopCalled)
+		}
+	})
+}
+
 func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	type contextKey struct{}
@@ -1829,6 +1876,53 @@ func TestRunCancellationAware(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("signal waits for command cleanup", func(t *testing.T) {
+		started := make(chan struct{})
+		cleanupEntered := make(chan struct{})
+		releaseCleanup := make(chan struct{})
+		stub(t, &waitForReview, func(
+			ctx context.Context,
+			_ prreview.WaitOptions,
+			_ prreview.GateEvaluator,
+			_ prreview.Deps,
+			_, _ io.Writer,
+		) int {
+			close(started)
+			<-ctx.Done()
+			close(cleanupEntered)
+			<-releaseCleanup
+			return 1
+		})
+		var signalChannel chan<- os.Signal
+		results := make(chan int, 1)
+		go func() {
+			var stdout, stderr bytes.Buffer
+			results <- runCancellationAware(
+				[]string{"wait-for-review", "42", waitForReviewTestHead},
+				&stdout, &stderr, envMap(),
+				func(ch chan<- os.Signal, _ ...os.Signal) { signalChannel = ch },
+				func(chan<- os.Signal) {},
+			)
+		}()
+		<-started
+		signalChannel <- syscall.SIGTERM
+		<-cleanupEntered
+		select {
+		case got := <-results:
+			t.Fatalf("status = %d returned before command cleanup finished", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(releaseCleanup)
+		select {
+		case got := <-results:
+			if got != 143 {
+				t.Fatalf("status = %d, want 143", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("runCancellationAware did not return after cleanup")
+		}
+	})
 
 	t.Run("pending signal after result wins", func(t *testing.T) {
 		var capture waitForReviewCapture
