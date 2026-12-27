@@ -134,6 +134,29 @@ func (s *hookScripts) occupied(path string) bool {
 	})
 }
 
+// nodeRunsFileThere reports whether node runs the file a session already has
+// where the script of path would run: one the project or a home: entry
+// supplies, which wins over a managed copy, or else that copy.
+func (s *hookScripts) nodeRunsFileThere(path string) bool {
+	var supplied [][]byte
+	// Entries that cannot be read name no file.
+	homeFiles, _ := s.homeFiles()
+	if file, found := homeFiles[s.vmPath(path)]; found {
+		supplied = append(supplied, file.Data)
+	}
+	for _, file := range s.projectFiles() {
+		if file.VMPath == s.vmPath(path) {
+			supplied = append(supplied, file.Data)
+		}
+	}
+	if len(supplied) == 0 {
+		// A copy that cannot be read yields no content, which node does not run.
+		managed, _ := os.ReadFile(s.target(path))
+		supplied = append(supplied, managed)
+	}
+	return slices.ContainsFunc(supplied, func(content []byte) bool { return executable(content, nodeShebangs) })
+}
+
 // vmPath is where a session runs the script at path from.
 func (s *hookScripts) vmPath(path string) string {
 	return filepath.Join(mounts.VMHomeDir, filepath.FromSlash(s.agent.ScriptsDir), filepath.FromSlash(path))

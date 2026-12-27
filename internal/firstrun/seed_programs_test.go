@@ -422,6 +422,45 @@ func TestARejectedScriptCopyNeedsNodeOnlyWhereTheCommandCallsIt(t *testing.T) {
 	}
 }
 
+func TestARefusedDirectScriptCopyNeedsNodeWhereNodeRunsTheFileAlreadyThere(t *testing.T) {
+	const nodeScript, shellScript = "#!/usr/bin/env node\n", "#!/bin/sh\n"
+	for name, test := range map[string]struct {
+		agent, managed, project, home string
+		needed                        bool
+	}{
+		"a project node script":   {agent: "claude-code", project: nodeScript, needed: true},
+		"a home entry":            {agent: "claude-code", home: nodeScript, needed: true},
+		"a managed copy":          {agent: "claude-code", managed: nodeScript, needed: true},
+		"a shadowed managed copy": {agent: "claude-code", managed: nodeScript, project: shellScript},
+		"node in the image":       {agent: "pi", managed: nodeScript},
+		"nothing there":           {agent: "claude-code"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			targetDir := filepath.Join(t.TempDir(), "claude")
+			scopeDir := t.TempDir()
+			scopes := []configpaths.ConfigScope{{Kind: configpaths.ScopeProject, Dir: scopeDir}}
+			if test.managed != "" {
+				writeScriptFile(t, filepath.Join(targetDir, "hooks", "s"), test.managed)
+			}
+			if test.project != "" {
+				writeScriptFile(t, filepath.Join(scopes[0].AgentConfigDir("claude"), "hooks", "s"), test.project)
+			}
+			if test.home != "" {
+				writeScriptFile(t, filepath.Join(scopeDir, "other"), test.home)
+				writeScriptFile(t, filepath.Join(scopeDir, "config.yaml"), "home:\n  .claude/hooks/s: other\n")
+			}
+			run := programRun(t, test.agent)
+			run.hookScripts = newHookScripts(scriptsHome(t, nil), targetDir, scopes)
+			var check ProgramCheck
+
+			run.checkCommand(&check, "~/.claude/hooks/s", true)
+
+			require.Empty(t, check.Scripts)
+			require.Equal(t, test.needed, check.NeedsNode)
+		})
+	}
+}
+
 func TestACopiedScriptNeedsNodeOnlyWhereNodeRunsItAndTheImageLacksIt(t *testing.T) {
 	for name, test := range map[string]struct {
 		agent, script string

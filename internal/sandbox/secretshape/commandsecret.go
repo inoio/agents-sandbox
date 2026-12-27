@@ -44,8 +44,8 @@ func secretFlagValues(text string, depth int) []string {
 	for index, word := range words {
 		name, value := flagAndValue(word, words[index+1:])
 		if strings.HasPrefix(word.value, "-") && flagNamesASecret(name) &&
-			literalCredential(value) && !readsVariableOrCommand(value) {
-			values = append(values, value)
+			literalCredential(value.value) && !readsVariableOrCommand(value) {
+			values = append(values, value.value)
 		}
 	}
 	if depth == 0 {
@@ -63,11 +63,12 @@ func secretFlagValues(text string, depth int) []string {
 	return values
 }
 
-// readsVariableOrCommand reports whether value is a shell variable or begins as
-// a command substitution, which a script may well spell without holding a
-// secret.
-func readsVariableOrCommand(value string) bool {
-	return bareVariable.MatchString(value) || strings.HasPrefix(value, "$(") || strings.HasPrefix(value, "`")
+// readsVariableOrCommand reports whether a non-empty value is a shell variable,
+// which a script may well spell without holding a secret, or begins as a
+// command substitution the shell runs.
+func readsVariableOrCommand(value shellWord) bool {
+	substitutes := strings.HasPrefix(value.value, "$(") || strings.HasPrefix(value.value, "`")
+	return bareVariable.MatchString(value.value) || substitutes && !value.literal[0]
 }
 
 // commandStringLeaksValue reports whether a command string passes a literal
@@ -175,19 +176,22 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 	name, assigned := flagAndValue(flag, following)
 	switch {
 	case flagNamesASecret(name):
-		return literalCredential(assigned)
+		return literalCredential(assigned.value)
 	case isEnvironmentFlag(name):
-		return AssignmentLeaksValue(assigned)
+		return AssignmentLeaksValue(assigned.value)
 	}
 	return false
 }
 
 // flagAndValue is the name of a flag word and the value passed through it: the
-// joined one, or else the next word of the same command.
-func flagAndValue(flag shellWord, following []shellWord) (string, string) {
-	name, value, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
-	if !joined && !flag.endsCommand && len(following) > 0 {
-		value = following[0].value
+// joined one, or else the next word of the same command, or else an empty one.
+func flagAndValue(flag shellWord, following []shellWord) (string, shellWord) {
+	name, _, joined := strings.Cut(strings.TrimLeft(flag.value, "-"), "=")
+	switch {
+	case joined:
+		return name, flag.suffix(strings.IndexByte(flag.value, '=') + 1)
+	case !flag.endsCommand && len(following) > 0:
+		return name, following[0]
 	}
-	return name, value
+	return name, flag.suffix(len(flag.value))
 }
