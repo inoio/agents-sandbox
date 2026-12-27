@@ -34,6 +34,129 @@ func stubGate(t *testing.T, capture *gateCapture) {
 	})
 }
 
+func TestParsePrReviewGateArgs(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	upperHead := strings.ToUpper(head)
+	cases := []struct {
+		name        string
+		args        []string
+		want        prreview.GateOptions
+		wantOutcome prReviewParseOutcome
+		wantMessage string
+	}{
+		{
+			"short help",
+			[]string{"-h"},
+			prreview.GateOptions{},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"long help",
+			[]string{"--help"},
+			prreview.GateOptions{},
+			prReviewParseHelp,
+			"",
+		},
+		{
+			"pull request only",
+			[]string{"42"},
+			prreview.GateOptions{PullRequest: 42},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"pull request with head",
+			[]string{"42", head},
+			prreview.GateOptions{PullRequest: 42, ExpectedHead: head},
+			prReviewParseOK,
+			"",
+		},
+		{
+			"no arguments",
+			nil,
+			prreview.GateOptions{},
+			prReviewParseError,
+			"expected <PR> [<EXPECTED_HEAD>]",
+		},
+		{
+			"too many arguments",
+			[]string{"42", head, "extra"},
+			prreview.GateOptions{},
+			prReviewParseError,
+			"expected <PR> [<EXPECTED_HEAD>]",
+		},
+		{
+			"bad pull request",
+			[]string{"zero"},
+			prreview.GateOptions{},
+			prReviewParseError,
+			"expected a pull request number: zero",
+		},
+		{
+			"bad head",
+			[]string{"42", "abc"},
+			prreview.GateOptions{},
+			prReviewParseError,
+			"expected a full 40-character lowercase commit: abc",
+		},
+		{
+			"uppercase head",
+			[]string{"42", upperHead},
+			prreview.GateOptions{},
+			prReviewParseError,
+			"expected a full 40-character lowercase commit: " + upperHead,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, outcome, message := parsePrReviewGateArgs(testCase.args)
+			if got != testCase.want ||
+				outcome != testCase.wantOutcome ||
+				message != testCase.wantMessage {
+				t.Fatalf(
+					"parsePrReviewGateArgs(%v) = (%+v, %d, %q), want (%+v, %d, %q)",
+					testCase.args, got, outcome, message,
+					testCase.want, testCase.wantOutcome, testCase.wantMessage,
+				)
+			}
+		})
+	}
+}
+
+func TestIsGateExpectedHead(t *testing.T) {
+	for _, value := range []string{
+		strings.Repeat("0", 40),
+		strings.Repeat("9", 40),
+		strings.Repeat("a", 40),
+		strings.Repeat("f", 40),
+		"0123456789abcdef0123456789abcdef01234567",
+	} {
+		if !isGateExpectedHead(value) {
+			t.Errorf("isGateExpectedHead(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{
+		"",
+		"abc",
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		strings.Repeat("A", 40),
+		strings.Repeat("F", 40),
+		strings.Repeat("g", 40),
+		strings.Repeat("G", 40),
+		strings.Repeat(":", 40),
+		strings.Repeat("!", 40),
+		strings.Repeat("/", 40),
+		strings.Repeat("a", 39) + "g",
+		strings.Repeat("a", 19) + ":" + strings.Repeat("a", 20),
+	} {
+		if isGateExpectedHead(value) {
+			t.Errorf("isGateExpectedHead(%q) = true, want false", value)
+		}
+	}
+}
+
 func TestRunPrReviewGateHelp(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		var capture gateCapture
