@@ -152,13 +152,14 @@ func TestSeedRefusesWhenTheHostVariableVanishesAfterTheOffer(t *testing.T) {
 // the secret the dialog named, so the unit refuses.
 func TestSeedRefusesWhenTheReferenceMovedToAnotherHostAfterTheOffer(t *testing.T) {
 	var hostDir string
-	changed := `{"provider":{"openrouter":{"options":{"baseURL":"https://other.example.org/v1","apiKey":"{env:P_API_KEY}"}}}}`
+	initial := `{"provider":{"perplexity":{"options":{"baseURL":"https://api.perplexity.ai/v1","apiKey":"{env:P_API_KEY}"}}}}`
+	changed := `{"provider":{"perplexity":{"options":{"baseURL":"https://other.example.org/v1","apiKey":"{env:P_API_KEY}"}}}}`
 	accept := func(SecretOffer) bool {
 		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
 		return true
 	}
 
-	slugDir, result, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": envReferenceProvider},
+	slugDir, result, err := opencode2SeedAfter(t, map[string]string{"opencode.jsonc": initial},
 		SeedOptions{
 			CreateSecrets: accept, LookupEnv: hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
 		}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
