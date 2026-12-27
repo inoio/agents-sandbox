@@ -63,6 +63,10 @@ func TestDeadline(t *testing.T) {
 	if !NewDeadline(clock, 0).Expired() {
 		t.Fatal("zero-timeout deadline is not expired")
 	}
+	boundaryClock := &fakeClock{now: time.Unix(300, 0)}
+	if got := NewDeadline(boundaryClock, time.Nanosecond).Remaining(); got != time.Nanosecond {
+		t.Fatalf("Remaining for one-nanosecond timeout = %s, want 1ns", got)
+	}
 }
 
 func TestBackoff(t *testing.T) {
@@ -84,6 +88,24 @@ func TestBackoff(t *testing.T) {
 		}
 		if got := capped.Next(); got != 10*time.Second {
 			t.Fatalf("Next = %s, want 10s", got)
+		}
+	})
+
+	t.Run("half-cap boundary uses strict comparison", func(t *testing.T) {
+		backoff := NewBackoff(2*time.Nanosecond, 5*time.Nanosecond)
+		for i, want := range []time.Duration{2 * time.Nanosecond, 4 * time.Nanosecond, 5 * time.Nanosecond} {
+			if got := backoff.Next(); got != want {
+				t.Fatalf("Next #%d = %s, want %s", i+1, got, want)
+			}
+		}
+	})
+
+	t.Run("non-divisible max caps at the right step", func(t *testing.T) {
+		backoff := NewBackoff(30*time.Second, 80*time.Second)
+		for i, want := range []time.Duration{30 * time.Second, 60 * time.Second, 80 * time.Second} {
+			if got := backoff.Next(); got != want {
+				t.Fatalf("Next #%d = %s, want %s", i+1, got, want)
+			}
 		}
 	})
 
@@ -152,5 +174,19 @@ func TestDeadlineNilClockAndBackwardsClock(t *testing.T) {
 	clock.now = time.Unix(100, 0)
 	if got := deadline.Remaining(); got != 10*time.Second {
 		t.Fatalf("Remaining with backwards clock = %s, want 10s capped at timeout", got)
+	}
+
+	zero := NewDeadline(clock, 0)
+	if got := zero.Remaining(); got != 0 {
+		t.Fatalf("Remaining for zero timeout with backwards clock = %s, want 0", got)
+	}
+	negative := NewDeadline(clock, -5*time.Second)
+	if got := negative.Remaining(); got != 0 {
+		t.Fatalf("Remaining for negative timeout with backwards clock = %s, want 0", got)
+	}
+	forward := &fakeClock{now: time.Unix(100, 0)}
+	negative = NewDeadline(forward, -5*time.Second)
+	if got := negative.Remaining(); got != 0 {
+		t.Fatalf("Remaining for negative timeout = %s, want 0", got)
 	}
 }

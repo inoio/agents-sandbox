@@ -23,22 +23,13 @@ func (Real) Now() time.Time { return time.Now() }
 
 // Sleep waits delay or until ctx ends.
 func (Real) Sleep(ctx context.Context, delay time.Duration) error {
-	if delay <= 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			return nil
-		}
-	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
 	case <-timer.C:
-		return nil
 	}
+	return ctx.Err()
 }
 
 // ClockFunc adapts a function to Clock.
@@ -77,17 +68,7 @@ func (d Deadline) Elapsed() time.Duration { return d.clock.Now().Sub(d.start) }
 
 // Remaining returns time left, clamped to zero.
 func (d Deadline) Remaining() time.Duration {
-	if d.timeout <= 0 {
-		return 0
-	}
-	remaining := d.timeout - d.Elapsed()
-	if remaining <= 0 {
-		return 0
-	}
-	if remaining > d.timeout {
-		return d.timeout
-	}
-	return remaining
+	return min(max(d.timeout-d.Elapsed(), 0), max(d.timeout, 0))
 }
 
 // Expired reports whether the budget is spent.
@@ -95,11 +76,7 @@ func (d Deadline) Expired() bool { return d.Elapsed() >= d.timeout }
 
 // ChildBudget returns the time left with a one-second floor.
 func (d Deadline) ChildBudget() time.Duration {
-	remaining := d.Remaining()
-	if remaining < time.Second {
-		return time.Second
-	}
-	return remaining
+	return max(d.Remaining(), time.Second)
 }
 
 // Backoff doubles a delay until it reaches max.
@@ -111,21 +88,15 @@ type Backoff struct {
 
 // NewBackoff constructs a backoff starting at initial, capped at max.
 func NewBackoff(initial, maxDelay time.Duration) *Backoff {
-	if maxDelay < initial {
-		maxDelay = initial
-	}
-	return &Backoff{initial: initial, current: initial, max: maxDelay}
+	return &Backoff{initial: initial, current: initial, max: max(maxDelay, initial)}
 }
 
 // Next returns the current delay and advances it toward the cap.
 func (b *Backoff) Next() time.Duration {
 	next := b.current
-	switch {
-	case b.current >= b.max:
+	if b.current > b.max/2 {
 		b.current = b.max
-	case b.current > b.max/2:
-		b.current = b.max
-	default:
+	} else {
 		b.current *= 2
 	}
 	return next
