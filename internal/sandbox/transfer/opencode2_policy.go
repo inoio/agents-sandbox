@@ -636,8 +636,14 @@ func modelEffect(
 		return harmless
 	}
 	return settingEffect{
-		kind: EffectHarmless, reason: "a model the built-in catalogue does not list",
-		ownChoice: false, without: "", askAlways: false, withholdsValue: mayHoldToken(model), quoted: "",
+		kind:           EffectHarmless,
+		reason:         "a model the built-in catalogue does not list",
+		ownChoice:      false,
+		without:        "",
+		askAlways:      false,
+		withholdsValue: mayHoldToken(model),
+		shellCommand:   false,
+		quoted:         "",
 	}
 }
 

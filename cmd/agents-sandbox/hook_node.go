@@ -65,24 +65,48 @@ func isLink(path string) bool {
 	return err == nil && info.Mode()&fs.ModeSymlink != 0
 }
 
-// offer reports whether to import hooks that need node. Where the launcher can
-// create the Dockerfile it asks, showing what is written where; elsewhere the
-// hooks are imported and addNode says what they need.
+// offer reports whether to import hooks that need node (offerFor).
 func (n *nodeAddition) offer(ui loggerPrompterUI, hooks []transfer.Hook) bool {
+	return n.offerFor(ui, "hooks", hookLines(hooks))
+}
+
+// offerSettings is offer for settings that run a program.
+func (n *nodeAddition) offerSettings(ui loggerPrompterUI, settings []string) bool {
+	return n.offerFor(ui, "settings", indentedLines(settings))
+}
+
+// offerFor reports whether to import what needs node, listed in lines. Where the
+// launcher can create the Dockerfile it asks, once, showing what is written
+// where; elsewhere it is imported and addNode says what it needs.
+func (n *nodeAddition) offerFor(ui loggerPrompterUI, subject string, needing []string) bool {
 	path, ok := n.creatable()
-	if !ok {
+	if !ok || n.agreed {
 		return true
 	}
-	lines := []string{"These hooks need node, which the sandbox image lacks:"}
-	for _, hook := range hooks {
-		lines = append(lines, "  "+hookLine(hook))
-	}
+	lines := []string{"These " + subject + " need node, which the sandbox image lacks:"}
+	lines = append(lines, needing...)
 	lines = append(lines,
 		fmt.Sprintf("Write `%s` with these lines?", termio.EscapeControl(path)), indented(image.NodeDockerfile),
 		"The file is part of your project: if you commit it, your team gets node in the image too.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	n.agreed = err == nil && accepted
 	return n.agreed
+}
+
+func hookLines(hooks []transfer.Hook) []string {
+	lines := make([]string, 0, len(hooks))
+	for _, hook := range hooks {
+		lines = append(lines, "  "+hookLine(hook))
+	}
+	return lines
+}
+
+func indentedLines(entries []string) []string {
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		lines = append(lines, "  "+entry)
+	}
+	return lines
 }
 
 func indented(block string) string {
@@ -130,14 +154,14 @@ func createFile(path string, content []byte) error {
 	return nil
 }
 
-// addNode writes the agreed Dockerfile after a seed that imported hooks needing
-// node, or says what they need.
+// addNode writes the agreed Dockerfile after a seed that imported hooks or
+// settings needing node, or says what they need.
 func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedResult) {
-	if len(seeded.NodeHooks) == 0 {
+	if len(seeded.NodeHooks) == 0 && len(seeded.NodeSettings) == 0 {
 		return
 	}
 	if !addition.agreed {
-		warnNodeNeeded(ui, addition, seeded.NodeHooks)
+		warnNodeNeeded(ui, addition, seeded.NodeHooks, seeded.NodeSettings...)
 		return
 	}
 	identity, err := resolveIdentity(".")
@@ -151,7 +175,7 @@ func addNode(ui loggerPrompterUI, addition *nodeAddition, seeded firstrun.SeedRe
 	}
 	if err != nil {
 		ui.Warnf("first-run setup: could not create the project Dockerfile: %s", termio.EscapeControl(err.Error()))
-		warnNodeNeeded(ui, addition, seeded.NodeHooks)
+		warnNodeNeeded(ui, addition, seeded.NodeHooks, seeded.NodeSettings...)
 		return
 	}
 	ui.Infof("first-run setup: added node to %s", termio.EscapeControl(addition.paths.ProjectDockerfile()))
@@ -174,13 +198,19 @@ func (n *nodeAddition) missingDockerfile() (string, bool) {
 	})
 }
 
-// warnNodeNeeded tells the user what imported hooks need in a project
-// Dockerfile the launcher did not write.
-func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.Hook) {
-	lines := []string{"first-run setup: these imported hooks need node:"}
-	for _, hook := range hooks {
-		lines = append(lines, "  "+hookLine(hook))
+// warnNodeNeeded tells the user what imported hooks and settings need in a
+// project Dockerfile the launcher did not write.
+func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.Hook, settings ...string) {
+	subject := "hooks"
+	switch {
+	case len(hooks) == 0:
+		subject = "settings"
+	case len(settings) > 0:
+		subject = "hooks and settings"
 	}
+	lines := []string{"first-run setup: these imported " + subject + " need node:"}
+	lines = append(lines, hookLines(hooks)...)
+	lines = append(lines, indentedLines(settings)...)
 	path, missing := addition.missingDockerfile()
 	_, statErr := os.Lstat(path)
 	switch {
@@ -201,7 +231,10 @@ func warnNodeNeeded(ui termio.Logger, addition *nodeAddition, hooks []transfer.H
 			"in its final stage and before a non-root USER instruction, and rebuild:",
 			indented(image.NodeBlock))
 	}
-	consequence := "Until node is there they do not work, and a PreToolUse check among them does not block"
+	consequence := "Until node is there they do not work"
+	if len(hooks) > 0 {
+		consequence += ", and a PreToolUse check among them does not block"
+	}
 	if slices.ContainsFunc(hooks, func(hook transfer.Hook) bool { return hook.BlocksOnFailure }) {
 		consequence += " unless it is set to block when it fails"
 	}

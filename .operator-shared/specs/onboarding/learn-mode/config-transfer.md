@@ -497,6 +497,14 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   is shown again. After `a` each undecided one is a question without a default; above five, a confirmation first offers to leave
   all out. A setting that cannot stay without a left-out one is left out with a note naming both, and the summary
   returns. A setting refused in any case or with an undeclared secret has no number.
+- **Programs.** A setting that runs a program is never preselected and never part of accepting; a footer states what
+  running it means. `seed_programs.go` checks each command the line shows whole and words what it misses: an absent
+  program of the image, a named host file, and Node. Only claude-code's `statusLine` is read by a shell, so only its
+  plain call of a script under `~/.claude/hooks/` copies that script, when the setting is taken, through the
+  [hook script checks](#claude-code-settingsjson); no other command's script is copied. A script that is not copied
+  leaves the setting choosable, with the reason. Settings that need Node are asked about after the summary
+  (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile; "no" leaves them out
+  with what cannot stay without them.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.

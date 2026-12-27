@@ -109,6 +109,23 @@ func Command(command string) string {
 	return reason
 }
 
+// NamesHostPath reports whether a word of command names a file outside the
+// sandbox. A command that does not parse names none.
+func NamesHostPath(command string) bool {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if word, ok := node.(*syntax.Word); ok {
+			found = found || outside(word)
+		}
+		return true
+	})
+	return found
+}
+
 // Exec is Command for the exec form of a handler, where no shell reads the
 // program or its arguments.
 func Exec(program string, arguments []string) string {

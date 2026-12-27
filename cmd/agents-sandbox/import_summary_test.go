@@ -132,6 +132,8 @@ You decide:
 
 Taking over a setting that is `+"`not reviewed`"+` also saves its name to learn.safe-key-patterns for this repository.
 
+A setting that runs a program runs in the sandbox without asking you, with access to /workspace and to the secrets the sandbox can use.
+
   a) Accept (default) - as listed; 10, 11 asked next
   c) Change - enter the numbers to switch
   v) Show values - unreviewed ones may contain a password or token
@@ -809,4 +811,22 @@ func TestImportSummaryRepeatsTakingOverWhatRunsAProgram(t *testing.T) {
 	summary.repeatChoices(ui)
 
 	require.Equal(t, []string{"first-run setup: taking over a: runs a program"}, ui.WarnCalls)
+}
+
+func TestImportSummaryWarnsAboutProgramsAndSaysWhatTheyNeed(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1"}
+	offer := claudeOffer(t, `{"statusLine":{"type":"command","command":"~/bin/status.sh"}}`)
+	offer.Programs = map[int]firstrun.ProgramCheck{0: {Notes: []string{"first note", "second note"}}}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Empty(t, answer.LeftOut)
+	require.Contains(t, ui.questions[0], "Leave out:\n    1  statusLine")
+	require.Contains(t, ui.questions[0], "runs a program, not reviewed; first note; second note\n")
+	require.Contains(t, ui.questions[0], programWarning)
+	require.Equal(t, []string{
+		"first-run setup: taking over statusLine: runs a program, not reviewed; first note; second note",
+	}, ui.WarnCalls)
 }

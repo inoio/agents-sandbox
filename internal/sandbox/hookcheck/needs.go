@@ -50,6 +50,12 @@ func (agent Agent) CommandNeeds(command string) Needs {
 	return needs
 }
 
+// Programs are the programs command calls that the managed base image lacks.
+// Only literal, common forms are read, so an empty result is not a promise.
+func (agent Agent) Programs(command string) []string {
+	return agent.shellNeeds(command).Programs
+}
+
 // ScriptNeeds reads content, the script that command calls. It reads shell
 // scripts only.
 func (agent Agent) ScriptNeeds(command string, content []byte) Needs {

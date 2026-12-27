@@ -877,3 +877,26 @@ func TestNeededNamesOnlyTheSettingsOwnPaths(t *testing.T) {
 		{Path: []string{"other"}, Container: true},
 	}, needed)
 }
+
+func TestImportReviewNamesTheCommandsOfTheSettingsThatRunAProgram(t *testing.T) {
+	result := review(t, claudeCodePolicy{}, claudeSettings(`{
+  "statusLine": {"type": "command", "command": "jq -r .model.display_name"},
+  "mcpServers": {"tool": {"command": "npx", "args": ["-y", "a server"]}},
+  "model": "claude-sonnet-4-5"
+}`))
+
+	status := namedSetting(t, result, "statusLine")
+	require.Equal(t, []string{"jq -r .model.display_name"}, status.Commands)
+	require.True(t, status.ShellCommand)
+	server := namedSetting(t, result, "mcpServers.tool")
+	require.Equal(t, []string{`npx -y "a server"`}, server.Commands)
+	require.False(t, server.ShellCommand)
+	require.Empty(t, namedSetting(t, result, "model").Commands)
+}
+
+func TestImportReviewGivesNoCommandThatCannotBeShownWhole(t *testing.T) {
+	result := review(t, claudeCodePolicy{}, claudeSettings(
+		`{"statusLine": {"type": "command", "command": "printf '\u0007'"}}`))
+
+	require.Empty(t, namedSetting(t, result, "statusLine").Commands)
+}

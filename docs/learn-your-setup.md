@@ -118,6 +118,8 @@ You decide:
 
 Taking over a setting that is `not reviewed` also saves its name to learn.safe-key-patterns for this repository.
 
+A setting that runs a program runs in the sandbox without asking you, with access to /workspace and to the secrets the sandbox can use.
+
   a) Accept (default) - as listed; 10, 11 asked next
   c) Change - enter the numbers to switch
   v) Show values - unreviewed ones may contain a password or token
@@ -144,6 +146,24 @@ repeated in the summary. Your host files are never edited.
 
 A setting that loosens the agent or runs a program is not preselected just because a saved `learn.safe-key-patterns`
 entry allows it. Accepting one MCP server does not allow the others. The first-run setup, and so the import, needs a terminal.
+
+### Settings that run a program
+
+A status line, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
+it on. The program runs in the sandbox without asking you again. Its line says what it will miss there, as far as the
+command tells:
+
+- A program the default image lacks is named. For Node (`node`, `npm`, `npx`) the import offers to add it, the same way
+  as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out.
+- A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
+  there.
+- A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
+  a hook script passes. A script that holds a secret, or the value of a variable your config names, is not copied, and
+  the line says why. Scripts of other settings are not copied.
+
+The check reads the command only and does not run it, so a line without a note is no promise that it works. A command
+too long to show whole is not checked, and no script is copied for it. A recognised secret written into a command is
+refused as anywhere else.
 
 ### Provider endpoints
 
@@ -229,7 +249,7 @@ made unchanged, does not block by itself: Claude Code reports the failed hook an
 blocked only if the hook still [exits with code 2](https://code.claude.com/docs/en/hooks) or denies it, for example
 because the script handles the missing program that way, or if the hook sets `onFailure: "block"`. The dialog does not
 offer hooks with `onFailure`; they reach the sandbox through a project's settings or an unchanged copy. A `statusLine`
-is never imported together with the script it calls, even if you declare it.
+can be imported in the [summary](#settings-that-run-a-program).
 
 With `provision-host-config: true`, your host's `settings.json` reaches the sandbox unchanged, hooks and any secrets in
 it included, whatever you chose, unless agents-sandbox provides a `settings.json` of its own. A refused import writes

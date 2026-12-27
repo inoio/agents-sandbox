@@ -81,6 +81,7 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 		}
 	}
 	line.Shown = t.shown(setting, len(line.Consent) == 0)
+	line.Commands, line.ShellCommand = t.commands(setting), setting.part.effect.shellCommand
 	line.Value = t.value(setting, names)
 }
 
@@ -190,6 +191,21 @@ func (t *lineTexts) plain(node *configdecode.TransferValue) (string, bool) {
 	}
 	text := strings.Join(texts, ", ")
 	return text, t.showable(text)
+}
+
+// commands are the command lines of a setting that runs a program, leaving out
+// those that cannot be shown whole.
+func (t *lineTexts) commands(setting unitSetting) []string {
+	if setting.part.effect.kind != EffectRunsProgram {
+		return nil
+	}
+	var commands []string
+	for _, node := range setting.part.nodes {
+		if command, whole := t.command(node); whole {
+			commands = append(commands, command)
+		}
+	}
+	return commands
 }
 
 // command is the command line a program setting runs: the command members of a

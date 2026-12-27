@@ -22,6 +22,10 @@ type ImportSetting struct {
 	// recognised secrets and are empty for a refused setting.
 	Shown string
 	Value string
+	// Commands are the command lines a setting that runs a program shows whole,
+	// and ShellCommand is true when a shell reads them.
+	Commands     []string
+	ShellCommand bool
 	// Secrets are the values taking the setting over stores as secrets.
 	Secrets []HeaderSecret
 	// Consent are the unreviewed paths taking the setting over authorizes.
@@ -150,7 +154,7 @@ func ReviewImport(req UnitWalkRequest, leftOut []int) ImportReview {
 		line := ImportSetting{
 			File: setting.file, Paths: setting.part.paths, Consent: consent[index],
 			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="describe sets Line in every case"
-			Name: "", Line: 0, Shown: "", Value: "", Secrets: nil,
+			Name: "", Line: 0, Shown: "", Value: "", Commands: nil, ShellCommand: false, Secrets: nil,
 			Advice: advice, Effect: judged.effect.kind, Default: judged.effect.without,
 			Reason: reason, Warning: warning, LeftOutWarning: judged.leftOut,
 			MentionedBy: staying(setting.part.mentionedBy(req.Policy, parts), gone),
