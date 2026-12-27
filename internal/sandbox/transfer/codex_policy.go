@@ -229,6 +229,9 @@ var codexRows = func() []policyRow {
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
 
+		// A helper that prints headers yields a credential.
+		rowAndBelow(excluded, named(keyCodexMCP), id, named("http_headers_helper")),
+		rowAndBelow(excluded, named("otel"), named("headers_helper")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
 		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
 		rowAndBelow(nil, named(keyCodexMCP), id),

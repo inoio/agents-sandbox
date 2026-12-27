@@ -24,12 +24,16 @@ func policyTables() map[string]rowTable {
 var refusingRows = map[string][]string{
 	claudeCodePolicyName: {
 		"env.ANTHROPIC_CUSTOM_HEADERS",
-		"apiKeyHelper|awsAuthRefresh|awsCredentialExport",
+		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
+			"customHeadersHelper|proxyAuthHelper",
+		"mcpServers.*.headersHelper",
 	},
 	codexPolicyName: {
 		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file",
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.chatgpt_base_url",
+		"mcp_servers.*.http_headers_helper",
+		"otel.headers_helper",
 	},
 	opencode2PolicyName: {
 		"provider.*.options.headers",

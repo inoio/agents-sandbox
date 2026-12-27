@@ -47,7 +47,7 @@ func TestClaudeCodePolicyHasNoSpellingPairsAndComparesTheWriteBackRows(t *testin
 	t.Parallel()
 	policy := claudeCodeTransferPolicy()
 
-	require.Equal(t, "unverified", policy.HarnessVersion())
+	require.Equal(t, "2.1.358", policy.HarnessVersion())
 	require.Empty(t, policy.SpellingPairs())
 	for keyPath, mode := range map[string]CompareMode{
 		"model":                             CompareNone,
@@ -127,12 +127,20 @@ func TestClaudeCodePolicyScopesAKeyToTheGatewayItNames(t *testing.T) {
 func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
 	t.Parallel()
 	document := claudeSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/key","awsAuthRefresh":"x",
-"awsCredentialExport":"y","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
+"awsCredentialExport":"y","gcpAuthRefresh":"z",
+"otelHeadersHelper":"o","customHeadersHelper":"c","proxyAuthHelper":"p","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
 
 	entries := OmittableEntries(claudeCodeTransferPolicy(), document)
 
 	require.Equal(t, [][]string{
-		{"apiKeyHelper"}, {"awsAuthRefresh"}, {"awsCredentialExport"}, {"env", "ANTHROPIC_CUSTOM_HEADERS"},
+		{"apiKeyHelper"},
+		{"awsAuthRefresh"},
+		{"awsCredentialExport"},
+		{"gcpAuthRefresh"},
+		{"otelHeadersHelper"},
+		{"customHeadersHelper"},
+		{"proxyAuthHelper"},
+		{"env", "ANTHROPIC_CUSTOM_HEADERS"},
 	}, entries)
 	require.Empty(t, OmittableEntries(claudeCodeTransferPolicy(), claudeSeed(t, `{"model":"x"}`).Original))
 }
@@ -529,4 +537,81 @@ func TestClaudePlaceholderIsAuthorizedOnlyForTheEntrysOwnCoveredSecretOnWriteBac
 	require.Equal(t, ReasonUnauthorizedReference, reasonFor(envForm, context(unchanged), keyAnthropicAPIKey))
 	notAReference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${NOT A NAME}"}
 	require.Equal(t, ReasonUnauthorizedReference, reasonFor(notAReference, context(unchanged), keyAnthropicAPIKey))
+}
+
+func TestClaudeCodePolicyRefusesEveryCredentialHelperWhateverTheUserAuthorizes(t *testing.T) {
+	t.Parallel()
+	for pattern, document := range map[string]string{
+		"gcpAuthRefresh":      `{"gcpAuthRefresh":"gcloud auth application-default login"}`,
+		"otelHeadersHelper":   `{"otelHeadersHelper":"/bin/otel-headers"}`,
+		"customHeadersHelper": `{"customHeadersHelper":"/bin/gateway-headers"}`,
+		"proxyAuthHelper":     `{"proxyAuthHelper":"/bin/proxy-auth"}`,
+		"mcpServers.**":       `{"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/h"}}}`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			t.Parallel()
+			authorized := Transfer(TransferRequest{
+				Path: claudeSettingsPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+				Direction: TransferSeed, UserPatterns: patterns(t, pattern), DeclaredEnvVars: map[string][]string{},
+			})
+
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(claudeSeed(t, document)))
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(authorized))
+		})
+	}
+}
+
+func TestClaudeWriteBackCarriesWhatTheHarnessWritesItself(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ setting, path string }{
+		"/effort":             {`"modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}`, "modelSettings"},
+		"/autocompact":        {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":200000}}`, "modelSettings"},
+		"the smallest window": {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":100000}}`, "modelSettings"},
+		"an automatic window": {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}`, "modelSettings"},
+		"the former /effort":  {`"effortLevel":"xhigh"`, "effortLevel"},
+		"editor mode":         {`"editorMode":"vim"`, "editorMode"},
+		"/tui":                {`"tui":"fullscreen"`, "tui"},
+		"thinking":            {`"alwaysThinkingEnabled":false`, "alwaysThinkingEnabled"},
+		"auto-compact":        {`"autoCompactEnabled":false`, "autoCompactEnabled"},
+		"auto-scroll":         {`"autoScrollEnabled":false`, "autoScrollEnabled"},
+		"checkpoints":         {`"fileCheckpointingEnabled":false`, "fileCheckpointingEnabled"},
+		"reduce motion":       {`"prefersReducedMotion":true`, "prefersReducedMotion"},
+		"turn duration":       {`"showTurnDuration":false`, "showTurnDuration"},
+		"tips":                {`"spinnerTipsEnabled":false`, "spinnerTipsEnabled"},
+		"progress bar":        {`"terminalProgressBarEnabled":false`, "terminalProgressBarEnabled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"sonnet",`+test.setting+`}`)
+
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Consents)
+			require.Empty(t, result.Unreviewed)
+			require.NotEmpty(t, result.Changes)
+			require.Equal(t, test.path, result.Changes[0][0])
+		})
+	}
+}
+
+func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *testing.T) {
+	t.Parallel()
+	for setting, path := range map[string]string{
+		`"editorMode":"emacs"`: "editorMode",
+		`"effortLevel":"max"`:  "effortLevel",
+		`"tui":3`:              "tui",
+		`"modelSettings":{"claude-opus-5-5":{"effortLevel":"max"}}`:                  "modelSettings.claude-opus-5-5.effortLevel",
+		`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":99999}}`:            "modelSettings.claude-opus-5-5.autoCompactWindow",
+		`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"big"}}`:            "modelSettings.claude-opus-5-5.autoCompactWindow",
+		`"modelSettings":{"no model name":{"effortLevel":"low"}}`:                    "modelSettings.no model name",
+		`"modelSettings":{"claude-opus-5-5":{"maxEffortLevel":"low"}}`:               "modelSettings.claude-opus-5-5.maxEffortLevel",
+		`"modelSettings":{"0123456789abcdef0123456789abcdef":{"effortLevel":"low"}}`: "modelSettings.0123456789abcdef0123456789abcdef",
+	} {
+		result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus",`+setting+`}`)
+
+		require.Empty(t, result.Refusals, setting)
+		require.Equal(t, [][]string{{"model"}}, result.Changes, setting)
+		require.Len(t, result.Unreviewed, 1, setting)
+		require.Equal(t, path, strings.Join(result.Unreviewed[0], "."), setting)
+	}
 }

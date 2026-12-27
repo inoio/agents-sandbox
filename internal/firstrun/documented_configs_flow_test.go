@@ -90,13 +90,7 @@ var documentedConfigs = []documentedConfig{
 	{
 		fixture: "claude-code/effort-level.json",
 		source:  "https://code.claude.com/docs/en/settings-reference",
-		outcome: documentedAsked,
-		refused: []string{
-			"effortLevel: unsupported-path",
-		},
-		asked: []string{
-			"decide effortLevel",
-		},
+		outcome: documentedImported,
 		takes: []string{
 			"effortLevel",
 		},
@@ -176,18 +170,12 @@ var documentedConfigs = []documentedConfig{
 		source:  "https://code.claude.com/docs/en/settings-example",
 		outcome: documentedAsked,
 		refused: []string{
-			"modelSettings: unsupported-path",
-			"editorMode: unsupported-path",
 			"statusLine: unsupported-path",
-			"spinnerTipsEnabled: unsupported-path",
 			"preferredNotifChannel: unsupported-path",
 			"autoUpdatesChannel: unsupported-path",
 		},
 		asked: []string{
-			"decide modelSettings",
-			"decide editorMode",
 			"decide statusLine",
-			"decide spinnerTipsEnabled",
 			"decide preferredNotifChannel",
 			"decide autoUpdatesChannel",
 		},

@@ -422,7 +422,7 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
   a value and states no effect fails a test.
 - An MCP server is judged by its entry, also under a reviewed name: the reviewed entry is harmless, one that names a
   command runs a program, and any other remote server is undecided. claude-code's `headersHelper` and codex's
-  `http_headers_helper` are commands too.
+  `http_headers_helper` yield a credential, so the server that has one is refused, as is codex's `otel.headers_helper`.
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
   claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
@@ -536,8 +536,8 @@ entry of an env, header or query table its rule does not clear. Values below 8 c
 
 `claudeCodePolicy` (`claude_policy.go`) decides the host seed of `~/.claude/settings.json`, the unit `agent.ConfigUnit`
 names for claude-code. It also implements `WriteBackPolicy` (below), so a session's changes are compared with the
-baseline and carried. Its rows were taken from claude-code's documented settings, not checked against a release
-(`HarnessVersion` is `unverified`).
+baseline and carried. Its rows were checked against the claude-code 2.1.358 release and its settings reference
+(`HarnessVersion`).
 
 - **Plain settings.** `model` (a model-name token), `theme` (a lowercase name), `verbose`, `includeCoAuthoredBy`,
   `cleanupPeriodDays` (0-3650), `permissions.allow|ask|deny` (printable strings up to 200 runes) and
@@ -545,6 +545,12 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   with SchemaStore's claude-code URL. `auto` and `bypassPermissions` loosen, so the summary leaves them out. The
   write-back admits the same modes, so an imported one does not block a later save, and refuses a session that brings
   in `auto` or `bypassPermissions` (`importOnlySettings`).
+- **What claude-code saves itself.** `editorMode` (`normal`, `vim`), `tui` (`default`, `fullscreen`), `effortLevel`
+  (`low` to `xhigh`), `modelSettings.<model>.effortLevel` and `.autoCompactWindow` (100000 or more, or `auto`), and the
+  switches `alwaysThinkingEnabled`, `autoCompactEnabled`, `autoScrollEnabled`, `fileCheckpointingEnabled`,
+  `prefersReducedMotion`, `showTurnDuration`, `spinnerTipsEnabled`, `terminalProgressBarEnabled`. A value outside
+  these is unreviewed rather than refused, so it never blocks a save. The `strict-claude-save` journey runs `/model`
+  and `/effort` and saves both.
 - **Credentials.** `env.ANTHROPIC_API_KEY` and `env.ANTHROPIC_AUTH_TOKEN` are static credentials: the literal becomes a
   secret scoped to the key's endpoint host and the one header claude-code sends it in (`x-api-key`, `authorization`), and the
   file holds the `${NAME}` placeholder, the literal the secret declares and the runtime substitutes, so it matches the
@@ -554,8 +560,10 @@ baseline and carried. Its rows were taken from claude-code's documented settings
   host; the URL itself is the user's [choice](#endpoints-nobody-reviewed), as is one on a host other than Anthropic's. Any other base URL (http, local name, address)
   refuses the key and leaves the URL to the user tier, since the runtime does not substitute a placeholder on its
   local-gateway route. A value that holds a reference refuses as unauthorized: claude-code has no reference form.
-- **Refused.** `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
-  setting (`excluded-path`); the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
+- **Refused.** The credential helpers (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`,
+  `otelHeadersHelper`, `customHeadersHelper`, `proxyAuthHelper`, `mcpServers.<id>.headersHelper`) and
+  `env.ANTHROPIC_CUSTOM_HEADERS` refuse the
+  setting (`excluded-path`), whatever a consent or saved pattern says; the [import summary](#import-summary) leaves it out. `hooks`, `statusLine`, `mcpServers` and every other path, the `env` table's other entries
   included, are unreviewed: each is taken over or left out in the import summary. A permission rule that assigns a long token (`NAME=<20+ characters>`)
   and a model name that is one long hex or base64 run are refused as secrets in disguise.
 - **Runnable hooks.** An interactive seed first offers the hooks that can run in the sandbox (`SeedOptions.SelectHooks`,
@@ -652,7 +660,8 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   plain DNS name, or `http`/`https` to a loopback host or the host gateway, without userinfo, query or fragment; a path
   other than none, `/v1`, `/openai/v1` or `/api/v1` is unreviewed, since it may hold a token. Header tables,
   `query_params`, `auth`, `aws`, `gateway_oauth`, `credential_file`, `requires_openai_auth = true`,
-  `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url` and `profiles.<name>.chatgpt_base_url` refuse.
+  `supports_websockets = true`, `openai_base_url`, `chatgpt_base_url` and `profiles.<name>.chatgpt_base_url` refuse, as
+  do `mcp_servers.<id>.http_headers_helper` and `otel.headers_helper`.
 - **Key.** codex expands no placeholder in its config. It reads the variable `env_key` names and sends the value as a
   bearer token. A literal `experimental_bearer_token` therefore becomes a secret for the `base_url` host and the
   `authorization` header, and the member becomes `env_key` with the secret's name (`CredentialBinding.RenamedTo`). It

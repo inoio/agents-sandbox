@@ -654,3 +654,20 @@ func TestCodexShowsTheIDOfAServerAndOfAProvider(t *testing.T) {
 	require.True(t, codexPolicy{}.ShownSegment([]string{"mcp_servers", "srv"}))
 	require.True(t, codexPolicy{}.ShownSegment([]string{"model_providers", "acme"}))
 }
+
+func TestCodexPolicyRefusesAHeaderHelperWhateverTheUserAuthorizes(t *testing.T) {
+	t.Parallel()
+	for pattern, document := range map[string]string{
+		"mcp_servers.**": "[mcp_servers.docs]\nurl = \"https://docs.example.com\"\nhttp_headers_helper = \"/bin/h\"\n",
+		"otel.**":        "[otel]\nheaders_helper = \"/bin/h\"\n",
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			t.Parallel()
+			request := codexRequest(document)
+			request.UserPatterns = patterns(t, pattern)
+
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(codexSeed(t, document)))
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(Transfer(request)))
+		})
+	}
+}
