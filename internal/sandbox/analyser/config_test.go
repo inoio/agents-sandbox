@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -395,6 +396,23 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 	reference := referenceWrite(t, finding)
 	require.Contains(t, reference.Text, "${OPENAI_API_KEY}")
 	require.Equal(t, "OPENAI_API_KEY", reference.Reference().EnvVar)
+	require.Equal(t, modelsdev.KeyHeaders(), secret.Secret().HeaderFields)
+	require.Equal(t, modelsdev.KeyHeaders(), finding.Evidence.HeaderFields)
+}
+
+// TestConfigFindingsMovesAGatewaysKeyWithoutAHeaderLimit: a user's own gateway
+// under a listed provider id may take the key in a header of its own.
+func TestConfigFindingsMovesAGatewaysKeyWithoutAHeaderLimit(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://gw.example/v1"}}}}`)
+
+	finding := findingWithSecretFor(t, ConfigFindings(f), "OPENAI_API_KEY")
+
+	require.Empty(t, secretWriteFor(t, finding, false).Secret().HeaderFields)
+	require.Empty(t, finding.Evidence.HeaderFields)
 }
 
 // TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one
@@ -498,6 +516,39 @@ func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
 	secret := secretWriteFor(t, finding, false)
 	require.Equal(t, []string{"api.openai.com"}, secret.Secret().Hosts)
+}
+
+// TestConfigFindingsLeavesANameUnlimitedWhenItsHeaderLimitsDiffer: the applier
+// keeps one write per env var, so a limit only some of the name's credentials
+// carry is dropped from all of them, within one file or across files.
+func TestConfigFindingsLeavesANameUnlimitedWhenItsHeaderLimitsDiffer(t *testing.T) {
+	limited := `"openai":{"options":{"apiKey":"sk-same","baseURL":"https://api.openai.com/v1"}}`
+	unlimited := `"corp":{"env":{"OPENAI_API_KEY":"sk-same"},"options":{"baseURL":"https://api.openai.com/v1"}}`
+	for name, files := range map[string]map[string]string{
+		"one file":  {"opencode.jsonc": `{"provider":{` + limited + `,` + unlimited + `}}`},
+		"two files": {"a.jsonc": `{"provider":{` + limited + `}}`, "b.jsonc": `{"provider":{` + unlimited + `}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+			dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			for file, content := range files {
+				testutil.WriteFile(t, dir, file, content)
+			}
+
+			var writes int
+			for _, finding := range ConfigFindings(f) {
+				for _, write := range finding.Writes {
+					if secret := write.Secret(); secret != nil && secret.EnvVar == "OPENAI_API_KEY" {
+						writes++
+						require.Empty(t, secret.HeaderFields)
+						require.Empty(t, finding.Evidence.HeaderFields)
+					}
+				}
+			}
+			require.Equal(t, 2, writes)
+		})
+	}
 }
 
 // TestConfigFindingsReportsAnAmbiguousInlineName: a name two entries claim with

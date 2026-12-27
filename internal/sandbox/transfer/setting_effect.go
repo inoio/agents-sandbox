@@ -212,7 +212,7 @@ func endpointEffect(providerOf func(keyPath []string) string, reviewedPath func(
 			return chosenEveryTime("sends requests and any key to an endpoint whose host cannot be read")
 		}
 		// A provider without a default host has "", which no endpoint's host is.
-		reviewedHost, _ := defaultHost(modelsdev.Pin(), providerOf(keyPath))
+		reviewedHost, _ := modelsdev.Pin().OwnHost(providerOf(keyPath))
 		hostReviewed := strings.ToLower(endpoint.Hostname()) == reviewedHost
 		pathReviewed := reviewedPath(strings.TrimSuffix(endpoint.EscapedPath(), "/"))
 		if hostReviewed && pathReviewed {
