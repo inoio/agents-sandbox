@@ -275,19 +275,30 @@ func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T)
 
 func TestRenderUnitRefusalForSpellingWithAnEmptyLabelStillNamesFiles(t *testing.T) {
 	t.Parallel()
-	refusal := UnitRefusal{
-		File:            unitJSONC,
-		ConflictingFile: unitJSON,
-		Refusal: TransferRefusal{
-			Reason:   ReasonAmbiguousDocument,
-			Location: []string{"permissions"},
-			Offset:   -1,
+	for name, refusal := range map[string]UnitRefusal{
+		"current spelling empty": {
+			File:            unitJSONC,
+			ConflictingFile: unitJSON,
+			Refusal:         FileRefusal(ReasonAmbiguousDocument),
+			OtherSpelling:   []string{"permission"},
 		},
-		OtherSpelling: []string{""},
+		"other spelling empty": {
+			File:            unitJSONC,
+			ConflictingFile: unitJSON,
+			Refusal: TransferRefusal{
+				Reason:   ReasonAmbiguousDocument,
+				Location: []string{"permissions"},
+				Offset:   -1,
+			},
+			OtherSpelling: []string{""},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, "the setting has conflicting spellings in `"+unitJSONC+"` and `"+unitJSON+
+				"`; remove one spelling so it has one definition.", RenderUnitRefusal(refusal))
+		})
 	}
-
-	require.Equal(t, "the setting has conflicting spellings in `"+unitJSONC+"` and `"+unitJSON+
-		"`; remove one spelling so it has one definition.", RenderUnitRefusal(refusal))
 }
 
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
