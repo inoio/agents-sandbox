@@ -344,7 +344,7 @@ func (p opencode2Policy) envNamesDecision(
 		if !hasHost {
 			return refuse(ReasonCredentialUnclassified)
 		}
-		keyHeaders := p.configKeyHeaders(keyPath[1])
+		keyHeaders := p.configKeyHeaders(keyPath[1], host)
 		_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, item.Scalar, keyHeaders)
 		if !declared && seedsForUninterceptedPort(ctx, keyProviders, keyPath[1], keySettings, keyBaseURL) {
 			return refuse(ReasonCredentialEndpointPort)
@@ -515,7 +515,7 @@ func (p opencode2Policy) apiKeyDecision(
 	}
 	host, hasHost := hostsForProvider(ctx.Document, keyPath[1], p.catalogue)
 	form, name, isReference := authorizableReference(node.Scalar)
-	keyHeaders := p.configKeyHeaders(keyPath[1])
+	keyHeaders := p.configKeyHeaders(keyPath[1], host)
 	// A literal yields no name, which nothing declares.
 	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, keyHeaders)
 	switch {
@@ -551,13 +551,10 @@ func (p opencode2Policy) apiKeyDecision(
 }
 
 // configKeyHeaders are the headers the key of the config provider id is
-// limited to. A config id names a catalogue provider only when spelled exactly;
-// any other is outside the catalogue.
-func (p opencode2Policy) configKeyHeaders(id string) []string {
-	if _, catalogued := p.catalogue.ProviderFor(id); !catalogued {
-		return modelsdev.KeyHeaders()
-	}
-	return p.catalogue.KeyHeadersFor(id)
+// limited to: only when the catalogue lists the id and the key goes to that
+// provider's own host.
+func (p opencode2Policy) configKeyHeaders(id, host string) []string {
+	return p.catalogue.ListedKeyHeadersFor(id, []string{host})
 }
 
 // headerLimitMeaning states why a declaration limited to header fields does not

@@ -1890,8 +1890,7 @@ func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
 	envProvider := provider("{env:K}")
 	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
 	require.Equal(t, &CredentialBinding{
-		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"}, KeyHeaders: modelsdev.KeyHeaders(),
-		Host: "api.example.com", Form: ReferenceEnv,
+		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"}, Host: "api.example.com", Form: ReferenceEnv,
 	}, envProvider.Binding)
 	envHeader := header("Bearer {env:K}")
 	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)
@@ -1915,7 +1914,7 @@ func TestTransferListsTheSecretsAnEnvReferenceLacks(t *testing.T) {
 
 	require.ElementsMatch(t, []MissingSecret{
 		{
-			EnvVar: "K", Host: "api.example.com", HeaderFields: modelsdev.KeyHeaders(),
+			EnvVar: "K", Host: "api.example.com",
 			Path: []string{"provider", "p", "options", "apiKey"},
 		},
 		{
@@ -2218,9 +2217,66 @@ func TestOpencode2SeedLimitsAProviderKeyToAuthenticationHeaders(t *testing.T) {
 	require.Empty(t, unreviewed.Credentials[0].HeaderFields)
 }
 
+// TestOpencode2SeedLimitsAProviderKeyOnlyAtTheProvidersOwnHost: a gateway
+// under a listed id, and an unlisted provider, may take the key in a header of
+// their own, so their secret stays unlimited; the provider's own host keeps
+// the authentication headers.
+func TestOpencode2SeedLimitsAProviderKeyOnlyAtTheProvidersOwnHost(t *testing.T) {
+	t.Parallel()
+	for name, document := range map[string]string{
+		"provider's own host": `{"provider":{"openai":{"options":{"apiKey":"sk-literal"}}}}`,
+		"gateway under a listed id": `{"provider":{"openai":{"options":{"baseURL":"https://gw.example/v1",` +
+			`"apiKey":"sk-literal"}}}}`,
+		"unlisted provider": `{"provider":{"acme":{"options":{"baseURL":"https://llm.acme.example/v1",` +
+			`"apiKey":"sk-literal"}}}}`,
+	} {
+		seed := opencode2Seed(t, document)
+
+		require.Len(t, seed.Credentials, 1, name)
+		if name == "provider's own host" {
+			require.Equal(t, modelsdev.KeyHeaders(), seed.Credentials[0].HeaderFields, name)
+		} else {
+			require.Empty(t, seed.Credentials[0].HeaderFields, name)
+		}
+	}
+
+	seed := opencode2Seed(t, `{"provider":{"openai":{"options":{"baseURL":"https://gw.example/v1",`+
+		`"apiKey":"{env:K}"}}}}`)
+	require.Len(t, seed.Missing, 1)
+	require.Equal(t, MissingSecret{
+		EnvVar: "K", Host: "gw.example", HeaderFields: nil,
+		Path: []string{"provider", "openai", "options", "apiKey"},
+	}, seed.Missing[0])
+
+	for name, test := range map[string]struct {
+		document string
+		want     MissingSecret
+	}{
+		"env list at the provider's own host": {
+			document: `{"providers":{"openai":{"env":["K"]}}}`,
+			want: MissingSecret{
+				EnvVar: "K", Host: "api.openai.com", HeaderFields: modelsdev.KeyHeaders(),
+				Path: []string{"providers", "openai", "env"},
+			},
+		},
+		"env list at a gateway under a listed id": {
+			document: `{"providers":{"openai":{"env":["K"],"settings":{"baseURL":"https://gw.example/v1"}}}}`,
+			want: MissingSecret{
+				EnvVar: "K", Host: "gw.example", HeaderFields: nil,
+				Path: []string{"providers", "openai", "env"},
+			},
+		},
+	} {
+		seed := opencode2Seed(t, test.document)
+
+		require.Len(t, seed.Missing, 1, name)
+		require.Equal(t, test.want, seed.Missing[0], name)
+	}
+}
+
 // TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider: a
 // config id that is no exact catalogue key is its own provider, outside the
-// catalogue.
+// catalogue, so its key stays unlimited.
 func TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []string{"cloudflareaigateway", "amazonbedrock"} {
@@ -2228,7 +2284,7 @@ func TestOpencode2SeedLimitsAKeyWhoseIDOnlyResemblesAnUnreviewedProvider(t *test
 			`"baseURL":"https://api.example.com/v1"}}}}`)
 
 		require.Len(t, seed.Credentials, 1, provider)
-		require.Equal(t, modelsdev.KeyHeaders(), seed.Credentials[0].HeaderFields, provider)
+		require.Empty(t, seed.Credentials[0].HeaderFields, provider)
 	}
 }
 

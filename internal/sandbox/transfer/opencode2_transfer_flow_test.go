@@ -4,8 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/inoio/agents-sandbox/internal/modelsdev"
 )
 
 // journeyProviderDocument mirrors the journeys' opencodeProviderDocument: an
@@ -157,11 +155,10 @@ func TestTransferOpencode2RecordsTheJourneyKeyAsAStaticCredential(t *testing.T) 
 	require.Equal(t, []staticLocation{{
 		path: []string{"provider", "stub", "options", "apiKey"}, value: "sk-stub-not-a-real-key",
 		binding: CredentialBinding{
-			KeyHeaders: modelsdev.KeyHeaders(),
-			Provider:   "stub",
-			EnvVar:     "STUB_API_KEY",
-			Hosts:      []string{"host.microsandbox.internal"},
-			Host:       "host.microsandbox.internal",
+			Provider: "stub",
+			EnvVar:   "STUB_API_KEY",
+			Hosts:    []string{"host.microsandbox.internal"},
+			Host:     "host.microsandbox.internal",
 		},
 	}}, walk.statics)
 	require.True(t, walk.automatic)

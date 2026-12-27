@@ -169,13 +169,12 @@ Keys that agents-sandbox saves for you are limited where the header is known:
 
 - A provider API key is limited to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key` when the models.dev
   catalogue lists the provider, its SDK package has been reviewed, and every host of the key is the provider's own API
-  host. This covers the config copy, learn mode, and `config harden`. Anything else gets no limit: your own gateway,
-  also one configured under a name such as `openai`, a provider without a fixed host, or `perplexity`.
+  host. This covers the config copy (including with `experimental.strict-config-transfer`), learn mode, and
+  `config harden`. Anything else gets no limit: your own gateway, also one configured under a name such as `openai`, a
+  provider without a fixed host, or `perplexity`.
 - Learn mode takes the headers it observed instead, when every host that received the key got it in the same headers.
   When they differ, it goes by the hosts in the config file and the rule for provider keys, or by the header the name
   of a `.env` key suggests.
-- The opencode2 config copy with `experimental.strict-config-transfer` on also limits the key of a gateway and of a
-  reviewed provider that the catalogue does not list.
 - The strict copy limits a token it knows the header of to that header alone: an MCP server's header token,
   claude-code's API key or token, and codex's `experimental_bearer_token` (`authorization`).
 
