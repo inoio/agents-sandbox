@@ -327,6 +327,11 @@ func (s *importSummary) programNotes() []string {
 			takesOverProgram = true
 		}
 	}
+	for index, setting := range s.review.Settings {
+		if s.offer.Hidden[index] && setting.Effect == transfer.EffectRunsProgram {
+			takesOverProgram = true
+		}
+	}
 	if hasProgram {
 		notes = append(notes, "", programWarning)
 	}

@@ -851,6 +851,23 @@ func TestImportSummaryShowsOneEnvironmentHintForImportedCommands(t *testing.T) {
 	require.Equal(t, 1, strings.Count(ui.questions[1], hint))
 }
 
+func TestImportSummaryShowsEnvironmentHintForHiddenImportedCommand(t *testing.T) {
+	t.Parallel()
+	ui := scripted("a")
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{
+			programSetting("hooks"),
+			advised("model", transfer.AdviseTakeOver),
+		}
+	})
+	offer.Hidden = map[int]bool{0: true}
+
+	answer := chooseImportSettings(ui, offer)
+
+	require.Empty(t, answer.LeftOut)
+	require.Contains(t, ui.questions[0], importedCommandEnvironmentHint)
+}
+
 func TestImportSummaryOmitsEnvironmentHintWhenNoCommandIsImported(t *testing.T) {
 	t.Parallel()
 	commandOffer := reviewedOffer(func([]int) []transfer.ImportSetting {
