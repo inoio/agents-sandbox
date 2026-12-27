@@ -30,6 +30,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -39,6 +40,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -2269,6 +2271,18 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	if !provisioned || !reflect.DeepEqual(files, want) {
 		t.Errorf("LauncherHomeFiles = %q, %v; want %q, true", files, provisioned, want)
 	}
+	const gitconfig = "/home/dev/.gitconfig"
+	//exhaustruct:ignore // only the home file matters here
+	changed := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{gitconfig: []byte("b")}}
+	attached := &msbtest.MockSandbox{
+		FSValue_: newPrepareTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")}),
+	}
+	if err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if got := newWith(changed).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
+		t.Errorf("UnappliedHomeFiles = %q, want the file the VM does not hold", got)
+	}
 	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
 		t.Errorf(
 			"LauncherHomeFiles = %q, %v without config files, want none",
@@ -2721,6 +2735,94 @@ func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 
 	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "checking the managed config baseline failed") {
 		t.Errorf("warnings = %v, want the failed check reported", ui.WarnCalls)
+	}
+}
+
+// The baseline is judged against what this run provisioned, and only when it
+// provisioned all of it.
+func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
+	const member = "/home/dev/.config/opencode/opencode.json"
+	content := []byte(`{"model":"a/b"}`)
+	for name, tc := range map[string]struct {
+		baseline map[string][]byte
+		writeErr error
+		kept     bool
+	}{
+		"same content":        {baseline: map[string][]byte{member: content}, kept: true},
+		"failed provisioning": {writeErr: errors.New("write boom")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+				return nil, true
+			})
+			err := (&learn.Run{}).RecordManagedBaseline(k, tc.baseline, true, generation, policy, nil)
+			if err != nil {
+				t.Fatalf("RecordManagedBaseline: %v", err)
+			}
+			configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{member: content}}
+			fs := msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+			fs.WriteErr = tc.writeErr
+			ui := termiotest.NewTestMock(t)
+
+			guardWriteBackBaseline(k, configFiles, func() {
+				sb := &msbtest.MockSandbox{FSValue_: fs}
+				if err := reprovision.Provision(
+					context.Background(),
+					sb,
+					configFiles,
+					&ui,
+				); !errors.Is(
+					err,
+					tc.writeErr,
+				) {
+					t.Fatalf("Provision error = %v, want %v", err, tc.writeErr)
+				}
+			}, &ui)
+
+			if _, err := learn.ReadManagedBaseline(k); (err == nil) != tc.kept {
+				t.Errorf("ReadManagedBaseline error = %v, want the baseline kept = %v", err, tc.kept)
+			}
+		})
+	}
+}
+
+// A unit file added on the host leaves the provisioned effect as it was, but the
+// running VM does not hold it, so a continued session's baseline is dropped.
+func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testing.T) {
+	for target, kept := range map[string]bool{
+		"/home/dev/.config/opencode/opencode.json": false,
+		"/home/dev/.gitconfig":                     true,
+	} {
+		t.Run(target, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+				return nil, true
+			})
+			if err := (&learn.Run{}).RecordManagedBaseline(k, nil, true, generation, policy, nil); err != nil {
+				t.Fatalf("RecordManagedBaseline: %v", err)
+			}
+			configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{target: []byte("{}")}}
+			sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(map[string][]byte{
+				guest.HelperPath:                      []byte("helper"),
+				"/tmp/agents-sandbox-home-files.json": []byte("{}"),
+			})}
+			ui := termiotest.NewTestMock(t)
+
+			guardWriteBackBaseline(k, configFiles, func() {
+				if err := reprovision.Provision(context.Background(), sb, configFiles, &ui); err != nil {
+					t.Fatalf("Provision: %v", err)
+				}
+			}, &ui)
+
+			if _, err := learn.ReadManagedBaseline(k); (err == nil) != kept {
+				t.Errorf("ReadManagedBaseline error = %v, want the baseline kept = %v", err, kept)
+			}
+		})
 	}
 }
 

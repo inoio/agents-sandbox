@@ -943,6 +943,13 @@ func recordManagedBaseline(
 	if !hasPolicy {
 		return
 	}
+	// A baseline without such a file would report its old content in the VM as
+	// this session's change.
+	if learn.LacksUnitFile(policy, provisioned.UnappliedHomeFiles) {
+		ui.Warnf("learn mode: a home file of the agent config changed on the host since the VM started, " +
+			"so this session's config changes cannot be written back; run 'agents-sandbox stop' before learning")
+		return
+	}
 	if err := learnRun.RecordManagedBaseline(
 		k,
 		provisioned.LauncherHomeFiles,

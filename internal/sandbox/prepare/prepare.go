@@ -81,6 +81,9 @@ type Session struct {
 	// HomeProvisioned is false when this run did not provision the home
 	// completely, so LauncherHomeFiles is not what it holds.
 	HomeProvisioned bool
+	// UnappliedHomeFiles are the home files, by VM path, changed on the host
+	// since the VM started, which it does not hold as the host has them.
+	UnappliedHomeFiles []string
 	// ProvisioningGeneration is the key's provisioning generation this run's
 	// provisioning advanced to (learn.GuardProvisioning); 0 without one.
 	ProvisioningGeneration uint64
@@ -448,6 +451,7 @@ func newSession(
 		OfferBootMaxMemoryMiB: offerBootMaxMemoryMiB,
 		LauncherHomeFiles:     launcherHomeFiles,
 		HomeProvisioned:       homeProvisioned,
+		UnappliedHomeFiles:    plan.configFiles.UnappliedHomeFiles(),
 		// Set by PrepareSandbox from the setup and ensure-vm stages.
 		ProvisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
 		StartupKeepAlive:       nil,
@@ -1759,7 +1763,7 @@ func setupSandboxStage(
 // guardWriteBackBaseline provisions the home through learn.GuardProvisioning
 // for an agent with a write-back policy, which drops the strict write-back
 // baseline of the key's learning session once this run provisioned different
-// agent config, or not all of it, and tells the user why that session's
+// agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
 // config will not be saved. It returns the provisioning generation.
 func guardWriteBackBaseline(
 	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
@@ -1771,7 +1775,8 @@ func guardWriteBackBaseline(
 	}
 	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
 		provision()
-		return launcherHomeFilesOf(configFiles)
+		files, provisioned := launcherHomeFilesOf(configFiles)
+		return files, provisioned && !learn.LacksUnitFile(policy, configFiles.UnappliedHomeFiles())
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):

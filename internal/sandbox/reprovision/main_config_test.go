@@ -148,6 +148,7 @@ func TestProvisionLeavesAMainConfigItCannotRead(t *testing.T) {
 
 	provisionInto(t, fs, codexConfigFiles("model = \"gpt-5\"\n"))
 
+	delete(fs.Writes, writtenHomeFilesPath)
 	if len(fs.Writes) != 0 || len(fs.Removed) != 0 {
 		t.Errorf(
 			"writes = %v, removed = %v; want the unreadable main config and its base left alone",
@@ -164,6 +165,7 @@ func TestProvisionLeavesAMainConfigWhoseExistenceCannotBeChecked(t *testing.T) {
 	if err := Provision(context.Background(), sb, codexConfigFiles("model = \"gpt-5\"\n"), testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
+	delete(fs.Writes, writtenHomeFilesPath)
 	if len(fs.Writes) != 0 {
 		t.Errorf("writes = %v, want nothing written", fs.Writes)
 	}

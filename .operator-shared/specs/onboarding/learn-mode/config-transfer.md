@@ -91,8 +91,9 @@ structural and secrecy checks.
 - **Baseline.** With the switch on and a reviewed write-back policy, the session records, before the agent
   attaches, the effect of the unit the launcher provisioned, once provisioning wrote all of it (a failed or
   partial provisioning, or a main config left unread, records none): its content for the managed file (the merged host
-  snippets, or the host drop-in without them) and any other member it overwrites at every start (a `home:` or
-  mirror file), never the agent-editable VM files, so an edit an earlier session left in the home volume is
+  snippets, or the host drop-in without them) and any other member it wrote (a mirror file, or a `home:` file the
+  running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started records no
+  baseline, drops one a continued session retained, and asks for `agents-sandbox stop` before learning), never the agent-editable VM files, so an edit an earlier session left in the home volume is
   still compared. The sidecar also names the members the launcher provisioned. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
   canonical value, and the marker of a path the policy compares), never a key or a value; a guessed low-entropy
   value can still be confirmed against it, so it is owner-only (0600) like the state it sits in. It is a

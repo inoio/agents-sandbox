@@ -49,10 +49,11 @@ func (cf *ConfigFiles) mainConfigContent() []byte {
 }
 
 // LauncherHomeFiles returns, by VM absolute path, the content the launcher
-// provisions into the home at every start: its content for the agent's main
+// provisioned into the home: its content for the agent's main
 // config (launcherMainConfigContent), before any setting the agent writes beside
 // it, and the home, drop-in, and mirror files it overwrites. A keep-login home
-// file is left out, since whether it is written depends on the sandbox. The
+// file is left out, since whether it is written depends on the sandbox, as is
+// one changed on the host since the VM started, which the VM does not get. The
 // bool is false unless Provision wrote all of it into a sandbox and reconciled
 // the main config, so the content is what the home holds.
 func (cf *ConfigFiles) LauncherHomeFiles() (map[string][]byte, bool) {
@@ -64,6 +65,9 @@ func (cf *ConfigFiles) LauncherHomeFiles() (map[string][]byte, bool) {
 		maps.Copy(files, group)
 	}
 	for path := range cf.KeepLogin {
+		delete(files, path)
+	}
+	for _, path := range cf.unappliedHomeFiles {
 		delete(files, path)
 	}
 	if content := cf.launcherMainConfigContent(); cf.MergedPath != "" && content != nil {
