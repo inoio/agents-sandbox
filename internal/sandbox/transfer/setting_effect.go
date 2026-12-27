@@ -55,8 +55,11 @@ type settingEffect struct {
 	askAlways bool
 	// withholdsValue keeps a value that may be a token off the summary line.
 	withholdsValue bool
-	// shellCommand marks a program setting whose command a shell reads.
+	// shellCommand marks a program setting whose command a shell reads, which
+	// is all of it that runs.
 	shellCommand bool
+	// copiesScript marks a shell command whose script an import copies.
+	copiesScript bool
 	// quoted is config text that reason names, which a line hides where it may
 	// be a credential; empty when reason names none.
 	quoted string
@@ -71,6 +74,7 @@ var (
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 	harmless = settingEffect{
@@ -81,6 +85,7 @@ var (
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 )
@@ -94,6 +99,7 @@ func restricts(reason string) settingEffect {
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }
@@ -107,6 +113,7 @@ func loosens(reason string) settingEffect {
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }
@@ -121,6 +128,7 @@ func loosensByChoice(reason string) settingEffect {
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }
@@ -134,6 +142,7 @@ func runsProgram(reason string) settingEffect {
 		askAlways:      false,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }
@@ -143,6 +152,12 @@ func runsShellCommand(reason string) settingEffect {
 	effect := runsProgram(reason)
 	effect.shellCommand = true
 	return effect
+}
+
+// withScript returns a shell command effect whose script an import copies.
+func (e settingEffect) withScript() settingEffect {
+	e.copiesScript = true
+	return e
 }
 
 // chosenEveryTime is an undecided setting the user takes over only by choosing
@@ -156,6 +171,7 @@ func chosenEveryTime(warning string) settingEffect {
 		askAlways:      true,
 		withholdsValue: false,
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }

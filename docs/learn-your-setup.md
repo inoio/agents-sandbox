@@ -149,20 +149,23 @@ entry allows it. Accepting one MCP server does not allow the others. The first-r
 
 ### Settings that run a program
 
-A status line, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
+A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP server's command or codex's `notify` is listed under "Leave out" and imported only when you switch
 it on. The program runs in the sandbox without asking you again. Its line says what it will miss there, as far as the
 command tells:
 
-- A program the default image lacks is named. For Node (`node`, `npm`, `npx`) the import offers to add it, the same way
+- A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
   as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out.
 - A file of your host, such as `~/bin/status.sh`, is not copied, and the command fails in the sandbox if the file is not
   there.
 - A Claude Code `statusLine` that calls one script under `~/.claude/hooks/` takes that script with it, after the checks
-  a hook script passes. A script that holds a secret, or the value of a variable your config names, is not copied, and
-  the line says why. Scripts of other settings are not copied.
+  a hook script passes. A script that holds a secret, a credential of your settings or the value of a variable your
+  config names is not copied, and the line says why. If the sandbox already has a file at that path, from an earlier
+  import, the project or a `home:` entry, the line says that the command runs it. Scripts of other settings are not
+  copied.
 
-The check reads the command only and does not run it, so a line without a note is no promise that it works. A command
-too long to show whole is not checked, and no script is copied for it. A recognised secret written into a command is
+The check reads the command only and does not run it, so a line without a note is no promise that it works. A command that
+cannot be shown whole (over 200 characters, line breaks or other control characters) is not checked, no script is copied
+for it, and the line says so; choose "Show values" to read it. A recognised secret written into a command is
 refused as anywhere else.
 
 ### Provider endpoints

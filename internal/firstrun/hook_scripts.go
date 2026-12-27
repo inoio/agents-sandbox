@@ -98,10 +98,8 @@ func (s *hookScripts) check(call hookcheck.ScriptCall) string {
 // a home: entry and the project's agent dir both win over the managed copy,
 // with their mode.
 func (s *hookScripts) shadowProblem(call hookcheck.ScriptCall, content []byte) string {
-	vmPath := filepath.Join(mounts.VMHomeDir, filepath.FromSlash(s.agent.ScriptsDir), filepath.FromSlash(call.Path))
-	homeFiles, _, _, err := homeconfig.BuildHomeFilesWithModes(
-		configpaths.ScopeDirs(s.scopes), mounts.VMHomeDir, nil,
-	)
+	vmPath := s.vmPath(call.Path)
+	homeFiles, err := s.homeFiles()
 	if err != nil {
 		return "your home: entries cannot be read, so what runs there is unknown"
 	}
@@ -112,13 +110,46 @@ func (s *hookScripts) shadowProblem(call hookcheck.ScriptCall, content []byte) s
 	if file, supplied := homeFiles[vmPath]; supplied && differs(file.Data, file.Mode) {
 		return shadowed
 	}
-	agentDir := filepath.Join(mounts.VMHomeDir, filepath.Dir(filepath.FromSlash(s.agent.ScriptsDir)))
-	for _, file := range configmerge.ScanMirror("", nil, s.projectAgentDirs(), agentDir) {
+	for _, file := range s.projectFiles() {
 		if file.VMPath == vmPath && differs(file.Data, file.Mode) {
 			return shadowed
 		}
 	}
 	return ""
+}
+
+// occupied reports whether a session has a file where the script of path would
+// run: a managed copy, or one the project or a home: entry supplies.
+func (s *hookScripts) occupied(path string) bool {
+	if _, err := os.Lstat(s.target(path)); err == nil {
+		return true
+	}
+	homeFiles, err := s.homeFiles()
+	if _, supplied := homeFiles[s.vmPath(path)]; err == nil && supplied {
+		return true
+	}
+	return slices.ContainsFunc(s.projectFiles(), func(file configmerge.MirrorEntry) bool {
+		return file.VMPath == s.vmPath(path)
+	})
+}
+
+// vmPath is where a session runs the script at path from.
+func (s *hookScripts) vmPath(path string) string {
+	return filepath.Join(mounts.VMHomeDir, filepath.FromSlash(s.agent.ScriptsDir), filepath.FromSlash(path))
+}
+
+// homeFiles are the files the home: entries of the scopes supply.
+func (s *hookScripts) homeFiles() (map[string]homeconfig.HomeFile, error) {
+	files, _, _, err := homeconfig.BuildHomeFilesWithModes(
+		configpaths.ScopeDirs(s.scopes), mounts.VMHomeDir, nil,
+	)
+	return files, err
+}
+
+// projectFiles are the files the project's agent dir supplies.
+func (s *hookScripts) projectFiles() []configmerge.MirrorEntry {
+	agentDir := filepath.Join(mounts.VMHomeDir, filepath.Dir(filepath.FromSlash(s.agent.ScriptsDir)))
+	return configmerge.ScanMirror("", nil, s.projectAgentDirs(), agentDir)
 }
 
 // projectAgentDirs is the project scope's config dir of the agent, if any.

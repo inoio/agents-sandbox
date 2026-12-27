@@ -643,6 +643,7 @@ func modelEffect(
 		askAlways:      false,
 		withholdsValue: mayHoldToken(model),
 		shellCommand:   false,
+		copiesScript:   false,
 		quoted:         "",
 	}
 }

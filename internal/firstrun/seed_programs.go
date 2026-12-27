@@ -21,21 +21,26 @@ type ProgramCheck struct {
 const (
 	nodeNeededNote    = "needs node, which the sandbox image lacks"
 	fileNotCopiedNote = "names a file that is not copied; it fails in the sandbox if the file is not there"
+	uncheckedNote     = "the command is not shown and was not checked; see Show values"
+	runsPresentNote   = "; the command then runs the file already there"
 )
 
 // nodePrograms are the programs that adding node to the image provides.
-var nodePrograms = []string{hookcheck.Node, "npm", "npx"}
+var nodePrograms = []string{hookcheck.Node, "nodejs", "npm", "npx"}
 
 // checkPrograms checks the commands of the listed settings that run a program.
 func (run seedRun) checkPrograms(review transfer.ImportReview, hidden map[int]bool) map[int]ProgramCheck {
 	checks := map[int]ProgramCheck{}
 	for index, setting := range review.Settings {
-		if hidden[index] || len(setting.Commands) == 0 {
+		if hidden[index] || len(setting.Commands) == 0 && !setting.CommandHidden {
 			continue
 		}
 		var check ProgramCheck
 		for _, command := range setting.Commands {
-			run.checkCommand(&check, command, setting.ShellCommand)
+			run.checkCommand(&check, command, setting.CopiesScript)
+		}
+		if setting.CommandHidden {
+			check.Notes = append(check.Notes, uncheckedNote)
 		}
 		if check.NeedsNode {
 			check.Notes = append(check.Notes, nodeNeededNote)
@@ -45,23 +50,15 @@ func (run seedRun) checkPrograms(review transfer.ImportReview, hidden map[int]bo
 	return checks
 }
 
-// checkCommand adds to check what command needs. A script is copied only for a
-// command a shell reads, since no other expands the home directory it is named
-// with.
-func (run seedRun) checkCommand(check *ProgramCheck, command string, shell bool) {
+// checkCommand adds to check what command needs. A script is copied only where
+// copies is true, which takes a command a shell reads, since no other expands
+// the home directory it is named with.
+func (run seedRun) checkCommand(check *ProgramCheck, command string, copies bool) {
 	nodeInImage := run.profile.ImageSpec().RequiresNode
 	agent := run.hookScripts.agent
 	var programs []string
-	if call, isScript := agent.Script(command); shell && isScript {
-		check.NeedsNode = check.NeedsNode || !nodeInImage &&
-			len(run.hookScripts.needingNode([]transfer.Hook{scriptHook(command, call)})) > 0
-		if problem := run.scriptProblem(call); problem != "" {
-			check.Notes = append(check.Notes, "its script is not copied: "+problem)
-			return
-		}
-		check.Scripts = append(check.Scripts, call.Path)
-		check.Notes = append(check.Notes, "copies its script ~/"+agent.ScriptsDir+"/"+call.Path)
-		programs = agent.ScriptNeeds(command, run.hookScripts.load(call.Path).content).Programs
+	if call, isScript := agent.Script(command); copies && isScript {
+		programs = run.checkScript(check, command, call)
 	} else {
 		if hookcheck.NamesHostPath(command) {
 			check.Notes = append(check.Notes, fileNotCopiedNote)
@@ -75,6 +72,24 @@ func (run seedRun) checkCommand(check *ProgramCheck, command string, shell bool)
 			check.NeedsNode = true
 		}
 	}
+}
+
+// checkScript adds to check what copying the script command calls comes to, and
+// returns the programs the copied script needs that the image lacks.
+func (run seedRun) checkScript(check *ProgramCheck, command string, call hookcheck.ScriptCall) []string {
+	check.NeedsNode = check.NeedsNode || !run.profile.ImageSpec().RequiresNode &&
+		len(run.hookScripts.needingNode([]transfer.Hook{scriptHook(command, call)})) > 0
+	if problem := run.scriptProblem(call); problem != "" {
+		if run.hookScripts.occupied(call.Path) {
+			problem += runsPresentNote
+		}
+		check.Notes = append(check.Notes, "its script is not copied: "+problem)
+		return nil
+	}
+	agent := run.hookScripts.agent
+	check.Scripts = append(check.Scripts, call.Path)
+	check.Notes = append(check.Notes, "copies its script ~/"+agent.ScriptsDir+"/"+call.Path)
+	return agent.ScriptNeeds(command, run.hookScripts.load(call.Path).content).Programs
 }
 
 // scriptHook is the script call of command as a hook, which needingNode reads.

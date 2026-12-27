@@ -197,13 +197,13 @@ func TestLineTextShowsACommandOnlyWhole(t *testing.T) {
 		`{"command": "npx", "args": ["a b"]}`:  `npx "a b"`,
 		`["` + strings.Repeat("a", 200) + `"]`: strings.Repeat("a", 200),
 	} {
-		text, whole := texts.command(parsedValue(t, content))
+		text, whole, _ := texts.command(parsedValue(t, content), false)
 		require.True(t, whole, content)
 		require.Equal(t, want, text)
 	}
 	half := `"` + strings.Repeat("a", 100) + `"`
 	for _, content := range []string{`[]`, `{}`, `[1]`, `["a \n", "b"]`, `[` + half + `, ` + half + `]`} {
-		_, whole := texts.command(parsedValue(t, content))
+		_, whole, _ := texts.command(parsedValue(t, content), false)
 		require.False(t, whole, content)
 	}
 }
@@ -311,7 +311,7 @@ func TestLineTextShowsDifferentArgumentsDifferently(t *testing.T) {
 		`{"command": ["a b"], "args": []}`:         `"a b"`,
 		`{"command": "a b", "headersHelper": "c"}`: `"a b" c`,
 	} {
-		text, whole := texts.command(parsedValue(t, content))
+		text, whole, _ := texts.command(parsedValue(t, content), false)
 		require.True(t, whole, content)
 		require.Equal(t, want, text, content)
 	}

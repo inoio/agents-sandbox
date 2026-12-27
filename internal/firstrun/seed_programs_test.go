@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -239,4 +240,140 @@ func TestSeedDoesNotAskAboutNodeWhenNothingNeedsIt(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Zero(t, asked)
+}
+
+// namedSecretServers hold credentials the walk refuses and only their key or
+// flag names.
+const namedSecretServers = `"mcpServers":{` +
+	`"flag":{"command":"tool","args":["--api-key","plainlookingvalue1"]},` +
+	`"env":{"command":"tool","env":{"API_KEY":"plainlookingvalue2"}},` +
+	`"header":{"url":"http://localhost:1","headers":{"X-Api-Key":"plainlookingvalue3"}}},`
+
+func TestSeedCopiesNoFileThatHoldsACredentialItsKeyNames(t *testing.T) {
+	for _, value := range []string{"plainlookingvalue1", "plainlookingvalue2", "plainlookingvalue3"} {
+		t.Run(value, func(t *testing.T) {
+			var offers []SummaryOffer
+			content := "#!/bin/sh\necho " + value + "\n"
+
+			slugDir, result, _ := claudeCodeStrictSeedIn(t,
+				"{"+namedSecretServers+
+					`"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh ~/.claude/hooks/hook.sh"}]}]},`+
+					strings.TrimPrefix(statusLine("~/.claude/hooks/status.sh"), "{"),
+				map[string]string{
+					".claude/hooks/status.sh": content, ".claude/hooks/hook.sh": content,
+					".claude/CLAUDE.md": "use " + value + "\n",
+				},
+				SeedOptions{ChooseSettings: takePrograms(&offers, "statusLine"), SelectHooks: importAllHooks})
+
+			require.Equal(t,
+				[]string{"its script is not copied: the script holds the value of a credential of your settings"},
+				programCheck(t, offers, "statusLine").Notes)
+			require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "status.sh"))
+			require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "hook.sh"))
+			require.NoFileExists(t, filepath.Join(slugDir, "claude", "CLAUDE.md"))
+			require.Empty(t, result.InstructionFiles)
+		})
+	}
+}
+
+func TestSeedScreensNoSwitchPathNumberOrShortValueOfASecretNamedKey(t *testing.T) {
+	var offers []SummaryOffer
+	script := "#!/bin/sh\necho true /home/me/keys/api.key 12000000 short ~/.ssh/id_ed25519 production my-project\n"
+
+	_, _, err := claudeCodeStrictSeedIn(t,
+		`{"mcpServers":{"t":{"command":"tool","args":["--api-key","/home/me/keys/api.key","--token","short"],`+
+			`"env":{"API_KEY_FILE":"~/.ssh/id_ed25519","USE_TOKEN":"true","MAX_THINKING_TOKENS":"12000000",`+
+			`"APP_ENV":"production"},"inputs":[{"name":"project","value":"my-project"}]}},`+
+			strings.TrimPrefix(statusLine("~/.claude/hooks/status.sh"), "{"),
+		map[string]string{".claude/hooks/status.sh": script},
+		SeedOptions{ChooseSettings: takePrograms(&offers, "statusLine")})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"status.sh"}, programCheck(t, offers, "statusLine").Scripts)
+}
+
+func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
+	const runsThere = "; the command then runs the file already there"
+	for name, test := range map[string]struct {
+		existing string
+		home     bool
+		files    map[string]string
+		note     string
+	}{
+		"managed": {
+			existing: "claude/hooks/status.sh",
+			files:    map[string]string{".claude/hooks/status.sh": "#!/bin/sh\nPASSWORD=hunter2hunter2\n"},
+			note:     "its script is not copied: the script looks like it holds a secret" + runsThere,
+		},
+		"project": {
+			existing: "project",
+			files:    map[string]string{},
+			note:     "its script is not copied: the script is missing" + runsThere,
+		},
+		"home entry": {
+			home:  true,
+			files: map[string]string{},
+			note:  "its script is not copied: the script is missing" + runsThere,
+		},
+		"nothing there": {
+			files: map[string]string{},
+			note:  "its script is not copied: the script is missing",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := scriptsHome(t, nil)
+			for path, content := range test.files {
+				writeScriptFile(t, filepath.Join(home, path), content)
+			}
+			targetDir := filepath.Join(t.TempDir(), "claude")
+			scopeDir := t.TempDir()
+			scopes := []configpaths.ConfigScope{{Kind: configpaths.ScopeProject, Dir: scopeDir}}
+			switch {
+			case test.existing == "claude/hooks/status.sh":
+				writeScriptFile(t, filepath.Join(targetDir, "hooks", "status.sh"), "#!/bin/sh\n")
+			case test.existing == "project":
+				writeScriptFile(
+					t,
+					filepath.Join(scopes[0].AgentConfigDir("claude"), "hooks", "status.sh"),
+					"#!/bin/sh\n",
+				)
+			case test.home:
+				writeScriptFile(t, filepath.Join(scopeDir, "other"), "#!/bin/sh\n")
+				writeScriptFile(t, filepath.Join(scopeDir, "config.yaml"),
+					"home:\n  .claude/hooks/status.sh: other\n")
+			}
+			run := programRun(t, "claude-code")
+			run.hookScripts = newHookScripts(home, targetDir, scopes)
+			var check ProgramCheck
+
+			run.checkCommand(&check, "~/.claude/hooks/status.sh", true)
+
+			require.Equal(t, []string{test.note}, check.Notes)
+		})
+	}
+}
+
+func writeScriptFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func TestSeedSaysThatACommandItCannotShowWasNotChecked(t *testing.T) {
+	var offers []SummaryOffer
+
+	_, _, _ = claudeCodeStrictSeedWith(t, statusLine(`jq .\njq .`),
+		SeedOptions{ChooseSettings: takePrograms(&offers)})
+
+	require.Equal(t, []string{"the command is not shown and was not checked; see Show values"},
+		programCheck(t, offers, "statusLine").Notes)
+}
+
+func TestNodejsNeedsNode(t *testing.T) {
+	run := programRun(t, "claude-code")
+	var check ProgramCheck
+
+	run.checkCommand(&check, "nodejs server.js", false)
+
+	require.Equal(t, ProgramCheck{Notes: nil, Scripts: nil, NeedsNode: true}, check)
 }

@@ -36,6 +36,8 @@ const (
 	keyAnthropicCustomHeads = "ANTHROPIC_CUSTOM_HEADERS"
 	keyDefaultMode          = "defaultMode"
 	keyStatusLine           = "statusLine"
+	keySubagentStatusLine   = "subagentStatusLine"
+	keyFileSuggestion       = "fileSuggestion"
 	claudePermissionAllow   = "allow"
 	claudePermissionAsk     = "ask"
 	claudePermissionDeny    = "deny"
@@ -67,7 +69,7 @@ var (
 	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
 	// claudeUnreviewedTopLevel are the top-level entries that run commands or
 	// start servers; the user tier may authorize them, and the seed may leave them out.
-	claudeUnreviewedTopLevel = []string{keyHooks, keyStatusLine}
+	claudeUnreviewedTopLevel = []string{keyHooks, keyStatusLine, keySubagentStatusLine, keyFileSuggestion}
 	claudeMCPServers         = "mcpServers"
 )
 
@@ -174,7 +176,8 @@ var claudeCodeRows = []policyRow{
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
 	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
-	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program")),
+	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
+	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
 	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
 	row(nil, named(claudeMCPServers)),
 	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),

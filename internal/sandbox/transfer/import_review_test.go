@@ -887,10 +887,10 @@ func TestImportReviewNamesTheCommandsOfTheSettingsThatRunAProgram(t *testing.T) 
 
 	status := namedSetting(t, result, "statusLine")
 	require.Equal(t, []string{"jq -r .model.display_name"}, status.Commands)
-	require.True(t, status.ShellCommand)
+	require.True(t, status.CopiesScript)
 	server := namedSetting(t, result, "mcpServers.tool")
 	require.Equal(t, []string{`npx -y "a server"`}, server.Commands)
-	require.False(t, server.ShellCommand)
+	require.False(t, server.CopiesScript)
 	require.Empty(t, namedSetting(t, result, "model").Commands)
 }
 
@@ -899,4 +899,55 @@ func TestImportReviewGivesNoCommandThatCannotBeShownWhole(t *testing.T) {
 		`{"statusLine": {"type": "command", "command": "printf '\u0007'"}}`))
 
 	require.Empty(t, namedSetting(t, result, "statusLine").Commands)
+}
+
+func TestReviewImportShowsOnlyTheCommandOfAShellCommandSetting(t *testing.T) {
+	result := review(t, claudeCodePolicy{}, claudeSettings(`{
+  "statusLine": {"type": "command", "command": "jq .", "args": ["-r"], "headersHelper": "other"},
+  "subagentStatusLine": {"type": "command", "command": "jq .id", "args": ["-r"]},
+  "fileSuggestion": {"type": "command", "command": "~/.claude/suggest.sh"}
+}`))
+
+	for name, command := range map[string]string{
+		"statusLine": "jq .", "subagentStatusLine": "jq .id", "fileSuggestion": "~/.claude/suggest.sh",
+	} {
+		setting := namedSetting(t, result, name)
+		require.Equal(t, []string{command}, setting.Commands, name)
+		require.Equal(t, command, setting.Shown, name)
+		require.Equal(t, name == "statusLine", setting.CopiesScript, name)
+		require.False(t, setting.CommandHidden, name)
+	}
+}
+
+func TestReviewImportNeverPreselectsACommandThatASavedPatternCovers(t *testing.T) {
+	for _, name := range []string{"subagentStatusLine", "fileSuggestion"} {
+		t.Run(name, func(t *testing.T) {
+			saved, err := keypattern.Compile(name + ".**")
+			require.NoError(t, err)
+			shared := seedShared()
+			shared.UserPatterns = []keypattern.Pattern{saved}
+
+			result := ReviewImport(UnitWalkRequest{
+				Policy: claudeCodeTransferPolicy(), Direction: TransferSeed, Shared: shared, Adjust: nil,
+				Files: claudeSettings(`{"` + name + `":{"type":"command","command":"jq"}}`),
+			}, nil)
+
+			require.Equal(t, AdviseLeaveOut, namedSetting(t, result, name).Advice)
+			require.Equal(t, EffectRunsProgram, namedSetting(t, result, name).Effect)
+		})
+	}
+}
+
+func TestReviewImportMarksACommandItCannotShow(t *testing.T) {
+	result := review(t, claudeCodePolicy{}, claudeSettings(`{
+  "statusLine": {"type": "command", "command": "a\nb"},
+  "mcpServers": {"tool": {"command": "tool", "args": ["`+strings.Repeat("a ", 101)+`"]}},
+  "hooks": {"Stop": []},
+  "model": "claude-sonnet-4-5"
+}`))
+
+	require.True(t, namedSetting(t, result, "statusLine").CommandHidden)
+	require.True(t, namedSetting(t, result, "mcpServers.tool").CommandHidden)
+	require.False(t, namedSetting(t, result, "hooks").CommandHidden)
+	require.False(t, namedSetting(t, result, "model").CommandHidden)
 }

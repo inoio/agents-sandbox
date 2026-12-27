@@ -42,13 +42,15 @@ A variable is named by a `${NAME}` or `{env:NAME}` reference outside the hooks, 
 `env_key`, `bearer_token_env_var`, or `env_http_headers` (`transfer.ReferencedVariables`), whether or not the unit
 imports the setting; a file that does not decode names what its text references. Literal credentials are those the
 home read-back finds and those the walk classifies, every setting counted as consented to
-(`transfer.ClassifiedCredentials`), so a refused unit is screened too. A header token the walk refuses for its endpoint
-(plain HTTP, this machine) is not classified and so not screened.
+(`transfer.ClassifiedCredentials`), so a refused unit is screened too. Also screened are the values a secret-named key or
+flag, or a secret shape, gives away (`transfer.NamedCredentials`), refused and unreviewed settings included, filesystem
+paths excluded. A plain word under an env or header name that says nothing of a secret is not screened: a header token
+the walk refuses for its endpoint (plain HTTP, this machine) under such a name passes.
 
 Not screened: names the sandbox owns; a value under eight bytes, which is no credential and would match unrelated text;
 a variable holding the absolute path of an existing directory, as a project root does. Matching is literal, so another
-encoding of a value passes, as does a value only a secret declaration holds. The report names the file and the variable,
-never the value.
+encoding of a value passes, as does a value only a secret declaration holds. The report names the file and the variable
+(a value without one as a credential of the settings), never the value.
 
 ## Threat model per source
 
@@ -471,7 +473,8 @@ consumers are the first-run seed (`seed_summary.go`) and the dialog (`cmd/agents
 What a line carries (`import_line.go`), for a setting that is not refused; a refused one has name and line only:
 
 - The name, with a path segment that is no plain name as `entry N`, and the line, which TOML gives none of.
-- The value on the line: a program's command with its arguments, a reviewed scalar or list, otherwise the type alone. A
+- The value on the line: a program's command with its arguments (the `command` alone where a shell reads it), a
+  reviewed scalar or list, otherwise the type alone. A
   value that cannot be shown whole (over 200 runes, unprintable characters) shows as its type.
 - The whole value for showing on request, quoted so that no character goes unescaped, and replaced by a note above 4096
   bytes.
@@ -499,10 +502,12 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   returns. A setting refused in any case or with an undeclared secret has no number.
 - **Programs.** A setting that runs a program is never preselected and never part of accepting; a footer states what
   running it means. `seed_programs.go` checks each command the line shows whole and words what it misses: an absent
-  program of the image, a named host file, and Node. Only claude-code's `statusLine` is read by a shell, so only its
+  program of the image, a named host file, and Node; a command that cannot be shown is named as unchecked. A shell reads
+  claude-code's `statusLine`, `subagentStatusLine` and `fileSuggestion`; only the `statusLine`'s
   plain call of a script under `~/.claude/hooks/` copies that script, when the setting is taken, through the
   [hook script checks](#claude-code-settingsjson); no other command's script is copied. A script that is not copied
-  leaves the setting choosable, with the reason. Settings that need Node are asked about after the summary
+  leaves the setting choosable, with the reason, and says so when the command then runs a managed, project or `home:`
+  file already at that path. Settings that need Node are asked about after the summary
   (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile; "no" leaves them out
   with what cannot stay without them.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
