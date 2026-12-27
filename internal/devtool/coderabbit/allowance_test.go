@@ -17,16 +17,17 @@ import (
 )
 
 type fakeCoderabbitGH struct {
-	login          string
-	loginErr       error
-	comments       map[int][]gh.IssueComment
-	events         map[int][]gh.IssueEvent
-	commentsErr    error
-	eventsErr      error
-	prViewResponse string
-	prViewErr      error
-	postErr        error
-	calls          []string
+	login           string
+	loginErr        error
+	comments        map[int][]gh.IssueComment
+	events          map[int][]gh.IssueEvent
+	commentsErr     error
+	eventsErr       error
+	prViewResponse  string
+	prViewErr       error
+	prViewErrStdout string
+	postErr         error
+	calls           []string
 }
 
 func newFakeCoderabbitGH() *fakeCoderabbitGH {
@@ -69,7 +70,7 @@ func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
 	switch args[1] {
 	case "view":
 		if f.prViewErr != nil {
-			return "", f.prViewErr
+			return f.prViewErrStdout, f.prViewErr
 		}
 		if f.prViewResponse != "" {
 			return f.prViewResponse, nil
@@ -210,6 +211,12 @@ func TestAllowanceFree(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
+	if !callsContain(
+		fake.calls,
+		"api repos/{owner}/{repo}/issues/comments?sort=created&direction=desc&per_page=100&page=1",
+	) {
+		t.Errorf("calls = %v, want the comments listing with an ampersand separator", fake.calls)
+	}
 }
 
 func TestAllowanceSpent(t *testing.T) {
@@ -289,6 +296,66 @@ func TestAllowanceSpent(t *testing.T) {
 
 		assertFreeAllowance(t, status, stdout)
 	})
+
+	t.Run("counts triggers just inside the hour window", func(t *testing.T) {
+		fake := newAllowanceFake()
+		inside := now.Add(-time.Hour + time.Second)
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", inside, "https://example.test/pull/31#a"),
+			coderabbitComment("me", "@coderabbitai review", inside, "https://example.test/pull/32#b"),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d, want 3", status)
+		}
+		if result.URL != "https://example.test/pull/31#a" {
+			t.Errorf("URL = %q, want the trigger just inside the window", result.URL)
+		}
+	})
+
+	t.Run("trims newlines from the account login", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.login = "me\r\n"
+		older := now.Add(-20 * time.Minute)
+		recent := now.Add(-10 * time.Minute)
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", older, "https://example.test/pull/41#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/42#b"),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d want 3; stdout = %q", status, stdout)
+		}
+	})
+
+	t.Run("sorts triggers before picking the blocking pair", func(t *testing.T) {
+		fake := newAllowanceFake()
+		oldest := now.Add(-50 * time.Minute)
+		middle := now.Add(-30 * time.Minute)
+		newest := now.Add(-10 * time.Minute)
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", newest, "https://example.test/pull/3#newest"),
+			coderabbitComment("me", "@coderabbitai review", oldest, "https://example.test/pull/1#oldest"),
+			coderabbitComment("me", "@coderabbitai review", middle, "https://example.test/pull/2#middle"),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d, want 3", status)
+		}
+		if result.URL != "https://example.test/pull/2#middle" {
+			t.Errorf("URL = %q, want the middle trigger", result.URL)
+		}
+		wantUntil := middle.Add(time.Hour).UTC()
+		if !result.Until.Equal(wantUntil) {
+			t.Errorf("Until = %s, want %s", result.Until, wantUntil)
+		}
+	})
 }
 
 func TestAllowanceIgnoresCodeAndNonPullRequests(t *testing.T) {
@@ -324,6 +391,86 @@ func TestAllowanceIgnoresCodeAndNonPullRequests(t *testing.T) {
 	_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
 
 	assertFreeAllowance(t, status, stdout)
+}
+
+func TestAllowanceTriggerFiltering(t *testing.T) {
+	now := allowanceTestNow
+	recent := now.Add(-10 * time.Minute)
+
+	t.Run("ignores triggers from another account", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("someone", "@coderabbitai review", recent, "https://example.test/pull/51#a"),
+			coderabbitComment("someone", "@coderabbitai review", recent, "https://example.test/pull/52#b"),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("ignores non-pull-request comment urls", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/issues/53#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/issues/54#b"),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("continues past a filtered comment", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "just chatting", recent, "https://example.test/pull/55#chat"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/56#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/57#b"),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		if status != 3 {
+			t.Fatalf("status = %d want 3; stdout = %q", status, stdout)
+		}
+	})
+
+	t.Run("ignores events that are not labeled", func(t *testing.T) {
+		fake := newAllowanceFake()
+		first := coderabbitLabelEvent("me", "review-ready", recent, "https://example.test/pull/61", true)
+		first.Event = "opened"
+		second := coderabbitLabelEvent("me", "review-ready", recent, "https://example.test/pull/62", true)
+		second.Event = "opened"
+		fake.events[1] = []gh.IssueEvent{first, second}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("ignores labeled events with another label", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent("me", "documentation", recent, "https://example.test/pull/63", true),
+			coderabbitLabelEvent("me", "documentation", recent, "https://example.test/pull/64", true),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("ignores review-ready labels on issues", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent("me", "review-ready", recent, "https://example.test/issues/65", false),
+			coderabbitLabelEvent("me", "review-ready", recent, "https://example.test/issues/66", false),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("strictly excludes event triggers at the cutoff", func(t *testing.T) {
+		fake := newAllowanceFake()
+		cutoff := now.Add(-time.Hour)
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent("me", "review-ready", cutoff, "https://example.test/pull/67", true),
+			coderabbitLabelEvent("me", "review-ready", cutoff, "https://example.test/pull/68", true),
+		}
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+	})
 }
 
 func TestAllowanceCountsTriggersOutsideCode(t *testing.T) {
@@ -412,6 +559,70 @@ func TestAllowancePagination(t *testing.T) {
 		assertFreeAllowance(t, status, stdout)
 		if callsContain(fake.calls, "issues/events?per_page=100&page=2") {
 			t.Errorf("calls = %v, should stop before events page 2", fake.calls)
+		}
+	})
+
+	t.Run("pages past a full recent comments page", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fullPage := make([]gh.IssueComment, 100)
+		for index := range fullPage {
+			fullPage[index] = coderabbitComment(
+				"someone",
+				"chat",
+				recent,
+				fmt.Sprintf("https://example.test/pull/%d", index+200),
+			)
+		}
+		older := now.Add(-20 * time.Minute)
+		fake.comments = map[int][]gh.IssueComment{
+			1: fullPage,
+			2: {
+				coderabbitComment("me", "@coderabbitai review", older, "https://example.test/pull/30#older"),
+				coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/31#newer"),
+			},
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d, want 3", status)
+		}
+		if result.URL != "https://example.test/pull/30#older" {
+			t.Errorf("URL = %q, want the page-2 trigger", result.URL)
+		}
+		if !callsContain(fake.calls, "issues/comments?sort=created&direction=desc&per_page=100&page=2") {
+			t.Errorf("calls = %v, want comments page 2", fake.calls)
+		}
+		if callsContain(fake.calls, "issues/comments?sort=created&direction=desc&per_page=100&page=3") {
+			t.Errorf("calls = %v, want no comments page 3", fake.calls)
+		}
+	})
+
+	t.Run("stops after a short recent comments page", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/41#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/42#b"),
+		}
+		fake.comments[2] = []gh.IssueComment{
+			coderabbitComment(
+				"me",
+				"@coderabbitai review",
+				now.Add(-30*time.Minute),
+				"https://example.test/pull/43#trap",
+			),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d, want 3", status)
+		}
+		if result.URL != "https://example.test/pull/41#a" {
+			t.Errorf("URL = %q, want the page-1 trigger", result.URL)
+		}
+		if callsContain(fake.calls, "issues/comments?sort=created&direction=desc&per_page=100&page=2") {
+			t.Errorf("calls = %v, should stop after a short page", fake.calls)
 		}
 	})
 }
@@ -519,5 +730,119 @@ func TestAllowanceEventTimestampParseFailure(t *testing.T) {
 	_, status := Allowance(context.Background(), allowanceDeps(fake, allowanceTestNow), &stdout, &stderr)
 	if status != 1 || !strings.Contains(stderr.String(), "cannot parse the comments and events") {
 		t.Fatalf("status = %d stderr = %q", status, stderr.String())
+	}
+}
+
+func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
+	now := allowanceTestNow
+	sentinel := errors.New("source failed")
+
+	t.Run("account", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.loginErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
+		}
+	})
+
+	t.Run("comments", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.commentsErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
+		}
+	})
+
+	t.Run("events", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.eventsErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
+		}
+	})
+
+	t.Run("timestamp parse", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{{
+			User:      gh.User{Login: "me"},
+			Body:      "@coderabbitai review",
+			CreatedAt: "not-a-time",
+			HTMLURL:   "https://example.test/pull/1#c",
+		}}
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		if _, ok := errors.AsType[*time.ParseError](err); !ok {
+			t.Fatalf("err = %v, want wrapped time parse error", err)
+		}
+	})
+}
+
+func TestAllowanceUsesDefaultClock(t *testing.T) {
+	fake := newAllowanceFake()
+	var stdout, stderr bytes.Buffer
+	result, status := Allowance(context.Background(), Deps{GH: fake.runner()}, &stdout, &stderr)
+	if status != 0 || !result.Free {
+		t.Fatalf("status = %d result = %+v stderr = %q, want free", status, result, stderr.String())
+	}
+}
+
+func TestPageReachesPastCutoff(t *testing.T) {
+	createdAt := func(comment gh.IssueComment) string { return comment.CreatedAt }
+	commentAt := func(at time.Time) gh.IssueComment {
+		return coderabbitComment("me", "@coderabbitai review", at, "https://example.test/pull/1#c")
+	}
+	cutoff := allowanceTestNow.Add(-time.Hour).Unix()
+	atCutoff := allowanceTestNow.Add(-time.Hour)
+	recent := allowanceTestNow.Add(-10 * time.Minute)
+	stale := allowanceTestNow.Add(-90 * time.Minute)
+
+	if pageReachesPastCutoff([]gh.IssueComment{}, createdAt, cutoff) {
+		t.Fatal("empty batch reached past cutoff")
+	}
+	if !pageReachesPastCutoff(
+		[]gh.IssueComment{commentAt(atCutoff)},
+		createdAt,
+		cutoff,
+	) {
+		t.Fatal("record exactly at cutoff was not treated as recent")
+	}
+	if !pageReachesPastCutoff(
+		[]gh.IssueComment{commentAt(recent), commentAt(allowanceTestNow)},
+		createdAt,
+		cutoff,
+	) {
+		t.Fatal("all-recent batch did not reach past cutoff")
+	}
+
+	belowAnyRealTime := int64(-1) << 62
+	if pageReachesPastCutoff(
+		[]gh.IssueComment{{CreatedAt: "not-a-time"}},
+		createdAt,
+		belowAnyRealTime,
+	) {
+		t.Fatal("invalid first timestamp returned true")
+	}
+	if pageReachesPastCutoff(
+		[]gh.IssueComment{commentAt(recent), {CreatedAt: "not-a-time"}},
+		createdAt,
+		belowAnyRealTime,
+	) {
+		t.Fatal("invalid later timestamp returned true")
+	}
+	if pageReachesPastCutoff(
+		[]gh.IssueComment{commentAt(stale), commentAt(recent)},
+		createdAt,
+		cutoff,
+	) {
+		t.Fatal("stale-first batch returned true")
+	}
+	if pageReachesPastCutoff(
+		[]gh.IssueComment{commentAt(recent), commentAt(stale)},
+		createdAt,
+		cutoff,
+	) {
+		t.Fatal("recent-first batch with a stale record returned true")
 	}
 }

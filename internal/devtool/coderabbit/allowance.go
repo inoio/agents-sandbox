@@ -64,7 +64,8 @@ func Allowance(ctx context.Context, deps Deps, stdout, stderr io.Writer) (Allowa
 	result, err := evaluateAllowance(ctx, deps)
 	if err != nil {
 		fmt.Fprintf(stderr, "coderabbit-allowance: %s\n", err)
-		return AllowanceResult{Free: false, Until: time.Time{}, URL: "", Line: ""}, 1
+		// gomutants:disable-next-line RETURN_ZERO reason="AllowanceResult{} is the zero AllowanceResult, identical to *new(AllowanceResult)"
+		return AllowanceResult{}, 1
 	}
 	fmt.Fprintln(stdout, result.Line)
 	if result.Free {
@@ -141,15 +142,20 @@ func readRecent[T any](
 }
 
 func pageReachesPastCutoff[T any](batch []T, createdAt func(T) string, cutoff int64) bool {
-	minimum := int64(0)
-	for index, record := range batch {
+	if len(batch) == 0 {
+		return false
+	}
+	first, err := parseTimestamp(createdAt(batch[0]))
+	if err != nil {
+		return false
+	}
+	minimum := first.Unix()
+	for _, record := range batch {
 		parsed, err := parseTimestamp(createdAt(record))
 		if err != nil {
 			return false
 		}
-		if index == 0 || parsed.Unix() < minimum {
-			minimum = parsed.Unix()
-		}
+		minimum = min(minimum, parsed.Unix())
 	}
 	return minimum >= cutoff
 }
