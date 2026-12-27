@@ -214,3 +214,15 @@ func TestUnappliedHomeFilesWithoutConfigFiles(t *testing.T) {
 		t.Errorf("UnappliedHomeFiles() = %q, want none", got)
 	}
 }
+
+func TestProvisionWritesRecordedHomeFilesAgainWhenTheRunRewritesThem(t *testing.T) {
+	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
+	cf := homeConfigFiles(map[string]string{gitconfigFile: "b"})
+	cf.RewriteHomeFiles = true
+
+	writes, messages := provisionAndCollect(t, cf, afterStart)
+
+	if string(writes[gitconfigFile]) != "b" || len(messages) != 0 {
+		t.Errorf("writes = %q, messages = %v; want the home file and no notice", writes, messages)
+	}
+}
