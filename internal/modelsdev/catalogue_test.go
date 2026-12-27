@@ -194,3 +194,13 @@ func TestListedKeyHeadersForLimitsAProviderAtItsOwnHostOnly(t *testing.T) {
 		require.Empty(t, catalogue.ListedKeyHeadersFor(test.provider, test.hosts), name)
 	}
 }
+
+func TestOwnHostDropsTheCataloguePortAndCase(t *testing.T) {
+	t.Parallel()
+	catalogue := &Catalogue{Providers: map[string]Provider{"corp": {APIHost: "API.corp.example:8443"}}}
+
+	host, fixed := catalogue.OwnHost("corp")
+
+	require.True(t, fixed)
+	require.Equal(t, "api.corp.example", host)
+}
