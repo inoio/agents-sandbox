@@ -122,7 +122,9 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", false, ctxErr
 		}
-		if commandErr, ok := errors.AsType[*CommandError](err); ok && commandErr.ExitCode == 1 {
+		if commandErr, ok := errors.AsType[*CommandError](err); ok &&
+			commandErr.ExitCode == 1 &&
+			strings.TrimSpace(commandErr.Stderr) == "" {
 			return "", false, nil
 		}
 		return "", false, err
@@ -131,8 +133,8 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 }
 
 // LastCommitTouching returns `git log -1 --format='%h %s'` for a literal
-// top-level path, or an error when the path has no commit or is outside the
-// checkout.
+// top-level path. It returns an empty string when the path has no commit and
+// an error when the git command fails.
 func LastCommitTouching(ctx context.Context, runner Runner, repo, path string) (string, error) {
 	return runner.Run(ctx, repo, "log", "-1", "--format=%h %s", "--", ":(top,literal)"+path)
 }

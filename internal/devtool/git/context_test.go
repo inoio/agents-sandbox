@@ -3,10 +3,11 @@ package git
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 type fakeContextRunner struct {
@@ -242,6 +243,14 @@ func TestConfigGet(t *testing.T) {
 		}
 	})
 
+	t.Run("exit one with stderr is a malformed config key, not unset", func(t *testing.T) {
+		wantErr := &CommandError{Stderr: "error: key does not contain a section: bad", ExitCode: 1}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if _, _, err := ConfigGet(context.Background(), runner, "repo", "bad"); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+
 	t.Run("other errors propagate", func(t *testing.T) {
 		wantErr := &CommandError{Stderr: "fatal: bad config", ExitCode: 128}
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
@@ -329,8 +338,6 @@ func writeFakeGit(t *testing.T, script string) string {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "git")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o750); err != nil {
-		t.Fatalf("write fake git: %v", err)
-	}
+	testutil.WriteExecutable(t, path, []byte("#!/bin/sh\n"+script))
 	return dir
 }

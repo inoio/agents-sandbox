@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestCommandError(t *testing.T) {
@@ -114,9 +115,7 @@ func testBinary(t *testing.T) string {
 func writeFakeGH(t *testing.T, dir, script string) {
 	t.Helper()
 	path := filepath.Join(dir, "gh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o750); err != nil {
-		t.Fatalf("write fake gh: %v", err)
-	}
+	testutil.WriteExecutable(t, path, []byte("#!/bin/sh\n"+script))
 }
 
 func TestDefaultRunner(t *testing.T) {

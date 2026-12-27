@@ -843,6 +843,50 @@ func TestGateClauseTwoSources(t *testing.T) {
 		assertGatePass(t, code, stdout, "review at head from coderabbit")
 	})
 
+	t.Run("permission is read once per login", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{
+			gateReview("magro", gateHeadSHA, "Reviewed the change."),
+			gateReview("magro", gateHeadSHA, "Also checked the tests."),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from human")
+		permissionCalls := 0
+		for _, call := range f.gh.calls {
+			if strings.Contains(call, "/collaborators/magro/permission") {
+				permissionCalls++
+			}
+		}
+		if permissionCalls != 1 {
+			t.Errorf("permission reads = %d, want 1; calls = %v", permissionCalls, f.gh.calls)
+		}
+	})
+
+	t.Run("empty permission is treated as none", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.permissions["blank"] = ""
+		f.gh.reviews = []gh.Review{gateReview("blank", gateHeadSHA, "LGTM.")}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "no-review", "request a review")
+	})
+
+	t.Run("non-CodeRabbit issue comments are ignored as review sources", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1")}
+		f.gh.comments = []gh.IssueComment{{User: gh.User{Login: "someone"}, Body: "not a review"}}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
+	})
+
 	t.Run("unreadable reviews, comments, runner, and classifier fail closed", func(t *testing.T) {
 		t.Parallel()
 		readFailure := &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}

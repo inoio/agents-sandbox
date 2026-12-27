@@ -1162,6 +1162,39 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 			t.Errorf("failed snapshot printed path: %s", stdout)
 		}
 	})
+
+	t.Run("reviews page cap fails closed", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.meta = func(pr int) (string, error) {
+			return unitMetaJSON(pr, func(pull map[string]any) {
+				pull["reviews"].(map[string]any)["pageInfo"] = map[string]any{
+					"hasPreviousPage": true, "startCursor": "cursor",
+				}
+			}), nil
+		}
+		fake.olderReviews["cursor"] = unitOlderReviewsPageJSON(nil, true, "cursor")
+		code, stdout, stderr, _, _, _ := runStateForTest(t, fake, baseOptions)
+		if code != 1 || !strings.Contains(stderr, "reviews did not finish after 1000 pages") {
+			t.Fatalf("status = %d, stderr = %q, want page-cap failure", code, stderr)
+		}
+		if strings.Contains(stdout, "snapshot:") {
+			t.Errorf("failed snapshot printed path: %s", stdout)
+		}
+	})
+
+	t.Run("threads page cap fails closed", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.threads = func(int, string) (string, error) {
+			return unitThreadsPageJSON(nil, true, "cursor"), nil
+		}
+		code, stdout, stderr, _, _, _ := runStateForTest(t, fake, baseOptions)
+		if code != 1 || !strings.Contains(stderr, "reviewThreads did not finish after 1000 pages") {
+			t.Fatalf("status = %d, stderr = %q, want page-cap failure", code, stderr)
+		}
+		if strings.Contains(stdout, "snapshot:") {
+			t.Errorf("failed snapshot printed path: %s", stdout)
+		}
+	})
 }
 
 func TestStateDiscovery(t *testing.T) {

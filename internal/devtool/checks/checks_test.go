@@ -320,6 +320,23 @@ func TestWaitLatestSelection(t *testing.T) {
 		}
 	})
 
+	t.Run("equal non-empty startedAt keeps the later entry", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.allReplies = []ghReply{{stdout: checksJSON(
+			checkEntry("lint", "cancel", "2026-12-17T19:00:00Z"),
+			checkEntry("lint", "pass", "2026-12-17T19:00:00Z"),
+		)}}
+
+		status, stdout, stderr := runWait(t, Options{}, fake, clock, sleeper)
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		}
+		if stdout != "checks: all pass at "+testHead+"\n" {
+			t.Errorf("stdout = %q", stdout)
+		}
+	})
+
 	t.Run("empty startedAt is newest", func(t *testing.T) {
 		fake, clock, sleeper := newWaitHarness()
 		fake.allReplies = []ghReply{
@@ -417,6 +434,38 @@ func TestWaitRequiredOnly(t *testing.T) {
 		}
 		if !slices.Contains(fake.calls, "pr checks 42 --required --json name,bucket,startedAt") {
 			t.Errorf("calls = %v, want required checks read", fake.calls)
+		}
+		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt") {
+			t.Errorf("calls = %v, want no plain checks read", fake.calls)
+		}
+	})
+
+	t.Run("pending required check retries", func(t *testing.T) {
+		fake, clock, sleeper := newWaitHarness()
+		fake.requiredReplies = []ghReply{
+			{stdout: checksJSON(checkEntry("lint", "pending", ""))},
+			{stdout: checksJSON(checkEntry("lint", "pass", ""))},
+		}
+
+		status, stdout, stderr := runWait(
+			t,
+			Options{RequiredOnly: true, Interval: time.Second},
+			fake,
+			clock,
+			sleeper,
+		)
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
+		}
+		if !strings.Contains(stderr, "checks pending; retrying in 1s") {
+			t.Errorf("stderr = %q, want pending diagnostic", stderr)
+		}
+		if stdout != "checks: required checks pass at "+testHead+"\n" {
+			t.Errorf("stdout = %q", stdout)
+		}
+		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
+			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
 		}
 		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt") {
 			t.Errorf("calls = %v, want no plain checks read", fake.calls)

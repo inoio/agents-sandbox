@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func classifierDeps(repoRoot string) Deps {
@@ -27,9 +29,7 @@ func writeClassifierScript(t *testing.T, body string) string {
 		t.Fatalf("mkdir ci: %v", err)
 	}
 	path := filepath.Join(dir, "classify-changes.sh")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o750); err != nil {
-		t.Fatalf("write classifier: %v", err)
-	}
+	testutil.WriteExecutable(t, path, []byte("#!/bin/sh\n"+body+"\n"))
 	return root
 }
 
