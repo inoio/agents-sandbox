@@ -199,8 +199,6 @@ func snapshotStatePull(
 		}
 		if computingGate {
 			verdict = gateVerdict(ctx, deps, pr, pull.HeadRefOid)
-		} else {
-			verdict = ""
 		}
 		if verdict != "fail(review-read-failed)" {
 			break
@@ -608,9 +606,7 @@ func stateRow(pull statePull) string {
 		gate = *pull.Gate
 	}
 	head := pull.HeadRefOid
-	if len(head) > 12 {
-		head = head[:12]
-	}
+	head = head[:min(len(head), 12)]
 	queue := "not-queued"
 	if pull.Queue.InQueue {
 		position := "?"

@@ -47,7 +47,6 @@ var (
 	summaryFindingsStartPattern = regexp.MustCompile(`^\*\*(Architecture findings|Retained concerns)\*\*\s*$`)
 	summaryBulletPattern        = regexp.MustCompile(`^\s*- `)
 	failedPreMergeStartPattern  = regexp.MustCompile(`(?i)^Failed pre-merge checks:\s*$`)
-	failedCheckItemPattern      = regexp.MustCompile(`^-\s*[^:\n]+:`)
 	failedCheckCapturePattern   = regexp.MustCompile(`^-\s*([^:\n]+):`)
 	renderedFailedCheckPattern  = regexp.MustCompile(`pre-merge-checks-(warning|failed)`)
 	renderedTableWarningPattern = regexp.MustCompile(`pre-merge-checks-(?:warning|failed)[^)]*\)&nbsp;(.+?)\s*\|`)
@@ -87,10 +86,7 @@ func OutsideCode(body string) string {
 // leading spaces as markdown does.
 func closesCodeFence(line, fence string) bool {
 	for range 3 {
-		if !strings.HasPrefix(line, " ") {
-			break
-		}
-		line = line[1:]
+		line = strings.TrimPrefix(line, " ")
 	}
 	return strings.HasPrefix(line, fence)
 }
@@ -119,10 +115,10 @@ func GreptileSummaryFor(body, sha string) bool {
 
 //deadcode:ignore reason="stacked follow-up #1508 wires this from the Greptile waiter; remove the marker when it lands"
 func greptileScore(body string) string {
-	if match := greptileScorePattern.FindStringSubmatch(body); len(match) > 1 {
+	if match := greptileScorePattern.FindStringSubmatch(body); match != nil {
 		return match[1]
 	}
-	if match := greptileConfidencePattern.FindStringSubmatch(body); len(match) > 1 {
+	if match := greptileConfidencePattern.FindStringSubmatch(body); match != nil {
 		return match[1]
 	}
 	return checkBucketUnknown
@@ -198,7 +194,7 @@ func CodeRabbitSummaryCommit(body string) string {
 	commit := ""
 	for _, line := range riskLines(body) {
 		match := coverageCapturePattern.FindStringSubmatch(line)
-		if len(match) < 2 {
+		if match == nil {
 			continue
 		}
 		var coverage struct {
@@ -270,7 +266,6 @@ func promptFindings(prompt string) []string {
 	flush := func() {
 		if hasCurrent {
 			findings = append(findings, current)
-			current = ""
 			hasCurrent = false
 		}
 	}
@@ -278,16 +273,16 @@ func promptFindings(prompt string) []string {
 		switch {
 		case promptFindingsStartPattern.MatchString(line):
 			inFindings = true
-		case inFindings && reviewCommentsAtPattern.MatchString(line):
+		case reviewCommentsAtPattern.MatchString(line):
 			flush()
-		case inFindings && sectionHeading(line):
+		case sectionHeading(line):
 			inFindings = false
 			flush()
 		case inFindings && strings.HasPrefix(line, "- "):
 			flush()
 			current = strings.TrimPrefix(line, "- ")
 			hasCurrent = true
-		case inFindings && hasCurrent && strings.TrimSpace(line) != "":
+		case strings.TrimSpace(line) != "":
 			current += " " + strings.TrimSpace(line)
 		}
 	}
@@ -303,7 +298,6 @@ func summaryFindings(body string) []string {
 	flush := func() {
 		if hasCurrent {
 			findings = append(findings, current)
-			current = ""
 			hasCurrent = false
 		}
 	}
@@ -312,14 +306,14 @@ func summaryFindings(body string) []string {
 		switch {
 		case summaryFindingsStartPattern.MatchString(line):
 			inside = true
-		case inside && (trimmed == "" || strings.HasPrefix(line, "**") || strings.HasPrefix(line, "<")):
+		case trimmed == "" || strings.HasPrefix(line, "**") || strings.HasPrefix(line, "<"):
 			flush()
 			inside = false
 		case inside && summaryBulletPattern.MatchString(line):
 			flush()
 			current = strings.TrimSpace(summaryBulletPattern.ReplaceAllString(line, ""))
 			hasCurrent = true
-		case inside && hasCurrent:
+		default:
 			current += " " + trimmed
 		}
 	}
@@ -341,10 +335,10 @@ func promptFailedPreMergeChecks(prompt string) []string {
 		switch {
 		case failedPreMergeStartPattern.MatchString(line):
 			inside = true
-		case inside && sectionHeading(line):
+		case sectionHeading(line):
 			inside = false
-		case inside && failedCheckItemPattern.MatchString(line):
-			if match := failedCheckCapturePattern.FindStringSubmatch(line); len(match) > 1 {
+		case inside:
+			if match := failedCheckCapturePattern.FindStringSubmatch(line); match != nil {
 				checks = append(checks, strings.TrimSpace(match[1]))
 			}
 		}
@@ -369,15 +363,15 @@ func renderedFailedPreMergeChecks(body string) []string {
 
 func renderedCheckName(line string) string {
 	if strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
-		if match := renderedTableWarningPattern.FindStringSubmatch(line); len(match) > 1 {
+		if match := renderedTableWarningPattern.FindStringSubmatch(line); match != nil {
 			return match[1]
 		}
-		if match := renderedTableRowPattern.FindStringSubmatch(line); len(match) > 1 {
+		if match := renderedTableRowPattern.FindStringSubmatch(line); match != nil {
 			return match[1]
 		}
 		return ""
 	}
-	if match := renderedStrongPattern.FindStringSubmatch(line); len(match) > 1 {
+	if match := renderedStrongPattern.FindStringSubmatch(line); match != nil {
 		return match[1]
 	}
 	return ""
@@ -511,7 +505,7 @@ func latestReviewCandidate(
 		if !matches(candidate) {
 			continue
 		}
-		if !found || candidate.submittedAt >= selected.submittedAt {
+		if candidate.submittedAt >= selected.submittedAt {
 			selected = candidate
 			found = true
 		}
