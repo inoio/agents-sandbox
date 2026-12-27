@@ -150,7 +150,7 @@ func pageReachesPastCutoff[T any](batch []T, createdAt func(T) string, cutoff in
 		return false
 	}
 	minimum := first.Unix()
-	for _, record := range batch {
+	for _, record := range batch[1:] {
 		parsed, err := parseTimestamp(createdAt(record))
 		if err != nil {
 			return false

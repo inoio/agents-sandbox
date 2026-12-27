@@ -171,9 +171,17 @@ func TestDeadlineNilClockAndBackwardsClock(t *testing.T) {
 	}
 	clock := &fakeClock{now: time.Unix(200, 0)}
 	deadline := NewDeadline(clock, 10*time.Second)
+	zeroBeforeBackwards := NewDeadline(clock, 0)
+	negativeBeforeBackwards := NewDeadline(clock, -5*time.Second)
 	clock.now = time.Unix(100, 0)
 	if got := deadline.Remaining(); got != 10*time.Second {
 		t.Fatalf("Remaining with backwards clock = %s, want 10s capped at timeout", got)
+	}
+	if got := zeroBeforeBackwards.Remaining(); got != 0 {
+		t.Fatalf("Remaining for zero timeout with backwards clock = %s, want 0", got)
+	}
+	if got := negativeBeforeBackwards.Remaining(); got != 0 {
+		t.Fatalf("Remaining for negative timeout with backwards clock = %s, want 0", got)
 	}
 
 	zero := NewDeadline(clock, 0)

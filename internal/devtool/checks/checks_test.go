@@ -1143,3 +1143,15 @@ func TestEvaluateVerdictRequiredOnlyIgnoresAdvisory(t *testing.T) {
 		t.Fatalf("verdict = %+v, want pass with no advisory", got)
 	}
 }
+
+func TestEvaluateVerdictSkipsRequiredNameInAllAndKeepsLaterAdvisory(t *testing.T) {
+	all := []check{
+		{Name: "aaa-lint", Bucket: bucketFail},
+		{Name: "codecov/patch", Bucket: bucketFail},
+	}
+	required := []check{{Name: "aaa-lint", Bucket: bucketPass}}
+	got := evaluateVerdict(all, required, false)
+	if got.kind != verdictPass || !slices.Equal(got.advisory, []string{"codecov/patch=fail"}) {
+		t.Fatalf("verdict = %+v, want pass with codecov/patch=fail advisory", got)
+	}
+}

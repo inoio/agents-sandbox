@@ -595,6 +595,10 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 }
 
 func TestRealClockTimerAndEarlyTermination(t *testing.T) {
+	if now := (realClock{}).Now(); now.IsZero() {
+		t.Fatal("realClock.Now returned the zero time")
+	}
+
 	started := time.Now()
 	(realClock{}).Sleep(20 * time.Millisecond)
 	if elapsed := time.Since(started); elapsed < 10*time.Millisecond {
