@@ -152,7 +152,7 @@ func printFixingCommit(ctx context.Context, deps Deps, path string, stdout io.Wr
 			commit = strings.TrimSpace(value)
 		}
 	}
-	if path != "" && commit != "" {
+	if commit != "" {
 		fmt.Fprintf(stdout, "fixing commit: %s\n", commit)
 		return
 	}

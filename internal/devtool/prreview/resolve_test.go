@@ -3,13 +3,17 @@ package prreview
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 type fakeResolveGH struct {
@@ -228,7 +232,7 @@ func TestResolveFailures(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("status = %d, want 1", code)
 		}
-		for _, want := range []string{"hidden until", "PRR_pending"} {
+		for _, want := range []string{"hidden until", "PRR_pending", "HTTP 422", "Unprocessable Entity"} {
 			if !strings.Contains(stderr, want) {
 				t.Errorf("stderr %q does not contain %q", stderr, want)
 			}
@@ -239,6 +243,20 @@ func TestResolveFailures(t *testing.T) {
 			if resolveCallIndex(ghFake.calls, needle) < 0 {
 				t.Errorf("missing call %s:\n%s", needle, strings.Join(ghFake.calls, "\n"))
 			}
+		}
+	})
+
+	t.Run("empty repository never authorizes a thread", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeResolveGH()
+		ghFake.repoName = ""
+		ghFake.scopeJSON = `{"data":{"node":{"path":"docs/example.md","pullRequest":{"number":42,"repository":{"nameWithOwner":""}}}}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "an unknown repository") ||
+			!strings.Contains(stderr, "refusing the resolve") {
+			t.Fatalf("status = %d, stderr = %q, want ownership refusal", code, stderr)
 		}
 	})
 
@@ -290,7 +308,8 @@ func TestResolveFailures(t *testing.T) {
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_unreadable", Reply: "Fixed.", PrintFixingCommit: false,
 		})
-		if code != 1 || !strings.Contains(stderr, "could not read thread PRRT_unreadable") {
+		if code != 1 || !strings.Contains(stderr, "could not read thread PRRT_unreadable") ||
+			!strings.Contains(stderr, "HTTP 404") {
 			t.Fatalf("status = %d, stderr = %q, want thread read refusal", code, stderr)
 		}
 		if resolveCallIndex(ghFake.calls, "addPullRequestReviewThreadReply") >= 0 {
@@ -306,7 +325,8 @@ func TestResolveFailures(t *testing.T) {
 		code, _, stderr := runResolveForTest(t, ghFake, gitFake, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.", PrintFixingCommit: false,
 		})
-		if code != 1 || !strings.Contains(stderr, "could not read the repository") {
+		if code != 1 || !strings.Contains(stderr, "could not read the repository") ||
+			!strings.Contains(stderr, "HTTP 500") {
 			t.Fatalf("status = %d, stderr = %q, want repository read failure", code, stderr)
 		}
 		if resolveCallIndex(ghFake.calls, "addPullRequestReviewThreadReply") >= 0 {
@@ -339,11 +359,47 @@ func TestResolveFailures(t *testing.T) {
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.", PrintFixingCommit: false,
 		})
 		if code != 1 || !strings.Contains(stderr, "could not read the review that owns it") ||
-			!strings.Contains(stderr, "stays hidden") {
+			!strings.Contains(stderr, "stays hidden") || !strings.Contains(stderr, "HTTP 500") {
 			t.Fatalf("status = %d, stderr = %q, want hidden reply failure", code, stderr)
 		}
 		if resolveCallIndex(ghFake.calls, "resolveReviewThread") >= 0 {
 			t.Error("resolved thread after failing to read owning review")
+		}
+	})
+
+	t.Run("null owning review node reports the hidden reply", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeResolveGH()
+		ghFake.reviewOwnerJSON = `{"data":{"node":null}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "could not read the review that owns it") {
+			t.Fatalf("status = %d, stderr = %q, want hidden reply failure", code, stderr)
+		}
+	})
+
+	t.Run("null pull request review reports the hidden reply", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeResolveGH()
+		ghFake.reviewOwnerJSON = `{"data":{"node":{}}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "could not read the review that owns it") {
+			t.Fatalf("status = %d, stderr = %q, want hidden reply failure", code, stderr)
+		}
+	})
+
+	t.Run("malformed owning review response stays unread", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeResolveGH()
+		ghFake.reviewOwnerJSON = `{"data":{"node":{"pullRequestReview":{"id":"PRR_partial","state":"COMMENTED"}},"node":123}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "could not read the review that owns it") {
+			t.Fatalf("status = %d, stderr = %q, want hidden reply failure", code, stderr)
 		}
 	})
 
@@ -358,8 +414,8 @@ func TestResolveFailures(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("status = %d, want 1", code)
 		}
-		if !strings.Contains(stderr, "could not resolve thread") {
-			t.Errorf("stderr = %q, want resolve failure", stderr)
+		if !strings.Contains(stderr, "could not resolve thread") || !strings.Contains(stderr, "HTTP 500") {
+			t.Errorf("stderr = %q, want resolve failure with gh stderr", stderr)
 		}
 		if !strings.Contains(stdout, "review: submitted PRR_pending") {
 			t.Errorf("stdout = %q, want pending review submitted", stdout)
@@ -479,6 +535,19 @@ func TestResolveScopeAndReplyEdges(t *testing.T) {
 		if owner, number, path := threadScopeDetails(scope); owner != "" || number != "" || path != "docs/x.md" {
 			t.Fatalf("nil pull request = %q %q %q", owner, number, path)
 		}
+		var missingOwner threadScopeResponse
+		if err := json.Unmarshal(
+			[]byte(`{"data":{"node":{"path":"docs/x.md","pullRequest":{"number":42,"repository":{}}}}}`),
+			&missingOwner,
+		); err != nil {
+			t.Fatalf("unmarshal scope: %v", err)
+		}
+		if owner, number, path := threadScopeDetails(
+			missingOwner,
+		); owner != "" || number != "42" ||
+			path != "docs/x.md" {
+			t.Fatalf("missing owner = %q %q %q", owner, number, path)
+		}
 	})
 
 	t.Run("unknown repository and pull request display", func(t *testing.T) {
@@ -501,8 +570,36 @@ func TestResolveScopeAndReplyEdges(t *testing.T) {
 		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
 			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
 		})
-		if code != 1 || !strings.Contains(stderr, "could not post the reply to thread PRRT_abc") {
+		if code != 1 || !strings.Contains(stderr, "could not post the reply to thread PRRT_abc") ||
+			!strings.Contains(stderr, "HTTP 500") {
 			t.Fatalf("status = %d stderr = %q", code, stderr)
 		}
 	})
+
+	t.Run("pull request one is accepted", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeResolveGH()
+		ghFake.scopeJSON = `{"data":{"node":{"path":"docs/example.md","pullRequest":{"number":1,"repository":{"nameWithOwner":"inoio/agents-sandbox"}}}}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 1, ThreadID: "PRRT_abc", PrintFixingCommit: true,
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, stderr = %q, want 0", code, stderr)
+		}
+	})
+}
+
+func TestResolveUsesDefaultDeps(t *testing.T) {
+	binDir := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(binDir, "gh"), []byte(
+		"#!/bin/sh\nprintf 'HTTP 500: fake gh\\n' >&2\nexit 1\n",
+	))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	code := Resolve(context.Background(), ResolveOptions{
+		PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+	}, Deps{}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "could not read thread PRRT_abc") {
+		t.Fatalf("status = %d stderr = %q, want default gh failure to be reported", code, stderr.String())
+	}
 }

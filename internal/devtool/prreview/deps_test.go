@@ -15,6 +15,13 @@ func TestDefaultDepsAndWithDefaults(t *testing.T) {
 	if zero.GH == nil || zero.Git == nil || zero.Clock == nil || zero.Sleeper == nil {
 		t.Fatalf("withDefaults(Deps{}) = %+v", zero)
 	}
+	if zero.RepoRoot != "/trusted/checkout" {
+		t.Fatalf("withDefaults(Deps{}) RepoRoot = %q, want the environment value", zero.RepoRoot)
+	}
+	explicitRoot := (Deps{RepoRoot: "/explicit/checkout"}).withDefaults()
+	if explicitRoot.RepoRoot != "/explicit/checkout" {
+		t.Fatalf("withDefaults explicit RepoRoot = %q, want it preserved", explicitRoot.RepoRoot)
+	}
 	partialGH := (Deps{GH: defaults.GH, Git: defaults.Git}).withDefaults()
 	if partialGH.Clock == nil || partialGH.Sleeper == nil {
 		t.Fatalf("withDefaults(partial GH/Git) = %+v", partialGH)

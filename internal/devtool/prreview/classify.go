@@ -14,7 +14,10 @@ import (
 // ClassifyChanges runs the repository's single change classifier over paths
 // and returns its `code=` result. It requires DEVTOOL_REPO_ROOT (or Deps.RepoRoot)
 // to locate the trusted checkout holding ci/classify-changes.sh.
-var createClassifierTemp = os.CreateTemp
+var (
+	createClassifierTemp = os.CreateTemp
+	closeClassifierTemp  = func(file *os.File) error { return file.Close() }
+)
 
 func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, error) {
 	if deps.RepoRoot == "" {
@@ -34,7 +37,7 @@ func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, erro
 		content += "\n"
 	}
 	_, writeErr := file.WriteString(content)
-	closeErr := file.Close()
+	closeErr := closeClassifierTemp(file)
 	if writeErr != nil || closeErr != nil {
 		return false, fmt.Errorf("could not write a changed-files list: %w", errors.Join(writeErr, closeErr))
 	}
@@ -42,6 +45,7 @@ func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, erro
 		Dir:   "",
 		Env:   nil,
 		Stdin: nil,
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="Grace -1 and 0 both satisfy grace <= 0 and use the default one-second grace"
 		Grace: 0,
 	})
 	if err != nil {

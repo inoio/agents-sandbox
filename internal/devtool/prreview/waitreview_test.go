@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 const (
@@ -369,9 +372,13 @@ func waitEditedComment(createdAt, updatedAt, body string) gh.IssueComment {
 }
 
 func waitLabelEvent(createdAt string) gh.IssueEvent {
+	return mustIssueEvent("labeled", "review-ready", createdAt)
+}
+
+func mustIssueEvent(eventName, label, createdAt string) gh.IssueEvent {
 	var event gh.IssueEvent
-	event.Event = "labeled"
-	event.Label = gh.Label{Name: "review-ready"}
+	event.Event = eventName
+	event.Label = gh.Label{Name: label}
 	event.CreatedAt = createdAt
 	return event
 }
@@ -508,6 +515,23 @@ func TestWaitReviewHeadMobility(t *testing.T) {
 		}
 		if !strings.Contains(stdout, "the head moved") {
 			t.Errorf("stdout = %q, want the head-moved message", stdout)
+		}
+	})
+
+	t.Run("a transient head read failure does not count as a moved head", func(t *testing.T) {
+		h := newWaitHarness(t, waitPassReply())
+		h.gh.setHeadReplies(
+			waitError("HTTP 502\n"),
+			waitBody(`{"headRefOid":"`+waitTestHead+`"}`),
+		)
+
+		status, stdout, stderr := h.run()
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr)
+		}
+		if !strings.Contains(stdout, "pass (review at head from delegated)") {
+			t.Errorf("stdout = %q, want the pass verdict", stdout)
 		}
 	})
 
@@ -668,6 +692,9 @@ func TestWaitReviewTimeout(t *testing.T) {
 			"review-gate: PR #42: next: request a review\n"
 		if stdout != want {
 			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+		if delays := h.sleeper.recordedDelays(); len(delays) != 0 {
+			t.Errorf("sleeps = %v, want none after the deadline expired", delays)
 		}
 	})
 
@@ -927,6 +954,85 @@ func TestSelectWaitNotice(t *testing.T) {
 			wantKind: "",
 			wantBody: "",
 		},
+		{
+			name:     "ordinary comment is not a request anchor",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitHumanComment(waitBeforeHead, "LGTM"),
+				waitCodeRabbitComment(waitNoticedAfterHead, waitRateLimitNotice),
+			},
+			timeline: nil,
+			wantKind: "",
+			wantBody: "",
+		},
+		{
+			name:     "non-labeled event with review-ready label is ignored",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitCodeRabbitComment(waitNoticedAfterHead, waitRateLimitNotice),
+			},
+			timeline: []gh.IssueEvent{mustIssueEvent("closed", "review-ready", waitBeforeHead)},
+			wantKind: "",
+			wantBody: "",
+		},
+		{
+			name:     "labeled event with another label is ignored",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitCodeRabbitComment(waitNoticedAfterHead, waitRateLimitNotice),
+			},
+			timeline: []gh.IssueEvent{mustIssueEvent("labeled", "bug", waitBeforeHead)},
+			wantKind: "",
+			wantBody: "",
+		},
+		{
+			name:     "a matching label after a non-matching event anchors",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitCodeRabbitComment(waitNoticedAfterHead, waitRateLimitNotice),
+			},
+			timeline: []gh.IssueEvent{
+				mustIssueEvent("closed", "", waitBeforeHead),
+				waitLabelEvent(waitLabeledBefore),
+			},
+			wantKind: "rate-limit",
+			wantBody: waitRateLimitNotice,
+		},
+		{
+			name:     "notice updated at the anchor time is selected",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitHumanComment(waitRequestedAt, "@coderabbitai review"),
+				waitCodeRabbitComment(waitRequestedAt, waitRateLimitNotice),
+			},
+			timeline: nil,
+			wantKind: "rate-limit",
+			wantBody: waitRateLimitNotice,
+		},
+		{
+			name:     "stale notice does not stop a later fresh notice",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitHumanComment(waitRequestedAt, "@coderabbitai review"),
+				waitCodeRabbitComment(waitNoticedAfterHead, waitRateLimitNotice),
+				waitCodeRabbitComment(waitNoticedAfterReq, waitRateLimitNotice),
+			},
+			timeline: nil,
+			wantKind: "rate-limit",
+			wantBody: waitRateLimitNotice,
+		},
+		{
+			name:     "a non-notice comment does not stop a later notice",
+			headTime: "",
+			comments: []gh.IssueComment{
+				waitHumanComment(waitRequestedAt, "@coderabbitai review"),
+				waitCodeRabbitComment(waitNoticedAfterReq, waitSummaryQuoting),
+				waitCodeRabbitComment(waitNoticedAfterReq, waitRateLimitNotice),
+			},
+			timeline: nil,
+			wantKind: "rate-limit",
+			wantBody: waitRateLimitNotice,
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1036,6 +1142,9 @@ func TestWaitReviewNotices(t *testing.T) {
 		if len(delays) != 1 || delays[0] != time.Second {
 			t.Errorf("sleeps = %v, want [1s]", delays)
 		}
+		if got := h.gh.count("timeline"); got != 1 {
+			t.Errorf("timeline reads = %d, want 1; a failed comments read must skip the timeline", got)
+		}
 	})
 
 	t.Run("a failed timeline read skips the notice pass", func(t *testing.T) {
@@ -1053,6 +1162,9 @@ func TestWaitReviewNotices(t *testing.T) {
 		}
 		if strings.Contains(stdout, "Review limit reached") {
 			t.Errorf("stdout = %q, notice should be skipped on timeline failure", stdout)
+		}
+		if !strings.Contains(stdout, "no confirmed review at "+waitTestHead) {
+			t.Errorf("stdout = %q, want the timeout verdict after the skipped notice pass", stdout)
 		}
 	})
 
@@ -1088,8 +1200,8 @@ func TestWaitReviewNotices(t *testing.T) {
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stdout: %s", status, stdout)
 		}
-		if got := h.gh.count("commit"); got != waitHeadTimeAttempts {
-			t.Errorf("commit reads = %d, want %d", got, waitHeadTimeAttempts)
+		if got := h.gh.count("commit"); got != 3 {
+			t.Errorf("commit reads = %d, want 3", got)
 		}
 	})
 
@@ -1104,6 +1216,21 @@ func TestWaitReviewNotices(t *testing.T) {
 
 		if status != 6 {
 			t.Fatalf("status = %d, want 6", status)
+		}
+	})
+
+	t.Run("the head commit time anchors notices after a request", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.gh.setCommitReplies(waitCommitBody("2026-06-01T00:03:00Z"))
+		h.gh.setCommentReplies(waitCommentsBody(t,
+			waitHumanComment(waitRequestedAt, "@coderabbitai review"),
+			waitCodeRabbitComment("2026-06-01T00:02:00Z", waitRateLimitNotice),
+		))
+
+		status, stdout, _ := h.run()
+
+		if status != 1 || strings.Contains(stdout, "Review limit reached") {
+			t.Fatalf("status = %d stdout = %q, want notice before the head commit ignored", status, stdout)
 		}
 	})
 }
@@ -1192,6 +1319,41 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("nil gate defaults to the production gate", func(t *testing.T) {
+		fixture := newGateFixture()
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(
+			context.Background(),
+			WaitOptions{PullRequest: 42, HeadSHA: gateHeadSHA, Timeout: 0, Interval: time.Second},
+			nil,
+			fixture.deps(),
+			&stdout,
+			&stderr,
+		)
+		if status != 1 || !strings.Contains(stdout.String(), "fail (no-review)") {
+			t.Fatalf(
+				"status = %d stdout = %q stderr = %q, want production gate no-review",
+				status,
+				stdout.String(),
+				stderr.String(),
+			)
+		}
+	})
+
+	t.Run("context cancellation after the gate returns timeout", func(t *testing.T) {
+		h := newWaitHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		h.gate.handler = func(context.Context, GateOptions, int, io.Writer, io.Writer) int {
+			cancel()
+			return waitGateUsageExit
+		}
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(ctx, h.options, h.gate.evaluate, waitHarnessDeps(h), &stdout, &stderr)
+		if status != waitOutcomeTimeout || strings.Contains(stdout.String(), "gate exited 2") {
+			t.Fatalf("status = %d stdout = %q, want timeout after cancellation", status, stdout.String())
+		}
+	})
+
 	t.Run("context cancellation at loop top", func(t *testing.T) {
 		h := newWaitHarness(t, waitFailReply("no-review"))
 		h.options.Timeout = 10 * time.Second
@@ -1206,6 +1368,9 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 		status := WaitReview(ctx, h.options, h.gate.evaluate, deps, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
+		}
+		if got := len(h.gate.calls); got != 1 {
+			t.Errorf("gate calls = %d, want 1; a canceled context must stop before polling", got)
 		}
 	})
 
@@ -1274,6 +1439,9 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
+		if strings.TrimSpace(stdout.String()) != "" {
+			t.Errorf("stdout = %q, want empty on cancellation during the clamped sleep", stdout.String())
+		}
 	})
 
 	t.Run("sleeper error ends the wait", func(t *testing.T) {
@@ -1324,4 +1492,312 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 			t.Fatalf("reportNotice = %d, want timeout", got)
 		}
 	})
+}
+
+func (h *waitHarness) newRun(ctx context.Context, stdout, stderr io.Writer) *waitReviewRun {
+	return &waitReviewRun{
+		ctx:         ctx,
+		options:     h.options,
+		gate:        h.gate.evaluate,
+		deps:        waitHarnessDeps(h),
+		stdout:      stdout,
+		stderr:      stderr,
+		deadline:    poll.NewDeadline(h.clock, h.options.Timeout),
+		lastVerdict: "",
+		headTime:    "",
+	}
+}
+
+func waitCanceledContext(t *testing.T, canceled <-chan error, what string) {
+	t.Helper()
+	select {
+	case err := <-canceled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s child context err = %v, want canceled", what, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("%s child context was not canceled", what)
+	}
+}
+
+func TestWaitReviewRunStateTransitions(t *testing.T) {
+	t.Run("pollHeadMoved returns zero when the head matches or cannot be read", func(t *testing.T) {
+		h := newWaitHarness(t)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		if exit, done := run.pollHeadMoved(); exit != 0 || done {
+			t.Fatalf("pollHeadMoved matching = %d, %t; want 0, false", exit, done)
+		}
+		h.gh.setHeadReplies(waitError("HTTP 502\n"))
+		if exit, done := run.pollHeadMoved(); exit != 0 || done {
+			t.Fatalf("pollHeadMoved unreadable = %d, %t; want 0, false", exit, done)
+		}
+	})
+
+	t.Run("handleGateStatus preserves its counters and continuation exit", func(t *testing.T) {
+		h := newWaitHarness(t)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		run.lastVerdict = "review-gate: PR #42: fail (review-read-failed)"
+		if count, exit, done := run.handleGateStatus(waitGateUsageExit, 2); count != 2 ||
+			exit != waitOutcomeCannotFix || !done {
+			t.Fatalf("usage handleGateStatus = %d, %d, %t; want 2, cannot-fix, true", count, exit, done)
+		}
+		if count, exit, done := run.handleGateStatus(1, 2); count != 3 ||
+			exit != waitOutcomeCannotFix || !done {
+			t.Fatalf("limit handleGateStatus = %d, %d, %t; want 3, cannot-fix, true", count, exit, done)
+		}
+		run.lastVerdict = "review-gate: PR #42: fail (no-review)"
+		if count, exit, done := run.handleGateStatus(1, 1); count != 0 || exit != 0 || done {
+			t.Fatalf("reset handleGateStatus = %d, %d, %t; want 0, 0, false", count, exit, done)
+		}
+		run.lastVerdict = "review-gate: PR #42: fail (review-read-failed)"
+		if count, exit, done := run.handleGateStatus(1, 0); count != 1 || exit != 0 || done {
+			t.Fatalf("continuing handleGateStatus = %d, %d, %t; want 1, 0, false", count, exit, done)
+		}
+	})
+}
+
+func TestWaitReviewReportedReviewOutcomes(t *testing.T) {
+	t.Run("canceled context", func(t *testing.T) {
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		h := newWaitHarness(t)
+		run := h.newRun(canceledCtx, io.Discard, io.Discard)
+		if count, exit, done := run.handleReportedReview(); count != 0 ||
+			exit != waitOutcomeTimeout || !done {
+			t.Fatalf("canceled = %d, %d, %t; want 0, timeout, true", count, exit, done)
+		}
+	})
+
+	t.Run("moved head", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.gh.setHeadReplies(waitBody(`{"headRefOid":"` + waitTestMoved + `"}`))
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		if count, exit, done := run.handleReportedReview(); count != 0 ||
+			exit != waitOutcomeHeadMoved || !done {
+			t.Fatalf("moved = %d, %d, %t; want 0, moved, true", count, exit, done)
+		}
+	})
+
+	t.Run("confirmed review", func(t *testing.T) {
+		h := newWaitHarness(t)
+		var stdout, stderr bytes.Buffer
+		run := h.newRun(context.Background(), &stdout, &stderr)
+		run.lastVerdict = "verdict"
+		if count, exit, done := run.handleReportedReview(); count != 0 ||
+			exit != waitOutcomePass || !done || !strings.Contains(stdout.String(), "verdict") {
+			t.Fatalf("confirmed = %d, %d, %t stdout=%q", count, exit, done, stdout.String())
+		}
+	})
+
+	t.Run("unconfirmed review", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.gh.setHeadReplies(waitError("HTTP 502\n"))
+		var stdout, stderr bytes.Buffer
+		run := h.newRun(context.Background(), &stdout, &stderr)
+		if count, exit, done := run.handleReportedReview(); count != 0 || exit != 0 || done ||
+			!strings.Contains(stderr.String(), "could not be re-read") {
+			t.Fatalf("unconfirmed = %d, %d, %t stderr=%q", count, exit, done, stderr.String())
+		}
+	})
+}
+
+func TestWaitReviewSleepAndConfirmation(t *testing.T) {
+	t.Run("sleepUntilNextPoll reports its exact return values", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.options.Timeout = time.Second
+		h.options.Interval = 2 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		run := h.newRun(ctx, io.Discard, io.Discard)
+		run.deps.Sleeper = poll.SleeperFunc(func(context.Context, time.Duration) error {
+			cancel()
+			return nil
+		})
+		if exit, done := run.sleepUntilNextPoll(); exit != waitOutcomeTimeout || !done {
+			t.Fatalf("clamped canceled sleep = %d, %t; want timeout, true", exit, done)
+		}
+
+		h = newWaitHarness(t)
+		h.options.Timeout = 10 * time.Second
+		h.options.Interval = time.Second
+		run = h.newRun(context.Background(), io.Discard, io.Discard)
+		if exit, done := run.sleepUntilNextPoll(); exit != 0 || done {
+			t.Fatalf("normal sleep = %d, %t; want 0, false", exit, done)
+		}
+	})
+
+	t.Run("confirmHead reports a moved head as unconfirmed", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.gh.setHeadReplies(waitBody(`{"headRefOid":"` + waitTestMoved + `"}`))
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		confirmed, movedTo := run.confirmHead()
+		if confirmed || movedTo != waitTestMoved {
+			t.Fatalf("confirmHead = %t, %q; want false, %q", confirmed, movedTo, waitTestMoved)
+		}
+	})
+}
+
+func TestWaitReviewReadHeadTime(t *testing.T) {
+	t.Run("canceled context skips reads", func(t *testing.T) {
+		h := newWaitHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		run := h.newRun(ctx, io.Discard, io.Discard)
+		if got := run.readHeadTime(); got != "" || h.gh.count("commit") != 0 {
+			t.Fatalf("canceled readHeadTime = %q commits=%d, want empty and no reads", got, h.gh.count("commit"))
+		}
+	})
+
+	t.Run("child context is canceled after a read", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.options.Timeout = time.Hour
+		canceled := make(chan error, 1)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		wrapped := h.gh
+		run.deps.GH = gh.RunnerFunc(func(callCtx context.Context, args ...string) (string, error) {
+			if len(args) >= 2 && args[0] == "api" && strings.Contains(args[1], "/commits/") {
+				go func() {
+					<-callCtx.Done()
+					canceled <- callCtx.Err()
+				}()
+			}
+			return wrapped.Run(callCtx, args...)
+		})
+		if got := run.readHeadTime(); got != waitHeadCommitTime {
+			t.Fatalf("readHeadTime = %q, want %q", got, waitHeadCommitTime)
+		}
+		waitCanceledContext(t, canceled, "commit")
+	})
+
+	t.Run("error body is ignored", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.gh.setCommitReplies(
+			waitReply{
+				body: waitCommitBody("2026-06-02T00:00:00Z").body,
+				err:  &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1},
+			},
+			waitCommitBody(waitHeadCommitTime),
+		)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		if got := run.readHeadTime(); got != waitHeadCommitTime || h.gh.count("commit") != 2 {
+			t.Fatalf(
+				"error-body readHeadTime = %q commits=%d, want %q after retry",
+				got,
+				h.gh.count("commit"),
+				waitHeadCommitTime,
+			)
+		}
+	})
+
+	t.Run("malformed body is ignored", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.gh.setCommitReplies(
+			waitBody(`{"commit":{"committer":{"date":"2026-06-02T00:00:00Z"}},"commit":123}`),
+			waitCommitBody(waitHeadCommitTime),
+		)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		if got := run.readHeadTime(); got != waitHeadCommitTime || h.gh.count("commit") != 2 {
+			t.Fatalf(
+				"malformed readHeadTime = %q commits=%d, want %q after retry",
+				got,
+				h.gh.count("commit"),
+				waitHeadCommitTime,
+			)
+		}
+	})
+}
+
+func TestWaitReviewChildContextsAreCanceled(t *testing.T) {
+	t.Run("runGate cancels its child context after the gate returns", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.options.Timeout = time.Hour
+		canceled := make(chan error, 1)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		run.gate = func(
+			ctx context.Context,
+			_ GateOptions,
+			_ Deps,
+			stdout, _ io.Writer,
+		) int {
+			go func() {
+				<-ctx.Done()
+				canceled <- ctx.Err()
+			}()
+			_, _ = io.WriteString(stdout, "verdict\n")
+			return 1
+		}
+		if status := run.runGate(); status != 1 || run.lastVerdict != "verdict" {
+			t.Fatalf("runGate = %d verdict %q", status, run.lastVerdict)
+		}
+		waitCanceledContext(t, canceled, "gate")
+	})
+
+	t.Run("readNotice cancels its reads and fails closed", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.options.Timeout = time.Hour
+		commentsCanceled := make(chan error, 1)
+		timelineCanceled := make(chan error, 1)
+		run := h.newRun(context.Background(), io.Discard, io.Discard)
+		wrapped := h.gh
+		run.deps.GH = gh.RunnerFunc(func(callCtx context.Context, args ...string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "/comments"):
+				go func() {
+					<-callCtx.Done()
+					commentsCanceled <- callCtx.Err()
+				}()
+			case strings.Contains(joined, "/timeline"):
+				go func() {
+					<-callCtx.Done()
+					timelineCanceled <- callCtx.Err()
+				}()
+			}
+			return wrapped.Run(callCtx, args...)
+		})
+		if _, found := run.readNotice(); found {
+			t.Fatal("readNotice found a notice with no request")
+		}
+		waitCanceledContext(t, commentsCanceled, "comments")
+		waitCanceledContext(t, timelineCanceled, "timeline")
+
+		h = newWaitHarness(t)
+		h.gh.setTimelineReplies(waitError("HTTP 500\n"))
+		run = h.newRun(context.Background(), io.Discard, io.Discard)
+		if _, found := run.readNotice(); found {
+			t.Fatal("readNotice reported a notice after a timeline failure")
+		}
+
+		h = newWaitHarness(t)
+		h.gh.setCommentReplies(waitError("HTTP 502\n"))
+		run = h.newRun(context.Background(), io.Discard, io.Discard)
+		if _, found := run.readNotice(); found || h.gh.count("timeline") != 0 {
+			t.Fatalf("comments failure read timeline %d times, found=%t; want neither", h.gh.count("timeline"), found)
+		}
+	})
+}
+
+func TestWaitReviewUsesDefaultDeps(t *testing.T) {
+	binDir := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(binDir, "gh"), []byte(
+		"#!/bin/sh\nprintf 'HTTP 500: fake gh\\n' >&2\nexit 1\n",
+	))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	status := WaitReview(
+		context.Background(),
+		WaitOptions{PullRequest: 42, HeadSHA: waitTestHead, Timeout: time.Second, Interval: time.Second},
+		func(context.Context, GateOptions, Deps, io.Writer, io.Writer) int { return waitGateUsageExit },
+		Deps{},
+		&stdout,
+		&stderr,
+	)
+	if status != waitOutcomeCannotFix {
+		t.Fatalf(
+			"status = %d, want %d; stdout=%s stderr=%s",
+			status,
+			waitOutcomeCannotFix,
+			stdout.String(),
+			stderr.String(),
+		)
+	}
 }
