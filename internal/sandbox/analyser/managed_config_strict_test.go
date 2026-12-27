@@ -850,8 +850,9 @@ func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
 }
 
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
-	require.Equal(t,
-		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
+	require.Equal(
+		t,
+		"the provider custom reaching proxy.example, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
 			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
@@ -862,7 +863,8 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 				EnvVar:   "ANTHROPIC_API_KEY",
 			},
 			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
-		}))
+		}),
+	)
 }
 
 func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
@@ -894,6 +896,16 @@ func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T
 	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
 	require.NotContains(t, findings[0].Evidence.Summary, "openrouter.ai")
 	require.NotContains(t, findings[0].Evidence.Summary, "proxy.example")
+}
+
+func TestStrictWriteBackProviderEntryConsentNamesItsEndpoint(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"custom":{"options":{"baseURL":"https://proxy.example/v1"}}}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary, "the provider custom reaching proxy.example")
 }
 
 func TestStrictWriteBackWithoutASnippetRequiresTheSecretsOfUnchangedReferences(t *testing.T) {

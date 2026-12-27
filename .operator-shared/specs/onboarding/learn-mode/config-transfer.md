@@ -175,7 +175,9 @@ structural and secrecy checks.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
   small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
-  final merge. Provider-entry and web-search consent do the same; API-key consent names its known, checked host. The
+  final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
+  Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
+  names its known, checked host. The
   finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
   will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
