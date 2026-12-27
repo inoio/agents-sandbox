@@ -2738,6 +2738,57 @@ func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
 	}
 }
 
+// The baseline is judged against what this run provisioned, and only when it
+// provisioned all of it.
+func TestGuardWriteBackBaselineJudgesWhatTheRunProvisioned(t *testing.T) {
+	const member = "/home/dev/.config/opencode/opencode.json"
+	content := []byte(`{"model":"a/b"}`)
+	for name, tc := range map[string]struct {
+		baseline map[string][]byte
+		writeErr error
+		kept     bool
+	}{
+		"same content":        {baseline: map[string][]byte{member: content}, kept: true},
+		"failed provisioning": {writeErr: errors.New("write boom")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			policy, _ := transfer.WriteBackPolicyFor(k.Agent)
+			generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+				return nil, true
+			})
+			err := (&learn.Run{}).RecordManagedBaseline(k, tc.baseline, true, generation, policy, nil)
+			if err != nil {
+				t.Fatalf("RecordManagedBaseline: %v", err)
+			}
+			configFiles := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{member: content}}
+			fs := msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+			fs.WriteErr = tc.writeErr
+			ui := termiotest.NewTestMock(t)
+
+			guardWriteBackBaseline(k, configFiles, func() {
+				sb := &msbtest.MockSandbox{FSValue_: fs}
+				if err := reprovision.Provision(
+					context.Background(),
+					sb,
+					configFiles,
+					&ui,
+				); !errors.Is(
+					err,
+					tc.writeErr,
+				) {
+					t.Fatalf("Provision error = %v, want %v", err, tc.writeErr)
+				}
+			}, &ui)
+
+			if _, err := learn.ReadManagedBaseline(k); (err == nil) != tc.kept {
+				t.Errorf("ReadManagedBaseline error = %v, want the baseline kept = %v", err, tc.kept)
+			}
+		})
+	}
+}
+
 // A unit file added on the host leaves the provisioned effect as it was, but the
 // running VM does not hold it, so a continued session's baseline is dropped.
 func TestGuardWriteBackBaselineDropsTheBaselineOverAnUnappliedUnitFile(t *testing.T) {

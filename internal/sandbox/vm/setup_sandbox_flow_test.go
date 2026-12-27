@@ -852,6 +852,15 @@ func TestSetUpSandboxWritesHookScriptsWheneverItRunsBootHooks(t *testing.T) {
 			pending: ownedPendingLiveModify(LiveModifyMounts, "mount-token", func() error { return nil }),
 			writes:  true,
 		},
+		"created VM with a superseded mount record": {
+			boot: VMBootCreated,
+			pending: LiveModifyPending{
+				Kind:       LiveModifyMounts,
+				Token:      "mount-token",
+				StillOwner: func() (bool, error) { return false, nil },
+			},
+			writes: true,
+		},
 		"superseded mount record": {
 			boot: VMBootConnected,
 			pending: LiveModifyPending{

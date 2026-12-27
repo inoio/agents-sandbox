@@ -337,3 +337,15 @@ func TestMockSandboxHandleConfigMountsStrict(t *testing.T) {
 		t.Errorf("ConfigMountsStrict() error = %v, want the configured MountsStrictErr", err)
 	}
 }
+
+func TestTestFSRemoveForgetsTheFile(t *testing.T) {
+	fs := NewTestFS(map[string][]byte{"/f": []byte("x")})
+
+	if err := fs.Remove(context.Background(), "/f"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	if exists, _ := fs.Exists(context.Background(), "/f"); exists {
+		t.Error("the removed file still exists")
+	}
+}
