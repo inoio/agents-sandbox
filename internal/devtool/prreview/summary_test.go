@@ -47,6 +47,8 @@ func TestCheckBucket(t *testing.T) {
 		{"check cancelled", "CheckRun", "COMPLETED", "CANCELLED", "", "fail"},
 		{"check timed out", "CheckRun", "COMPLETED", "TIMED_OUT", "", "fail"},
 		{"check action required", "CheckRun", "COMPLETED", "ACTION_REQUIRED", "", "fail"},
+		{"check startup failure", "CheckRun", "COMPLETED", "STARTUP_FAILURE", "", "fail"},
+		{"check stale", "CheckRun", "COMPLETED", "STALE", "", "fail"},
 		{"check unknown", "CheckRun", "COMPLETED", "NEW_CONCLUSION", "", "unknown"},
 		{"status pass", "StatusContext", "", "", "SUCCESS", "pass"},
 		{"status pending", "StatusContext", "", "", "PENDING", "pending"},
@@ -133,6 +135,35 @@ func TestCodeRabbitSummaryCommit(t *testing.T) {
 					t.Errorf("CodeRabbitSummaryCommit = %q, want empty", got)
 				}
 			})
+		}
+	})
+	t.Run("malformed coverage after partial decode is ignored", func(t *testing.T) {
+		t.Parallel()
+		body := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+			unitRiskBlock(
+				`<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"`+unitHead+`","kind":123} -->`,
+			)
+		if got := CodeRabbitSummaryCommit(body); got != "" {
+			t.Errorf("CodeRabbitSummaryCommit = %q, want empty", got)
+		}
+	})
+	t.Run("an invalid coverage marker does not stop later markers", func(t *testing.T) {
+		t.Parallel()
+		body := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+			unitRiskBlock(
+				`<!-- final_review_risk_coverage:{"kind":} -->`+"\n"+unitCoverageMarker(unitHead, "reviewed"),
+			)
+		if got := CodeRabbitSummaryCommit(body); got != unitHead {
+			t.Errorf("CodeRabbitSummaryCommit = %q, want %q", got, unitHead)
+		}
+	})
+	t.Run("coverage after the risk block end is ignored", func(t *testing.T) {
+		t.Parallel()
+		body := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+			"<!-- final_review_risk_start -->\n<!-- final_review_risk_end -->\n" +
+			unitCoverageMarker(unitHead, "reviewed") + "\n"
+		if got := CodeRabbitSummaryCommit(body); got != "" {
+			t.Errorf("CodeRabbitSummaryCommit = %q, want empty", got)
 		}
 	})
 	t.Run("a reviewed summary retaining a closed skip section counts", func(t *testing.T) {
@@ -290,6 +321,13 @@ func TestSelectReviewBody(t *testing.T) {
 		if len(selected.Findings) != 0 {
 			t.Errorf("findings = %v, want none for a review object", selected.Findings)
 		}
+		if selected.Findings == nil || selected.FailedPreMergeChecks == nil {
+			t.Errorf(
+				"findings/checks = %#v/%#v, want non-nil empty slices",
+				selected.Findings,
+				selected.FailedPreMergeChecks,
+			)
+		}
 	})
 	t.Run("inline and nitpick prompts yield findings", func(t *testing.T) {
 		t.Parallel()
@@ -401,6 +439,73 @@ func TestSelectReviewBody(t *testing.T) {
 	})
 }
 
+func TestSelectReviewBodyCandidateFiltering(t *testing.T) {
+	t.Parallel()
+	t.Run("summary comment prompt findings win over rendered summary findings", func(t *testing.T) {
+		t.Parallel()
+		body := unitSummaryComment(unitHead,
+			"\n<summary>Prompt to fix all issues</summary>\n```\n"+
+				"Architecture findings:\n- Prompt finding.\n```\n"+
+				"\n**Architecture findings**\n- Summary finding.\n",
+		)
+		selected := selectReviewBody(nil, []gh.IssueComment{{
+			User:      gh.User{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body:      body,
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		}}, unitHead)
+		if selected == nil {
+			t.Fatal("selectReviewBody = nil")
+		}
+		if want := []string{"Prompt finding."}; !slices.Equal(selected.Findings, want) {
+			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		}
+	})
+	t.Run("a non-candidate review before a CodeRabbit review is skipped", func(t *testing.T) {
+		t.Parallel()
+		reviews := []stateReview{
+			{
+				Author: stateActor{Login: "human"},
+				State:  "COMMENTED",
+				Body:   "human review",
+				Commit: stateReviewCommit{OID: unitHead},
+			},
+			{
+				Author:      stateActor{Login: "coderabbitai"},
+				State:       "COMMENTED",
+				Body:        unitPromptBody,
+				Commit:      stateReviewCommit{OID: unitHead},
+				SubmittedAt: "2026-12-17T19:00:00Z",
+			},
+		}
+		selected := selectReviewBody(reviews, nil, unitHead)
+		if selected == nil || selected.Author != "coderabbitai" {
+			t.Errorf("selectReviewBody = %+v, want the CodeRabbit review after the human one", selected)
+		}
+	})
+	t.Run("summary comments by non-CodeRabbit authors are ignored", func(t *testing.T) {
+		t.Parallel()
+		comments := []gh.IssueComment{{
+			User:      gh.User{Login: "human"},
+			Body:      unitSummaryComment(unitHead),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		}}
+		if selected := selectReviewBody(nil, comments, unitHead); selected != nil {
+			t.Errorf("selectReviewBody = %+v, want nil for a human summary comment", selected)
+		}
+	})
+	t.Run("non-summary comments by CodeRabbit are ignored", func(t *testing.T) {
+		t.Parallel()
+		comments := []gh.IssueComment{{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      "not a summary",
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		}}
+		if selected := selectReviewBody(nil, comments, unitHead); selected != nil {
+			t.Errorf("selectReviewBody = %+v, want nil for a non-summary comment", selected)
+		}
+	})
+}
+
 func TestSummaryTriggerAndGreptileHelpers(t *testing.T) {
 	t.Parallel()
 	if !IsCodeRabbitTrigger("please @coderabbitai review this") {
@@ -418,7 +523,16 @@ func TestSummaryTriggerAndGreptileHelpers(t *testing.T) {
 	if IsCodeRabbitTrigger("```\nmake check\n    ```\n@coderabbitai review") {
 		t.Error("IsCodeRabbitTrigger = true after a four-space-indented line, want false")
 	}
+	if !IsCodeRabbitTrigger("   ```\n@coderabbitai review\n```\n@coderabbitai review") {
+		t.Error("IsCodeRabbitTrigger = false after an indented opening fence and unindented close, want true")
+	}
+	if !IsCodeRabbitTrigger("```\nmake check\n```\n@coderabbitai review") {
+		t.Error("IsCodeRabbitTrigger = false after an unindented closing fence, want true")
+	}
 
+	if GreptileSummaryFor("Last reviewed commit: "+unitHead, unitHead) {
+		t.Error("GreptileSummaryFor matched a body without its marker")
+	}
 	body := "<!-- greptile_summary -->\nConfidence Score: 4/5\nLast reviewed commit: " + unitHead + "\nFinding."
 	if !GreptileSummaryFor(body, unitHead) || GreptileSummaryFor(body, unitOlder) {
 		t.Error("GreptileSummaryFor did not match only the reviewed commit")
@@ -477,6 +591,9 @@ func TestSummaryEdgeCases(t *testing.T) {
 	if got := renderedCheckName("<strong>Strong check</strong>"); got != "Strong check" {
 		t.Fatalf("renderedCheckName strong = %q", got)
 	}
+	if got := renderedCheckName("plain text"); got != "" {
+		t.Fatalf("renderedCheckName plain = %q, want empty", got)
+	}
 	olderReview := stateReview{
 		Author: stateActor{Login: "coderabbitai"},
 		Body:   unitPromptBody,
@@ -513,5 +630,209 @@ func TestSummaryEdgeCases(t *testing.T) {
 	}
 	if got := threadTitle("## <b>Title</b>"); got != "Title" {
 		t.Fatalf("threadTitle = %q, want Title", got)
+	}
+}
+
+func TestUnquotedLines(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			"blank line inside a fence does not close it",
+			"```\n\nkeep\n```\noutside",
+			[]string{"outside"},
+		},
+		{
+			"fence marker with trailing text does not close it",
+			"```\n``` extra\ninside\n```\nafter",
+			[]string{"after"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := unquotedLines(tc.body); !slices.Equal(got, tc.want) {
+				t.Errorf("unquotedLines = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRateLimitNotice(t *testing.T) {
+	t.Parallel()
+	if !rateLimitNotice("> ## Review limit reached") {
+		t.Error("rateLimitNotice = false for the review-limit heading, want true")
+	}
+	if !rateLimitNotice("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->") {
+		t.Error("rateLimitNotice = false for the rate-limit marker, want true")
+	}
+	if rateLimitNotice("ordinary text") {
+		t.Error("rateLimitNotice = true for ordinary text, want false")
+	}
+}
+
+func TestRiskLines(t *testing.T) {
+	t.Parallel()
+	body := "<!-- final_review_risk_start -->\na\n<!-- final_review_risk_end -->\nb\n"
+	if got := riskLines(body); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("riskLines = %q, want [a]", got)
+	}
+}
+
+func TestPromptBlock(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"no marker ignores fence", "no prompt marker\n```\nstray\n```", ""},
+		{
+			"first marker wins",
+			"Prompt to fix all issues\n```\nfirst\n```\nPrompt to fix all issues\n```\nsecond\n```",
+			"first",
+		},
+		{
+			"marker line with a fence",
+			"``` Prompt to fix all issues\n```\ncontent\n```",
+			"content",
+		},
+		{"single delimiter returns following text", "Prompt to fix all issues\n```\ncontent", "content"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := promptBlock(tc.body); got != tc.want {
+				t.Errorf("promptBlock = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPromptFindings(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		prompt string
+		want   []string
+	}{
+		{
+			"review comments line ends current finding before stray text",
+			"Architecture findings:\n- First finding.\nReview comments at @foo.go:\nstray continuation.",
+			[]string{"First finding."},
+		},
+		{
+			"section heading ends findings before a later section stray text",
+			"Architecture findings:\n- First finding.\nOther checks:\nArchitecture findings:\nstray continuation.",
+			[]string{"First finding."},
+		},
+		{
+			"blank lines do not append to a finding",
+			"Architecture findings:\n- First finding.\n\ncontinuation after blank.",
+			[]string{"First finding. continuation after blank."},
+		},
+		{
+			"last finding flushes without a trailing section or newline",
+			"Architecture findings:\n- Last finding.",
+			[]string{"Last finding."},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := promptFindings(tc.prompt); !slices.Equal(got, tc.want) {
+				t.Errorf("promptFindings = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSummaryFindings(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			"blank line ends findings",
+			"**Architecture findings**\n- First.\n\nplain after blank.\n- stray bullet.",
+			[]string{"First."},
+		},
+		{
+			"html line ends findings",
+			"**Architecture findings**\n- First.\n<div>x</div>\nplain after html.",
+			[]string{"First."},
+		},
+		{
+			"bold heading ends findings",
+			"**Architecture findings**\n- First.\n**Other heading**\nplain after heading.",
+			[]string{"First."},
+		},
+		{
+			"section heading before a later section stray text",
+			"**Architecture findings**\n- First.\n\n**Retained concerns**\nstray after new section.",
+			[]string{"First."},
+		},
+		{
+			"consecutive bullets each become a finding",
+			"**Architecture findings**\n- First.\n- Second.",
+			[]string{"First.", "Second."},
+		},
+		{"stray bullet outside findings is ignored", "- **Minor:** Stray.", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := summaryFindings(tc.body); !slices.Equal(got, tc.want) {
+				t.Errorf("summaryFindings = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderedFailedPreMergeChecks(t *testing.T) {
+	t.Parallel()
+	if got := renderedFailedPreMergeChecks("<strong>Unrelated</strong>"); len(got) != 0 {
+		t.Errorf("renderedFailedPreMergeChecks unrelated = %q, want none", got)
+	}
+	line := "| pre-merge-checks-warning <b>Lint</b> | details |"
+	if got := renderedFailedPreMergeChecks(line); !slices.Equal(got, []string{"pre-merge-checks-warning Lint"}) {
+		t.Errorf("renderedFailedPreMergeChecks = %q, want stripped HTML name", got)
+	}
+}
+
+func TestLatestReviewCandidate(t *testing.T) {
+	t.Parallel()
+	candidate := func(author, submittedAt string) reviewCandidate {
+		return reviewCandidate{author: author, submittedAt: submittedAt}
+	}
+	all := func(reviewCandidate) bool { return true }
+	if _, found := latestReviewCandidate(nil, all); found {
+		t.Error("latestReviewCandidate(nil) found = true, want false")
+	}
+	latest, found := latestReviewCandidate([]reviewCandidate{
+		candidate("early", "2026-01-01T00:00:00Z"),
+		candidate("late", "2026-01-02T00:00:00Z"),
+	}, all)
+	if !found || latest.author != "late" {
+		t.Errorf("latestReviewCandidate = %+v, %v; want late, true", latest, found)
+	}
+	latest, found = latestReviewCandidate([]reviewCandidate{
+		candidate("late", "2026-01-02T00:00:00Z"),
+		candidate("early", "2026-01-01T00:00:00Z"),
+	}, all)
+	if !found || latest.author != "late" {
+		t.Errorf("latestReviewCandidate descending = %+v, %v; want late, true", latest, found)
+	}
+	tie, found := latestReviewCandidate([]reviewCandidate{
+		candidate("first", "same"),
+		candidate("second", "same"),
+	}, all)
+	if !found || tie.author != "second" {
+		t.Errorf("latestReviewCandidate tie = %+v, %v; want second, true", tie, found)
 	}
 }

@@ -181,6 +181,7 @@ type fakeStateGH struct {
 	calls         []string
 	headCalls     int
 	metaCallCount int
+	olderCalls    int
 }
 
 func newFakeStateGH() *fakeStateGH {
@@ -219,6 +220,7 @@ func (f *fakeStateGH) runner() gh.Runner {
 			case strings.Contains(query, "reviewThreads"):
 				return f.threads(unitAtoi(variables["n"]), variables["cursor"])
 			case strings.Contains(query, "reviews(last:50,before:"):
+				f.olderCalls++
 				if f.olderError != nil {
 					return "", f.olderError
 				}
@@ -505,6 +507,12 @@ func TestStateSnapshotTableAndJSON(t *testing.T) {
 	if !strings.Contains(stdout, "checks: the full statusCheckRollup set") {
 		t.Errorf("stdout missing checks footnote:\n%s", stdout)
 	}
+	if !strings.Contains(stdout, "body: CodeRabbit review or reviewed summary comment") {
+		t.Errorf("stdout missing body footnote:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "gate: ./scripts/devtool.sh pr-review-gate") {
+		t.Errorf("stdout missing gate footnote:\n%s", stdout)
+	}
 	if strings.Contains(stdout, "attention:") {
 		t.Errorf("stdout has attention footer without --attention:\n%s", stdout)
 	}
@@ -660,6 +668,10 @@ func TestStateNeedsAttention(t *testing.T) {
 			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
 			ReviewBody: &reviewBody{Findings: []string{"finding"}},
 		}, true},
+		{"empty review body", statePull{
+			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
+			ReviewBody: &reviewBody{},
+		}, false},
 		{"body failed premerge", statePull{
 			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
 			ReviewBody: &reviewBody{FailedPreMergeChecks: []string{"Title check"}},
@@ -671,6 +683,14 @@ func TestStateNeedsAttention(t *testing.T) {
 		{"queue locked", statePull{
 			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
 			Queue: stateQueue{InQueue: true, State: stateAt("LOCKED")},
+		}, false},
+		{"not queued with unmergeable state", statePull{
+			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
+			Queue: stateQueue{InQueue: false, State: stateAt("UNMERGEABLE")},
+		}, false},
+		{"queued without state", statePull{
+			Checks: passing, ReviewDecision: "NONE", MergeState: "CLEAN",
+			Queue: stateQueue{InQueue: true, State: nil},
 		}, false},
 		{
 			"gate pass",
@@ -923,6 +943,39 @@ func TestStateGateColumn(t *testing.T) {
 	})
 }
 
+func TestStateGatePassingVerdictStopsRetry(t *testing.T) {
+	t.Run("a passing verdict does not re-read the head", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.head = func(int) (string, error) {
+			return "moved-head", nil
+		}
+		gateCalls := 0
+		stubGateCall(t, func(context.Context, GateOptions, Deps) GateResult {
+			gateCalls++
+			return GateResult{Exit: 0, Detail: "review at head from delegated", Clause: ""}
+		})
+		code, stdout, stderr, _, _, _ := runStateForTest(t, fake, StateOptions{
+			Attention:    false,
+			NoGate:       false,
+			Mine:         false,
+			Search:       "",
+			PullRequests: []int{42},
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
+		}
+		if gateCalls != 1 {
+			t.Errorf("gate calls = %d, want 1", gateCalls)
+		}
+		if fake.headCalls != 0 {
+			t.Errorf("head calls = %d, want 0", fake.headCalls)
+		}
+		if got := stateTableCell(t, stdout, "42", "GATE"); got != "pass(review at head from delegated)" {
+			t.Errorf("GATE = %q", got)
+		}
+	})
+}
+
 func TestStatePagination(t *testing.T) {
 	t.Run("multi-page checks and threads complete", func(t *testing.T) {
 		fake := newFakeStateGH()
@@ -1035,6 +1088,74 @@ func TestStatePagination(t *testing.T) {
 		}
 		if strings.Contains(strings.Join(fake.calls, "\n"), "reviews(last:50,before:") {
 			t.Errorf("older reviews fetched despite latest CodeRabbit body:\n%s", strings.Join(fake.calls, "\n"))
+		}
+	})
+
+	t.Run("older review paging stops when the older page has no previous page", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.meta = func(pr int) (string, error) {
+			return unitMetaJSON(pr, func(pull map[string]any) {
+				pull["reviews"] = map[string]any{
+					"pageInfo": map[string]any{"hasPreviousPage": true, "startCursor": "cursor-old"},
+					"nodes":    []map[string]any{},
+				}
+			}), nil
+		}
+		fake.olderReviews["cursor-old"] = unitOlderReviewsPageJSON([]map[string]any{{
+			"author":      map[string]any{"login": "coderabbitai"},
+			"state":       "COMMENTED",
+			"body":        "",
+			"commit":      map[string]any{"oid": unitHead},
+			"submittedAt": "2026-12-17T19:00:00Z",
+		}}, false, "")
+		code, _, stderr, snapshot, _, _ := runStateForTest(t, fake, StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
+		}
+		if fake.olderCalls != 1 {
+			t.Errorf("older review calls = %d, want 1", fake.olderCalls)
+		}
+		if snapshot.Pulls[0].ReviewBody != nil {
+			t.Errorf("review_body = %+v, want nil", snapshot.Pulls[0].ReviewBody)
+		}
+	})
+
+	t.Run("a non-CodeRabbit review body does not stop older review paging", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.meta = func(pr int) (string, error) {
+			return unitMetaJSON(pr, func(pull map[string]any) {
+				pull["reviews"] = map[string]any{
+					"pageInfo": map[string]any{"hasPreviousPage": true, "startCursor": "cursor-old"},
+					"nodes": []map[string]any{{
+						"author":      map[string]any{"login": "human"},
+						"state":       "COMMENTED",
+						"body":        "human review body",
+						"commit":      map[string]any{"oid": unitHead},
+						"submittedAt": "2026-12-17T19:05:00Z",
+					}},
+				}
+			}), nil
+		}
+		fake.olderReviews["cursor-old"] = unitOlderReviewsPageJSON([]map[string]any{{
+			"author":      map[string]any{"login": "coderabbitai"},
+			"state":       "COMMENTED",
+			"body":        unitPromptBody,
+			"commit":      map[string]any{"oid": unitHead},
+			"submittedAt": "2026-12-17T19:00:00Z",
+		}}, false, "")
+		code, _, stderr, snapshot, _, _ := runStateForTest(t, fake, StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
+		}
+		if fake.olderCalls != 1 {
+			t.Errorf("older review calls = %d, want 1", fake.olderCalls)
+		}
+		if snapshot.Pulls[0].ReviewBody == nil || len(snapshot.Pulls[0].ReviewBody.Findings) != 1 {
+			t.Errorf("review_body = %+v, want older page's CodeRabbit finding", snapshot.Pulls[0].ReviewBody)
 		}
 	})
 }
@@ -1168,12 +1289,17 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 
 	t.Run("checks page cap fails closed", func(t *testing.T) {
 		fake := newFakeStateGH()
+		checksCalls := 0
 		fake.checks = func(int, string) (string, error) {
+			checksCalls++
 			return unitChecksPageJSON(nil, true, "cursor"), nil
 		}
 		code, stdout, stderr, _, _, _ := runStateForTest(t, fake, baseOptions)
 		if code != 1 || !strings.Contains(stderr, "did not finish after 1000 pages") {
 			t.Fatalf("status = %d, stderr = %q, want page-cap failure", code, stderr)
+		}
+		if checksCalls != 1000 {
+			t.Errorf("checks pages fetched = %d, want 1000", checksCalls)
 		}
 		if strings.Contains(stdout, "snapshot:") {
 			t.Errorf("failed snapshot printed path: %s", stdout)
@@ -1194,6 +1320,9 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr, "reviews did not finish after 1000 pages") {
 			t.Fatalf("status = %d, stderr = %q, want page-cap failure", code, stderr)
 		}
+		if fake.olderCalls != 1000 {
+			t.Errorf("older review pages fetched = %d, want 1000", fake.olderCalls)
+		}
 		if strings.Contains(stdout, "snapshot:") {
 			t.Errorf("failed snapshot printed path: %s", stdout)
 		}
@@ -1201,12 +1330,17 @@ func TestStateIncompleteReadsFailClosed(t *testing.T) {
 
 	t.Run("threads page cap fails closed", func(t *testing.T) {
 		fake := newFakeStateGH()
+		threadsCalls := 0
 		fake.threads = func(int, string) (string, error) {
+			threadsCalls++
 			return unitThreadsPageJSON(nil, true, "cursor"), nil
 		}
 		code, stdout, stderr, _, _, _ := runStateForTest(t, fake, baseOptions)
 		if code != 1 || !strings.Contains(stderr, "reviewThreads did not finish after 1000 pages") {
 			t.Fatalf("status = %d, stderr = %q, want page-cap failure", code, stderr)
+		}
+		if threadsCalls != 1000 {
+			t.Errorf("thread pages fetched = %d, want 1000", threadsCalls)
 		}
 		if strings.Contains(stdout, "snapshot:") {
 			t.Errorf("failed snapshot printed path: %s", stdout)
@@ -1388,6 +1522,30 @@ func TestStatePropagatesGHStderr(t *testing.T) {
 			wantError: "could not read its older reviews: " + firstLine,
 		},
 		{
+			name: "issue comments",
+			options: StateOptions{
+				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+			},
+			setup: func(fake *fakeStateGH) {
+				fake.comments = func(int) (string, error) {
+					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				}
+			},
+			wantError: "could not read its issue comments: " + firstLine,
+		},
+		{
+			name: "checks",
+			options: StateOptions{
+				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+			},
+			setup: func(fake *fakeStateGH) {
+				fake.checks = func(int, string) (string, error) {
+					return "", &gh.CommandError{Stderr: multiStderr, ExitCode: 1}
+				}
+			},
+			wantError: "could not read its checks: " + firstLine,
+		},
+		{
 			name: "review threads",
 			options: StateOptions{
 				Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
@@ -1532,11 +1690,31 @@ func TestStateEdgeCases(t *testing.T) {
 	})
 
 	t.Run("review body summary fallback", func(t *testing.T) {
-		if got := stateReviewBodySummary(nil); got != "-" {
-			t.Fatalf("nil body = %q, want -", got)
+		cases := []struct {
+			name string
+			body *reviewBody
+			want string
+		}{
+			{"nil", nil, "-"},
+			{"empty", &reviewBody{}, "body"},
+			{"one finding", &reviewBody{Findings: []string{"one"}}, "findings=1"},
+			{"two findings", &reviewBody{Findings: []string{"one", "two"}}, "findings=2"},
+			{"one premerge", &reviewBody{FailedPreMergeChecks: []string{"Title check"}}, "premerge=Title check"},
+			{
+				"findings and premerge",
+				&reviewBody{
+					Findings:             []string{"one"},
+					FailedPreMergeChecks: []string{"Title check", "Lint"},
+				},
+				"findings=1;premerge=Title check,Lint",
+			},
 		}
-		if got := stateReviewBodySummary(&reviewBody{}); got != "body" {
-			t.Fatalf("empty body = %q, want body", got)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := stateReviewBodySummary(tc.body); got != tc.want {
+					t.Errorf("stateReviewBodySummary = %q, want %q", got, tc.want)
+				}
+			})
 		}
 	})
 
@@ -1557,4 +1735,231 @@ func TestStateEdgeCases(t *testing.T) {
 			t.Fatalf("checks = %+v, want name ?", snapshot.Pulls[0].Checks)
 		}
 	})
+}
+
+func TestStateWritesOwnerOnlySnapshotWithTrailingNewline(t *testing.T) {
+	fake := newFakeStateGH()
+	var mode os.FileMode
+	var written []byte
+	previous := writeStateSnapshot
+	writeStateSnapshot = func(path string, data []byte, perm os.FileMode) error {
+		mode = perm
+		written = append([]byte(nil), data...)
+		return os.WriteFile(path, data, perm)
+	}
+	t.Cleanup(func() { writeStateSnapshot = previous })
+	code, _, stderr, _, _, _ := runStateForTest(t, fake, StateOptions{
+		Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+	})
+	if code != 0 {
+		t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
+	}
+	if mode != 0o600 {
+		t.Errorf("snapshot mode = %#o, want 0600", mode)
+	}
+	if len(written) == 0 || written[len(written)-1] != '\n' {
+		t.Errorf("snapshot data = %q, want trailing newline", written)
+	}
+	var snapshot stateSnapshot
+	if err := json.Unmarshal(written, &snapshot); err != nil {
+		t.Errorf("snapshot data is not JSON: %v", err)
+	}
+}
+
+func TestStateAppliesDepsDefaults(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+	var stdout, stderr bytes.Buffer
+	code := State(
+		context.Background(),
+		StateOptions{Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42}},
+		Deps{GH: newFakeStateGH().runner()},
+		&stdout,
+		&stderr,
+	)
+	if code != 0 {
+		t.Fatalf("status = %d, want 0; stderr %s", code, stderr.String())
+	}
+	snapshotPath := ""
+	for line := range strings.SplitSeq(stdout.String(), "\n") {
+		if rest, ok := strings.CutPrefix(line, "snapshot: "); ok {
+			snapshotPath = rest
+			break
+		}
+	}
+	if snapshotPath == "" {
+		t.Fatalf("stdout has no snapshot path:\n%s", stdout.String())
+	}
+	data, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	var snapshot stateSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatalf("parse snapshot: %v", err)
+	}
+	if snapshot.GeneratedAt == "" {
+		t.Error("generated_at is empty; clock default was not applied")
+	}
+}
+
+func TestResolveStatePullNumbers(t *testing.T) {
+	t.Parallel()
+	t.Run("no explicit numbers is usage without discovery", func(t *testing.T) {
+		t.Parallel()
+		var stderr bytes.Buffer
+		numbers, discovering, code := resolveStatePullNumbers(
+			context.Background(), Deps{}, StateOptions{}, &stderr,
+		)
+		if numbers != nil || discovering || code != 2 {
+			t.Errorf(
+				"resolveStatePullNumbers = %v, %v, %d; want nil, false, 2",
+				numbers, discovering, code,
+			)
+		}
+	})
+	t.Run("discovery failure keeps discovery mode", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeStateGH()
+		fake.list = func([]string) (string, error) {
+			return "", &gh.CommandError{Stderr: "HTTP 500", ExitCode: 1}
+		}
+		var stderr bytes.Buffer
+		numbers, discovering, code := resolveStatePullNumbers(
+			context.Background(),
+			Deps{GH: fake.runner()},
+			StateOptions{Mine: true},
+			&stderr,
+		)
+		if numbers != nil || !discovering || code != 1 {
+			t.Errorf(
+				"resolveStatePullNumbers = %v, %v, %d; want nil, true, 1",
+				numbers, discovering, code,
+			)
+		}
+	})
+	t.Run("empty discovery keeps discovery mode", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeStateGH()
+		fake.list = func([]string) (string, error) { return "[]", nil }
+		var stderr bytes.Buffer
+		numbers, discovering, code := resolveStatePullNumbers(
+			context.Background(),
+			Deps{GH: fake.runner()},
+			StateOptions{Mine: true},
+			&stderr,
+		)
+		if numbers != nil || !discovering || code != 2 {
+			t.Errorf(
+				"resolveStatePullNumbers = %v, %v, %d; want nil, true, 2",
+				numbers, discovering, code,
+			)
+		}
+	})
+}
+
+func TestCheckCursorVariables(t *testing.T) {
+	t.Parallel()
+	if got := checkCursorVariables(""); got != nil {
+		t.Errorf("checkCursorVariables(\"\") = %v, want nil", got)
+	}
+	want := []gh.Variable{{Name: "cursor", Value: "next", Typed: false}}
+	if got := checkCursorVariables("next"); !slices.Equal(got, want) {
+		t.Errorf("checkCursorVariables(next) = %v, want %v", got, want)
+	}
+}
+
+func TestBuildStatePullReviewDecision(t *testing.T) {
+	t.Parallel()
+	ptr := func(value string) *string { return &value }
+	cases := []struct {
+		name string
+		meta graphQLPullRequest
+		want string
+	}{
+		{"nil defaults to NONE", graphQLPullRequest{}, reviewDecisionNone},
+		{"approved", graphQLPullRequest{ReviewDecision: ptr("APPROVED")}, "APPROVED"},
+		{"changes requested", graphQLPullRequest{ReviewDecision: ptr("CHANGES_REQUESTED")}, "CHANGES_REQUESTED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := buildStatePull(tc.meta, nil, nil, nil, nil).ReviewDecision; got != tc.want {
+				t.Errorf("ReviewDecision = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnresolvedThreads(t *testing.T) {
+	t.Parallel()
+	resolved := stateThread{ID: "PRRT_resolved", IsResolved: true}
+	open := stateThread{ID: "PRRT_open", Path: "a.go", Line: 7}
+	open.Comments.Nodes = []stateThreadComment{{
+		Author: stateActor{Login: "reviewer"},
+		Body:   "### Title\n\nDetails.",
+	}}
+	got := unresolvedThreads([]stateThread{resolved, open})
+	if len(got) != 1 || got[0].ID != "PRRT_open" || got[0].Path != "a.go" ||
+		got[0].Line != 7 || got[0].Title != "Title" || got[0].Author != "reviewer" {
+		t.Fatalf("unresolvedThreads = %+v, want the open thread after a resolved one", got)
+	}
+	withoutComments := stateThread{ID: "PRRT_empty", Path: "b.go", Line: 2}
+	empty := unresolvedThreads([]stateThread{withoutComments})
+	if len(empty) != 1 || empty[0].Title != "" || empty[0].Author != "" {
+		t.Fatalf("unresolvedThreads without comments = %+v, want empty title and author", empty)
+	}
+}
+
+func TestWriteGHStderr(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no stderr", errors.New("plain error"), ""},
+		{"adds missing newline", &gh.CommandError{Stderr: "single line"}, "single line\n"},
+		{"keeps existing newline", &gh.CommandError{Stderr: "line\n"}, "line\n"},
+		{"preserves full text", &gh.CommandError{Stderr: "first\nsecond"}, "first\nsecond\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stderr bytes.Buffer
+			writeGHStderr(&stderr, tc.err)
+			if got := stderr.String(); got != tc.want {
+				t.Errorf("writeGHStderr = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStateCheckSummary(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		checks []stateCheck
+		want   string
+	}{
+		{"no checks", nil, "ok=0/0"},
+		{"passing and skipping only", []stateCheck{
+			{Name: "lint", Bucket: checkBucketPass},
+			{Name: "attest", Bucket: checkBucketSkipping},
+		}, "ok=2/2"},
+		{"all buckets", []stateCheck{
+			{Name: "lint", Bucket: checkBucketPass},
+			{Name: "test", Bucket: checkBucketFail},
+			{Name: "build", Bucket: checkBucketPending},
+			{Name: "mystery", Bucket: checkBucketUnknown},
+		}, "ok=1/4 fail=test pending=build unknown=mystery"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stateCheckSummary(tc.checks); got != tc.want {
+				t.Errorf("stateCheckSummary = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
