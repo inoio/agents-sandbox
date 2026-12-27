@@ -195,17 +195,6 @@ func holdsPathBelow(paths [][]string, keyPath []string) bool {
 	return slices.ContainsFunc(paths, func(path []string) bool { return pathWithin(path, keyPath) })
 }
 
-// removeMembers removes the member at each path, which document holds.
-func removeMembers(document *configdecode.TransferDocument, paths [][]string) {
-	for _, path := range paths {
-		last := len(path) - 1
-		parent := lookupMember(document, path[:last]...)
-		parent.Members = slices.DeleteFunc(parent.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == path[last]
-		})
-	}
-}
-
 // displayNames renders each path for a message. A segment is agent-writable, so
 // it shows only when it is a plain name that neither reads as a secret nor holds
 // one of the unit's credentials; any other is numbered.

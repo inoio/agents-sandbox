@@ -32,7 +32,6 @@ var refusalRank = map[TransferReason]int{
 	ReasonWriteBackChanged:       3,
 	ReasonBaselineMissing:        3,
 	ReasonValueOutsideDomain:     4,
-	ReasonOmittedEntryReferenced: 4,
 	ReasonOmittedEntryChanged:    4,
 	ReasonUnsupportedPath:        5,
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the highest rank orders last at any larger value"
@@ -62,9 +61,8 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonMCPHeaderUnsupported:   "it holds an MCP header the transfer cannot take",
 	ReasonCredentialEndpointPort: "it holds a credential for an endpoint on a port other than 443, where the sandbox " +
 		"inserts no secret",
-	ReasonBaselineMissing:        "the launch baseline was not recorded",
-	ReasonOmittedEntryReferenced: "a setting refers to an entry that is left out of the import",
-	ReasonOmittedEntryChanged:    "a setting the import asks about, or a script it calls, changed since",
+	ReasonBaselineMissing:     "the launch baseline was not recorded",
+	ReasonOmittedEntryChanged: "a setting the import asks about, or a script it calls, changed since",
 }
 
 // uncoveredSecretMeaning marks a write-back refusal for a secret reference
@@ -101,9 +99,8 @@ var reasonFixes = map[TransferReason]string{
 	ReasonUnauthorizedReference: "remove the reference, or move the value into a secret (`env.secret.yaml`)",
 	ReasonUnsupportedPath: "remove it, or set it in your user config's `" + userDirPlaceholder +
 		"/` directory",
-	ReasonValueOutsideDomain:     "change or remove the value",
-	ReasonOmittedEntryReferenced: "remove the setting that refers to it, or keep the entry",
-	ReasonOmittedEntryChanged:    "leave the config unchanged while the import asks",
+	ReasonValueOutsideDomain:  "change or remove the value",
+	ReasonOmittedEntryChanged: "leave the config unchanged while the import asks",
 	ReasonWriteBackChanged: "undo that change, or make it yourself: set a new value in the project's " +
 		"`.agents-sandbox/" + userDirPlaceholder + "/` directory, or delete a removed setting from the " +
 		"agents-sandbox config that sets it",
@@ -239,7 +236,7 @@ func renderPrimaryRefusal(
 		}
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonWriteBackChanged,
-		ReasonOmittedEntryReferenced, ReasonOmittedEntryChanged,
+		ReasonOmittedEntryChanged,
 		ReasonBaselineMissing, ReasonLimitExceeded:
 	case ReasonUnauthorizedReference:
 		return "Did not copy `" + file + "`: it uses a reference (`{env:…}`, `{file:…}`, or `${…}`)" + at +
@@ -302,7 +299,7 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 		ReasonSplitMCPServer,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
 		ReasonCredentialUnclassified, ReasonMCPHeaderUnsupported, ReasonCredentialConflict, ReasonDependencyMissing,
-		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded, ReasonOmittedEntryReferenced,
+		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded,
 		ReasonOmittedEntryChanged, ReasonCredentialEndpointPort:
 	}
 	return ""

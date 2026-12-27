@@ -390,8 +390,8 @@ func (run seedRun) unitRequest(
 		Shared: transfer.TransferRequest{
 			Path: "", Content: nil, Policy: nil, Direction: transfer.TransferSeed, UserPatterns: patterns,
 			DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
-			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil, Omit: nil,
-			OmitPaths: nil, PruneHooks: "", KeptHooks: nil,
+			LiteralPlaceholders: declared.LiteralPlaceholders, UnitDocuments: nil,
+			PruneHooks: "", KeptHooks: nil,
 			HookScripts:  run.hookScripts.check,
 			PrunePlugins: transfer.PluginSelection{Fingerprint: "", Left: nil},
 			// The walk sets LeftOut for each file.

@@ -10,6 +10,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -120,8 +121,9 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`features.web_2 = true`:                                    unreviewed,
 		`features = 1`:                                             outside,
 		`approval_policy = "on-request"`:                           "",
-		`approval_policy = "untrusted"`:                            "",
+		`approval_policy = "untrusted"`:                            outside,
 		`approval_policy = "never"`:                                unreviewed,
+		`approval_policy = 1`:                                      unreviewed,
 		`approval_policy.granular.rules = true`:                    unreviewed,
 		`sandbox_mode = "danger-full-access"`:                      "",
 		`sandbox_mode = "off"`:                                     outside,
@@ -168,6 +170,21 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		}
 		require.Equal(t, want, reasons(codexSeed(t, document).Refusals), document)
 	}
+}
+
+// codex does not start with the retired policy, so no consent takes it over.
+func TestCodexRefusesTheRetiredUntrustedApprovalPolicyDespiteConsent(t *testing.T) {
+	t.Parallel()
+	pattern, err := keypattern.Compile("approval_policy")
+	require.NoError(t, err)
+	request := codexRequest(`approval_policy = "untrusted"`)
+	request.UserPatterns = []keypattern.Pattern{pattern}
+
+	result := Transfer(request)
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals))
+	require.Contains(t, Render(codexConfigPath, codexPolicyName, TransferSeed, result.Refusals),
+		"codex no longer accepts `untrusted` and does not start with it")
 }
 
 func TestCodexPolicyDecidesTheBaseURL(t *testing.T) {
@@ -454,14 +471,17 @@ func TestCodexReviewedSettingsDoNotReferToAnOmittedServer(t *testing.T) {
 		"cursor":       "file_opener = \"cursor\"\n",
 		"never-listed": "",
 	} {
-		request := codexRequest(document + "\n[mcp_servers.\"" + name + "\"]\ncommand = \"x\"\n")
-		request.Omit = []OmitEntry{{Path: []string{"mcp_servers", name}}}
-		pattern, err := keypattern.Compile("mcp_servers.**")
-		require.NoError(t, err)
-		request.UserPatterns = []keypattern.Pattern{pattern}
-
-		require.Empty(t, Transfer(request).Refusals, name)
+		require.False(t, codexRefersToServer(t, document, name), name)
 	}
+}
+
+// codexRefersToServer reports whether the settings of document mention the MCP
+// server of that name.
+func codexRefersToServer(t *testing.T, document, name string) bool {
+	t.Helper()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte(document), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	return ReferencesOmittedEntry(codexTransferPolicy(), parsed, [][]string{{"mcp_servers", name}})
 }
 
 func TestCodexSettingsTheUserDeclaresStillReferToAnOmittedServer(t *testing.T) {
@@ -476,10 +496,7 @@ func TestCodexSettingsTheUserDeclaresStillReferToAnOmittedServer(t *testing.T) {
 		"another server":   "mcp_servers.jira.args = [\"--with\", \"docs\"]\n",
 		"a notify command": "notify = [\"docs\"]\n",
 	} {
-		request := codexRequest(document + "[mcp_servers.docs]\ncommand = \"x\"\n")
-		request.Omit = []OmitEntry{{Path: []string{"mcp_servers", "docs"}}}
-
-		require.Equal(t, []TransferReason{ReasonOmittedEntryReferenced}, reasons(Transfer(request).Refusals), name)
+		require.True(t, codexRefersToServer(t, document, "docs"), name)
 	}
 }
 
@@ -543,7 +560,6 @@ func TestCodexPolicyDropsStateAndHooksWithoutARefusal(t *testing.T) {
 
 	require.Equal(t, map[string]any{"model": "gpt-5"}, codexSettings(t, result))
 	require.Equal(t, [][]string{{"projects"}, {"notice"}, {"tui", "model_availability_nux"}}, result.DroppedState)
-	require.Empty(t, result.Omitted)
 	require.Nil(t, lookupMember(result.Original, "hooks"), "no later review sees the hooks")
 
 	result = codexSeed(t, "[tui]\ntheme = \"nord\"\n[tui.model_availability_nux]\n\"gpt-5\" = 3\n")
@@ -579,9 +595,7 @@ env = { JIRA_TOKEN = "abcd1234efgh" }
 	require.Len(t, result.Refusals, len(entries), "each entry refuses for itself")
 
 	request := codexRequest(document)
-	for _, entry := range entries {
-		request.Omit = append(request.Omit, OmitEntry{Path: entry})
-	}
+	request.LeftOut = entries
 	left := Transfer(request)
 	require.Empty(t, left.Refusals)
 	require.Equal(t, "gpt-5", codexSettings(t, left)["model"])

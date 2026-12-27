@@ -14,7 +14,7 @@ unit. A provider or model one copied member declares resolves in another member'
 in two members refuses the unit. The seed and the write-back parse, walk, merge and refuse a unit through one implementation in
 `transfer` (`WalkUnit`, `SplitRefusal`, `MergeUnit`), so they accept and refuse the same member sets: each copied member
 walks with the other copied members' documents in view, and an uncopied member (config.json) is parsed and refuses the
-unit when it holds a compared path or refers to an entry the seed leaves out. Reading the host files and rendering the
+unit when it holds a compared path. It may mention an entry the seed leaves out, since it is not installed. Reading the host files and rendering the
 refusals stay in the callers. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
@@ -145,7 +145,7 @@ structural and secrecy checks.
   below. An addition a consent covers is admitted.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
   aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
-  its own. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
+  its own. A table that only held such settings goes with them. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
   secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses, such as
   `apiKeyHelper`, still refuses the unit, and so does a changed path a user pattern covers. Equal bytes do not prove equal
@@ -515,7 +515,8 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
 What a left-out part or an omitted entry holds is replaced by no secret, so `UnitWalk.Residue` refuses the unit when a
 possible credential of it, or of a checked-only file, stands in a copied setting. It reads the removed values by key and shape
 (`removed_credentials.go`), not by the policy, so a value the walk refuses or cannot classify counts: a secret-named key,
-a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it, and any
+a credential shape, the argument of a secret-named flag, the value of a name/value record whose name marks it (a
+`${NAME}` or `{env:NAME}` reference in it is none), and any
 entry of an env, header or query table its rule does not clear. Values below 8 characters never count, since they stand in any config.
 
 ### claude-code `settings.json`
@@ -623,8 +624,9 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 
 - **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
   `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`,
-  `sandbox_mode`, and `approval_policy` with `on-request` or `untrusted`. `never`, `granular` and every path without a
-  row are left to the user tier. The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
+  `sandbox_mode`, and `approval_policy` with `on-request`. `never`, `granular` and every path without a
+  row are left to the user tier. `approval_policy = "untrusted"` refuses whatever the user tier says: codex does not
+  start with it (run with codex 0.172.0, read in the source of 0.180.0). The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
   `keyring` (both stores) and `ephemeral` (the login store) are left to the user tier: the VM probably has no keyring,
   and an ephemeral login is lost. The shape rules know every value codex 0.172.0 accepts as no credential.
 - **Features.** A feature is admitted by name (`codexFeatures`) only when it was reviewed to neither reduce an approval

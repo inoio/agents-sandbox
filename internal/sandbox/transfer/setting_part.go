@@ -186,7 +186,7 @@ func strongestEffect(effects []settingEffect) settingEffect {
 
 // mentionedBy returns the parts, of any file of the unit, that refer to the MCP
 // server p configures and stay when p is left out; none for a part that is no
-// server. What refers to a server is what the omission check says
+// server. What refers to a server is what the reference check says
 // (ReferencesOmittedEntry).
 func (p settingPart) mentionedBy(policy TransferPolicy, parts []settingPart) []int {
 	if p.mcpServer == "" {

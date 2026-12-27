@@ -253,7 +253,7 @@ This applies to codex when `experimental.strict-config-transfer` is `true`. The 
 then follows a policy reviewed against codex 0.180.0, and the file is copied whole or not at all:
 
 - Copied are the model and reasoning settings, size limits, `web_search`, `file_opener`, `sandbox_mode`,
-  `approval_policy` with `on-request` or `untrusted`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
+  `approval_policy` with `on-request`, `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`, the theme and
   a few display switches, and `model_providers` entries. `keyring` and `ephemeral` are yours to decide: the sandbox
   probably has no keyring, and an ephemeral login is lost. Comments are not copied.
 - Of `features`, only these switches are copied: `shell_tool`, `view_image`, `sleep_tool`, `unified_exec`,
@@ -267,6 +267,7 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
   [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
   [env secret]({% link configuration/secrets.md %}), which you add by hand.
 - Any other setting, `approval_policy = "never"` included, is yours to decide in the summary.
+- `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
 
 A provider needs a `base_url` with `https` and a host name, or one that points to your own machine, and a path of
 `/v1`, `/openai/v1`, `/api/v1` or none; you can take over another path in the summary. Its key is handled like this:
