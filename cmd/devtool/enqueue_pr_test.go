@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -283,6 +284,31 @@ func TestRunEnqueuePrUsageErrors(t *testing.T) {
 				t.Errorf("stderr = %q, want usage text", stderr.String())
 			}
 		})
+	}
+}
+
+func TestRunEnqueuePrAdmitPollsAcceptsCountsAboveTheTimeoutCeiling(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("value exceeds a 32-bit int")
+	}
+	const value = "9223372037"
+	var capture enqueueCapture
+	stubEnqueuePR(t, &capture)
+	var stdout, stderr bytes.Buffer
+	status := run(
+		[]string{"enqueue-pr", "42"},
+		&stdout,
+		&stderr,
+		envValues(map[string]string{"ENQUEUE_PR_ADMIT_POLLS": value}),
+	)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr = %q", status, stderr.String())
+	}
+	if !capture.called {
+		t.Fatal("enqueue.Run was not called")
+	}
+	if capture.options.AdmitPolls != 9223372037 {
+		t.Errorf("admit polls = %d, want %d", capture.options.AdmitPolls, 9223372037)
 	}
 }
 

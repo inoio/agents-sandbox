@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
@@ -153,10 +154,10 @@ func buildEnqueuePrOptions(
 	if !ok {
 		return options, false
 	}
-	admitPolls := int64(enqueue.DefaultAdmitPolls)
+	admitPolls := enqueue.DefaultAdmitPolls
 	if raw := getenv("ENQUEUE_PR_ADMIT_POLLS"); raw != "" {
-		value, valid := parsePositiveWholeSeconds(raw)
-		if !valid {
+		value, err := strconv.Atoi(raw)
+		if err != nil || !isPositiveWholeNumber(raw) {
 			fmt.Fprintf(
 				stderr,
 				"enqueue-pr: ENQUEUE_PR_ADMIT_POLLS must be a positive whole number: %s\n",
@@ -169,7 +170,7 @@ func buildEnqueuePrOptions(
 	options.RetryDelay = retryDelay
 	options.PollDelay = pollDelay
 	options.SettleDelay = settleDelay
-	options.AdmitPolls = int(admitPolls)
+	options.AdmitPolls = admitPolls
 	if version := getenv("ENQUEUE_PR_API_VERSION"); version != "" {
 		options.APIVersion = version
 	}
