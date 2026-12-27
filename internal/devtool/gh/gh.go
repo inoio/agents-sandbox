@@ -145,6 +145,8 @@ func APIPaginatedSlurp[T any](ctx context.Context, runner Runner, path string, e
 
 // APIPaginatedRaw runs `gh api <path> --paginate` and flattens the concatenated
 // JSON page arrays into one slice.
+//
+//deadcode:ignore reason="stacked follow-up #1508 wires this from the CodeRabbit sweep; remove the marker when it lands"
 func APIPaginatedRaw[T any](ctx context.Context, runner Runner, path string, extra ...string) ([]T, error) {
 	args := append([]string{apiSubcommand, path, "--paginate"}, extra...)
 	output, err := runner.Run(ctx, args...)
