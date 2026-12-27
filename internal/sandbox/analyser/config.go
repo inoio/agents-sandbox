@@ -423,15 +423,12 @@ func dropDisagreeingHeaderLimits(findings []Finding) {
 	disagreeing := map[string]bool{}
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			secret := write.Secret()
-			if secret == nil {
-				continue
-			}
-			limit, seen := first[secret.EnvVar]
-			if !seen {
-				first[secret.EnvVar] = secret.HeaderFields
-			} else if !slices.Equal(limit, secret.HeaderFields) {
-				disagreeing[secret.EnvVar] = true
+			if secret := write.Secret(); secret != nil {
+				if limit, seen := first[secret.EnvVar]; !seen {
+					first[secret.EnvVar] = secret.HeaderFields
+				} else if !slices.Equal(limit, secret.HeaderFields) {
+					disagreeing[secret.EnvVar] = true
+				}
 			}
 		}
 	}

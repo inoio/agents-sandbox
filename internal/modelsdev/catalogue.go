@@ -115,10 +115,8 @@ func (c *Catalogue) KeyHeadersFor(provider string) []string {
 // that provider's own host receives, and nil otherwise: an unlisted provider or
 // a gateway may take the key in a header of its own.
 func (c *Catalogue) ListedKeyHeadersFor(provider string, hosts []string) []string {
-	if _, listed := c.ProviderFor(provider); !listed {
-		return nil
-	}
-	// A provider without a fixed host has no own host, so every host is foreign.
+	// An unlisted id and a provider without a fixed host have no own host, so
+	// every host is foreign.
 	own, _ := c.OwnHost(provider)
 	isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
 	if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
