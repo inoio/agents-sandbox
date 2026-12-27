@@ -2,6 +2,7 @@ package backport
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -132,7 +133,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		options := openDefaults(t)
 		repo := options.Repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
 		}
@@ -153,7 +154,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
 		options.Repo = missing
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
 		}
@@ -173,7 +174,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -191,7 +192,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 			gh := &ghRecorder{view: view}
 			gh.install(t)
 			var stdout, stderr bytes.Buffer
-			status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+			status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 			if status != 1 {
 				t.Fatalf("status = %d, want 1", status)
 			}
@@ -210,7 +211,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		options := openDefaults(t)
 		options.ReleaseBranch = "release/2.3"
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -229,7 +230,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{view: "m7"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -246,7 +247,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		options := openDefaults(t)
 		options.TrackerIssue = "42"
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -279,7 +280,7 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -305,7 +306,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128", status)
 		}
@@ -326,7 +327,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4", status)
 		}
@@ -343,7 +344,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{viewErr: &gh.CommandError{Stderr: "gh: auth failed\n", ExitCode: 4}}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4", status)
 		}
@@ -362,7 +363,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128", status)
 		}
@@ -399,7 +400,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 			gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 			gh.install(t)
 			var stdout, stderr bytes.Buffer
-			status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+			status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 			if status != 128 {
 				t.Fatalf("status = %d, want 128", status)
 			}
@@ -420,7 +421,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
 		}
@@ -462,7 +463,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 				gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 				gh.install(t)
 				var stdout, stderr bytes.Buffer
-				status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+				status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 				if status != 128 {
 					t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
 				}
@@ -484,7 +485,7 @@ func TestRunOpenFailuresPropagate(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -510,7 +511,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -529,7 +530,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -549,7 +550,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 3 {
 			t.Fatalf("status = %d, want 3; stderr=%q", status, stderr.String())
 		}
@@ -573,7 +574,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 3 {
 			t.Fatalf("status = %d, want 3; stderr=%q", status, stderr.String())
 		}
@@ -600,7 +601,7 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
 		gh.install(t)
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(openDefaults(t), 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), openDefaults(t), 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
 		}
@@ -677,7 +678,7 @@ func TestRunOpenFragmentSymlinkSafety(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -712,7 +713,7 @@ func TestRunOpenFragmentSymlinkSafety(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -751,7 +752,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -793,7 +794,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = override
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -817,7 +818,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -841,7 +842,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
 		}
@@ -859,7 +860,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 128 {
 			t.Fatalf("status = %d, want 128; stderr=%q", status, stderr.String())
 		}
@@ -887,7 +888,7 @@ func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -906,7 +907,7 @@ func TestRunOpenFragments(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -938,7 +939,7 @@ func TestRunOpenFragments(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 		}
@@ -959,7 +960,7 @@ func TestRunOpenFragments(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -983,7 +984,7 @@ func TestRunOpenFragments(t *testing.T) {
 		options := openDefaults(t)
 		options.Repo = repo
 		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
+		status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 		if status != 4 {
 			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 		}
@@ -1008,7 +1009,7 @@ func TestRunOpenFragments(t *testing.T) {
 			options := openDefaults(t)
 			options.Repo = repo
 			var stdout, stderr bytes.Buffer
-			status := RunOpen(options, 7, &stdout, &stderr)
+			status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 			if status != 0 {
 				t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 			}
@@ -1192,7 +1193,7 @@ func TestRunOpenIgnoredEntryBeforeMatchingFragment(t *testing.T) {
 	options := openDefaults(t)
 	options.Repo = repo
 	var stdout, stderr bytes.Buffer
-	status := RunOpen(options, 7, &stdout, &stderr)
+	status := RunOpenContext(context.Background(), options, 7, &stdout, &stderr)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}

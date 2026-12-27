@@ -22,13 +22,9 @@ type OpenOptions struct {
 	TrackerIssue  string
 }
 
-// RunOpen ports one merged pull request onto the newest release line, opens
-// the backport pull request, and returns the script-compatible exit status.
-func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int {
-	return RunOpenContext(context.Background(), options, pullRequest, stdout, stderr)
-}
-
-// RunOpenContext is RunOpen with cancellation threaded through its gh calls.
+// RunOpenContext ports one merged pull request onto the newest release line,
+// opens the backport pull request, threads cancellation through its gh calls,
+// and returns the script-compatible exit status.
 func RunOpenContext(
 	ctx context.Context,
 	options OpenOptions,

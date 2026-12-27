@@ -60,13 +60,9 @@ type auditIssue struct {
 	ClosedByPullRequestsReferences []pullReference `json:"closedByPullRequestsReferences"`
 }
 
-// RunAudit reports merged needs-backport PRs missing from the newest release
-// line and returns the script-compatible exit status.
-func RunAudit(options AuditOptions, stdout, stderr io.Writer) int {
-	return RunAuditContext(context.Background(), options, stdout, stderr)
-}
-
-// RunAuditContext is RunAudit with cancellation threaded through its gh calls.
+// RunAuditContext reports merged needs-backport PRs missing from the newest
+// release line, threads cancellation through its gh calls, and returns the
+// script-compatible exit status.
 func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr io.Writer) int {
 	if !git.IsRepository(options.Repo) {
 		fmt.Fprintf(stderr, "backport-audit: not a git repository: %s\n", options.Repo)
