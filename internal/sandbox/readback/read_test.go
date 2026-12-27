@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 )
 
 func TestReadClassifiesStaticAndLogin(t *testing.T) {
@@ -1859,5 +1861,85 @@ func TestReadCappedFileRefusesANonRegularFileWithoutBlocking(t *testing.T) {
 		require.False(t, ok, "a FIFO is not a config file")
 	case <-time.After(5 * time.Second):
 		t.Fatal("ReadCappedFile blocked on a FIFO with no writer")
+	}
+}
+
+// TestInlineCredentialsInLimitsAKnownProvidersKeyToItsHeaders pins that only a
+// listed provider's own key, used at that provider's own host, is limited; any
+// other secret, provider, or endpoint keeps every header.
+func TestInlineCredentialsInLimitsAKnownProvidersKeyToItsHeaders(t *testing.T) {
+	t.Parallel()
+	limited := modelsdev.KeyHeaders()
+	for name, test := range map[string]struct {
+		path, document string
+		headerFields   []string
+	}{
+		"options key": {
+			"opencode.jsonc", `{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`, limited,
+		},
+		"env entry named after the provider": {
+			"opencode.jsonc", `{"provider":{"openai":{"env":{"OPENAI_API_KEY":"sk-inline"},"baseURL":"https://api.openai.com/v1"}}}`, limited,
+		},
+		"env entry under another name": {
+			"opencode.jsonc", `{"provider":{"openai":{"env":{"GATEWAY_TOKEN":"sk-inline"}}}}`, nil,
+		},
+		"unlisted provider": {
+			"opencode.jsonc", `{"provider":{"corp":{"options":{"apiKey":"sk-inline"}}}}`, nil,
+		},
+		"env table bound to a listed provider": {
+			".qwen/settings.json",
+			`{"modelProviders":{"openai":[{"envKey":"CORP_API_KEY","baseUrl":"https://api.openai.com/v1"}]},"env":{"CORP_API_KEY":"sk-inline"}}`,
+			limited,
+		},
+		"env table also bound to an unlisted provider": {
+			".qwen/settings.json",
+			`{"modelProviders":{"openai":[{"envKey":"CORP_API_KEY","baseUrl":"https://api.openai.com/v1"}],"zz-corp":[{"envKey":"CORP_API_KEY","baseUrl":"https://api.openai.com/v1"}]},` +
+				`"env":{"CORP_API_KEY":"sk-inline"}}`,
+			nil,
+		},
+		"unbound env table": {
+			".qwen/settings.json", `{"env":{"OPENAI_API_KEY":"sk-inline"}}`, nil,
+		},
+		"pi models file": {
+			".pi/agent/models.json", `{"providers":{"openai":{"apiKey":"sk-inline-abcdefgh1234","baseUrl":"https://api.openai.com/v1"}}}`,
+			limited,
+		},
+		"listed provider without an endpoint": {
+			"opencode.jsonc", `{"provider":{"openai":{"options":{"apiKey":"sk-inline"}}}}`, nil,
+		},
+		"own host beside a gateway": {
+			"opencode.jsonc",
+			`{"provider":{"openai":{"baseURL":"https://api.openai.com/v1",` +
+				`"options":{"apiKey":"sk-inline","baseURL":"https://gw.example/v1"}}}}`,
+			nil,
+		},
+		"opencode2 gateway under a listed id": {
+			"opencode.jsonc",
+			`{"provider":{"openai":{"options":{"baseURL":"https://gw.example/v1","apiKey":"sk-inline",` +
+				`"headers":{"apikey":"{env:OPENAI_API_KEY}"}}}}}`,
+			nil,
+		},
+		"hermes gateway under a listed id": {
+			".hermes/config.yaml",
+			"model:\n  provider: openai\n  base_url: https://gw.example/v1\n  api_key: sk-inline\n" +
+				"  default_headers:\n    apikey: ${OPENAI_API_KEY}\n",
+			nil,
+		},
+		"qwen gateway under a protocol entry": {
+			".qwen/settings.json",
+			`{"modelProviders":{"openai":[{"envKey":"OPENAI_API_KEY","baseUrl":"https://gw.example/v1",` +
+				`"generationConfig":{"customHeaders":{"apikey":"${OPENAI_API_KEY}"}}}]},` +
+				`"env":{"OPENAI_API_KEY":"sk-inline"}}`,
+			nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			credentials := InlineCredentialsIn(test.path, []byte(test.document))
+
+			require.Len(t, credentials, 1)
+			require.Equal(t, test.headerFields, credentials[0].HeaderFields)
+		})
 	}
 }

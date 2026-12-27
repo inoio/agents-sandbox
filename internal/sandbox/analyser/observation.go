@@ -563,10 +563,15 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 		if !seen {
 			//exhaustruct:ignore // the accumulators start at their zero values
 			secret = mergedSecret{provider: credential.Provider}
+			secret.headerNames = sortedUnique(headerNames)
 			names = append(names, credential.EnvVar)
 		}
+		// Limits that differ leave the secret unlimited: either one alone could
+		// break a login, and their union limits the unlimited one.
+		if !slices.Equal(secret.headerNames, sortedUnique(headerNames)) {
+			secret.headerNames = nil
+		}
 		secret.hosts = append(secret.hosts, hosts...)
-		secret.headerNames = append(secret.headerNames, headerNames...)
 		secret.attributed = secret.attributed || attributed
 		merged[credential.EnvVar] = secret
 	}
@@ -586,7 +591,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			name,
 			secret.provider,
 			hosts,
-			sortedUnique(secret.headerNames),
+			secret.headerNames,
 			secret.attributed,
 		)
 		if s.namedByHand(name) {
@@ -764,7 +769,11 @@ func credentialHosts(
 	if len(headerSets) == 1 {
 		return slices.Sorted(maps.Keys(headersByHost)), headerSets[0], true
 	}
-	return sortedUnique(credential.Hosts), headerFieldNames(credential.Field), false
+	headerNames := headerFieldNames(credential.Field)
+	if len(headerNames) == 0 {
+		headerNames = credential.HeaderFields
+	}
+	return sortedUnique(credential.Hosts), headerNames, false
 }
 
 // secretFinding builds the per-slug secret write and its evidence. The evidence

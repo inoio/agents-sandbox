@@ -1997,3 +1997,31 @@ func TestStrictSeedKeepsARuleNamingALeftOutClaudeCodeServer(t *testing.T) {
 	require.Contains(t, string(managed), "mcp__jira__search")
 	require.NotContains(t, string(managed), `"mcpServers"`)
 }
+
+// TestStrictSeedCopiesNoCommentedOutCredential pins that a JSONC comment never
+// reaches the managed copy: the strict seed installs the parsed settings, not
+// the host file's text.
+func TestStrictSeedCopiesNoCommentedOutCredential(t *testing.T) {
+	const comment = "// apiKey: \"opaque-commented-out-value\"\n/* token = opaque-block-value */\n"
+	for _, testCase := range []struct{ agent, hostPath, managedPath, content string }{
+		{"opencode2", ".config/opencode/opencode.jsonc", "opencode2/opencode.jsonc", `{"share":"disabled"}`},
+		{"claude-code", ".claude/settings.json", "claude/settings.json", `{"model":"sonnet"}`},
+	} {
+		t.Run(testCase.agent, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, testCase.hostPath, comment+testCase.content)
+			facts, err := BuildFacts(testCase.agent, "widget-abc", hostHome,
+				Gates{Learn: true, StrictTransfer: true}, paths)
+			require.NoError(t, err)
+
+			_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+			require.NoError(t, err)
+			managed, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir("widget-abc"), testCase.managedPath))
+			require.NoError(t, err)
+			require.JSONEq(t, testCase.content, string(managed))
+		})
+	}
+}

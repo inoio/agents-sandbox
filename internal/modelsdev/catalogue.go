@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +109,34 @@ func (c *Catalogue) KeyHeadersFor(provider string) []string {
 		}
 	}
 	return KeyHeaders()
+}
+
+// ListedKeyHeadersFor is KeyHeadersFor for a listed provider's key that only
+// that provider's own host receives, and nil otherwise: an unlisted provider or
+// a gateway may take the key in a header of its own.
+func (c *Catalogue) ListedKeyHeadersFor(provider string, hosts []string) []string {
+	// An unlisted id and a provider without a fixed host have no own host, so
+	// every host is foreign.
+	own, _ := c.OwnHost(provider)
+	isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
+	if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
+		return nil
+	}
+	return c.KeyHeadersFor(provider)
+}
+
+// OwnHost returns the reviewed host of a provider without a base URL: the
+// catalogue's API host, else the reviewed SDK default host.
+func (c *Catalogue) OwnHost(provider string) (string, bool) {
+	known, _ := c.ProviderFor(provider)
+	if known.APIHost == "" {
+		return DefaultHost(provider)
+	}
+	host := strings.ToLower(known.APIHost)
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	return host, true
 }
 
 // ProviderFor returns the provider with id.
