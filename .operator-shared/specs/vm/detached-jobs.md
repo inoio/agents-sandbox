@@ -29,7 +29,10 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
   (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
   the id, the recorded command, and the process state, nothing naming a helper — so identity is the launched binary: a
   helper launches directly as `<binary> <args…>`, and rediscovery matches `JobInfo.Command[0]` against the helper's
-  launch or legacy binary (the default `ListJobs` → `GetJob(id)` → `Kill`). Matching the binary rather than the full
+  launch or legacy binary (the default `ListJobs` → `GetJob(id)` → `Kill`). `Kill` only
+  queues the signal, so after a successful one the launcher polls `Job.Inspect` until the job reports its exit, for at
+  most 10s, before launching: the health probe asks the service rather than the launched job, and a dying helper would
+  answer it (#1505). A job still running after that bound is reported and the launch proceeds. Matching the binary rather than the full
   argument list is what makes a helper left behind by an older launcher killable after a flag/log-format change; matching
   the full binary+args missed it and the fresh helper then raced it for the socket/port, surfacing as "exited before
   becoming ready" (#343). Listing is the default, not `WithAllJobs`: the default returns only the current runtime

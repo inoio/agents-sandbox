@@ -289,3 +289,17 @@ func TestTestFSRecordsCopies(t *testing.T) {
 		t.Errorf("CopyToHost() error = %v, want %v", err, cause)
 	}
 }
+
+func TestMockJobReportsAnExitOnceKilled(t *testing.T) {
+	job := &MockJob{}
+	if info, err := job.Inspect(context.Background()); info != nil || err != nil {
+		t.Fatalf("Inspect() before Kill = (%v, %v), want nil", info, err)
+	}
+	if err := job.Kill(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := job.Inspect(context.Background())
+	if err != nil || info == nil || info.ExitCode == nil || *info.ExitCode != 137 {
+		t.Fatalf("Inspect() after Kill = (%+v, %v), want exit code 137", info, err)
+	}
+}
