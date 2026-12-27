@@ -130,6 +130,17 @@ func seedNextStep(reason TransferReason, agentName string) string {
 	return " " + sentence + ", then import again."
 }
 
+func headerLimitNextStep(refusal TransferRefusal) string {
+	if !strings.Contains(refusal.Meaning, "`header_fields` must") {
+		return ""
+	}
+	if strings.Contains(refusal.Meaning, "must be removed") {
+		return "Remove `header_fields` from the existing secret in `env.secret.yaml`"
+	}
+	return "Update the existing secret's `header_fields` in `env.secret.yaml` to cover the required " +
+		"headers, or remove `header_fields`"
+}
+
 // Explanation is the one-line meaning of the refusal: its own, else its
 // reason's.
 func (r TransferRefusal) Explanation() string {
@@ -234,12 +245,7 @@ func renderPrimaryRefusal(
 				"variable `" + lacks.EnvVar + "`, which the sandbox does not have. Declare it as a secret for the host `" +
 				lacks.Host + "` in `env.secret.yaml` and import again." + unchanged
 		}
-		if strings.Contains(refusal.Meaning, "`header_fields` must") {
-			nextStep := "Update the existing secret's `header_fields` in `env.secret.yaml` to cover the required " +
-				"headers, or remove `header_fields`"
-			if strings.Contains(refusal.Meaning, "must be removed") {
-				nextStep = "Remove `header_fields` from the existing secret in `env.secret.yaml`"
-			}
+		if nextStep := headerLimitNextStep(refusal); nextStep != "" {
 			return "Did not copy `" + file + "`: " + refusalDetail(refusal) + ". " + nextStep + ", then import again." +
 				unchanged
 		}
@@ -287,6 +293,12 @@ func renderWriteBack(file, agentName string, refusal TransferRefusal) string {
 		return "Did not update the managed `" + file + "`: an MCP header" + locationClause(refusal.Location) +
 			" no longer holds the declared secret reference, or is a header the transfer cannot take. Restore " +
 			"the reference (`${NAME}` or `{env:NAME}` of a scoped secret) or remove the header. It stays as it was."
+	}
+	if refusal.Reason == ReasonDependencyMissing {
+		if nextStep := headerLimitNextStep(refusal); nextStep != "" {
+			return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was. " +
+				"To unblock it, " + nextStep + "."
+		}
 	}
 	if refusal.Meaning == uncoveredSecretMeaning {
 		return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was. " +

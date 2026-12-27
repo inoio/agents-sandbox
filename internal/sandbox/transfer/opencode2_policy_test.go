@@ -2362,6 +2362,27 @@ func TestTransferRefusalForGatewayKeyWithHeaderLimitedSecretRecommendsRemovingIt
 	require.NotContains(t, rendered, "Declare the secret in `env.secret.yaml`")
 }
 
+func TestTransferRefusalForGatewayKeyWithHeaderLimitedSecretOnWriteBackRecommendsRemovingItsLimit(t *testing.T) {
+	t.Parallel()
+	result := Transfer(TransferRequest{
+		Path: opencode2ConfigPath,
+		Content: []byte(
+			`{"provider":{"openai":{"options":{"apiKey":"{env:K}","baseURL":"https://gw.example/v1"}}}}`,
+		),
+		Policy:       opencode2TransferPolicy(),
+		Direction:    TransferWriteBack,
+		UserPatterns: patterns(t, "provider.openai.options.baseURL"),
+		HeaderScopes: map[string]envsecret.HeaderScope{
+			"K": {Hosts: []string{"gw.example"}, Fields: []string{"authorization"}},
+		},
+	})
+
+	require.Equal(t, []TransferReason{ReasonDependencyMissing}, reasonsOrNil(result.Refusals))
+	rendered := Render("opencode.json", "opencode2", TransferWriteBack, result.Refusals)
+	require.Contains(t, rendered, "Remove `header_fields` from the existing secret in `env.secret.yaml`")
+	require.NotContains(t, rendered, "Declare the secret in `env.secret.yaml`")
+}
+
 // The provider examples of opencode's docs whose settings are reviewed.
 func TestOpencode2ImportsTheNativeProviderForm(t *testing.T) {
 	t.Parallel()
