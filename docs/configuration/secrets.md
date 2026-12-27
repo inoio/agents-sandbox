@@ -165,14 +165,24 @@ legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
 
-Two imports limit a provider API key to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key`: the opencode2
-config copy with `experimental.strict-config-transfer` on, and learn mode moving a key out of codex's or claude-code's
-login store. A provider whose SDK package has not been reviewed for the header it uses, such as `perplexity`, gets no
-limit. The strict copy limits a token it knows the header of to that header alone: an MCP server's header token,
-claude-code's API key or token, and codex's `experimental_bearer_token` (`authorization`). The default config copy adds no limit. Otherwise learn mode limits a new secret to the headers it observed or knows for the key, if any, and `config harden` keeps a secret's list. If a client sends the
-key in another header, add that header to `header_fields`. A declaration you already have is not rewritten; an
-`{env:NAME}` provider key in opencode2 uses one with `header_fields` only if the list names all four headers, and
-codex's `env_key` only if the list names `authorization`.
+Keys that agents-sandbox saves for you are limited where the header is known:
+
+- A provider API key is limited to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key` when the models.dev
+  catalogue lists the provider, its SDK package has been reviewed, and every host of the key is the provider's own API
+  host. This covers the config copy, learn mode, and `config harden`. Anything else gets no limit: your own gateway,
+  also one configured under a name such as `openai`, a provider without a fixed host, or `perplexity`.
+- Learn mode takes the headers it observed instead, when every host that received the key got it in the same headers.
+  When they differ, it goes by the hosts in the config file and the rule for provider keys, or by the header the name
+  of a `.env` key suggests.
+- The opencode2 config copy with `experimental.strict-config-transfer` on also limits the key of a gateway and of a
+  reviewed provider that the catalogue does not list.
+- The strict copy limits a token it knows the header of to that header alone: an MCP server's header token,
+  claude-code's API key or token, and codex's `experimental_bearer_token` (`authorization`).
+
+If a client sends a key in another header, add that header to `header_fields`. A declaration you already have is not
+rewritten, so a key saved earlier without `header_fields` is still substituted in every header until you add the list.
+An `{env:NAME}` provider key in opencode2 uses a declaration with `header_fields` only if the list names all four
+headers, and codex's `env_key` only if the list names `authorization`.
 
 ## Registry and Basic authentication
 

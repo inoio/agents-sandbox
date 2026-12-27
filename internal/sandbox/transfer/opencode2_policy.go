@@ -584,21 +584,7 @@ func hostsForProvider(
 		}
 		return "", false
 	}
-	return defaultHost(catalogue, provider)
-}
-
-// defaultHost returns the reviewed host of a provider without a base URL: the
-// catalogue's API host, else the reviewed SDK default host.
-func defaultHost(catalogue *modelsdev.Catalogue, provider string) (string, bool) {
-	known, _ := catalogue.ProviderFor(provider)
-	if known.APIHost == "" {
-		return modelsdev.DefaultHost(provider)
-	}
-	host := strings.ToLower(known.APIHost)
-	if hostname, _, err := net.SplitHostPort(host); err == nil {
-		host = hostname
-	}
-	return host, true
+	return catalogue.OwnHost(provider)
 }
 
 // modelReferenceOK admits "<provider>/<model>", split at the first "/", whose
