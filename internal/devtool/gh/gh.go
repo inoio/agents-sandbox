@@ -57,9 +57,6 @@ var procRun = proc.Run
 func (defaultRunner) Run(ctx context.Context, args ...string) (string, error) {
 	output, err := procRun(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
 	stdout := strings.TrimRight(output.Stdout, "\n")
-	if err == nil {
-		return stdout, nil
-	}
 	if commandErr, ok := errors.AsType[*proc.Error](err); ok {
 		return stdout, &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
 	}
@@ -98,9 +95,6 @@ func ExitStatus(err error) int {
 // along with the command error.
 func Combined(ctx context.Context, runner Runner, args ...string) (string, error) {
 	stdout, err := runner.Run(ctx, args...)
-	if err == nil {
-		return stdout, nil
-	}
 	stderr := Stderr(err)
 	if stderr == "" {
 		return stdout, err

@@ -105,6 +105,15 @@ func TestIsInsideWorkTree(t *testing.T) {
 			t.Fatal("IsInsideWorkTree = true on error, want false")
 		}
 	})
+
+	t.Run("error with true output", func(t *testing.T) {
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "true", errors.New("partial failure")
+		}}
+		if IsInsideWorkTree(context.Background(), runner, "repo") {
+			t.Fatal("IsInsideWorkTree = true on error with true output, want false")
+		}
+	})
 }
 
 func TestToplevel(t *testing.T) {
@@ -170,6 +179,14 @@ func TestMergeTree(t *testing.T) {
 
 	t.Run("other errors propagate", func(t *testing.T) {
 		wantErr := &CommandError{Stderr: "fatal: bad object", ExitCode: 128}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if _, err := MergeTree(context.Background(), runner, "repo", "base", "commit"); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("plain errors propagate", func(t *testing.T) {
+		wantErr := errors.New("plain failure")
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
 		if _, err := MergeTree(context.Background(), runner, "repo", "base", "commit"); !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
@@ -247,16 +264,56 @@ func TestConfigGet(t *testing.T) {
 	t.Run("exit one with stderr is a malformed config key, not unset", func(t *testing.T) {
 		wantErr := &CommandError{Stderr: "error: key does not contain a section: bad", ExitCode: 1}
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
-		if _, _, err := ConfigGet(context.Background(), runner, "repo", "bad"); !errors.Is(err, wantErr) {
-			t.Fatalf("err = %v, want %v", err, wantErr)
+		if value, found, err := ConfigGet(
+			context.Background(),
+			runner,
+			"repo",
+			"bad",
+		); !errors.Is(err, wantErr) || found ||
+			value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and %v", value, found, err, wantErr)
 		}
 	})
 
 	t.Run("other errors propagate", func(t *testing.T) {
 		wantErr := &CommandError{Stderr: "fatal: bad config", ExitCode: 128}
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
-		if _, _, err := ConfigGet(context.Background(), runner, "repo", "merge.driver"); !errors.Is(err, wantErr) {
-			t.Fatalf("err = %v, want %v", err, wantErr)
+		if value, found, err := ConfigGet(
+			context.Background(),
+			runner,
+			"repo",
+			"merge.driver",
+		); !errors.Is(err, wantErr) || found ||
+			value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and %v", value, found, err, wantErr)
+		}
+	})
+
+	t.Run("non-one exit with empty stderr propagates", func(t *testing.T) {
+		wantErr := &CommandError{ExitCode: 128}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if value, found, err := ConfigGet(
+			context.Background(),
+			runner,
+			"repo",
+			"merge.driver",
+		); !errors.Is(err, wantErr) || found ||
+			value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and %v", value, found, err, wantErr)
+		}
+	})
+
+	t.Run("plain errors propagate", func(t *testing.T) {
+		wantErr := errors.New("plain failure")
+		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+		if value, found, err := ConfigGet(
+			context.Background(),
+			runner,
+			"repo",
+			"merge.driver",
+		); !errors.Is(err, wantErr) || found ||
+			value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and %v", value, found, err, wantErr)
 		}
 	})
 
@@ -350,6 +407,29 @@ func TestDiffNamesPropagatesError(t *testing.T) {
 	}}
 	if _, err := DiffNames(context.Background(), runner, "repo", "from", "to"); !errors.Is(err, wantErr) {
 		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+}
+
+func TestDefaultRunnerProcOptions(t *testing.T) {
+	previous := procRun
+	var gotArgv []string
+	var gotOpts proc.Options
+	procRun = func(_ context.Context, argv []string, opts proc.Options) (proc.Output, error) {
+		gotArgv = append([]string(nil), argv...)
+		gotOpts = opts
+		return proc.Output{Stdout: "ok\n"}, nil
+	}
+	t.Cleanup(func() { procRun = previous })
+	got, err := DefaultRunner().RunInput(context.Background(), "repo", "input\n", "check-attr", "merge", "--stdin")
+	if err != nil || got != "ok" {
+		t.Fatalf("RunInput = %q, %v; want ok, nil", got, err)
+	}
+	wantArgv := []string{"git", "-C", "repo", "check-attr", "merge", "--stdin"}
+	if !reflect.DeepEqual(gotArgv, wantArgv) {
+		t.Fatalf("argv = %v, want %v", gotArgv, wantArgv)
+	}
+	if gotOpts.Dir != "" || gotOpts.Env != nil || string(gotOpts.Stdin) != "input\n" || gotOpts.Grace != 0 {
+		t.Fatalf("options = %+v, want stdin input and zero dir/env/grace", gotOpts)
 	}
 }
 

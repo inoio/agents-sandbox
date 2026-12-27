@@ -51,6 +51,9 @@ func TestErrorHelpers(t *testing.T) {
 		if got := ExitStatus(&CommandError{ExitCode: status}); got != 1 {
 			t.Fatalf("ExitStatus(%d) = %d, want 1", status, got)
 		}
+		if got := ExitStatus(&proc.Error{ExitCode: status}); got != 1 {
+			t.Fatalf("ExitStatus(proc %d) = %d, want 1", status, got)
+		}
 	}
 
 	exitErr := &exec.ExitError{Stderr: []byte("child stderr")}
@@ -148,6 +151,41 @@ func TestDefaultRunner(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves stdout on failure", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFakeGH(t, dir, "printf 'partial\\n\\n'\nprintf 'gh: failed\\n' >&2\nexit 3\n")
+		t.Setenv("PATH", dir)
+		output, err := Default().Run(context.Background(), "pr", "view", "7")
+		if output != "partial" {
+			t.Fatalf("output = %q, want partial", output)
+		}
+		if _, ok := errors.AsType[*CommandError](err); !ok {
+			t.Fatalf("err = %v (%T), want *CommandError", err, err)
+		}
+	})
+
+	t.Run("uses default proc options", func(t *testing.T) {
+		previous := procRun
+		var gotArgv []string
+		var gotOpts proc.Options
+		procRun = func(_ context.Context, argv []string, opts proc.Options) (proc.Output, error) {
+			gotArgv = append([]string(nil), argv...)
+			gotOpts = opts
+			return proc.Output{Stdout: "out\n"}, nil
+		}
+		t.Cleanup(func() { procRun = previous })
+		output, err := Default().Run(context.Background(), "pr", "view", "7")
+		if err != nil || output != "out" {
+			t.Fatalf("Run = %q, %v; want out, nil", output, err)
+		}
+		if got := fmt.Sprint(gotArgv); got != "[gh pr view 7]" {
+			t.Fatalf("argv = %s, want [gh pr view 7]", got)
+		}
+		if gotOpts.Dir != "" || gotOpts.Env != nil || gotOpts.Stdin != nil || gotOpts.Grace != 0 {
+			t.Fatalf("options = %+v, want zero options", gotOpts)
+		}
+	})
+
 	t.Run("unstartable gh reports operational status", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		output, err := Default().Run(context.Background(), "pr", "view", "7")
@@ -227,8 +265,15 @@ func TestRunJSON(t *testing.T) {
 	}
 
 	blank := RunnerFunc(func(context.Context, ...string) (string, error) { return " \n", nil })
-	if err := RunJSON(context.Background(), blank, &target, "api", "user"); err == nil {
-		t.Fatal("RunJSON accepted blank output")
+	if err := RunJSON(
+		context.Background(),
+		blank,
+		&target,
+		"api",
+		"user",
+	); err == nil ||
+		err.Error() != "gh returned no JSON" {
+		t.Fatalf("RunJSON blank error = %v, want gh returned no JSON", err)
 	}
 
 	invalid := RunnerFunc(func(context.Context, ...string) (string, error) { return "{not json", nil })
@@ -430,7 +475,13 @@ func TestGraphQLJSONErrors(t *testing.T) {
 	blank := RunnerFunc(func(context.Context, ...string) (string, error) {
 		return " ", nil
 	})
-	if err := GraphQLJSON(context.Background(), blank, &target, "query Q"); err == nil {
-		t.Fatal("GraphQLJSON accepted blank output")
+	if err := GraphQLJSON(
+		context.Background(),
+		blank,
+		&target,
+		"query Q",
+	); err == nil ||
+		err.Error() != "gh returned no JSON" {
+		t.Fatalf("GraphQLJSON blank error = %v, want gh returned no JSON", err)
 	}
 }
