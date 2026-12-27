@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1742,4 +1743,105 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 			}
 		})
 	}
+}
+
+type testSignal string
+
+func (s testSignal) String() string { return string(s) }
+func (s testSignal) Signal()        {}
+
+func TestRunCancellationAware(t *testing.T) {
+	t.Run("no signal returns the command status", func(t *testing.T) {
+		var capture waitForReviewCapture
+		capture.status = 7
+		stubWaitForReview(t, &capture)
+		var signals chan<- os.Signal
+		stopCalled := false
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(ch chan<- os.Signal, _ ...os.Signal) { signals = ch },
+			func(chan<- os.Signal) { stopCalled = true },
+		)
+		if status != 7 || !stopCalled || signals == nil {
+			t.Fatalf("status = %d stopCalled = %v signals = %v", status, stopCalled, signals)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		signal os.Signal
+		want   int
+	}{
+		{"SIGTERM", syscall.SIGTERM, 143},
+		{"SIGINT", syscall.SIGINT, 130},
+		{"custom signal", testSignal("custom"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{})
+			stub(t, &waitForReview, func(
+				ctx context.Context,
+				_ prreview.WaitOptions,
+				_ prreview.GateEvaluator,
+				_ prreview.Deps,
+				_, _ io.Writer,
+			) int {
+				close(started)
+				<-ctx.Done()
+				return 1
+			})
+			var signalChannel chan<- os.Signal
+			results := make(chan int, 1)
+			go func() {
+				var stdout, stderr bytes.Buffer
+				results <- runCancellationAware(
+					[]string{"wait-for-review", "42", waitForReviewTestHead},
+					&stdout, &stderr, envMap(),
+					func(ch chan<- os.Signal, _ ...os.Signal) { signalChannel = ch },
+					func(chan<- os.Signal) {},
+				)
+			}()
+			<-started
+			signalChannel <- tc.signal
+			select {
+			case got := <-results:
+				if got != tc.want {
+					t.Fatalf("status = %d, want %d", got, tc.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("runCancellationAware did not return after signal")
+			}
+		})
+	}
+
+	t.Run("pending signal after result wins", func(t *testing.T) {
+		var capture waitForReviewCapture
+		stubWaitForReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(chan<- os.Signal, ...os.Signal) {},
+			func(ch chan<- os.Signal) { ch <- syscall.SIGTERM },
+		)
+		if status != 143 {
+			t.Fatalf("status = %d, want 143", status)
+		}
+	})
+
+	t.Run("pending non-system signal falls back to result", func(t *testing.T) {
+		var capture waitForReviewCapture
+		stubWaitForReview(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := runCancellationAware(
+			[]string{"wait-for-review", "42", waitForReviewTestHead},
+			&stdout, &stderr, envMap(),
+			func(chan<- os.Signal, ...os.Signal) {},
+			func(ch chan<- os.Signal) { ch <- testSignal("custom") },
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want fallback signal status 1", status)
+		}
+	})
 }

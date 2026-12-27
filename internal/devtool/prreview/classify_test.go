@@ -113,3 +113,46 @@ func TestClassifyChanges(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyChangesFileErrors(t *testing.T) {
+	t.Run("temp file creation failure", func(t *testing.T) {
+		root := writeClassifierScript(t, "printf 'code=true\\n'")
+		notDir := filepath.Join(t.TempDir(), "not-dir")
+		if err := os.WriteFile(notDir, []byte("file"), 0o600); err != nil {
+			t.Fatalf("write TMPDIR blocker: %v", err)
+		}
+		t.Setenv("TMPDIR", notDir)
+		_, err := ClassifyChanges(context.Background(), classifierDeps(root), []string{"a.go"})
+		if err == nil || !strings.Contains(err.Error(), "could not create a changed-files list") {
+			t.Fatalf("err = %v, want temp create failure", err)
+		}
+	})
+
+	t.Run("temp file write failure", func(t *testing.T) {
+		root := writeClassifierScript(t, "printf 'code=true\\n'")
+		previous := createClassifierTemp
+		createClassifierTemp = func(string, string) (*os.File, error) {
+			file, err := os.CreateTemp("", "classifier-closed-*")
+			if err != nil {
+				return nil, err
+			}
+			if closeErr := file.Close(); closeErr != nil {
+				return nil, closeErr
+			}
+			return file, nil
+		}
+		t.Cleanup(func() { createClassifierTemp = previous })
+		_, err := ClassifyChanges(context.Background(), classifierDeps(root), []string{"a.go"})
+		if err == nil || !strings.Contains(err.Error(), "could not write a changed-files list") {
+			t.Fatalf("err = %v, want write failure", err)
+		}
+	})
+
+	t.Run("silent classifier failure uses the exit status message", func(t *testing.T) {
+		root := writeClassifierScript(t, "exit 1")
+		_, err := ClassifyChanges(context.Background(), classifierDeps(root), []string{"a.go"})
+		if err == nil || !strings.Contains(err.Error(), "command exited with status") {
+			t.Fatalf("err = %v, want command exit status", err)
+		}
+	})
+}

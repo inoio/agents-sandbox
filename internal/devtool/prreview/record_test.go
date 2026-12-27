@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -369,4 +370,67 @@ func TestRecordUsageValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecordBodyReadAndWriteFailures(t *testing.T) {
+	bodyFile := writeRecordBodyFile(t, "The findings.\n")
+
+	t.Run("body read failure", func(t *testing.T) {
+		previous := readRecordBodyFile
+		readRecordBodyFile = func(string) ([]byte, error) { return nil, errors.New("read failed") }
+		t.Cleanup(func() { readRecordBodyFile = previous })
+		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "could not read the body file") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+
+	t.Run("temporary body creation failure", func(t *testing.T) {
+		notDir := filepath.Join(t.TempDir(), "not-dir")
+		if err := os.WriteFile(notDir, []byte("file"), 0o600); err != nil {
+			t.Fatalf("write TMPDIR blocker: %v", err)
+		}
+		t.Setenv("TMPDIR", notDir)
+		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "could not create a temporary body file") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+
+	t.Run("body write failure", func(t *testing.T) {
+		previous := createRecordTemp
+		createRecordTemp = func(string, string) (*os.File, error) {
+			file, err := os.CreateTemp("", "record-closed-*")
+			if err != nil {
+				return nil, err
+			}
+			if closeErr := file.Close(); closeErr != nil {
+				return nil, closeErr
+			}
+			return file, nil
+		}
+		t.Cleanup(func() { createRecordTemp = previous })
+		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "could not create a temporary body file") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+
+	t.Run("body close failure", func(t *testing.T) {
+		previous := closeRecordFile
+		closeRecordFile = func(*os.File) error { return errors.New("close failed") }
+		t.Cleanup(func() { closeRecordFile = previous })
+		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "could not create a temporary body file") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
 }

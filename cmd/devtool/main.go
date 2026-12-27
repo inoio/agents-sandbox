@@ -251,40 +251,48 @@ func main() {
 	if !commandHonorsCancellation(os.Args[1:]) {
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 	}
+	os.Exit(runCancellationAware(
+		os.Args[1:], os.Stdout, os.Stderr, os.Getenv,
+		signal.Notify, signal.Stop,
+	))
+}
+
+func runCancellationAware(
+	args []string,
+	stdout, stderr io.Writer,
+	getenv func(string) string,
+	notify func(chan<- os.Signal, ...os.Signal),
+	stop func(chan<- os.Signal),
+) int {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
-	received := make(chan os.Signal, 1)
-	stop := make(chan struct{})
-	done := make(chan struct{})
+	notify(signals, syscall.SIGTERM, os.Interrupt)
+	results := make(chan int, 1)
 	go func() {
-		defer close(done)
+		results <- runContext(ctx, args, stdout, stderr, getenv)
+	}()
+	select {
+	case receivedSignal := <-signals:
+		cancel()
+		<-results
+		return signalExitStatus(receivedSignal)
+	case status := <-results:
+		stop(signals)
 		select {
 		case receivedSignal := <-signals:
-			received <- receivedSignal
-			cancel()
-		case <-stop:
-			select {
-			case receivedSignal := <-signals:
-				received <- receivedSignal
-				cancel()
-			default:
-			}
+			return signalExitStatus(receivedSignal)
+		default:
 		}
-	}()
-	status := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
-	signal.Stop(signals)
-	close(stop)
-	<-done
-	cancel()
-	select {
-	case receivedSignal := <-received:
-		if number, ok := receivedSignal.(syscall.Signal); ok {
-			os.Exit(int(number) + 128)
-		}
-	default:
+		return status
 	}
-	os.Exit(status)
+}
+
+func signalExitStatus(receivedSignal os.Signal) int {
+	if number, ok := receivedSignal.(syscall.Signal); ok {
+		return int(number) + 128
+	}
+	return 1
 }
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {

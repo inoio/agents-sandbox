@@ -458,3 +458,48 @@ func TestResolveUsageValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveScopeAndReplyEdges(t *testing.T) {
+	t.Parallel()
+	t.Run("threadScopeDetails handles missing node and pull request", func(t *testing.T) {
+		if owner, number, path := threadScopeDetails(threadScopeResponse{}); owner != "" || number != "" || path != "" {
+			t.Fatalf("nil node = %q %q %q", owner, number, path)
+		}
+		var scope threadScopeResponse
+		scope.Data.Node = &struct {
+			PullRequest *struct {
+				Number     *int `json:"number"`
+				Repository *struct {
+					NameWithOwner *string `json:"nameWithOwner"`
+				} `json:"repository"`
+			} `json:"pullRequest"`
+			Path string `json:"path"`
+		}{PullRequest: nil, Path: "docs/x.md"}
+		if owner, number, path := threadScopeDetails(scope); owner != "" || number != "" || path != "docs/x.md" {
+			t.Fatalf("nil pull request = %q %q %q", owner, number, path)
+		}
+	})
+
+	t.Run("unknown repository and pull request display", func(t *testing.T) {
+		ghFake := newFakeResolveGH()
+		ghFake.scopeJSON = `{"data":{"node":{"path":"docs/x.md","pullRequest":{}}}}`
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "an unknown repository") ||
+			!strings.Contains(stderr, "an unknown pull request") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+
+	t.Run("reply post failure reports the thread", func(t *testing.T) {
+		ghFake := newFakeResolveGH()
+		ghFake.replyErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
+		code, _, stderr := runResolveForTest(t, ghFake, &fakeResolveGit{}, ResolveOptions{
+			PullRequest: 42, ThreadID: "PRRT_abc", Reply: "Fixed.",
+		})
+		if code != 1 || !strings.Contains(stderr, "could not post the reply to thread PRRT_abc") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+	})
+}

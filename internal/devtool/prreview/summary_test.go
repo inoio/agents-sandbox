@@ -432,3 +432,74 @@ func TestSummaryTriggerAndGreptileHelpers(t *testing.T) {
 		t.Errorf("greptileAdoptionBody = %q, %q", score, adoption)
 	}
 }
+
+func TestSummaryEdgeCases(t *testing.T) {
+	t.Parallel()
+	if GreptileSummaryFor("plain body", unitHead) {
+		t.Fatal("GreptileSummaryFor matched a body without its marker")
+	}
+	if got := greptileScore("greptile_confidence_score:4.5"); got != "4.5" {
+		t.Fatalf("greptileScore confidence = %q, want 4.5", got)
+	}
+	if got := greptileScore("none"); got != checkBucketUnknown {
+		t.Fatalf("greptileScore fallback = %q, want unknown", got)
+	}
+	if IsCodeRabbitTrigger("~~~\n@coderabbitai review\n~~~") {
+		t.Fatal("IsCodeRabbitTrigger matched inside a tilde fence")
+	}
+	if IsCodeRabbitTrigger("    @coderabbitai review") {
+		t.Fatal("IsCodeRabbitTrigger matched inside an indented code block")
+	}
+	if summaryMarker("~~~\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n~~~") {
+		t.Fatal("summaryMarker matched inside a tilde fence")
+	}
+	if got := promptBlock("no prompt marker here"); got != "" {
+		t.Fatalf("promptBlock = %q, want empty", got)
+	}
+	body := "<!-- coderabbit-ai-generated:v1 -->\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- final_review_risk_start -->\n" +
+		"plain line\n" +
+		"<!-- final_review_risk_coverage:{\"kind\":} -->\n" +
+		"<!-- final_review_risk_end -->\n"
+	if got := CodeRabbitSummaryCommit(body); got != "" {
+		t.Fatalf("CodeRabbitSummaryCommit invalid coverage = %q, want empty", got)
+	}
+	if got := renderedCheckName("| Plain check | details |"); got != " Plain check " {
+		t.Fatalf("renderedCheckName table row = %q", got)
+	}
+	if got := renderedCheckName("|"); got != "" {
+		t.Fatalf("renderedCheckName unmatched table = %q, want empty", got)
+	}
+	if got := renderedCheckName("<strong>Strong check</strong>"); got != "Strong check" {
+		t.Fatalf("renderedCheckName strong = %q", got)
+	}
+	olderReview := stateReview{
+		Author: stateActor{Login: "coderabbitai"},
+		Body:   unitPromptBody,
+		Commit: stateReviewCommit{OID: unitOlder},
+	}
+	selected := selectReviewBody([]stateReview{olderReview}, nil, unitHead)
+	if selected == nil || selected.CommitID != unitOlder || selected.AtHead {
+		t.Fatalf("fallback review = %+v, want older review", selected)
+	}
+	comments := []gh.IssueComment{
+		{User: gh.User{Login: "human"}, Body: unitSummaryComment(unitHead)},
+		{User: gh.User{Login: "coderabbitai[bot]"}, Body: "not a summary"},
+		{
+			User:      gh.User{Login: "coderabbitai[bot]"},
+			Body:      unitSummaryComment(unitHead),
+			CreatedAt: "2026-01-01T00:00:00Z",
+		},
+	}
+	commentSelected := selectReviewBody(nil, comments, unitHead)
+	if commentSelected == nil || commentSelected.SubmittedAt != "2026-01-01T00:00:00Z" {
+		t.Fatalf("comment fallback = %+v, want CreatedAt submitted time", commentSelected)
+	}
+	if got := threadTitle("plain text without a heading"); got != "" {
+		t.Fatalf("threadTitle = %q, want empty", got)
+	}
+	if got := threadTitle("## <b>Title</b>"); got != "Title" {
+		t.Fatalf("threadTitle = %q, want Title", got)
+	}
+}

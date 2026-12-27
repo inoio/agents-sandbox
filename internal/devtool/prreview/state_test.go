@@ -1447,3 +1447,85 @@ func TestMergeStateFor(t *testing.T) {
 		})
 	}
 }
+
+func TestStateEdgeCases(t *testing.T) {
+	t.Run("no pull requests is a usage error", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := State(context.Background(), StateOptions{}, Deps{
+			GH:         newFakeStateGH().runner(),
+			Git:        nil,
+			Clock:      fixedStateClock(),
+			Sleeper:    poll.Real{},
+			RepoRoot:   "",
+			Classifier: nil,
+		}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("status = %d, want 2", code)
+		}
+	})
+
+	t.Run("temporary directory failure", func(t *testing.T) {
+		notDir := filepath.Join(t.TempDir(), "not-dir")
+		if err := os.WriteFile(notDir, []byte("file"), 0o600); err != nil {
+			t.Fatalf("write TMPDIR blocker: %v", err)
+		}
+		t.Setenv("TMPDIR", notDir)
+		var stdout, stderr bytes.Buffer
+		code := State(context.Background(), StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		}, Deps{
+			GH:         newFakeStateGH().runner(),
+			Git:        nil,
+			Clock:      fixedStateClock(),
+			Sleeper:    poll.Real{},
+			RepoRoot:   "",
+			Classifier: nil,
+		}, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "could not create a temporary directory") {
+			t.Fatalf("status = %d stderr = %q", code, stderr.String())
+		}
+	})
+
+	t.Run("default gate seam runs the gate", func(t *testing.T) {
+		result := evaluateGateCall(context.Background(), GateOptions{PullRequest: 42}, Deps{
+			GH: gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+				return "", fmt.Errorf("gh unavailable")
+			}),
+			Git:        nil,
+			Clock:      fixedStateClock(),
+			Sleeper:    poll.Real{},
+			RepoRoot:   "",
+			Classifier: nil,
+		})
+		if result.Exit == 0 {
+			t.Fatalf("GateResult = %+v, want failure", result)
+		}
+	})
+
+	t.Run("review body summary fallback", func(t *testing.T) {
+		if got := stateReviewBodySummary(nil); got != "-" {
+			t.Fatalf("nil body = %q, want -", got)
+		}
+		if got := stateReviewBodySummary(&reviewBody{}); got != "body" {
+			t.Fatalf("empty body = %q, want body", got)
+		}
+	})
+
+	t.Run("unnamed check is rendered as question mark", func(t *testing.T) {
+		fake := newFakeStateGH()
+		fake.checks = func(int, string) (string, error) {
+			return unitChecksPageJSON([]map[string]any{
+				unitCheckNode("CheckRun", "", "COMPLETED", "SUCCESS", "", ""),
+			}, false, ""), nil
+		}
+		code, _, stderr, snapshot, _, _ := runStateForTest(t, fake, StateOptions{
+			Attention: false, NoGate: true, Mine: false, Search: "", PullRequests: []int{42},
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, stderr %s", code, stderr)
+		}
+		if len(snapshot.Pulls[0].Checks) != 1 || snapshot.Pulls[0].Checks[0].Name != "?" {
+			t.Fatalf("checks = %+v, want name ?", snapshot.Pulls[0].Checks)
+		}
+	})
+}

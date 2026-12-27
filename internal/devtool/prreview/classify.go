@@ -14,6 +14,8 @@ import (
 // ClassifyChanges runs the repository's single change classifier over paths
 // and returns its `code=` result. It requires DEVTOOL_REPO_ROOT (or Deps.RepoRoot)
 // to locate the trusted checkout holding ci/classify-changes.sh.
+var createClassifierTemp = os.CreateTemp
+
 func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, error) {
 	if deps.RepoRoot == "" {
 		return false, errors.New("DEVTOOL_REPO_ROOT is not set, so ci/classify-changes.sh cannot be located")
@@ -22,7 +24,7 @@ func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, erro
 	if _, err := os.Stat(classifier); err != nil {
 		return false, fmt.Errorf("cannot read classifier %s: %w", classifier, err)
 	}
-	file, err := os.CreateTemp("", "devtool-changed-files-*")
+	file, err := createClassifierTemp("", "devtool-changed-files-*")
 	if err != nil {
 		return false, fmt.Errorf("could not create a changed-files list: %w", err)
 	}
@@ -31,11 +33,10 @@ func ClassifyChanges(ctx context.Context, deps Deps, paths []string) (bool, erro
 	if content != "" {
 		content += "\n"
 	}
-	if _, writeErr := file.WriteString(content); writeErr != nil {
-		return false, fmt.Errorf("could not write a changed-files list: %w", errors.Join(writeErr, file.Close()))
-	}
-	if closeErr := file.Close(); closeErr != nil {
-		return false, fmt.Errorf("could not write a changed-files list: %w", closeErr)
+	_, writeErr := file.WriteString(content)
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		return false, fmt.Errorf("could not write a changed-files list: %w", errors.Join(writeErr, closeErr))
 	}
 	output, err := proc.Run(ctx, []string{classifier, file.Name()}, proc.Options{
 		Dir:   "",

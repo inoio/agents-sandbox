@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
 const (
@@ -1160,4 +1161,160 @@ func TestWaitReviewCancellationStopsWaiting(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("WaitReview did not return after cancellation")
 	}
+}
+
+func waitHarnessDeps(h *waitHarness) Deps {
+	return Deps{GH: h.gh, Git: nil, Clock: h.clock, Sleeper: h.sleeper, RepoRoot: "", Classifier: nil}
+}
+
+func TestWaitReviewEdgeCases(t *testing.T) {
+	t.Run("nil context and nil gate defaults", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(nil, h.options, h.gate.evaluate, waitHarnessDeps(h), &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("nil ctx status = %d, want 1", status)
+		}
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		stdout.Reset()
+		stderr.Reset()
+		status = WaitReview(canceledCtx, h.options, nil, waitHarnessDeps(h), &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("nil gate canceled status = %d, want 1", status)
+		}
+	})
+
+	t.Run("context cancellation at loop top", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.options.Timeout = 10 * time.Second
+		h.options.Interval = time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		deps := waitHarnessDeps(h)
+		deps.Sleeper = poll.SleeperFunc(func(context.Context, time.Duration) error {
+			cancel()
+			return nil
+		})
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(ctx, h.options, h.gate.evaluate, deps, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("context cancellation after notice read", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.options.Timeout = 10 * time.Second
+		h.options.Interval = time.Second
+		h.gh.setCommentReplies(
+			waitCommentsBody(t,
+				waitHumanComment(waitRequestedAt, "@coderabbitai review"),
+				waitCodeRabbitComment(waitNoticedAfterReq, waitRateLimitNotice),
+			),
+		)
+		ctx, cancel := context.WithCancel(context.Background())
+		deps := waitHarnessDeps(h)
+		deps.GH = gh.RunnerFunc(func(callCtx context.Context, args ...string) (string, error) {
+			reply, err := h.gh.Run(callCtx, args...)
+			if strings.Contains(strings.Join(args, " "), "/issues/") &&
+				strings.Contains(strings.Join(args, " "), "/comments") {
+				cancel()
+			}
+			return reply, err
+		})
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(ctx, h.options, h.gate.evaluate, deps, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("context cancellation during confirmation", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("unresolved-threads"))
+		h.options.Timeout = 10 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		deps := waitHarnessDeps(h)
+		headCalls := 0
+		deps.GH = gh.RunnerFunc(func(callCtx context.Context, args ...string) (string, error) {
+			reply, err := h.gh.Run(callCtx, args...)
+			if len(args) >= 2 && args[0] == "pr" && args[1] == "view" {
+				headCalls++
+				if headCalls == 2 {
+					cancel()
+				}
+			}
+			return reply, err
+		})
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(ctx, h.options, h.gate.evaluate, deps, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("context cancellation in clamped sleep", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.options.Timeout = time.Second
+		h.options.Interval = 2 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		deps := waitHarnessDeps(h)
+		deps.Sleeper = poll.SleeperFunc(func(context.Context, time.Duration) error {
+			cancel()
+			return nil
+		})
+		var stdout, stderr bytes.Buffer
+		status := WaitReview(ctx, h.options, h.gate.evaluate, deps, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("sleeper error ends the wait", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.options.Timeout = 10 * time.Second
+		h.options.Interval = time.Second
+		h.sleeper.err = errors.New("sleep failed")
+		status, _, _ := h.run()
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("commit-time JSON decode retries", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("no-review"))
+		h.options.Timeout = 10 * time.Second
+		h.options.Interval = time.Second
+		h.gh.setCommitReplies(waitBody("not json"), waitCommitBody(waitHeadCommitTime))
+		status, _, _ := h.run()
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if got := h.gh.count("commit"); got != 2 {
+			t.Fatalf("commit reads = %d, want 2", got)
+		}
+	})
+
+	t.Run("confirmHead returns on canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		run := &waitReviewRun{ctx: ctx}
+		if confirmed, moved := run.confirmHead(); confirmed || moved != "" {
+			t.Fatalf("confirmHead = %v %q, want false empty", confirmed, moved)
+		}
+	})
+
+	t.Run("waitNoticeAnchor skips non-labeled events", func(t *testing.T) {
+		var event gh.IssueEvent
+		event.Event = "closed"
+		if got := waitNoticeAnchor("", nil, []gh.IssueEvent{event}); got != "" {
+			t.Fatalf("waitNoticeAnchor = %q, want empty", got)
+		}
+	})
+
+	t.Run("reportNotice unknown kind is a timeout", func(t *testing.T) {
+		run := &waitReviewRun{stdout: io.Discard}
+		if got := run.reportNotice(notice{kind: "unknown", body: "body"}); got != waitOutcomeTimeout {
+			t.Fatalf("reportNotice = %d, want timeout", got)
+		}
+	})
 }

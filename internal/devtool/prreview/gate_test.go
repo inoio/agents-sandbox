@@ -1569,3 +1569,90 @@ func TestParseReviewRecordMarker(t *testing.T) {
 		})
 	}
 }
+
+func TestGateEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("classify uses the repository classifier when no seam is injected", func(t *testing.T) {
+		run := &gateRun{
+			ctx:  context.Background(),
+			deps: Deps{RepoRoot: t.TempDir(), Classifier: nil},
+		}
+		if _, err := run.classify([]string{"x.go"}); err == nil ||
+			!strings.Contains(err.Error(), "classify-changes.sh") {
+			t.Fatalf("classify err = %v, want classifier location failure", err)
+		}
+	})
+
+	t.Run("missing collaborator permission is treated as none", func(t *testing.T) {
+		ghFake := newFakeGateGH()
+		delete(ghFake.permissions, "stranger")
+		run := &gateRun{
+			ctx:         context.Background(),
+			deps:        Deps{GH: ghFake},
+			permissions: map[string]string{},
+		}
+		permission, err := run.permissionOf("stranger")
+		if err != nil || permission != sourceNone {
+			t.Fatalf("permissionOf = %q, %v; want none", permission, err)
+		}
+	})
+
+	t.Run("resolveBase reuses a cached base", func(t *testing.T) {
+		run := &gateRun{baseCommit: "abc123"}
+		if err := run.resolveBase(); err != nil {
+			t.Fatalf("resolveBase cached err = %v", err)
+		}
+	})
+
+	t.Run("firstLineGitError falls back to err.Error", func(t *testing.T) {
+		if got := firstLineGitError(errors.New("plain failure\nsecond line")); got != "plain failure" {
+			t.Fatalf("firstLineGitError = %q, want plain failure", got)
+		}
+	})
+
+	t.Run("reviewed commit stays absent after a successful fetch", func(t *testing.T) {
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		delete(f.git.commits, gateReviewedSHA)
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1")}
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+		assertGateFail(t, code, stdout, "review-not-at-head", "cannot be resolved locally")
+	})
+
+	t.Run("comparison paths toplevel failure fails closed", func(t *testing.T) {
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.git.toplevelError = errors.New("no checkout")
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1")}
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+		assertGateFail(t, code, stdout, "review-read-failed", "comparison paths do not resolve to a checkout")
+	})
+
+	t.Run("diff failures for reviewed or head paths fail closed", func(t *testing.T) {
+		for name, key := range map[string]string{
+			"reviewed": gateBaseSHA + ".." + gateReviewedSHA,
+			"head":     gateBaseSHA + ".." + gateHeadSHA,
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newGateFixture()
+				f.setCopiedReviewTrees()
+				f.git.diffErrors[key] = &git.CommandError{Stderr: "fatal: diff failed\n", ExitCode: 128}
+				f.gh.reviews = []gh.Review{
+					gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+				}
+				code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+				assertGateFail(t, code, stdout, "review-read-failed", "fatal: diff failed")
+			})
+		}
+	})
+
+	t.Run("merge-tree failure on the reviewed commit fails closed", func(t *testing.T) {
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.git.mergeErrors[gateReviewedSHA] = &git.CommandError{Stderr: "reviewed merge failed\n", ExitCode: 128}
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1")}
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+		assertGateFail(t, code, stdout, "review-read-failed", "reviewed merge failed")
+	})
+}

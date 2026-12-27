@@ -80,7 +80,7 @@ func Record(ctx context.Context, options RecordOptions, deps Deps, stdout, stder
 		)
 		return 1
 	}
-	body, err := os.ReadFile(options.BodyFile)
+	body, err := readRecordBodyFile(options.BodyFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "pr-review-record: could not read the body file: %v\n", err)
 		return 1
@@ -148,8 +148,14 @@ func pendingReviewID(reviews []gh.Review, login string) (int64, bool) {
 	return 0, false
 }
 
+var (
+	readRecordBodyFile = os.ReadFile
+	createRecordTemp   = os.CreateTemp
+	closeRecordFile    = func(file *os.File) error { return file.Close() }
+)
+
 func writeRecordBody(source, sha string, body []byte) (string, func(), error) {
-	file, err := os.CreateTemp("", "pr-review-record-body.")
+	file, err := createRecordTemp("", "pr-review-record-body.")
 	if err != nil {
 		return "", nil, err
 	}
@@ -159,13 +165,11 @@ func writeRecordBody(source, sha string, body []byte) (string, func(), error) {
 		cleanup()
 		return "", nil, err
 	}
-	if _, err := fmt.Fprintf(file, "<!-- review-record source=%s sha=%s -->\n", source, sha); err != nil {
+	content := fmt.Sprintf("<!-- review-record source=%s sha=%s -->\n", source, sha) + string(body)
+	if _, err := file.WriteString(content); err != nil {
 		return fail(err)
 	}
-	if _, err := file.Write(body); err != nil {
-		return fail(err)
-	}
-	if err := file.Close(); err != nil {
+	if err := closeRecordFile(file); err != nil {
 		cleanup()
 		return "", nil, err
 	}
