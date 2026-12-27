@@ -24,3 +24,25 @@ func TestAReferenceInASecretNamedListIsNoCredential(t *testing.T) {
 	require.NotContains(t, found, "{env:ACME_KEY}")
 	require.NotContains(t, found, "${OTHER_KEY}")
 }
+
+func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "apiKey": "value-of-a-key",
+  "server": {"args": ["--api-key", "value-of-a-flag", "--password", "/etc/keys/password"]},
+  "inputs": [{"name": "API_KEY", "value": "value-of-a-record"}, {"name": "project", "value": "value-of-a-name"}],
+  "env": {"APP_ENV": "value-of-a-word", "API_KEY_FILE": "~/.ssh/id_ed25519"},
+  "note": "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+}`))
+
+	require.Subset(t, found, []string{
+		"value-of-a-key", "value-of-a-flag", "value-of-a-record", "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+	})
+	for _, plain := range []string{
+		"value-of-a-name", "value-of-a-word", "/etc/keys/password", "~/.ssh/id_ed25519",
+	} {
+		require.NotContains(t, found, plain)
+	}
+	require.Empty(t, NamedCredentials(unitJSON, []byte(`{`)))
+}
