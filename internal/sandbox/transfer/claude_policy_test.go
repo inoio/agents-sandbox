@@ -563,22 +563,67 @@ func TestClaudeCodePolicyRefusesEveryCredentialHelperWhateverTheUserAuthorizes(t
 
 func TestClaudeWriteBackCarriesWhatTheHarnessWritesItself(t *testing.T) {
 	t.Parallel()
-	for name, test := range map[string]struct{ setting, path string }{
-		"/effort":             {`"modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}`, "modelSettings"},
-		"/autocompact":        {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":200000}}`, "modelSettings"},
-		"the smallest window": {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":100000}}`, "modelSettings"},
-		"an automatic window": {`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}`, "modelSettings"},
-		"the former /effort":  {`"effortLevel":"xhigh"`, "effortLevel"},
-		"editor mode":         {`"editorMode":"vim"`, "editorMode"},
-		"/tui":                {`"tui":"fullscreen"`, "tui"},
-		"thinking":            {`"alwaysThinkingEnabled":false`, "alwaysThinkingEnabled"},
-		"auto-compact":        {`"autoCompactEnabled":false`, "autoCompactEnabled"},
-		"auto-scroll":         {`"autoScrollEnabled":false`, "autoScrollEnabled"},
-		"checkpoints":         {`"fileCheckpointingEnabled":false`, "fileCheckpointingEnabled"},
-		"reduce motion":       {`"prefersReducedMotion":true`, "prefersReducedMotion"},
-		"turn duration":       {`"showTurnDuration":false`, "showTurnDuration"},
-		"tips":                {`"spinnerTipsEnabled":false`, "spinnerTipsEnabled"},
-		"progress bar":        {`"terminalProgressBarEnabled":false`, "terminalProgressBarEnabled"},
+	const model = "claude-opus-5-5"
+	for name, test := range map[string]struct {
+		setting, value string
+		path           []string
+	}{
+		"/effort": {
+			`"modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}`, `"high"`,
+			[]string{"modelSettings", model, "effortLevel"},
+		},
+		"/autocompact": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":200000}}`, `200000`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"the smallest window": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":100000}}`, `100000`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"an automatic window": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}`, `"auto"`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"the former /effort": {
+			`"effortLevel":"xhigh"`, `"xhigh"`,
+			[]string{"effortLevel"},
+		},
+		"editor mode": {
+			`"editorMode":"vim"`, `"vim"`,
+			[]string{"editorMode"},
+		},
+		"/tui": {
+			`"tui":"fullscreen"`, `"fullscreen"`,
+			[]string{"tui"},
+		},
+		"thinking": {
+			`"alwaysThinkingEnabled":false`, `false`,
+			[]string{"alwaysThinkingEnabled"},
+		},
+		"auto-compact": {
+			`"autoCompactEnabled":false`, `false`,
+			[]string{"autoCompactEnabled"},
+		},
+		"auto-scroll": {
+			`"autoScrollEnabled":false`, `false`,
+			[]string{"autoScrollEnabled"},
+		},
+		"reduce motion": {
+			`"prefersReducedMotion":true`, `true`,
+			[]string{"prefersReducedMotion"},
+		},
+		"turn duration": {
+			`"showTurnDuration":false`, `false`,
+			[]string{"showTurnDuration"},
+		},
+		"tips": {
+			`"spinnerTipsEnabled":false`, `false`,
+			[]string{"spinnerTipsEnabled"},
+		},
+		"progress bar": {
+			`"terminalProgressBarEnabled":false`, `false`,
+			[]string{"terminalProgressBarEnabled"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -588,8 +633,8 @@ func TestClaudeWriteBackCarriesWhatTheHarnessWritesItself(t *testing.T) {
 			require.Empty(t, result.Refusals)
 			require.Empty(t, result.Consents)
 			require.Empty(t, result.Unreviewed)
-			require.NotEmpty(t, result.Changes)
-			require.Equal(t, test.path, result.Changes[0][0])
+			require.Equal(t, [][]string{test.path}, result.Changes)
+			require.Equal(t, test.value, effectAt(t, result, test.path...))
 		})
 	}
 }
@@ -606,6 +651,16 @@ func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *test
 		`"modelSettings":{"no model name":{"effortLevel":"low"}}`:                    "modelSettings.no model name",
 		`"modelSettings":{"claude-opus-5-5":{"maxEffortLevel":"low"}}`:               "modelSettings.claude-opus-5-5.maxEffortLevel",
 		`"modelSettings":{"0123456789abcdef0123456789abcdef":{"effortLevel":"low"}}`: "modelSettings.0123456789abcdef0123456789abcdef",
+		`"modelSettings":[]`:                       "modelSettings",
+		`"modelSettings":null`:                     "modelSettings",
+		`"modelSettings":{"claude-opus-5-5":null}`: "modelSettings.claude-opus-5-5",
+		`"modelSettings":{"claude-opus-5-5":3}`:    "modelSettings.claude-opus-5-5",
+		`"autoCompactEnabled":null`:                "autoCompactEnabled",
+		`"autoScrollEnabled":"yes"`:                "autoScrollEnabled",
+		`"showTurnDuration":{}`:                    "showTurnDuration",
+		`"editorMode":null`:                        "editorMode",
+		// Turning it off removes the /rewind safety net, so it is the user's.
+		`"fileCheckpointingEnabled":false`: "fileCheckpointingEnabled",
 	} {
 		result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus",`+setting+`}`)
 
@@ -613,5 +668,186 @@ func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *test
 		require.Equal(t, [][]string{{"model"}}, result.Changes, setting)
 		require.Len(t, result.Unreviewed, 1, setting)
 		require.Equal(t, path, strings.Join(result.Unreviewed[0], "."), setting)
+	}
+}
+
+// claudeHelperSettings holds each credential helper on its own, with the path a
+// write-back names when the session changes it and the pattern a user could
+// have saved for it.
+var claudeHelperSettings = map[string]struct{ before, after, pattern, leftOut string }{
+	"apiKeyHelper":        claudeTopLevelHelper("apiKeyHelper"),
+	"awsAuthRefresh":      claudeTopLevelHelper("awsAuthRefresh"),
+	"awsCredentialExport": claudeTopLevelHelper("awsCredentialExport"),
+	"gcpAuthRefresh":      claudeTopLevelHelper("gcpAuthRefresh"),
+	"otelHeadersHelper":   claudeTopLevelHelper("otelHeadersHelper"),
+	"customHeadersHelper": claudeTopLevelHelper("customHeadersHelper"),
+	"proxyAuthHelper":     claudeTopLevelHelper("proxyAuthHelper"),
+	"an MCP server": {
+		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/old"}}`,
+		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/new"}}`,
+		"mcpServers.**", "mcpServers.a.headersHelper",
+	},
+	"a marketplace source": {
+		`"extraKnownMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/old"}}}`,
+		`"extraKnownMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/new"}}}`,
+		"extraKnownMarketplaces.**",
+		"extraKnownMarketplaces.m.source.headersHelper",
+	},
+	"the alias of the marketplaces": {
+		`"additionalMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/old"}}}`,
+		`"additionalMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/new"}}}`,
+		"additionalMarketplaces.**",
+		"additionalMarketplaces.m.source.headersHelper",
+	},
+	"a plugin of a settings marketplace": {
+		claudeInlinePlugin("/bin/old"), claudeInlinePlugin("/bin/new"),
+		"extraKnownMarketplaces.**", "extraKnownMarketplaces.m.source.plugins",
+	},
+}
+
+func claudeTopLevelHelper(name string) struct{ before, after, pattern, leftOut string } {
+	return struct{ before, after, pattern, leftOut string }{
+		`"` + name + `":"/bin/old"`, `"` + name + `":"/bin/new"`, name, name,
+	}
+}
+
+func claudeInlinePlugin(helper string) string {
+	return `"extraKnownMarketplaces":{"m":{"source":{"source":"settings","name":"m","plugins":[` +
+		`{"name":"p","source":{"source":"archive","url":"https://p.example.com/p.zip"},"headersHelper":"` + helper + `"}]}}}`
+}
+
+// claudeHeldWriteBack is claudeWriteBack with a saved pattern, whose paths the
+// baseline held.
+func claudeHeldWriteBack(t *testing.T, pattern, baseline, candidate string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+	saved := patterns(t, pattern)
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), saved),
+		Files:        []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}},
+		UserPatterns: saved, DeclaredEnvVars: map[string][]string{}, LiteralPlaceholders: map[string]bool{},
+	})
+}
+
+func TestClaudeWriteBackSavesBesideAnUnchangedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := `{"model":"sonnet",` + helper.before + `}`
+			candidate := `{"model":"opus",` + helper.before + `}`
+
+			for _, result := range []WriteBackResult{
+				claudeWriteBack(t, baseline, candidate),
+				claudeHeldWriteBack(t, helper.pattern, baseline, candidate),
+			} {
+				require.Empty(t, result.Refusals)
+				require.Equal(t, [][]string{{"model"}}, result.Changes)
+				require.Empty(t, result.LeftOut)
+				require.Empty(t, result.CheckSaved([]byte(candidate), result.Changes))
+			}
+		})
+	}
+}
+
+func TestClaudeWriteBackLeavesOutAndNamesAChangedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := `{"model":"sonnet",` + helper.before + `}`
+			candidate := `{"model":"opus",` + helper.after + `}`
+
+			held := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+
+			require.Empty(t, held.Refusals)
+			require.Equal(t, [][]string{{"model"}}, held.Changes)
+			require.Equal(t, []string{helper.leftOut}, held.LeftOut)
+			require.NotContains(t, savedEffect(t, held), "/bin/new")
+
+			unsaved := claudeWriteBack(t, baseline, candidate)
+
+			require.Empty(t, unsaved.Refusals)
+			require.Equal(t, [][]string{{"model"}}, unsaved.Changes)
+			require.Len(t, unsaved.LeftOut, 1)
+			require.NotContains(t, savedEffect(t, unsaved), "/bin/new")
+		})
+	}
+}
+
+func TestClaudeWriteBackNeverSavesAnAddedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus",`+helper.after+`}`)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.LeftOut, 1)
+			require.NotContains(t, savedEffect(t, result), "/bin/new")
+		})
+	}
+}
+
+// Skipping the table that holds a helper must not skip what a saved pattern
+// holds fixed beside it.
+func TestClaudeWriteBackRefusesAChangedPatternPathBesideACredentialHelper(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"mcpServers":{"a":{"headersHelper":"/bin/h"},"b":{"url":"https://b.example.com"}}}`
+
+	result := claudeHeldWriteBack(t, "mcpServers.**", baseline,
+		strings.Replace(baseline, "b.example.com", "c.example.com", 1))
+
+	require.NotEmpty(t, result.Refusals)
+	for _, refusal := range result.Refusals {
+		require.Equal(t, ReasonWriteBackChanged, refusal.Refusal.Reason)
+	}
+}
+
+func savedEffect(t *testing.T, result WriteBackResult) string {
+	t.Helper()
+	encoded, err := configdecode.Encode(result.Effect)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+func TestClaudeCodePolicyRefusesAMarketplaceHelperWhateverTheUserAuthorizes(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := `{` + helper.after + `}`
+
+			authorized := Transfer(TransferRequest{
+				Path: claudeSettingsPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+				Direction: TransferSeed, UserPatterns: patterns(t, helper.pattern),
+				DeclaredEnvVars: map[string][]string{},
+			})
+
+			require.Contains(t, claudeRefusalReasons(authorized), ReasonExcludedPath)
+			require.Empty(t, authorized.Content)
+		})
+	}
+}
+
+func TestClaudeImportLeavesOutMarketplacesThatHoldAHelper(t *testing.T) {
+	t.Parallel()
+	for _, marketplaces := range []string{
+		claudeHelperSettings["a marketplace source"].after,
+		claudeHelperSettings["a plugin of a settings marketplace"].after,
+		claudeHelperSettings["the alias of the marketplaces"].after,
+	} {
+		key, _, _ := strings.Cut(strings.TrimPrefix(marketplaces, `"`), `"`)
+
+		result := review(t, claudeCodeTransferPolicy(), claudeSettings(`{"model":"sonnet",`+marketplaces+`}`))
+
+		require.Empty(t, result.Refusals, marketplaces)
+		require.NotNil(t, namedSetting(t, result, key).Refusal, marketplaces)
+		require.Equal(t, [][]string{{key}}, result.LeftOutPaths[".claude/settings.json"], marketplaces)
 	}
 }

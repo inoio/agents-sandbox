@@ -27,13 +27,18 @@ var refusingRows = map[string][]string{
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|" +
 			"customHeadersHelper|proxyAuthHelper",
 		"mcpServers.*.headersHelper",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
 	},
 	codexPolicyName: {
 		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file",
 		"openai_base_url|chatgpt_base_url",
-		"profiles.*.chatgpt_base_url",
-		"mcp_servers.*.http_headers_helper",
-		"otel.headers_helper",
+		"profiles.*.openai_base_url|chatgpt_base_url",
+		"mcp_servers.*.headers_helper|http_headers_helper",
+		"otel.headers_helper|http_headers_helper",
+		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper",
+		"profiles.*.otel.headers_helper|http_headers_helper",
+		"profiles.*.model_providers.*.auth",
 	},
 	opencode2PolicyName: {
 		"provider.*.options.headers",

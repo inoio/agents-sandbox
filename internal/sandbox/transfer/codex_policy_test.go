@@ -130,6 +130,7 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`openai_base_url = "https://x.example"`:                    outside,
 		`chatgpt_base_url = "https://x.example"`:                   outside,
 		`profiles.work.chatgpt_base_url = "https://x.example"`:     outside,
+		`profiles.work.openai_base_url = "https://x.example"`:      outside,
 		`profiles.work.model = "gpt-5"`:                            unreviewed,
 		`notify = ["say"]`:                                         unreviewed,
 		`otel.environment = "dev"`:                                 unreviewed,
@@ -658,8 +659,13 @@ func TestCodexShowsTheIDOfAServerAndOfAProvider(t *testing.T) {
 func TestCodexPolicyRefusesAHeaderHelperWhateverTheUserAuthorizes(t *testing.T) {
 	t.Parallel()
 	for pattern, document := range map[string]string{
-		"mcp_servers.**": "[mcp_servers.docs]\nurl = \"https://docs.example.com\"\nhttp_headers_helper = \"/bin/h\"\n",
-		"otel.**":        "[otel]\nheaders_helper = \"/bin/h\"\n",
+		"mcp_servers.**":      "[mcp_servers.docs]\nurl = \"https://docs.example.com\"\nhttp_headers_helper = \"/bin/h\"\n",
+		"otel.**":             "[otel]\nheaders_helper = \"/bin/h\"\n",
+		"mcp_servers.docs.**": "[mcp_servers.docs]\nurl = \"https://docs.example.com\"\nheaders_helper = \"/bin/h\"\n",
+		"profiles.**":         "[profiles.work.otel]\nheaders_helper = \"/bin/h\"\n",
+		"profiles.work.**":    "[profiles.work.mcp_servers.docs]\nhttp_headers_helper = \"/bin/h\"\n",
+		"profiles.other.**":   "[profiles.other.mcp_servers.docs]\nheaders_helper = \"/bin/h\"\n",
+		"profiles.acme.**":    "[profiles.acme.model_providers.gw.auth]\ncommand = \"/bin/token\"\n",
 	} {
 		t.Run(pattern, func(t *testing.T) {
 			t.Parallel()

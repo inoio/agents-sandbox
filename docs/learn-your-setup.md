@@ -89,8 +89,10 @@ secret scoped to the endpoint's host and to the one header claude-code sends it 
 with a path, is [yours to choose](#provider-endpoints). Any other base URL, or a path that may hold a token, leaves the
 key refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `otelHeadersHelper`,
-`customHeadersHelper`, `proxyAuthHelper`, or an MCP server's `headersHelper`) or `ANTHROPIC_CUSTOM_HEADERS` is left out,
-and so are codex's `http_headers_helper` of an MCP server and `otel.headers_helper`. What Claude Code saves itself is
+`customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
+`extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
+telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
+it names a changed one and saves the other settings. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
 `modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the

@@ -8,9 +8,16 @@ import (
 )
 
 var (
-	objectRow     = valueRow(objectOnly)
-	boolRow       = valueRow(boolOnly)
-	excluded      = refuseRow(ReasonExcludedPath)
+	objectRow = valueRow(objectOnly)
+	boolRow   = valueRow(boolOnly)
+	excluded  = refuseRow(ReasonExcludedPath)
+	// credentialHelper refuses a command that yields a credential: it is never
+	// imported or saved.
+	credentialHelper = valueRow(func(*configdecode.TransferValue) Decision {
+		decision := refuse(ReasonExcludedPath)
+		decision.CredentialHelper = true
+		return decision
+	})
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
 

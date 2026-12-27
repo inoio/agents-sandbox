@@ -170,6 +170,7 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 var codexRows = func() []policyRow {
 	id := segment{names: nil, match: nil, static: false, shown: SafeEntryName}
 	providers := named(codexConfigUnit().ProviderKey)
+	headersHelpers := named("headers_helper", "http_headers_helper")
 	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
@@ -227,11 +228,15 @@ var codexRows = func() []policyRow {
 			"http_headers", keyCodexEnvHTTPHeaders, "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
 		// They redirect the user's OpenAI login.
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
-		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("chatgpt_base_url")),
+		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("openai_base_url", "chatgpt_base_url")),
 
-		// A helper that prints headers yields a credential.
-		rowAndBelow(excluded, named(keyCodexMCP), id, named("http_headers_helper")),
-		rowAndBelow(excluded, named("otel"), named("headers_helper")),
+		// A helper that prints headers or a token yields a credential. A profile
+		// may repeat each table.
+		rowAndBelow(credentialHelper, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(credentialHelper, named("otel"), headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, named("otel"), headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, providers, id, named("auth")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
 		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
 		rowAndBelow(nil, named(keyCodexMCP), id),
