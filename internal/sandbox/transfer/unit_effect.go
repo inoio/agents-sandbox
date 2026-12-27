@@ -130,10 +130,10 @@ func unitOverlapRefusal(policy TransferPolicy, conflictingFile, file string, key
 	return &UnitRefusal{File: file, Refusal: refusal, ConflictingFile: conflictingFile}
 }
 
-// leadingStaticPath keeps only the schema-known root segment. Map keys and
-// everything below the root stay out.
+// leadingStaticPath keeps only the schema-known root segment of a non-empty
+// overlap path. Map keys and everything below the root stay out.
 func leadingStaticPath(policy TransferPolicy, keyPath []string) []string {
-	if len(keyPath) == 0 || !policy.StaticSegment(keyPath[:1]) {
+	if !policy.StaticSegment(keyPath[:1]) {
 		return nil
 	}
 	return slices.Clone(keyPath[:1])
@@ -150,24 +150,19 @@ func knownSpellingPath(policy TransferPolicy, keyPath []string) []string {
 	return slices.Clone(keyPath)
 }
 
-// distinctSpellingPaths omits a shared suffix that may be a map key, such as
-// the server id in the two MCP spellings.
+// distinctSpellingPaths omits a shared final segment, which is the server id in
+// the MCP spelling pairs. Policy spelling pairs have a static root.
 func distinctSpellingPaths(
 	policy TransferPolicy, first, second []string,
 ) ([]string, []string) {
 	firstKnown := knownSpellingPath(policy, first)
 	secondKnown := knownSpellingPath(policy, second)
-	commonSuffixLength := 0
-	for commonSuffixLength < len(firstKnown)-1 && commonSuffixLength < len(secondKnown)-1 {
-		firstIndex := len(firstKnown) - commonSuffixLength - 1
-		secondIndex := len(secondKnown) - commonSuffixLength - 1
-		if firstKnown[firstIndex] != secondKnown[secondIndex] {
-			break
-		}
-		commonSuffixLength++
+	firstLastIndex := len(firstKnown) - 1
+	secondLastIndex := len(secondKnown) - 1
+	if firstKnown[firstLastIndex] != secondKnown[secondLastIndex] {
+		return firstKnown, secondKnown
 	}
-	return slices.Clone(firstKnown[:len(firstKnown)-commonSuffixLength]),
-		slices.Clone(secondKnown[:len(secondKnown)-commonSuffixLength])
+	return slices.Clone(firstKnown[:firstLastIndex]), slices.Clone(secondKnown[:secondLastIndex])
 }
 
 // HoldsComparedPath reports whether any path in the tree is one the policy's
