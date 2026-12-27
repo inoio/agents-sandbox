@@ -523,6 +523,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   file already at that path. Settings that need Node are asked about after the summary
   (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile and the hook question
   has not asked already, whose answer then applies to them; "no" leaves them out with what cannot stay without them.
+  When the current choice takes over one or more settings that run a program, the summary shows this fixed hint once:
+  “Imported commands see only the sandbox's environment; variables from your host are not copied. Define the ones they
+  need in the launcher's env or secret files.” It does not inspect command text for variables or claim that any are
+  missing.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.
