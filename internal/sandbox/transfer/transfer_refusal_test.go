@@ -236,40 +236,39 @@ func TestRenderUnitRefusalWithoutAnOverlapKeepsItsFileAndReason(t *testing.T) {
 	require.Equal(t, unitJSON+": ambiguous-document", RenderUnitRefusal(refusal))
 }
 
-func TestRenderUnitRefusalForAnOverlapNamesTheSettingAndBothFiles(t *testing.T) {
+func TestRenderUnitRefusalForAnOverlapNamesTheReviewedPathPartAndBothFiles(t *testing.T) {
 	t.Parallel()
 	refusal := UnitRefusal{
 		File:            unitJSONC,
 		ConflictingFile: unitJSON,
 		Refusal: TransferRefusal{
 			Reason:   ReasonAmbiguousDocument,
-			Location: []string{"provider", "<key 1>", "options", "apiKey"},
+			Location: []string{"provider"},
 		},
 	}
 
-	require.Equal(t, "the setting `provider.<key 1>.options.apiKey` is split across `"+unitJSON+
+	require.Equal(t, "a setting under `provider` is set in both `"+unitJSON+
 		"` and `"+unitJSONC+"`; remove it from either file so it has one definition.", RenderUnitRefusal(refusal))
 }
 
 func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T) {
 	t.Parallel()
-	for name, refusal := range map[string]UnitRefusal{
+	for name, tc := range map[string]struct {
+		refusal UnitRefusal
+		want    string
+	}{
 		"missing conflicting file": {
-			File: unitJSON,
-			Refusal: TransferRefusal{
-				Reason:   ReasonAmbiguousDocument,
-				Location: []string{"share"},
-			},
+			refusal: UnitRefusal{File: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)},
+			want:    unitJSON + ": ambiguous-document",
 		},
 		"missing setting": {
-			File:            unitJSONC,
-			ConflictingFile: unitJSON,
-			Refusal:         FileRefusal(ReasonAmbiguousDocument),
+			refusal: UnitRefusal{File: unitJSONC, ConflictingFile: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)},
+			want:    "a setting is set in both `" + unitJSON + "` and `" + unitJSONC + "`; remove it from either file so it has one definition.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, refusal.File+": ambiguous-document", RenderUnitRefusal(refusal))
+			require.Equal(t, tc.want, RenderUnitRefusal(tc.refusal))
 		})
 	}
 }

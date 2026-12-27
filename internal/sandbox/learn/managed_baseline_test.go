@@ -619,15 +619,15 @@ func TestRunExplainsAnOverlappingConfigSettingWithoutPrintingValues(t *testing.T
 			firstFile:   "/home/dev/.config/opencode/opencode.json",
 			first:       `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
 			second:      `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
-			setting:     "`provider.openai.options.baseURL`",
+			setting:     "`provider`",
 			configValue: "https://api.openai.com/v1",
 		},
-		"credential-bearing provider id": {
+		"secret value used as a provider map key": {
 			firstFile:   "/home/dev/.config/opencode/opencode.json",
-			first:       `{"provider":{"secret-provider-value":{"name":"first"}}}`,
-			second:      `{"provider":{"secret-provider-value":{"name":"first","options":{"apiKey":"secret-provider-value"}}}}`,
-			setting:     "`provider.<key 1>.name`",
-			configValue: "secret-provider-value",
+			first:       `{"provider":{"quiet-river-amber":{"name":"first"}}}`,
+			second:      `{"provider":{"quiet-river-amber":{"name":"second"}}}`,
+			setting:     "`provider`",
+			configValue: "quiet-river-amber",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

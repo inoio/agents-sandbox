@@ -125,9 +125,11 @@ structural and secrecy checks.
   decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
   heuristic fallback. When baseline capture refuses because two unit members set the same setting, the launch warning
-  names the setting path and both member files and tells the user to remove it from either file; it never prints config
-  values. If after-run finds a changed unit member without a baseline, its message tells the user to resolve the cause
-  shown in the launch or provisioning warning before starting another learning run. The comparison runs on every strict
+  names only the leading schema-known, reviewed path component, if one exists, and both member files; it never prints a
+  provider, server, agent, or other candidate-controlled map key. For split spellings, it names each distinct reviewed
+  spelling with its member file. It never prints config values. If after-run finds a changed unit member without a
+  baseline, its message tells the user to resolve the cause shown in the launch or provisioning warning before starting
+  another learning run. The comparison runs on every strict
   analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
   generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
   the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run

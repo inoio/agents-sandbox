@@ -306,15 +306,31 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 	return ""
 }
 
-// RenderUnitRefusal gives a cross-file setting overlap or spelling split an
-// actionable, value-free explanation. Other refusals keep the file and reason
-// form used for diagnostics.
+// RenderUnitRefusal explains a cross-file overlap using only the policy's
+// static path segments. Other refusals keep the file and reason form used for
+// diagnostics.
 func RenderUnitRefusal(refusal UnitRefusal) string {
-	if refusal.ConflictingFile == "" || len(refusal.Refusal.Location) == 0 {
+	if refusal.ConflictingFile == "" {
 		return refusal.File + ": " + string(refusal.Refusal.Reason)
 	}
-	return "the setting `" + strings.Join(refusal.Refusal.Location, ".") + "` is split across `" +
-		refusal.ConflictingFile + "` and `" + refusal.File + "`; remove it from either file so it has one definition."
+	if len(refusal.OtherSpelling) > 0 {
+		spelling := strings.Join(refusal.Refusal.Location, ".")
+		otherSpelling := strings.Join(refusal.OtherSpelling, ".")
+		if spelling != "" && otherSpelling != "" {
+			return "the spelling `" + spelling + "` in `" + refusal.File + "` and `" +
+				otherSpelling + "` in `" + refusal.ConflictingFile +
+				"` conflict; remove one spelling so the setting has one definition."
+		}
+		return "the setting has conflicting spellings in `" + refusal.File + "` and `" + refusal.ConflictingFile +
+			"`; remove one spelling so it has one definition."
+	}
+	location := strings.Join(refusal.Refusal.Location, ".")
+	if location == "" {
+		return "a setting is set in both `" + refusal.ConflictingFile + "` and `" + refusal.File +
+			"`; remove it from either file so it has one definition."
+	}
+	return "a setting under `" + location + "` is set in both `" + refusal.ConflictingFile + "` and `" + refusal.File +
+		"`; remove it from either file so it has one definition."
 }
 
 // locationClause renders " (at `a.<key 1>`)", or nothing for no location.

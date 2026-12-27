@@ -18,16 +18,6 @@ const (
 	unitConfig = ".config/opencode/config.json"
 )
 
-type splitSpellingTestPolicy struct{ TransferPolicy }
-
-func (splitSpellingTestPolicy) SpellingPairs() [][2]string {
-	return [][2]string{{"left.correcthorse", "right.correcthorse"}}
-}
-
-func (splitSpellingTestPolicy) StaticSegment(keyPath []string) bool {
-	return len(keyPath) == 1 && (keyPath[0] == "left" || keyPath[0] == "right")
-}
-
 func encodedEffect(t *testing.T, document *configdecode.TransferDocument) string {
 	t.Helper()
 	encoded, err := configdecode.Encode(document)
@@ -95,77 +85,49 @@ func TestMergeUnitNamesTheEarlierMemberThatSetsTheOverlappingPath(t *testing.T) 
 	}, refusal)
 }
 
-func TestUnitEffectRefusalPathHidesCredentialsFromEveryMember(t *testing.T) {
+func TestUnitEffectRefusalDoesNotShowUserChosenMapKeys(t *testing.T) {
 	t.Parallel()
-	const credential = "secret-provider-value"
-	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
-		{
-			Path:    unitJSON,
-			Content: []byte(`{"provider":{"` + credential + `":{"name":"first"}}}`),
-		},
-		{
-			Path: unitJSONC,
-			Content: []byte(`{"provider":{"` + credential + `":{"name":"first","options":{"apiKey":"` +
-				credential + `"}}}}`),
-		},
-	})
-
-	require.NotNil(t, refusal)
-	require.Equal(t, []string{"provider", "<key 1>", "name"}, refusal.Refusal.Location)
-	require.NotContains(t, RenderUnitRefusal(*refusal), credential)
-}
-
-func TestUnitEffectRefusalPathHidesCredentialsFromUncopiedMembers(t *testing.T) {
-	t.Parallel()
-	const credential = "correcthorse"
-	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
-		{Path: unitConfig, Content: []byte(`{"password":"` + credential + `"}`)},
-		{Path: unitJSON, Content: []byte(`{"provider":{"` + credential + `":{"name":"first"}}}`)},
-		{Path: unitJSONC, Content: []byte(`{"provider":{"` + credential + `":{"name":"second"}}}`)},
-	})
-
-	require.NotNil(t, refusal)
-	require.Equal(t, []string{"provider", "<key 1>", "name"}, refusal.Refusal.Location)
-	require.NotContains(t, RenderUnitRefusal(*refusal), credential)
-}
-
-func TestRenderUnitLocationKeepsOnlySafeSettingSegments(t *testing.T) {
-	t.Parallel()
-	const credential = "secret-provider-value"
-	members := []UnitDocument{
-		parsedUnitMember(t, "config.json", `{"provider":{"`+credential+`":{"options":{"apiKey":"`+credential+`"}}}}`),
-	}
+	const secretValue = "quiet-river-amber"
 	for name, tc := range map[string]struct {
-		path []string
-		want []string
+		first     string
+		second    string
+		knownPath string
 	}{
-		"static path segment": {
-			path: []string{"$schema"}, want: []string{"$schema"},
+		"provider id": {
+			first:     `{"provider":{"` + secretValue + `":{"name":"first"}}}`,
+			second:    `{"provider":{"` + secretValue + `":{"name":"second"}}}`,
+			knownPath: "provider",
 		},
-		"printable provider id": {
-			path: []string{"provider", "openai", "options", "baseURL"},
-			want: []string{"provider", "openai", "options", "baseURL"},
+		"MCP server id": {
+			first:     `{"mcp":{"servers":{"` + secretValue + `":{"url":"https://first.example"}}}}`,
+			second:    `{"mcp":{"servers":{"` + secretValue + `":{"url":"https://second.example"}}}}`,
+			knownPath: "mcp",
 		},
-		"reviewed header token": {
-			path: []string{"mcp", "servers", "context7", "headers", "X-Trace.ID"},
-			want: []string{"mcp", "servers", "context7", "headers", "X-Trace.ID"},
+		"agent id": {
+			first:     `{"agent":{"` + secretValue + `":{"model":"first"}}}`,
+			second:    `{"agent":{"` + secretValue + `":{"model":"second"}}}`,
+			knownPath: "agent",
 		},
-		"opaque reviewed header token": {
-			path: []string{"mcp", "servers", "context7", "headers", "abcdefghijklmnop"},
-			want: []string{"mcp", "servers", "context7", "headers", "<key 1>"},
-		},
-		"unreviewed punctuation": {
-			path: []string{"provider", "openai", "options", "custom!"},
-			want: []string{"provider", "openai", "options", "<key 1>"},
-		},
-		"credential in multiple path segments": {
-			path: []string{"provider", credential, "options", credential},
-			want: []string{"provider", "<key 1>", "options", "<key 2>"},
+		"unreviewed map key": {
+			first:  `{"` + secretValue + `":{"setting":"first"}}`,
+			second: `{"` + secretValue + `":{"setting":"second"}}`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, renderUnitLocation(opencode2TransferPolicy(), members, tc.path))
+			_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+				{Path: unitJSON, Content: []byte(tc.first)},
+				{Path: unitJSONC, Content: []byte(tc.second)},
+			})
+
+			require.NotNil(t, refusal)
+			text := RenderUnitRefusal(*refusal)
+			if tc.knownPath != "" {
+				require.Contains(t, text, tc.knownPath)
+			}
+			require.Contains(t, text, unitJSON)
+			require.Contains(t, text, unitJSONC)
+			require.NotContains(t, text, secretValue)
 		})
 	}
 }
@@ -192,26 +154,39 @@ func TestUnitEffectLeavesOutAnUncopiedMemberWithoutAFixedSetting(t *testing.T) {
 	require.JSONEq(t, `{"model":"a/m"}`, encodedEffect(t, effect))
 }
 
-func TestUnitEffectSplitSpellingNamesBothMembersAndScreensTheSetting(t *testing.T) {
+func TestUnitEffectSplitSpellingNamesEachKnownSpellingAndItsFile(t *testing.T) {
 	t.Parallel()
-	const credential = "correcthorse"
-	policy := splitSpellingTestPolicy{TransferPolicy: opencode2TransferPolicy()}
-	_, refusal := UnitEffect(policy, []UnitFile{
-		{Path: unitConfig, Content: []byte(`{"password":"` + credential + `"}`)},
-		{Path: unitJSON, Content: []byte(`{"left":{"` + credential + `":true}}`)},
-		{Path: unitJSONC, Content: []byte(`{"right":{"` + credential + `":true}}`)},
-	})
+	for name, tc := range map[string]struct {
+		first  string
+		second string
+		want   string
+	}{
+		"permission aliases": {
+			first:  `{"permission":{"edit":"deny"}}`,
+			second: `{"permissions":{"edit":"deny"}}`,
+			want: "the spelling `permissions` in `" + unitJSONC + "` and `permission` in `" + unitJSON +
+				"` conflict; remove one spelling so the setting has one definition.",
+		},
+		"MCP aliases omit the server id": {
+			first:  `{"mcp":{"context7":{"url":"https://mcp.context7.com/mcp"}}}`,
+			second: `{"mcp":{"servers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}}`,
+			want: "the spelling `mcp.servers` in `" + unitJSONC + "` and `mcp` in `" + unitJSON +
+				"` conflict; remove one spelling so the setting has one definition.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+				{Path: unitJSON, Content: []byte(tc.first)},
+				{Path: unitJSONC, Content: []byte(tc.second)},
+			})
 
-	require.NotNil(t, refusal)
-	require.Equal(t, []string{unitJSON, unitJSONC}, []string{refusal.ConflictingFile, refusal.File})
-	require.Equal(t, []string{"right", "<key 1>"}, refusal.Refusal.Location)
-
-	text := RenderUnitRefusal(*refusal)
-	require.Contains(t, text, "right.<key 1>")
-	require.Contains(t, text, "is split across")
-	require.Contains(t, text, unitJSON)
-	require.Contains(t, text, unitJSONC)
-	require.NotContains(t, text, credential)
+			require.NotNil(t, refusal)
+			text := RenderUnitRefusal(*refusal)
+			require.Equal(t, tc.want, text)
+			require.NotContains(t, text, "context7")
+		})
+	}
 }
 
 func TestUnitEffectRefusesAMemberThatDoesNotParse(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -23,11 +22,13 @@ type UnitFile struct {
 type UnitRefusal struct {
 	File    string
 	Refusal TransferRefusal
-	// ConflictingFile is the other unit member that sets the refused location or
-	// its alternate spelling.
-	// It is empty when the refusal is not an overlap between members.
+	// ConflictingFile is the member that holds the overlapping value or spelling.
+	// It can equal File when both spellings are in one member.
 	//exhaustruct:optional
 	ConflictingFile string
+	// OtherSpelling is the known spelling held in ConflictingFile for a spelling split.
+	//exhaustruct:optional
+	OtherSpelling []string
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
@@ -39,13 +40,11 @@ type UnitRefusal struct {
 // reviewed fact.
 func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
 	var members []UnitDocument
-	var screeningMembers []UnitDocument
 	for _, file := range files {
 		document, refusal := parseUnitDocument(file)
 		if refusal != nil {
 			return nil, refusal
 		}
-		screeningMembers = append(screeningMembers, UnitDocument{File: file.Path, Document: document})
 		if !policy.FileSupported(file.Path) {
 			if HoldsComparedPath(policy, document.Root, nil) {
 				return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
@@ -54,7 +53,7 @@ func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.Transfer
 		}
 		members = append(members, UnitDocument{File: file.Path, Document: document})
 	}
-	return mergeUnit(policy, members, screeningMembers)
+	return MergeUnit(policy, members)
 }
 
 // UnitDocument is a parsed unit member the transfer copies, by its path.
@@ -68,12 +67,6 @@ type UnitDocument struct {
 // spellings of one pair. The seed and the write-back both decide a unit's shape
 // here.
 func MergeUnit(policy TransferPolicy, members []UnitDocument) (*configdecode.TransferDocument, *UnitRefusal) {
-	return mergeUnit(policy, members, members)
-}
-
-func mergeUnit(
-	policy TransferPolicy, members, screeningMembers []UnitDocument,
-) (*configdecode.TransferDocument, *UnitRefusal) {
 	effect := &configdecode.TransferDocument{
 		Format: configdecode.FormatJSON,
 		Root: &configdecode.TransferValue{
@@ -85,17 +78,18 @@ func mergeUnit(
 		conflictPath, disjoint := mergeDisjoint(policy, effect.Root, member.Document.Root, nil)
 		if !disjoint {
 			conflictingFile := memberHoldingPath(members[:index], conflictPath)
-			return nil, unitOverlapRefusal(policy, screeningMembers, conflictingFile, member.File, conflictPath)
+			return nil, unitOverlapRefusal(policy, conflictingFile, member.File, conflictPath)
 		}
 	}
-	if refusal := splitSpelling(policy, members, screeningMembers); refusal != nil {
+	if refusal := splitSpelling(policy, members); refusal != nil {
 		return nil, refusal
 	}
 	return effect, nil
 }
 
 // mergeDisjoint merges source's members into target, recursing into objects
-// both hold, and reports false when both hold one value or one ordered group.
+// both hold, and returns the overlapping path when both hold one value or one
+// ordered group.
 func mergeDisjoint(
 	policy TransferPolicy, target, source *configdecode.TransferValue, keyPath []string,
 ) ([]string, bool) {
@@ -130,34 +124,50 @@ func memberHoldingPath(members []UnitDocument, keyPath []string) string {
 	return members[index].File
 }
 
-func unitOverlapRefusal(
-	policy TransferPolicy, screeningMembers []UnitDocument, conflictingFile, file string, keyPath []string,
-) *UnitRefusal {
+func unitOverlapRefusal(policy TransferPolicy, conflictingFile, file string, keyPath []string) *UnitRefusal {
 	refusal := FileRefusal(ReasonAmbiguousDocument)
-	refusal.Location = renderUnitLocation(policy, screeningMembers, keyPath)
+	refusal.Location = leadingStaticPath(policy, keyPath)
 	return &UnitRefusal{File: file, Refusal: refusal, ConflictingFile: conflictingFile}
 }
 
-func renderUnitLocation(policy TransferPolicy, members []UnitDocument, keyPath []string) []string {
-	var credentials []string
-	for _, member := range members {
-		credentials = append(credentials, documentCredentials(member.Document)...)
+// leadingStaticPath keeps only the schema-known root segment. Map keys and
+// everything below the root stay out.
+func leadingStaticPath(policy TransferPolicy, keyPath []string) []string {
+	if len(keyPath) == 0 || !policy.StaticSegment(keyPath[:1]) {
+		return nil
 	}
+	return slices.Clone(keyPath[:1])
+}
 
-	location := make([]string, 0, len(keyPath))
-	unnamed := 0
-	for index, segment := range keyPath {
-		segmentPath := keyPath[:index+1]
-		if policy.StaticSegment(segmentPath) ||
-			((shownSegment(policy, segmentPath) && !holdsOpaqueRun(segment) || PrintableName(segment)) &&
-				!holdsAny(segment, credentials)) {
-			location = append(location, segment)
-			continue
+// knownSpellingPath keeps policy-declared path segments and stops before a
+// candidate-controlled segment.
+func knownSpellingPath(policy TransferPolicy, keyPath []string) []string {
+	for index := range keyPath {
+		if !policy.StaticSegment(keyPath[:index+1]) {
+			return slices.Clone(keyPath[:index])
 		}
-		unnamed++
-		location = append(location, "<key "+strconv.Itoa(unnamed)+">")
 	}
-	return location
+	return slices.Clone(keyPath)
+}
+
+// distinctSpellingPaths omits a shared suffix that may be a map key, such as
+// the server id in the two MCP spellings.
+func distinctSpellingPaths(
+	policy TransferPolicy, first, second []string,
+) ([]string, []string) {
+	firstKnown := knownSpellingPath(policy, first)
+	secondKnown := knownSpellingPath(policy, second)
+	commonSuffixLength := 0
+	for commonSuffixLength < len(firstKnown)-1 && commonSuffixLength < len(secondKnown)-1 {
+		firstIndex := len(firstKnown) - commonSuffixLength - 1
+		secondIndex := len(secondKnown) - commonSuffixLength - 1
+		if firstKnown[firstIndex] != secondKnown[secondIndex] {
+			break
+		}
+		commonSuffixLength++
+	}
+	return slices.Clone(firstKnown[:len(firstKnown)-commonSuffixLength]),
+		slices.Clone(secondKnown[:len(secondKnown)-commonSuffixLength])
 }
 
 // HoldsComparedPath reports whether any path in the tree is one the policy's
@@ -178,7 +188,7 @@ func HoldsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, 
 // another's secret away from the host it is scoped to. It names the member
 // that completes the split. A member the transfer never copies may take part.
 func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
-	if refusal := splitSpelling(policy, members, members); refusal != nil {
+	if refusal := splitSpelling(policy, members); refusal != nil {
 		return refusal
 	}
 	documents := make([]*configdecode.TransferDocument, 0, len(members))
@@ -195,10 +205,8 @@ func SplitRefusal(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 }
 
 // splitSpelling refuses members that hold both spellings of one pair, naming
-// the member holding each spelling when they are different.
-func splitSpelling(
-	policy TransferPolicy, members, screeningMembers []UnitDocument,
-) *UnitRefusal {
+// each known spelling with the member that holds it.
+func splitSpelling(policy TransferPolicy, members []UnitDocument) *UnitRefusal {
 	for _, pair := range policy.SpellingPairs() {
 		first, second := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
 		var firstFile string
@@ -213,12 +221,12 @@ func splitSpelling(
 		}
 		if firstFile != "" && secondFile != "" {
 			refusal := FileRefusal(ReasonAmbiguousDocument)
-			refusal.Location = renderUnitLocation(policy, screeningMembers, second)
-			conflictingFile := ""
-			if firstFile != secondFile {
-				conflictingFile = firstFile
+			otherSpelling, spelling := distinctSpellingPaths(policy, first, second)
+			refusal.Location = spelling
+			return &UnitRefusal{
+				File: secondFile, Refusal: refusal, ConflictingFile: firstFile,
+				OtherSpelling: otherSpelling,
 			}
-			return &UnitRefusal{File: secondFile, Refusal: refusal, ConflictingFile: conflictingFile}
 		}
 	}
 	return nil

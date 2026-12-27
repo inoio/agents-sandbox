@@ -292,7 +292,7 @@ func TestCheckSavedReadsTheOtherMembersOfTheUnit(t *testing.T) {
 			File: unitJSONC,
 			Refusal: TransferRefusal{
 				Reason:   ReasonAmbiguousDocument,
-				Location: []string{"compaction", "auto"},
+				Location: []string{"compaction"},
 				Offset:   -1,
 			},
 			ConflictingFile: unitJSON,
