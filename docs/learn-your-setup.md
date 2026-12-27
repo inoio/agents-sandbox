@@ -159,6 +159,11 @@ A status line, a Claude Code `subagentStatusLine` or `fileSuggestion`, an MCP se
 it on. The program runs in the sandbox without asking you again. Its line says what it will miss there, as far as the
 command tells:
 
+Imported commands see only the sandbox's environment; variables from your host are not copied. The summary shows one
+fixed reminder when you choose to take over a command. It does not identify which variables a command uses or claim any
+are missing. Define needed values in the launcher's `env` or secret files; see
+[Secrets]({% link configuration/secrets.md %}).
+
 - A program the default image lacks is named. For Node (`node`, `nodejs`, `npm`, `npx`) the import offers to add it, the same way
   as [for hooks](#claude-code-hooks). Answer no and the settings that need Node stay out. If the
   import asked you about Node for your hooks, that answer applies and you are not asked again.

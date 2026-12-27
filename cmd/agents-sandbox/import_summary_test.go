@@ -830,3 +830,52 @@ func TestImportSummaryWarnsAboutProgramsAndSaysWhatTheyNeed(t *testing.T) {
 		"first-run setup: taking over statusLine: runs a program, not reviewed; first note; second note",
 	}, ui.WarnCalls)
 }
+
+func TestImportSummaryShowsOneEnvironmentHintForImportedCommands(t *testing.T) {
+	t.Parallel()
+	ui := scripted("c", "a")
+	ui.inputs = []string{"1 2"}
+	settings := []transfer.ImportSetting{
+		programSetting("mcp_servers.jira"),
+		programSetting("notify"),
+	}
+	offer := reviewedOffer(func([]int) []transfer.ImportSetting { return settings })
+
+	answer := chooseImportSettings(ui, offer)
+
+	const hint = "Imported commands see only the sandbox's environment; variables from your host are not copied. " +
+		"Define the ones they need in the launcher's env or secret files."
+	require.Empty(t, answer.LeftOut)
+	require.Len(t, ui.questions, 2)
+	require.NotContains(t, ui.questions[0], hint)
+	require.Equal(t, 1, strings.Count(ui.questions[1], hint))
+}
+
+func TestImportSummaryOmitsEnvironmentHintWhenNoCommandIsImported(t *testing.T) {
+	t.Parallel()
+	commandOffer := reviewedOffer(func([]int) []transfer.ImportSetting {
+		return []transfer.ImportSetting{programSetting("notify")}
+	})
+	for name, offer := range map[string]firstrun.SummaryOffer{
+		"no command":       claudeOffer(t, `{"model":"opus"}`),
+		"command left out": commandOffer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ui := scripted("a")
+
+			chooseImportSettings(ui, offer)
+
+			for _, question := range ui.questions {
+				require.NotContains(t, question, "Imported commands see only the sandbox's environment")
+			}
+		})
+	}
+}
+
+func programSetting(name string) transfer.ImportSetting {
+	setting := advised(name, transfer.AdviseLeaveOut)
+	setting.Effect = transfer.EffectRunsProgram
+	setting.Reason = "runs a program"
+	return setting
+}
