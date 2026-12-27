@@ -11,12 +11,12 @@ import (
 
 // TestChangelogPresenceTarget drives `make changelog-presence` against fixture
 // git repositories with a copy of the checker the target runs. It pins the
-// branch-mode status handoff, the modified-existing-fragment rejection, and the
+// status handoff, the added-fragment presence rule, and the
 // PR slug lookup (explicit or auto-detected through gh).
 func TestChangelogPresenceTarget(t *testing.T) {
 	t.Parallel()
 
-	t.Run("branch mode rejects modifying a fragment from the base", func(t *testing.T) {
+	t.Run("branch mode accepts editing a fragment from the base", func(t *testing.T) {
 		t.Parallel()
 		repo := newChangelogPresenceRepo(t)
 		repo.Write("changelog.d/1187.fixed.md", "Old entry. (#1187)\n")
@@ -28,11 +28,29 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=branch", "BASE=main", "PR=1288", "changelog-presence")
 
-		if result.Status == 0 {
-			t.Fatalf("modified fragment passed:\n%s", result.Stdout)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("an edited fragment does not count for a code change", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"branch", "local"} {
+			repo := newChangelogPresenceRepo(t)
+			repo.Write("changelog.d/1187.fixed.md", "Old entry. (#1187)\n")
+			repo.Write("internal/foo/foo.go", "package foo\n")
+			base := repo.Commit("base")
+			repo.SetBranch("feature", base)
+			repo.Checkout("feature")
+			repo.Write("changelog.d/1187.fixed.md", "Edited entry. (#1187)\n")
+			repo.Write("internal/foo/foo.go", "package foo // x\n")
+
+			result := runRepositoryMake(t, repo.Dir(), nil,
+				"MODE="+mode, "BASE=main", "PR=1288", "changelog-presence")
+
+			if result.Status == 0 {
+				t.Fatalf("%s mode passed with only an edited fragment:\n%s", mode, result.Stdout)
+			}
+			assertContains(t, "output", result.Stdout+result.Stderr, "no changelog.d")
 		}
-		assertContains(t, "output", result.Stdout+result.Stderr,
-			"changelog.d/1187.fixed.md: modified an existing fragment")
 	})
 
 	t.Run("branch mode checks the auto-detected PR slug", func(t *testing.T) {

@@ -409,7 +409,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")`,
+			`args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")`,
 			`args=(--author "$PR_AUTHOR")`,
 			false,
 		)
@@ -445,8 +445,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt || true`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -469,8 +469,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			"git diff --no-renames --name-only \"$base\" \"$GITHUB_SHA\" > /tmp/changed.txt \\\n          || true",
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			"git diff --no-renames --name-status \"$base\" \"$GITHUB_SHA\" > /tmp/changed.txt \\\n          || true",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -493,8 +493,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt | tee /tmp/x || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "hides a failed diff behind '||'")
@@ -573,8 +573,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changelog",
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
-			`git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt  # never || true`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt`,
+			`git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt  # never || true`,
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -598,7 +598,7 @@ func TestCIGuards(t *testing.T) {
 		f.replaceInJob(
 			"changelog",
 			"        run: ci/check-changelog.sh .\n",
-			"        run: ci/check-changelog.sh . --changed /tmp/changed.txt\n",
+			"        run: ci/check-changelog.sh . --changed-status /tmp/changed.txt\n",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 1, "must check shape only")
@@ -1560,8 +1560,8 @@ jobs:
         run: |
           set -euo pipefail
           base=$(ci/event-base.sh)
-          git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt
-          args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
+          git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt
+          args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi

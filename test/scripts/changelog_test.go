@@ -123,7 +123,7 @@ func TestChangelog(t *testing.T) {
 	t.Run("code, no fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "internal/foo/foo.go")...)
+		result := runChangelog(t, dir, changelogAdded(t, "internal/foo/foo.go")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -134,7 +134,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "go.mod", "go.sum"), "--author", "dependabot[bot]")...)
+			append(changelogAdded(t, "go.mod", "go.sum"), "--author", "dependabot[bot]")...)
 		assertStatus(t, result, 0)
 	})
 
@@ -144,7 +144,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, ".github/workflows/ci.yml"), "--author", "app/dependabot")...)
+			append(changelogAdded(t, ".github/workflows/ci.yml"), "--author", "app/dependabot")...)
 		assertStatus(t, result, 0)
 	})
 
@@ -154,7 +154,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "go.mod"), "--author", "dependabot[bot]")...)
+			append(changelogAdded(t, "go.mod"), "--author", "dependabot[bot]")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "unknown type")
 	})
@@ -165,7 +165,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "internal/foo/foo.go"), "--author", "octocat")...)
+			append(changelogAdded(t, "internal/foo/foo.go"), "--author", "octocat")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -173,7 +173,7 @@ func TestChangelog(t *testing.T) {
 	t.Run("unknown author still needs a fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "go.mod")...)
+		result := runChangelog(t, dir, changelogAdded(t, "go.mod")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -181,56 +181,56 @@ func TestChangelog(t *testing.T) {
 	t.Run("code, with fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "432.added.md")
-		result := runChangelog(t, dir, changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/432.added.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "internal/foo/foo.go", "changelog.d/432.added.md")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("docs only", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "docs/commands.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "docs/commands.md")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("markdown only", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "README.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "README.md")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("gitignore only", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, ".gitignore")...)
+		result := runChangelog(t, dir, changelogAdded(t, ".gitignore")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("idea only", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, ".idea/.name")...)
+		result := runChangelog(t, dir, changelogAdded(t, ".idea/.name")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("coderabbit config only", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, ".coderabbit.yaml")...)
+		result := runChangelog(t, dir, changelogAdded(t, ".coderabbit.yaml")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("release PR, all markdown", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "CHANGELOG.md", "changelog.d/432.added.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "CHANGELOG.md", "changelog.d/432.added.md")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("workflow change", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, ".github/workflows/ci.yml")...)
+		result := runChangelog(t, dir, changelogAdded(t, ".github/workflows/ci.yml")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -238,7 +238,7 @@ func TestChangelog(t *testing.T) {
 	t.Run("code, only changelog README", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "README.md")
-		result := runChangelog(t, dir, changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/README.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "internal/foo/foo.go", "changelog.d/README.md")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -250,7 +250,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/held/432.added.md")...)
+			changelogAdded(t, "internal/foo/foo.go", "changelog.d/held/432.added.md")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -261,14 +261,14 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			changelogChangedPath(t, "internal/foo/foo_test.go", "internal/foo/foo_internal_test.go")...)
+			changelogAdded(t, "internal/foo/foo_test.go", "internal/foo/foo_internal_test.go")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("code plus test", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "internal/foo/foo.go", "internal/foo/foo_test.go")...)
+		result := runChangelog(t, dir, changelogAdded(t, "internal/foo/foo.go", "internal/foo/foo_test.go")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -277,7 +277,7 @@ func TestChangelog(t *testing.T) {
 		t.Parallel()
 		// The fragment path is listed as changed but is absent from the tree.
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/432.added.md")...)
+		result := runChangelog(t, dir, changelogAdded(t, "internal/foo/foo.go", "changelog.d/432.added.md")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 	})
@@ -288,7 +288,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/432.added.md"), "--pr", "432")...)
+			append(changelogAdded(t, "internal/foo/foo.go", "changelog.d/432.added.md"), "--pr", "432")...)
 		assertStatus(t, result, 0)
 	})
 
@@ -298,7 +298,7 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "internal/foo/foo.go", "changelog.d/431.added.md"), "--pr", "432")...)
+			append(changelogAdded(t, "internal/foo/foo.go", "changelog.d/431.added.md"), "--pr", "432")...)
 		assertStatus(t, result, 1)
 		assertContains(t, "output", changelogOutput(result), "not the pull-request number")
 	})
@@ -311,14 +311,14 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(
 			t,
 			dir,
-			append(changelogChangedPath(t, "CHANGELOG.md", "changelog.d/432.added.md"), "--pr", "500")...)
+			append(changelogAdded(t, "CHANGELOG.md", "changelog.d/432.added.md"), "--pr", "500")...)
 		assertStatus(t, result, 0)
 	})
 
 	t.Run("no fragment, nothing to check", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t)
-		result := runChangelog(t, dir, append(changelogChangedPath(t, "internal/foo/foo_test.go"), "--pr", "432")...)
+		result := runChangelog(t, dir, append(changelogAdded(t, "internal/foo/foo_test.go"), "--pr", "432")...)
 		assertStatus(t, result, 0)
 	})
 
@@ -348,35 +348,52 @@ func TestChangelog(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
-	t.Run("status form rejects a modified existing fragment", func(t *testing.T) {
+	for _, status := range []string{"M", "T"} {
+		t.Run("accepts an existing fragment changed under any slug: "+status, func(t *testing.T) {
+			t.Parallel()
+			dir := newChangelogFixture(t, "1187.fixed.md", "held/1188.fixed.md", "1288.added.md")
+			result := runChangelog(t, dir, append(changelogChangedStatus(
+				t,
+				status+"\tchangelog.d/1187.fixed.md",
+				status+"\tchangelog.d/held/1188.fixed.md",
+				"A\tchangelog.d/1288.added.md",
+				"M\tinternal/foo/foo.go",
+			), "--pr", "1288")...)
+			assertStatus(t, result, 0)
+		})
+
+		t.Run("does not count an existing fragment as the change's own: "+status, func(t *testing.T) {
+			t.Parallel()
+			dir := newChangelogFixture(t, "1187.fixed.md")
+			result := runChangelog(t, dir, changelogChangedStatus(
+				t,
+				status+"\tchangelog.d/1187.fixed.md",
+				"M\tinternal/foo/foo.go",
+			)...)
+			assertStatus(t, result, 1)
+			assertContains(t, "output", changelogOutput(result), "no changelog.d")
+		})
+	}
+
+	t.Run("holds an unknown status to the slug and does not count it", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "1187.fixed.md")
-		result := runChangelog(
+		result := runChangelog(t, dir, append(changelogChangedStatus(
 			t,
-			dir,
-			append(changelogChangedStatus(t, "M\tchangelog.d/1187.fixed.md"), "--pr", "1288")...)
+			"U\tchangelog.d/1187.fixed.md",
+			"M\tinternal/foo/foo.go",
+		), "--pr", "1288")...)
 		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result),
-			"changelog.d/1187.fixed.md: modified an existing fragment")
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
 		assertContains(t, "output", changelogOutput(result), "not the pull-request number")
 	})
 
-	t.Run("status form rejects a type-changed existing fragment", func(t *testing.T) {
+	t.Run("fails closed on a changed line without a status", func(t *testing.T) {
 		t.Parallel()
-		dir := newChangelogFixture(t, "1187.fixed.md")
-		result := runChangelog(t, dir, changelogChangedStatus(t, "T\tchangelog.d/1187.fixed.md")...)
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogChangedStatus(t, "docs/index.md")...)
 		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result),
-			"changelog.d/1187.fixed.md: modified an existing fragment")
-	})
-
-	t.Run("status form rejects a modified held fragment", func(t *testing.T) {
-		t.Parallel()
-		dir := newChangelogFixture(t, "held/1187.fixed.md")
-		result := runChangelog(t, dir, changelogChangedStatus(t, "M\tchangelog.d/held/1187.fixed.md")...)
-		assertStatus(t, result, 1)
-		assertContains(t, "output", changelogOutput(result),
-			"changelog.d/held/1187.fixed.md: modified an existing fragment")
+		assertContains(t, "output", changelogOutput(result), "no status")
 	})
 
 	t.Run("status form ignores a modified non-fragment file", func(t *testing.T) {
@@ -409,7 +426,7 @@ func TestChangelog(t *testing.T) {
 }
 
 // runChangelog runs ci/check-changelog.sh against a fixture root, with any
-// remaining args appended (a `--changed` file and/or `--pr`).
+// remaining args appended (a `--changed-status` file and/or `--pr`).
 func runChangelog(t *testing.T, dir string, args ...string) ScriptResult {
 	t.Helper()
 	return RunScript(t, dir, nil, changelogChecker(t), append([]string{dir}, args...)...)
@@ -454,14 +471,14 @@ func writeChangelogFile(tb testing.TB, path string) {
 	writeDoc(tb, path, "- x\n")
 }
 
-// changelogChangedPath writes the listed paths, one per line as
-// `git diff --name-only` emits them, to a temp file and returns the
-// `--changed <file>` argument pair.
-func changelogChangedPath(tb testing.TB, paths ...string) []string {
+// changelogAdded lists the given paths as added files.
+func changelogAdded(tb testing.TB, paths ...string) []string {
 	tb.Helper()
-	file := filepath.Join(tb.TempDir(), "changed.txt")
-	writeDoc(tb, file, strings.Join(paths, "\n")+"\n")
-	return []string{"--changed", file}
+	entries := make([]string, len(paths))
+	for i, path := range paths {
+		entries[i] = "A\t" + path
+	}
+	return changelogChangedStatus(tb, entries...)
 }
 
 // changelogChangedStatus writes the listed `<status>\t<path>` entries, as

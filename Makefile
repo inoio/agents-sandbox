@@ -763,9 +763,8 @@ check-selected:
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed list comes from
-# cmd/devtool changed-files (the same diff the target map uses). Branch mode
-# keeps its statuses so a fragment already on the base cannot be silently
-# edited; the slug is checked against PR when set, or the current branch's PR
+# cmd/devtool changed-files (the same diff the target map uses), with statuses so
+# only an added fragment counts; the slug is checked against PR when set, or the current branch's PR
 # when gh resolves one. An unresolvable base (branch mode) is skipped, not
 # failed, since an undecidable diff must not block the inner loop. See
 # specs/ci/changelog-fragments.md.
@@ -779,7 +778,7 @@ changelog-presence:
 	if [ "$$mode" = branch ]; then \
 		./scripts/devtool.sh changed-files --status $(base_option) branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
-		./scripts/devtool.sh changed-files local >"$$changed_file" || status=$$?; \
+		./scripts/devtool.sh changed-files --status local >"$$changed_file" || status=$$?; \
 	fi; \
 	if [ "$$status" -eq 3 ]; then \
 		echo "changelog-presence: base ref unresolvable; skipping presence check"; exit 0; \
@@ -787,8 +786,7 @@ changelog-presence:
 	if [ "$$status" -ne 0 ]; then \
 		echo "changelog-presence: devtool changed-files failed" >&2; exit 1; \
 	fi; \
-	set -- --changed "$$changed_file"; \
-	if [ "$$mode" = branch ]; then set -- --changed-status "$$changed_file"; fi; \
+	set -- --changed-status "$$changed_file"; \
 	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
 	ci/check-changelog.sh "$$@"
 
