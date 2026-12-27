@@ -176,6 +176,9 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   dial never leaves the machine. `proxy-observes-the-stub` fails exactly that way in the nested guest until the
   launcher avoids the host's addresses. Verified on a KVM host with msb 0.8.3 (`proxy-observes-the-stub` and
   `attribution-observed-pair`); verified in the nested guest with the host-avoiding pool.
+- **Route: stand-in.** A journey about secret substitution needs TLS on port 443 to the secret's host, the only case
+  the runtime substitutes. It serves the stub under the provider's name behind its own outbound proxy
+  ([imported key upstream](msb-journeys-harnesses.md#imported-key-upstream-1454)).
 - **A proxied journey has its own project.** The proxy ends with its session, and a fresh home knows no earlier run, so
   on a shared project it attaches to a VM still pointing at the stopped proxy and every dial is refused.
 

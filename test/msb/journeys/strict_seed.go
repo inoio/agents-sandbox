@@ -119,12 +119,17 @@ var strictSeedJourney = Journey{
 // from.
 func StepSetHostEnv(name, value string) Step {
 	return Step{Name: "the host environment sets " + name, Run: func(c *Context) error {
-		if c.HostEnv == nil {
-			c.HostEnv = map[string]string{}
-		}
-		c.HostEnv[name] = value
+		c.setHostEnv(name, value)
 		return nil
 	}}
+}
+
+// setHostEnv sets a variable of the host environment the launcher runs under.
+func (c *Context) setHostEnv(name, value string) {
+	if c.HostEnv == nil {
+		c.HostEnv = map[string]string{}
+	}
+	c.HostEnv[name] = value
 }
 
 // StepAssertSecretOfferNamesNoValue waits for the seed's secret prompt and

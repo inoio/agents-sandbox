@@ -407,10 +407,12 @@ func StepSendPrompt(prompt string) Step {
 }
 
 // stubReachable reports whether the journey's harness can reach the stub: a
-// stub is seeded and the run's network admits the host, where the stub listens.
-// Only then does a submit show at the stub.
+// stub is seeded and either the run's network admits the host, where the stub
+// listens, or an outbound proxy leads to it. Only then does a submit show at the
+// stub.
 func stubReachable(c *Context) bool {
-	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork)
+	return c.Stub != nil && (slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork) ||
+		c.HostEnv[upstreamProxyAddressEnv] != "")
 }
 
 // submitConfirmWait is how long a submit gets to show at the stub before the
