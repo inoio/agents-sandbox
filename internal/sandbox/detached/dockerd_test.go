@@ -1039,6 +1039,33 @@ func TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresWithTimeout
 	}
 }
 
+// TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresDuringRetryWait
+// pins the retry-wait deadline path: a timeout followed by a poll interval
+// longer than the window ends in an inconclusive refusal, not a healthy or
+// unhealthy verdict.
+func TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresDuringRetryWait(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond, time.Hour)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive timeout refusal", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on an inconclusive timeout")
+	}
+	if !strings.Contains(detail, "timed out") {
+		t.Errorf("detail = %q, want the timed-out detail preserved", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one timed-out probe before the retry wait expired", sb.calls)
+	}
+}
+
 // TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow pins that no probe
 // starts once the readiness window has already expired, and the timeout is
 // still refused as inconclusive.
