@@ -701,8 +701,9 @@ func TestRunGraceBoundary(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("Run did not return after the grace period")
 			}
-			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-				t.Fatalf("term-ignoring child %d still exists: %v", pid, err)
+			killErr := syscall.Kill(pid, 0) //testenv:allow probes the real test child exited
+			if !errors.Is(killErr, syscall.ESRCH) {
+				t.Fatalf("term-ignoring child %d still exists: %v", pid, killErr)
 			}
 		})
 	}
@@ -730,7 +731,7 @@ func TestRunPreservesExitCodeAfterTerm(t *testing.T) {
 		results <- result{output: output, err: err}
 	}()
 	pid := readReadyFIFO(t, fifo)
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
 	cancel()
 	select {
 	case got := <-results:
@@ -769,9 +770,9 @@ func TestRunPreservesExitCodeAfterTimeoutKill(t *testing.T) {
 			return nil
 		}
 		if signal == syscall.SIGKILL {
-			return syscall.Kill(pid, syscall.SIGTERM)
+			return syscall.Kill(pid, syscall.SIGTERM) //testenv:allow forwards signals to the real test child
 		}
-		return syscall.Kill(pid, signal)
+		return syscall.Kill(pid, signal) //testenv:allow forwards signals to the real test child
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -788,7 +789,7 @@ func TestRunPreservesExitCodeAfterTimeoutKill(t *testing.T) {
 		results <- result{output: output, err: err}
 	}()
 	pid := readReadyFIFO(t, fifo)
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
 	cancel()
 	select {
 	case gotGrace := <-clock.afterRequested:

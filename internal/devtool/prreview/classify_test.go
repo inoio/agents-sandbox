@@ -274,7 +274,7 @@ func TestClassifyChangesKeepsDefaultGraceOnCancellation(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("classifier script never started")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //testenv:allow polls for the fixture script's started marker
 	}
 	cancel()
 	select {

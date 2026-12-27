@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1781,7 +1780,7 @@ func TestWaitReviewUsesDefaultDeps(t *testing.T) {
 	testutil.WriteExecutable(t, filepath.Join(binDir, "gh"), []byte(
 		"#!/bin/sh\nprintf 'HTTP 500: fake gh\\n' >&2\nexit 1\n",
 	))
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", binDir)
 	var stdout, stderr bytes.Buffer
 	status := WaitReview(
 		context.Background(),
