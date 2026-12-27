@@ -168,17 +168,17 @@ func killJobs(ctx context.Context, sb msb.Sandbox, helper detachedHelper, ui ter
 // Kill only queues the signal, and a dying helper still holds its port or socket
 // and answers health probes.
 func awaitJobExit(ctx context.Context, job msb.Job, id string, ui termio.Logger) {
-	deadline := time.Now().Add(jobExitTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, jobExitTimeout)
+	defer cancel()
 	for {
-		if _, exited := jobExited(inspectJob(ctx, job)); exited {
-			return
-		}
-		if !time.Now().Before(deadline) {
-			ui.Verbosef("job %s did not exit within %s", id, jobExitTimeout)
+		if _, exited := jobExited(inspectJob(waitCtx, job)); exited {
 			return
 		}
 		select {
-		case <-ctx.Done():
+		case <-waitCtx.Done():
+			if ctx.Err() == nil {
+				ui.Verbosef("job %s did not exit within %s", id, jobExitTimeout)
+			}
 			return
 		case <-time.After(jobExitPollInterval):
 		}
