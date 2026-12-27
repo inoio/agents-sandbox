@@ -225,11 +225,11 @@ func (f *fakeGateGit) Run(_ context.Context, _ string, args ...string) (string, 
 	case "fetch":
 		if len(args) == 4 && args[1] == "--quiet" && args[2] == "origin" {
 			object := args[3]
-			if err := f.fetchErrors[object]; err != nil {
-				return "", err
-			}
 			if f.fetchMakes[object] {
 				f.commits[object] = true
+			}
+			if err := f.fetchErrors[object]; err != nil {
+				return "", err
 			}
 			return "", nil
 		}
@@ -887,6 +887,70 @@ func TestGateClauseTwoSources(t *testing.T) {
 		assertGatePass(t, code, stdout, "review at head from coderabbit")
 	})
 
+	t.Run("a denied review source does not stop later authorized sources", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{
+			gateReview("driveby", gateHeadSHA, "LGTM."),
+			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
+	})
+
+	t.Run("an ignored review source does not stop later sources", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{
+			gateReview("inoio", gateHeadSHA, "Fixed in "+gateHeadSHA+"."),
+			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
+	})
+
+	t.Run("a non-CodeRabbit summary comment is not a review source", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.comments = []gh.IssueComment{
+			{User: gh.User{Login: "someone"}, Body: gateSummaryBody(gateHeadSHA)},
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "no-review", "request a review")
+	})
+
+	t.Run("a non-CodeRabbit comment does not stop a later summary comment", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.comments = []gh.IssueComment{
+			{User: gh.User{Login: "someone"}, Body: "not a summary"},
+			gateComment(gateSummaryBody(gateHeadSHA)),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
+	})
+
+	t.Run("a non-summary CodeRabbit comment does not stop a later summary comment", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.gh.comments = []gh.IssueComment{
+			gateComment("Actionable comments posted: 1"),
+			gateComment(gateSummaryBody(gateHeadSHA)),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
+	})
+
 	t.Run("unreadable reviews, comments, runner, and classifier fail closed", func(t *testing.T) {
 		t.Parallel()
 		readFailure := &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
@@ -949,6 +1013,9 @@ func TestGateClauseThreeThreads(t *testing.T) {
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 
 		assertGateFail(t, code, stdout, "unresolved-threads", "2 review thread(s) are unresolved")
+		if !strings.Contains(stdout, "next: 2 review thread(s) are unresolved;") {
+			t.Errorf("stdout = %q, want the exact unresolved-thread count", stdout)
+		}
 	})
 
 	t.Run("resolved threads pass", func(t *testing.T) {
@@ -991,6 +1058,9 @@ func TestGateClauseThreeThreads(t *testing.T) {
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 
 		assertGateFail(t, code, stdout, "unresolved-threads", "2 review thread(s) are unresolved")
+		if !strings.Contains(stdout, "next: 2 review thread(s) are unresolved;") {
+			t.Errorf("stdout = %q, want the exact unresolved-thread count", stdout)
+		}
 	})
 
 	t.Run("thread read failures and incomplete pages fail closed", func(t *testing.T) {
@@ -1176,6 +1246,37 @@ func TestGateFreshness(t *testing.T) {
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 
 		assertGateFail(t, code, stdout, "review-not-at-head", "cannot be resolved locally")
+		if !strings.Contains(stdout, "fatal: couldn't find remote ref") {
+			t.Errorf("stdout = %q, want the fetch error reason", stdout)
+		}
+	})
+
+	t.Run("hosted review at content overrides the counting source and commit", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.gh.reviews = []gh.Review{
+			delegatedGateReview(gateHeadSHA),
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at content from coderabbit")
+	})
+
+	t.Run("the first hosted review keeps reporting priority", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1"),
+			gateReview("greptile-apps[bot]", gateReviewedSHA, ""),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at head from coderabbit")
 	})
 
 	t.Run("base commit is fetched by SHA and failure fails closed", func(t *testing.T) {
@@ -1202,6 +1303,45 @@ func TestGateFreshness(t *testing.T) {
 		}
 		code, stdout = failed.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "base commit")
+		if !strings.Contains(stdout, "fatal: couldn't find remote ref") {
+			t.Errorf("stdout = %q, want the base fetch error reason", stdout)
+		}
+	})
+
+	t.Run("base commit still missing after a successful fetch fails closed", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		delete(f.git.commits, gateBaseSHA)
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "review-read-failed", "base commit")
+	})
+
+	t.Run("base fetch error fails even when the commit is present", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		delete(f.git.commits, gateBaseSHA)
+		f.git.fetchMakes[gateBaseSHA] = true
+		f.git.fetchErrors[gateBaseSHA] = &git.CommandError{
+			Stderr:   "fatal: partial fetch failure\n",
+			ExitCode: 128,
+		}
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "review-read-failed", "base commit")
+		if !strings.Contains(stdout, "fatal: partial fetch failure") {
+			t.Errorf("stdout = %q, want the base fetch error reason", stdout)
+		}
 	})
 
 	t.Run("exact-head review passes without comparison inputs", func(t *testing.T) {
@@ -1218,8 +1358,8 @@ func TestGateFreshness(t *testing.T) {
 		assertGatePass(t, code, stdout, "review at head from coderabbit")
 		for _, call := range f.git.calls {
 			if strings.Contains(call, "merge-tree") || strings.Contains(call, "check-attr") ||
-				strings.Contains(call, "merge.default") {
-				t.Errorf("exact-head fast path ran comparison command %q", call)
+				strings.Contains(call, "merge.default") || strings.Contains(call, "fetch") {
+				t.Errorf("exact-head fast path ran unnecessary command %q", call)
 			}
 		}
 	})
@@ -1236,6 +1376,15 @@ func TestGateFreshness(t *testing.T) {
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 
 		assertGateFail(t, code, stdout, "review-read-failed", "the PR's head")
+		fetched := false
+		for _, call := range f.git.calls {
+			if call == "fetch --quiet origin "+gateHeadSHA {
+				fetched = true
+			}
+		}
+		if !fetched {
+			t.Errorf("git calls = %v, want a fetch of the missing head", f.git.calls)
+		}
 	})
 
 	t.Run("merge-tree errors fail closed", func(t *testing.T) {
@@ -1269,6 +1418,20 @@ func TestGateFreshness(t *testing.T) {
 		assertGateFail(t, code, stdout, "review-read-failed", "the comparison produced no tree")
 	})
 
+	t.Run("empty head tree fails closed", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.git.mergeTrees[gateHeadSHA] = ""
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "review-read-failed", "the comparison produced no tree")
+	})
+
 	t.Run("unresolvable older review does not hide a later review at the head", func(t *testing.T) {
 		t.Parallel()
 		f := newGateFixture()
@@ -1289,6 +1452,34 @@ func TestGateFreshness(t *testing.T) {
 
 func TestGateMergeDrivers(t *testing.T) {
 	t.Parallel()
+
+	t.Run("blank attribute lines do not refuse the comparison", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+		f.git.attrOutput = "\ninternal/thing.go: merge: unspecified\n"
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGatePass(t, code, stdout, "review at content from coderabbit")
+	})
+
+	t.Run("an unspecified attribute does not hide a later merge driver", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		f.gh.reviews = []gh.Review{
+			gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1"),
+		}
+		f.git.attrOutput = "internal/thing.go: merge: unspecified\ninternal/old.go: merge: union"
+
+		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+
+		assertGateFail(t, code, stdout, "review-read-failed", "internal/old.go: merge: union")
+	})
 
 	t.Run("merge attributes refuse the comparison", func(t *testing.T) {
 		t.Parallel()
@@ -1438,10 +1629,19 @@ func TestGateReadsAndHeadBinding(t *testing.T) {
 		code, stdout := failed.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "could not read the PR's head and base")
 
-		empty := newGateFixture()
-		empty.gh.view.HeadRefOid = ""
-		code, stdout = empty.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
-		assertGateFail(t, code, stdout, "review-read-failed", "head, base, or base commit is empty")
+		for name, clearField := range map[string]func(*gateView){
+			"head":     func(view *gateView) { view.HeadRefOid = "" },
+			"base":     func(view *gateView) { view.BaseRefName = "" },
+			"base OID": func(view *gateView) { view.BaseRefOid = "" },
+		} {
+			empty := newGateFixture()
+			clearField(&empty.gh.view)
+			code, stdout = empty.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
+			if code != 1 || !strings.Contains(stdout, "fail (review-read-failed)") ||
+				!strings.Contains(stdout, "head, base, or base commit is empty") {
+				t.Errorf("%s empty: exit=%d stdout=%q, want empty-field refusal", name, code, stdout)
+			}
+		}
 	})
 
 	t.Run("expected head mismatch refuses the run", func(t *testing.T) {
@@ -1662,5 +1862,108 @@ func TestGateEdgeCases(t *testing.T) {
 		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateReviewedSHA, "Actionable comments posted: 1")}
 		code, stdout := f.run(GateOptions{PullRequest: 42, ExpectedHead: ""})
 		assertGateFail(t, code, stdout, "review-read-failed", "reviewed merge failed")
+	})
+
+	t.Run("permissionOf returns the cached permission", func(t *testing.T) {
+		t.Parallel()
+		ghFake := newFakeGateGH()
+		run := &gateRun{
+			ctx:         context.Background(),
+			deps:        Deps{GH: ghFake},
+			permissions: map[string]string{},
+		}
+		first, err := run.permissionOf("magro")
+		if err != nil || first != "admin" {
+			t.Fatalf("first permissionOf = %q, %v; want admin", first, err)
+		}
+		second, err := run.permissionOf("magro")
+		if err != nil || second != "admin" {
+			t.Fatalf("cached permissionOf = %q, %v; want admin", second, err)
+		}
+	})
+
+	t.Run("comparisonPaths returns the checkout root", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.setCopiedReviewTrees()
+		run := &gateRun{
+			ctx:        context.Background(),
+			deps:       f.deps(),
+			baseCommit: gateBaseSHA,
+			head:       gateHeadSHA,
+		}
+		root, paths, err := run.comparisonPaths(gateReviewedSHA)
+		if err != nil {
+			t.Fatalf("comparisonPaths err = %v", err)
+		}
+		if root != "/repo" {
+			t.Errorf("root = %q, want /repo", root)
+		}
+		if !slices.Contains(paths, "internal/thing.go") {
+			t.Errorf("paths = %v, want internal/thing.go", paths)
+		}
+	})
+
+	t.Run("mergeTree returns no conflict alongside a git error", func(t *testing.T) {
+		t.Parallel()
+		f := newGateFixture()
+		f.git.mergeErrors[gateReviewedSHA] = &git.CommandError{
+			Stderr:   "reviewed merge failed\n",
+			ExitCode: 128,
+		}
+		run := &gateRun{
+			ctx:        context.Background(),
+			deps:       f.deps(),
+			baseCommit: gateBaseSHA,
+		}
+		tree, conflict, reason := run.mergeTree(gateReviewedSHA)
+		if tree != "" || conflict || reason != "reviewed merge failed" {
+			t.Fatalf("mergeTree = %q, %t, %q; want empty, false, error", tree, conflict, reason)
+		}
+	})
+}
+
+func TestReviewSourceValue(t *testing.T) {
+	t.Parallel()
+	t.Run("bot user type without suffix is still a bot", func(t *testing.T) {
+		t.Parallel()
+		review := gateReview(
+			"someapp",
+			gateHeadSHA,
+			"<!-- review-record source=greptile sha="+gateHeadSHA+" -->",
+		)
+		review.User.Type = "Bot"
+		if got := reviewSourceValue(review, "someapp", "inoio"); got != sourceNone {
+			t.Fatalf("reviewSourceValue = %q, want %q", got, sourceNone)
+		}
+	})
+
+	t.Run("bot suffix without bot user type is still a bot", func(t *testing.T) {
+		t.Parallel()
+		review := gateReview(
+			"reviewer[bot]",
+			gateHeadSHA,
+			"<!-- review-record source=greptile sha="+gateHeadSHA+" -->",
+		)
+		review.User.Type = "User"
+		if got := reviewSourceValue(review, "reviewer[bot]", "inoio"); got != sourceNone {
+			t.Fatalf("reviewSourceValue = %q, want %q", got, sourceNone)
+		}
+	})
+
+	t.Run("failed marker parse does not synthesize a source", func(t *testing.T) {
+		t.Parallel()
+		review := gateReview("magro", "", "Fixed the issue.")
+		if got := reviewSourceValue(review, "magro", "inoio"); got != sourceHuman {
+			t.Fatalf("reviewSourceValue = %q, want %q", got, sourceHuman)
+		}
+	})
+
+	t.Run("empty login is not a human source", func(t *testing.T) {
+		t.Parallel()
+		review := gateReview("", gateHeadSHA, "LGTM.")
+		if got := reviewSourceValue(review, "", "inoio"); got != sourceNone {
+			t.Fatalf("reviewSourceValue = %q, want %q", got, sourceNone)
+		}
 	})
 }

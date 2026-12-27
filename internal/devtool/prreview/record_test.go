@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 const unitRecordHead = "0123456789abcdef0123456789abcdef01234567"
@@ -181,6 +182,72 @@ func TestRecordNormalizesUppercaseSHA(t *testing.T) {
 	}
 }
 
+func TestRecordTrimsHeadAndLoginLineEndings(t *testing.T) {
+	t.Parallel()
+	t.Run("head line endings are trimmed before comparison", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeRecordGH()
+		fake.head = unitRecordHead + "\r\n"
+		bodyFile := writeRecordBodyFile(t, "The findings.\n")
+		code, stdout, stderr := runRecordForTest(t, fake, RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 0 {
+			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
+		}
+		if !strings.Contains(stdout, "posted delegated record at "+unitRecordHead) {
+			t.Errorf("stdout = %q, want posted line", stdout)
+		}
+	})
+
+	t.Run("login line endings are trimmed before matching a pending review", func(t *testing.T) {
+		t.Parallel()
+		fake := newFakeRecordGH()
+		fake.login = "loop-bot\r\n"
+		fake.reviews = []map[string]any{{
+			"id":    123,
+			"state": "PENDING",
+			"user":  map[string]any{"login": "loop-bot"},
+		}}
+		bodyFile := writeRecordBodyFile(t, "The findings.\n")
+		code, _, stderr := runRecordForTest(t, fake, RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "PENDING") {
+			t.Fatalf("status = %d, stderr = %q, want pending review refusal", code, stderr)
+		}
+	})
+}
+
+func TestPendingReviewIDReturnsZeroWhenNoneMatches(t *testing.T) {
+	t.Parallel()
+	var review gh.Review
+	review.ID = 8
+	review.State = "COMMENTED"
+	review.User.Login = "loop-bot"
+	id, found := pendingReviewID([]gh.Review{review}, "loop-bot")
+	if id != 0 || found {
+		t.Fatalf("pendingReviewID = %d, %t; want 0, false", id, found)
+	}
+}
+
+func TestCloseRecordFileReturnsTheCloseError(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "close-record-*")
+	if err != nil {
+		t.Fatalf("create temp: %v", err)
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		t.Fatalf("first close: %v", err)
+	}
+	if err := closeRecordFile(file); err == nil {
+		t.Fatal("closeRecordFile on an already closed file = nil, want an error")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove temp: %v", err)
+	}
+}
+
 func TestRecordRefusals(t *testing.T) {
 	t.Parallel()
 	t.Run("refuses a sha that is not the current head", func(t *testing.T) {
@@ -260,9 +327,10 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 	t.Parallel()
 	bodyFile := writeRecordBodyFile(t, "The findings.\n")
 	cases := []struct {
-		name    string
-		setup   func(*fakeRecordGH)
-		wantErr string
+		name       string
+		setup      func(*fakeRecordGH)
+		wantErr    string
+		wantStderr string
 	}{
 		{
 			"head read failure",
@@ -270,6 +338,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 				fake.headErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
 			},
 			"could not read the head of PR #42",
+			"HTTP 500",
 		},
 		{
 			"account read failure",
@@ -277,6 +346,7 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 				fake.loginErr = &gh.CommandError{Stderr: "HTTP 500\n", ExitCode: 1}
 			},
 			"could not read the account running this script",
+			"HTTP 500",
 		},
 		{
 			"reviews read failure",
@@ -284,12 +354,14 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 				fake.reviewsErr = &gh.CommandError{Stderr: "HTTP 401: Bad credentials\n", ExitCode: 1}
 			},
 			"could not read the reviews on PR #42: HTTP 401: Bad credentials",
+			"",
 		},
 		{
 			"post failure",
 			func(fake *fakeRecordGH) {
 				fake.postErr = &gh.CommandError{Stderr: "HTTP 422: Unprocessable Entity\n", ExitCode: 1}
 			},
+			"could not post the record to PR #42",
 			"Unprocessable Entity",
 		},
 	}
@@ -306,6 +378,9 @@ func TestRecordReadAndPostFailures(t *testing.T) {
 			}
 			if !strings.Contains(stderr, tc.wantErr) {
 				t.Errorf("stderr %q does not contain %q", stderr, tc.wantErr)
+			}
+			if tc.wantStderr != "" && !strings.Contains(stderr, tc.wantStderr) {
+				t.Errorf("stderr %q does not contain %q", stderr, tc.wantStderr)
 			}
 		})
 	}
@@ -353,6 +428,11 @@ func TestRecordUsageValidation(t *testing.T) {
 			RecordOptions{PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: emptyFile},
 			"body file is empty",
 		},
+		{
+			"body path is not a regular file",
+			RecordOptions{PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: t.TempDir()},
+			"body file does not exist",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,6 +449,18 @@ func TestRecordUsageValidation(t *testing.T) {
 				t.Errorf("calls = %v, want none on usage error", fake.calls)
 			}
 		})
+	}
+}
+
+func TestRecordAcceptsPullRequestOne(t *testing.T) {
+	t.Parallel()
+	fake := newFakeRecordGH()
+	bodyFile := writeRecordBodyFile(t, "The findings.\n")
+	code, _, stderr := runRecordForTest(t, fake, RecordOptions{
+		PullRequest: 1, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+	})
+	if code != 0 {
+		t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
 	}
 }
 
@@ -403,11 +495,13 @@ func TestRecordBodyReadAndWriteFailures(t *testing.T) {
 
 	t.Run("body write failure", func(t *testing.T) {
 		previous := createRecordTemp
+		createdPath := ""
 		createRecordTemp = func(string, string) (*os.File, error) {
 			file, err := os.CreateTemp(t.TempDir(), "record-closed-*")
 			if err != nil {
 				return nil, err
 			}
+			createdPath = file.Name()
 			if closeErr := file.Close(); closeErr != nil {
 				return nil, closeErr
 			}
@@ -420,12 +514,21 @@ func TestRecordBodyReadAndWriteFailures(t *testing.T) {
 		if code != 1 || !strings.Contains(stderr, "could not create a temporary body file") {
 			t.Fatalf("status = %d stderr = %q", code, stderr)
 		}
+		if _, err := os.Stat(createdPath); !os.IsNotExist(err) {
+			t.Errorf("temp body %s still exists: err = %v", createdPath, err)
+		}
 	})
 
-	t.Run("body close failure", func(t *testing.T) {
-		previous := closeRecordFile
-		closeRecordFile = func(*os.File) error { return errors.New("close failed") }
-		t.Cleanup(func() { closeRecordFile = previous })
+	t.Run("body write failure with a successful close", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "read-only-body")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatalf("write temp body path: %v", err)
+		}
+		previous := createRecordTemp
+		createRecordTemp = func(string, string) (*os.File, error) {
+			return os.Open(path)
+		}
+		t.Cleanup(func() { createRecordTemp = previous })
 		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
 			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
 		})
@@ -433,4 +536,47 @@ func TestRecordBodyReadAndWriteFailures(t *testing.T) {
 			t.Fatalf("status = %d stderr = %q", code, stderr)
 		}
 	})
+
+	t.Run("body close failure", func(t *testing.T) {
+		previousCreate := createRecordTemp
+		createdPath := ""
+		createRecordTemp = func(string, string) (*os.File, error) {
+			file, err := os.CreateTemp(t.TempDir(), "record-close-*")
+			if err != nil {
+				return nil, err
+			}
+			createdPath = file.Name()
+			return file, nil
+		}
+		t.Cleanup(func() { createRecordTemp = previousCreate })
+		previous := closeRecordFile
+		closeRecordFile = func(*os.File) error { return errors.New("close failed") }
+		t.Cleanup(func() { closeRecordFile = previous })
+		code, _, stderr := runRecordForTest(t, newFakeRecordGH(), RecordOptions{
+			PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+		})
+		if code != 1 || !strings.Contains(stderr, "could not create a temporary body file") ||
+			!strings.Contains(stderr, "close failed") {
+			t.Fatalf("status = %d stderr = %q", code, stderr)
+		}
+		if _, err := os.Stat(createdPath); !os.IsNotExist(err) {
+			t.Errorf("temp body %s still exists: err = %v", createdPath, err)
+		}
+	})
+}
+
+func TestRecordUsesDefaultDeps(t *testing.T) {
+	binDir := t.TempDir()
+	testutil.WriteExecutable(t, filepath.Join(binDir, "gh"), []byte(
+		"#!/bin/sh\nprintf 'HTTP 500: fake gh\\n' >&2\nexit 1\n",
+	))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bodyFile := writeRecordBodyFile(t, "The findings.\n")
+	var stdout, stderr bytes.Buffer
+	code := Record(context.Background(), RecordOptions{
+		PullRequest: 42, Source: "delegated", SHA: unitRecordHead, BodyFile: bodyFile,
+	}, Deps{}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "could not read the head of PR #42") {
+		t.Fatalf("status = %d stderr = %q, want default gh failure to be reported", code, stderr.String())
+	}
 }

@@ -94,9 +94,6 @@ func WaitReview(
 
 func (w *waitReviewRun) wait() int {
 	w.headTime = w.readHeadTime()
-	if w.ctx.Err() != nil {
-		return waitOutcomeTimeout
-	}
 	readFailedPolls := 0
 	for {
 		if w.ctx.Err() != nil {

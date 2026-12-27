@@ -123,13 +123,14 @@ func EvaluateGate(ctx context.Context, options GateOptions, deps Deps) GateResul
 func runGate(ctx context.Context, options GateOptions, deps Deps) gateOutcome {
 	deps = deps.withDefaults()
 	run := &gateRun{
-		ctx:          ctx,
-		deps:         deps,
-		options:      options,
-		head:         "",
-		base:         "",
-		baseOID:      "",
-		baseCommit:   "",
+		ctx:        ctx,
+		deps:       deps,
+		options:    options,
+		head:       "",
+		base:       "",
+		baseOID:    "",
+		baseCommit: "",
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="evaluate overwrites changedFiles from the PR view before reading it, so the initializer is unobservable"
 		changedFiles: 0,
 		permissions:  map[string]string{},
 	}
@@ -297,6 +298,7 @@ func (r *gateRun) evaluateSources(sources []reviewSource, changedPaths []string)
 func (r *gateRun) authorizeSource(item reviewSource) (sourceAuthorization, string) {
 	switch item.login {
 	case gateCoderabbitLogin, gateGreptileLogin:
+		// gomutants:disable-next-line RETURN_ZERO reason="sourceAuthorized is the zero sourceAuthorization, identical to *new(sourceAuthorization)"
 		return sourceAuthorized, ""
 	}
 	permission, err := r.permissionOf(item.login)
@@ -309,6 +311,7 @@ func (r *gateRun) authorizeSource(item reviewSource) (sourceAuthorization, strin
 	}
 	switch permission {
 	case "write", "maintain", "admin":
+		// gomutants:disable-next-line RETURN_ZERO reason="sourceAuthorized is the zero sourceAuthorization, identical to *new(sourceAuthorization)"
 		return sourceAuthorized, ""
 	default:
 		return sourceDenied, ""
@@ -447,7 +450,6 @@ func (r *gateRun) permissionOf(login string) (string, error) {
 		if !strings.Contains(gh.Stderr(err), "HTTP 404") {
 			return "", err
 		}
-		permission = sourceNone
 	}
 	if permission == "" {
 		permission = sourceNone
@@ -486,6 +488,7 @@ func (r *gateRun) reviewAtContent(commit string) (contentComparison, string) {
 		return comparisonUnreadable, errorReason
 	}
 	if conflict {
+		// gomutants:disable-next-line RETURN_ZERO reason="comparisonContentChanged is the zero contentComparison, identical to *new(contentComparison)"
 		return comparisonContentChanged, ""
 	}
 	headTree, conflict, errorReason := r.mergeTree(r.head)
@@ -493,6 +496,7 @@ func (r *gateRun) reviewAtContent(commit string) (contentComparison, string) {
 		return comparisonUnreadable, errorReason
 	}
 	if conflict {
+		// gomutants:disable-next-line RETURN_ZERO reason="comparisonContentChanged is the zero contentComparison, identical to *new(contentComparison)"
 		return comparisonContentChanged, ""
 	}
 	if reviewedTree == "" || headTree == "" {
@@ -501,6 +505,7 @@ func (r *gateRun) reviewAtContent(commit string) (contentComparison, string) {
 	if reviewedTree == headTree {
 		return comparisonCovered, ""
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="comparisonContentChanged is the zero contentComparison, identical to *new(contentComparison)"
 	return comparisonContentChanged, ""
 }
 
@@ -598,7 +603,7 @@ func (r *gateRun) mergeTree(commit string) (string, bool, string) {
 }
 
 func changedFilePaths(files []gh.ChangedFile) []string {
-	paths := make([]string, 0, len(files)*2)
+	paths := make([]string, 0, len(files))
 	for _, file := range files {
 		paths = append(paths, file.Filename)
 		if file.PreviousFilename != "" {
@@ -669,6 +674,7 @@ type recordMarker struct {
 func parseReviewRecordMarker(body string) (recordMarker, bool) {
 	match := reviewRecordMarkerPattern.FindStringSubmatch(body)
 	if len(match) != 3 {
+		// gomutants:disable-next-line RETURN_ZERO reason="a recordMarker with empty source and sha is the zero value, identical to *new(recordMarker)"
 		return recordMarker{source: "", sha: ""}, false
 	}
 	return recordMarker{source: match[1], sha: match[2]}, true
