@@ -217,18 +217,21 @@ func TestRunRequestCoderabbitReviewEnvErrors(t *testing.T) {
 }
 
 func TestRunRequestCoderabbitReviewUsageErrors(t *testing.T) {
-	cases := map[string][]string{
-		"unknown option":  {"--bogus"},
-		"positional":      {"42"},
-		"help after flag": {"--once", "-h"},
+	cases := map[string]struct {
+		args    []string
+		message string
+	}{
+		"unknown option":  {args: []string{"--bogus"}, message: "unexpected argument: --bogus"},
+		"positional":      {args: []string{"42"}, message: "unexpected argument: 42"},
+		"help after flag": {args: []string{"--once", "-h"}, message: "unexpected argument: -h"},
 	}
-	for name, args := range cases {
+	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			var capture requestCoderabbitReviewCapture
 			stubRequestCoderabbitReview(t, &capture)
 			var stdout, stderr bytes.Buffer
 			status := run(
-				append([]string{"request-coderabbit-review"}, args...),
+				append([]string{"request-coderabbit-review"}, testCase.args...),
 				&stdout,
 				&stderr,
 				envMap(),
@@ -242,10 +245,36 @@ func TestRunRequestCoderabbitReviewUsageErrors(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			if !strings.HasPrefix(stderr.String(), "request-coderabbit-review: ") ||
+			wantFirstLine := "request-coderabbit-review: " + testCase.message + "\n"
+			if !strings.HasPrefix(stderr.String(), wantFirstLine) ||
 				!strings.Contains(stderr.String(), "Usage:") {
-				t.Errorf("stderr = %q, want prefixed usage error", stderr.String())
+				t.Errorf("stderr = %q, want prefix %q and usage", stderr.String(), wantFirstLine)
 			}
 		})
 	}
+}
+
+func TestParseRequestCoderabbitReviewArgs(t *testing.T) {
+	t.Run("parse errors return zero options", func(t *testing.T) {
+		options, outcome, _ := parseRequestCoderabbitReviewArgs([]string{"--bogus"}, envMap())
+		if options != (coderabbit.RequestReviewOptions{}) {
+			t.Errorf("options = %+v, want zero options", options)
+		}
+		if outcome != prReviewParseError {
+			t.Errorf("outcome = %v, want parse error", outcome)
+		}
+	})
+
+	t.Run("env errors return zero options", func(t *testing.T) {
+		options, outcome, _ := parseRequestCoderabbitReviewArgs(
+			[]string{},
+			envValues(map[string]string{"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS": "bad"}),
+		)
+		if options != (coderabbit.RequestReviewOptions{}) {
+			t.Errorf("options = %+v, want zero options", options)
+		}
+		if outcome != prReviewParseError {
+			t.Errorf("outcome = %v, want parse error", outcome)
+		}
+	})
 }

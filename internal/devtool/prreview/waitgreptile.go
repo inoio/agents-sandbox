@@ -158,7 +158,6 @@ func validateWaitGreptileOptions(options WaitGreptileOptions) (int, string) {
 }
 
 func selectGreptileSummary(comments []gh.IssueComment, sha string) string {
-	found := false
 	selected := ""
 	selectedAt := ""
 	for _, comment := range comments {
@@ -169,14 +168,10 @@ func selectGreptileSummary(comments []gh.IssueComment, sha string) string {
 		if at == "" {
 			at = comment.CreatedAt
 		}
-		if !found || at >= selectedAt {
+		if at >= selectedAt {
 			selected = comment.Body
 			selectedAt = at
-			found = true
 		}
-	}
-	if !found {
-		return ""
 	}
 	return strings.TrimRight(selected, "\n")
 }

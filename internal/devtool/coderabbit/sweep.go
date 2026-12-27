@@ -98,6 +98,7 @@ func RequestReview(
 		return 2
 	}
 	deps = deps.withDefaults()
+	//exhaustruct:ignore // now is populated from the clock after the allowance wait
 	run := &sweepRun{
 		ctx:           ctx,
 		options:       options,
@@ -105,7 +106,6 @@ func RequestReview(
 		stdout:        stdout,
 		stderr:        stderr,
 		login:         "",
-		now:           0,
 		settleSeconds: int64(options.SettleWindow / time.Second),
 		candidates:    nil,
 		eligible:      nil,
@@ -210,6 +210,7 @@ func (r *sweepRun) checkAllowance() (sweepAllowanceOutcome, int) {
 	}
 	switch status {
 	case 0:
+		// gomutants:disable-next-line RETURN_ZERO reason="sweepAllowanceFree is the zero value of sweepAllowanceOutcome"
 		return sweepAllowanceFree, 0
 	case 3:
 		return r.spentAllowance(allowanceOut.String())
@@ -252,7 +253,7 @@ func (r *sweepRun) spentAllowance(output string) (sweepAllowanceOutcome, int) {
 
 func parseSpentUntilText(line string) (string, bool) {
 	match := sweepSpentUntilPattern.FindStringSubmatch(line)
-	if len(match) < 2 || match[1] == "" {
+	if match == nil || match[1] == "" {
 		return "", false
 	}
 	return match[1], true
@@ -609,6 +610,7 @@ func (r *sweepRun) sortEligible() {
 	slices.SortFunc(r.eligible, func(left, right sweepCandidate) int {
 		if left.ready != right.ready {
 			if left.ready {
+				// gomutants:disable-next-line INTEGER_INCREMENT reason="slices.SortFunc uses only the sign of the comparator result, so -1 and -2 sort identically"
 				return -1
 			}
 			return 1

@@ -153,6 +153,24 @@ func TestRunWaitForGreptileOptions(t *testing.T) {
 		}
 	})
 
+	t.Run("body file may be the final argument", func(t *testing.T) {
+		var capture waitForGreptileCapture
+		stubWaitForGreptile(t, &capture)
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"wait-for-greptile", "42", waitForGreptileTestHead, "--body-file", "/tmp/body.md"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if capture.options.BodyFile != "/tmp/body.md" {
+			t.Errorf("BodyFile = %q, want /tmp/body.md", capture.options.BodyFile)
+		}
+	})
+
 	t.Run("poll environment sets the interval", func(t *testing.T) {
 		var capture waitForGreptileCapture
 		stubWaitForGreptile(t, &capture)
@@ -191,6 +209,54 @@ func TestRunWaitForGreptileOptions(t *testing.T) {
 			t.Errorf("context marker = %v, want marker", got)
 		}
 	})
+}
+
+func TestValidateWaitForGreptileRawArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  waitForGreptileRawArgs
+	}{
+		{
+			name: "missing PR",
+			raw:  waitForGreptileRawArgs{shaText: waitForGreptileTestHead, pollText: "20"},
+		},
+		{
+			name: "invalid PR",
+			raw:  waitForGreptileRawArgs{prText: "zero", shaText: waitForGreptileTestHead, pollText: "20"},
+		},
+		{
+			name: "missing SHA",
+			raw:  waitForGreptileRawArgs{prText: "42", pollText: "20"},
+		},
+		{
+			name: "invalid SHA",
+			raw:  waitForGreptileRawArgs{prText: "42", shaText: "abc123", pollText: "20"},
+		},
+		{
+			name: "invalid timeout",
+			raw: waitForGreptileRawArgs{
+				prText:      "42",
+				shaText:     waitForGreptileTestHead,
+				timeoutText: "soon",
+				pollText:    "20",
+			},
+		},
+		{
+			name: "invalid poll",
+			raw:  waitForGreptileRawArgs{prText: "42", shaText: waitForGreptileTestHead, pollText: "0"},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			options, outcome, message := validateWaitForGreptileRawArgs(testCase.raw)
+			if options != (prreview.WaitGreptileOptions{}) {
+				t.Errorf("options = %+v, want zero options", options)
+			}
+			if outcome != prReviewParseError || message == "" {
+				t.Errorf("outcome/message = %v/%q, want parse error with a message", outcome, message)
+			}
+		})
+	}
 }
 
 func TestRunWaitForGreptileUsageErrors(t *testing.T) {

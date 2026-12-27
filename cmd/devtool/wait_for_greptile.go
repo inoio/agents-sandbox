@@ -142,6 +142,7 @@ func parseWaitForGreptileRawArgs(
 			}
 		}
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome, identical to *new(prReviewParseOutcome)"
 	return raw, prReviewParseOK, ""
 }
 
@@ -157,19 +158,24 @@ func validateWaitForGreptileRawArgs(
 		Record:       false,
 	}
 	if raw.prText == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, expectedPullRequestNumber
 	}
 	if !isPositiveWholeNumber(raw.prText) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a pull request number: " + raw.prText
 	}
 	pullRequest, err := strconv.Atoi(raw.prText)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a pull request number: " + raw.prText
 	}
 	if raw.shaText == "" {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a 40-character commit sha"
 	}
 	if !isHeadSHA(raw.shaText) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a 40-character commit sha: " + raw.shaText
 	}
 	timeoutText := raw.timeoutText
@@ -178,10 +184,8 @@ func validateWaitForGreptileRawArgs(
 	}
 	timeoutSeconds, ok := parseWholeSecondsAllowZero(timeoutText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a timeout in whole seconds: " + timeoutText
-	}
-	if !isPositiveWholeNumber(raw.pollText) {
-		return empty, prReviewParseError, "expected a positive poll interval in seconds: " + raw.pollText
 	}
 	pollSeconds, ok := parsePositiveWholeSeconds(raw.pollText)
 	if !ok {
@@ -194,5 +198,6 @@ func validateWaitForGreptileRawArgs(
 		PollInterval: time.Duration(pollSeconds) * time.Second,
 		BodyFile:     raw.bodyFile,
 		Record:       raw.record,
+		// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome, identical to *new(prReviewParseOutcome)"
 	}, prReviewParseOK, ""
 }

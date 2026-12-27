@@ -115,6 +115,7 @@ positional:
 		}
 		parsed.pullRequests = append(parsed.pullRequests, number)
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome, identical to *new(prReviewParseOutcome)"
 	return parsed, prReviewParseOK, ""
 }
 
@@ -134,6 +135,7 @@ func buildEnqueuePrOptions(
 		stderr,
 	)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="runEnqueuePr discards options when ok is false"
 		return options, false
 	}
 	pollDelay, ok := enqueueIntervalFromEnvironment(
@@ -143,6 +145,7 @@ func buildEnqueuePrOptions(
 		stderr,
 	)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="runEnqueuePr discards options when ok is false"
 		return options, false
 	}
 	settleDelay, ok := enqueueIntervalFromEnvironment(
@@ -152,6 +155,7 @@ func buildEnqueuePrOptions(
 		stderr,
 	)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="runEnqueuePr discards options when ok is false"
 		return options, false
 	}
 	admitPolls := enqueue.DefaultAdmitPolls
@@ -163,6 +167,7 @@ func buildEnqueuePrOptions(
 				"enqueue-pr: ENQUEUE_PR_ADMIT_POLLS must be a positive whole number: %s\n",
 				raw,
 			)
+			// gomutants:disable-next-line RETURN_ZERO reason="runEnqueuePr discards options when ok is false"
 			return options, false
 		}
 		admitPolls = value

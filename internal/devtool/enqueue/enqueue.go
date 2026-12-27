@@ -136,7 +136,7 @@ func Run(
 		stderr:   stderr,
 	}
 	if options.Mode == ModeSingle {
-		if _, ok := current.enqueuePR(options.PullRequests[0]); ok {
+		if current.enqueuePR(options.PullRequests[0]) != enqueueFailed {
 			return 0
 		}
 		return 1
@@ -224,7 +224,6 @@ func (r *runner) loadPR(pr int) (string, bool) {
 	state, err := r.readPRState(pr)
 	if err != nil {
 		writeCommandStderr(r.stderr, err)
-		state = ""
 	}
 	switch state {
 	case stateMerged:
@@ -234,26 +233,22 @@ func (r *runner) loadPR(pr int) (string, bool) {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is closed\n", pr)
 		return stateClosed, false
 	case stateOpen:
+		// gomutants:disable-next-line RETURN_ZERO reason="callers ignore the state when ready is true"
 		return stateOpen, true
 	default:
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is in an unexpected state: %s\n", pr, state)
+		// gomutants:disable-next-line RETURN_ZERO reason="callers compare the state with MERGED, and the default case is never MERGED"
 		return state, false
 	}
 }
 
-func (r *runner) prState(pr int) string {
-	state, err := r.readPRState(pr)
-	if err != nil {
-		return "UNKNOWN"
-	}
-	return state
+func (r *runner) prIsClosed(pr int) bool {
+	state, _ := r.readPRState(pr)
+	return state == stateClosed
 }
 
 func (r *runner) headCommit(pr int) string {
-	head, err := gh.PullRequestHead(r.ctx, r.ghRunner, pr)
-	if err != nil {
-		return ""
-	}
+	head, _ := gh.PullRequestHead(r.ctx, r.ghRunner, pr)
 	return head
 }
 
@@ -352,12 +347,12 @@ func (r *runner) requestingReviewers(pr int) string {
 			continue
 		}
 		login := review.Author.Login
-		current, seen := latest[login]
-		if !seen || review.SubmittedAt >= current.submittedAt {
+		current := latest[login]
+		if review.SubmittedAt >= current.submittedAt {
 			latest[login] = effectiveReview{state: review.State, submittedAt: review.SubmittedAt}
 		}
 	}
-	requesters := make([]string, 0)
+	var requesters []string
 	for _, login := range slices.Sorted(maps.Keys(latest)) {
 		review := latest[login]
 		if review.state == decisionChangesRequested {
@@ -449,7 +444,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 		return "", true, false
 	}
 	if status != 0 {
-		if r.prState(pr) == stateClosed {
+		if r.prIsClosed(pr) {
 			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
 			return "", true, false
 		}
@@ -463,6 +458,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 		if !r.waitForChecks(pr) {
 			return "", true, false
 		}
+		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 		return "", false, false
 	}
 	if status == 0 {
@@ -480,6 +476,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	if !r.waitForChecks(pr) {
 		return "", true, false
 	}
+	// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
 	return "", false, false
 }
 
@@ -545,51 +542,59 @@ func (r *runner) prepareHead(pr int) (string, bool) {
 	return r.watchChecks(pr)
 }
 
-func (r *runner) enqueuePR(pr int) (bool, bool) {
+type enqueueOutcome int
+
+const (
+	enqueueFailed enqueueOutcome = iota
+	enqueueQueued
+	enqueueAlreadyMerged
+)
+
+func (r *runner) enqueuePR(pr int) enqueueOutcome {
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
 	state, ready := r.loadPR(pr)
 	if !ready {
 		if state == "MERGED" {
-			return true, true
+			return enqueueAlreadyMerged
 		}
-		return false, false
+		return enqueueFailed
 	}
 	if !r.refuseIfChangesRequested(pr) {
-		return false, false
+		return enqueueFailed
 	}
 	if !r.refuseIfUnreviewed(pr) {
-		return false, false
+		return enqueueFailed
 	}
 	head, ready := r.prepareHead(pr)
 	if !ready {
-		return false, false
+		return enqueueFailed
 	}
 	if !r.refuseIfConflicted(pr) {
-		return false, false
+		return enqueueFailed
 	}
 	if !r.refuseIfChangesRequested(pr) {
-		return false, false
+		return enqueueFailed
 	}
 	if !r.refuseIfUnreviewed(pr) {
-		return false, false
+		return enqueueFailed
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueueing\n", pr)
 	if head == "" {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
-		return false, false
+		return enqueueFailed
 	}
 	status, err := r.requestAsyncMerge(pr, head)
 	if err != nil {
 		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: enqueue request failed (its required checks must have passed)\n", pr)
-		return false, false
+		return enqueueFailed
 	}
 	if status == "" {
 		status = "queued"
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueued (%s)\n", pr, status)
 	r.carryBackportMarker(pr)
-	return false, true
+	return enqueueQueued
 }
 
 func (r *runner) carryBackportMarker(pr int) {
@@ -686,6 +691,7 @@ func (r *runner) mergeQueueFields(pr int) (string, bool, error) {
 		gh.TypedVar("name", "{repo}"),
 		gh.TypedVar("n", strconv.Itoa(pr)),
 	); err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="callers ignore the queued flag when err is non-nil"
 		return "", false, err
 	}
 	pull := response.Data.Repository.PullRequest
@@ -706,10 +712,10 @@ type queueWaitState struct {
 }
 
 func (r *runner) waitMergedAll(members []int) bool {
+	//exhaustruct:ignore // stalled starts at zero and resets on the first admitted poll
 	state := &queueWaitState{
 		lastStates: make([]string, len(members)),
 		admitted:   false,
-		stalled:    0,
 		polls:      0,
 	}
 	admitAfter := r.options.AdmitPolls
@@ -748,6 +754,7 @@ func (r *runner) pollQueueMembers(members []int, lastStates []string) (queuePoll
 					member,
 				)
 			}
+			// gomutants:disable-next-line RETURN_ZERO reason="all fields are already the zero queuePoll"
 			return queuePoll{allMerged: false, queuedAny: false, moved: false}, false
 		}
 		switch state {
@@ -755,6 +762,7 @@ func (r *runner) pollQueueMembers(members []int, lastStates []string) (queuePoll
 			mergedCount++
 		case stateClosed:
 			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while it waited in the merge queue\n", member)
+			// gomutants:disable-next-line RETURN_ZERO reason="all fields are already the zero queuePoll"
 			return queuePoll{allMerged: false, queuedAny: false, moved: false}, false
 		}
 		if queued {
@@ -859,7 +867,7 @@ func (r *runner) retargetOntoDefault(pr int, defaultBranch, previousHead string)
 	if base == defaultBranch {
 		return true
 	}
-	if previousHead != "" && base == previousHead {
+	if base == previousHead {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, base, defaultBranch)
 		if _, err := r.ghRunner.Run(
 			r.ctx,
@@ -930,11 +938,11 @@ func (r *runner) runStack(prs []int) int {
 			writeCommandStderr(r.stderr, err)
 			return 1
 		}
-		merged, ok := r.enqueuePR(pr)
-		if !ok {
+		outcome := r.enqueuePR(pr)
+		if outcome == enqueueFailed {
 			return 1
 		}
-		if !merged {
+		if outcome == enqueueQueued {
 			if !r.waitMergedAll([]int{pr}) {
 				return 1
 			}

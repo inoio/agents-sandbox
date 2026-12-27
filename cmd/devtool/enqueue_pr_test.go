@@ -249,25 +249,31 @@ func TestRunEnqueuePrStackOptions(t *testing.T) {
 }
 
 func TestRunEnqueuePrUsageErrors(t *testing.T) {
-	cases := map[string][]string{
-		"no arguments":              {},
-		"two PRs without stack":     {"41", "42"},
-		"stack without PRs":         {"--stack"},
-		"native stack without PRs":  {"--native-stack"},
-		"native stack with two PRs": {"--native-stack", "41", "42"},
-		"force without PR":          {"--force"},
-		"not a number":              {"--stack", "41", "x"},
-		"zero":                      {"0"},
-		"leading zero":              {"042"},
-		"post-positional flag":      {"42", "--force"},
-		"unknown option":            {"--bogus"},
+	cases := map[string]struct {
+		args    []string
+		message string
+	}{
+		"no arguments":              {args: []string{}, message: expectedPullRequestNumber},
+		"two PRs without stack":     {args: []string{"41", "42"}, message: expectedPullRequestNumber},
+		"stack without PRs":         {args: []string{"--stack"}, message: expectedPullRequestNumber},
+		"native stack without PRs":  {args: []string{"--native-stack"}, message: expectedPullRequestNumber},
+		"native stack with two PRs": {args: []string{"--native-stack", "41", "42"}, message: expectedPullRequestNumber},
+		"force without PR":          {args: []string{"--force"}, message: expectedPullRequestNumber},
+		"not a number": {
+			args:    []string{"--stack", "41", "x"},
+			message: "expected a pull request number: x",
+		},
+		"zero":                 {args: []string{"0"}, message: "expected a pull request number: 0"},
+		"leading zero":         {args: []string{"042"}, message: "expected a pull request number: 042"},
+		"post-positional flag": {args: []string{"42", "--force"}, message: expectedPullRequestNumber},
+		"unknown option":       {args: []string{"--bogus"}, message: "expected a pull request number: --bogus"},
 	}
-	for name, args := range cases {
+	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
 			var capture enqueueCapture
 			stubEnqueuePR(t, &capture)
 			var stdout, stderr bytes.Buffer
-			status := run(append([]string{"enqueue-pr"}, args...), &stdout, &stderr, envMap())
+			status := run(append([]string{"enqueue-pr"}, testCase.args...), &stdout, &stderr, envMap())
 			if status != 2 {
 				t.Fatalf("status = %d, want 2", status)
 			}
@@ -277,14 +283,123 @@ func TestRunEnqueuePrUsageErrors(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			if !strings.HasPrefix(stderr.String(), "enqueue-pr: ") {
-				t.Errorf("stderr = %q, want enqueue-pr error prefix", stderr.String())
+			wantFirstLine := "enqueue-pr: " + testCase.message + "\n"
+			if !strings.HasPrefix(stderr.String(), wantFirstLine) {
+				t.Errorf("stderr = %q, want prefix %q", stderr.String(), wantFirstLine)
 			}
 			if !strings.Contains(stderr.String(), "Usage:") {
 				t.Errorf("stderr = %q, want usage text", stderr.String())
 			}
 		})
 	}
+}
+
+func TestParseEnqueuePrArgs(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		parsed  enqueuePrArgs
+		outcome prReviewParseOutcome
+		message string
+	}{
+		{
+			name:    "help keeps parsed flags",
+			args:    []string{"--force", "--help"},
+			parsed:  enqueuePrArgs{mode: enqueue.ModeSingle, pullRequests: nil, force: true},
+			outcome: prReviewParseHelp,
+			message: "",
+		},
+		{
+			name:    "missing PR keeps the stack mode",
+			args:    []string{"--stack"},
+			parsed:  enqueuePrArgs{mode: enqueue.ModeStack, pullRequests: nil, force: false},
+			outcome: prReviewParseError,
+			message: expectedPullRequestNumber,
+		},
+		{
+			name:    "invalid PR keeps the stack mode and names the argument",
+			args:    []string{"--stack", "x"},
+			parsed:  enqueuePrArgs{mode: enqueue.ModeStack, pullRequests: nil, force: false},
+			outcome: prReviewParseError,
+			message: "expected a pull request number: x",
+		},
+		{
+			name:    "single PR",
+			args:    []string{"--force", "42"},
+			parsed:  enqueuePrArgs{mode: enqueue.ModeSingle, pullRequests: []int{42}, force: true},
+			outcome: prReviewParseOK,
+			message: "",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			parsed, outcome, message := parseEnqueuePrArgs(testCase.args)
+			if parsed.mode != testCase.parsed.mode || parsed.force != testCase.parsed.force ||
+				len(parsed.pullRequests) != len(testCase.parsed.pullRequests) {
+				t.Fatalf("parsed = %+v, want %+v", parsed, testCase.parsed)
+			}
+			for index := range testCase.parsed.pullRequests {
+				if parsed.pullRequests[index] != testCase.parsed.pullRequests[index] {
+					t.Errorf("pullRequests = %v, want %v", parsed.pullRequests, testCase.parsed.pullRequests)
+				}
+			}
+			if outcome != testCase.outcome || message != testCase.message {
+				t.Errorf("outcome/message = %v/%q, want %v/%q",
+					outcome, message, testCase.outcome, testCase.message)
+			}
+		})
+	}
+}
+
+func TestEnqueueIntervalFromEnvironment(t *testing.T) {
+	t.Run("unset uses the fallback", func(t *testing.T) {
+		var stderr bytes.Buffer
+		value, ok := enqueueIntervalFromEnvironment(
+			envMap(),
+			"ENQUEUE_PR_POLL_SECONDS",
+			5*time.Second,
+			&stderr,
+		)
+		if !ok || value != 5*time.Second {
+			t.Errorf("value/ok = %s/%v, want 5s/true", value, ok)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want empty", stderr.String())
+		}
+	})
+
+	t.Run("valid seconds parse", func(t *testing.T) {
+		var stderr bytes.Buffer
+		value, ok := enqueueIntervalFromEnvironment(
+			envValues(map[string]string{"ENQUEUE_PR_POLL_SECONDS": "08"}),
+			"ENQUEUE_PR_POLL_SECONDS",
+			5*time.Second,
+			&stderr,
+		)
+		if !ok || value != 8*time.Second {
+			t.Errorf("value/ok = %s/%v, want 8s/true", value, ok)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("stderr = %q, want empty", stderr.String())
+		}
+	})
+
+	t.Run("invalid value returns zero and reports the error", func(t *testing.T) {
+		var stderr bytes.Buffer
+		value, ok := enqueueIntervalFromEnvironment(
+			envValues(map[string]string{"ENQUEUE_PR_POLL_SECONDS": "bad"}),
+			"ENQUEUE_PR_POLL_SECONDS",
+			5*time.Second,
+			&stderr,
+		)
+		if value != 0 || ok {
+			t.Errorf("value/ok = %s/%v, want 0s/false", value, ok)
+		}
+		want := "enqueue-pr: ENQUEUE_PR_POLL_SECONDS must be a whole number of seconds: bad\n"
+		if stderr.String() != want {
+			t.Errorf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
 }
 
 func TestRunEnqueuePrAdmitPollsAcceptsCountsAboveTheTimeoutCeiling(t *testing.T) {
@@ -341,7 +456,7 @@ func TestRunEnqueuePrEnvErrors(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []string{"0", "08", "abc", "-1"} {
+	for _, value := range []string{"0", "08", "abc", "-1", strings.Repeat("9", 100)} {
 		t.Run("ENQUEUE_PR_ADMIT_POLLS="+value, func(t *testing.T) {
 			var capture enqueueCapture
 			stubEnqueuePR(t, &capture)

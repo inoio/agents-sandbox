@@ -118,6 +118,15 @@ func TestSelectGreptileSummary(t *testing.T) {
 		}
 	})
 
+	t.Run("prefers the later comment on an equal timestamp", func(t *testing.T) {
+		first := greptileComment(greptileTestHead, "2026-12-20T13:00:00Z", "Earlier tie")
+		second := greptileComment(greptileTestHead, "2026-12-20T13:00:00Z", "Later tie")
+		got := selectGreptileSummary([]gh.IssueComment{first, second}, greptileTestHead)
+		if !strings.Contains(got, "Later tie") || strings.Contains(got, "Earlier tie") {
+			t.Errorf("selected summary = %q, want the later tie", got)
+		}
+	})
+
 	t.Run("rejects another author, another head, or a missing marker", func(t *testing.T) {
 		forged := greptileComment(greptileTestHead, "2026-12-20T13:00:00Z", "Forged")
 		forged.User.Login = "attacker"
@@ -242,6 +251,13 @@ func TestWaitGreptileOutput(t *testing.T) {
 		}
 		if strings.Contains(body, "<!-- greptile_summary -->") {
 			t.Errorf("body file = %q, must not contain the marker", body)
+		}
+		info, err := os.Stat(bodyPath)
+		if err != nil {
+			t.Fatalf("stat body file: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("body file mode = %o, want 600", info.Mode().Perm())
 		}
 	})
 
@@ -368,6 +384,36 @@ func TestWaitGreptilePolling(t *testing.T) {
 		}
 	})
 
+	t.Run("a nanosecond of remaining time still sleeps before timing out", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		reads := 0
+		status := h.run(
+			WaitGreptileOptions{
+				PullRequest:  42,
+				HeadSHA:      greptileTestHead,
+				Timeout:      time.Nanosecond,
+				PollInterval: time.Nanosecond,
+			},
+			nil,
+			func(context.Context, ...string) (string, error) {
+				reads++
+				return greptileCommentsBody(t,
+					greptileComment(greptileOtherHead, "2026-12-20T13:00:00Z", "Wrong commit"),
+				), nil
+			},
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if reads != 2 {
+			t.Errorf("comment reads = %d, want 2", reads)
+		}
+		delays := h.sleeper.recordedDelays()
+		if len(delays) != 1 || delays[0] != time.Nanosecond {
+			t.Errorf("sleeps = %v, want [1ns]", delays)
+		}
+	})
+
 	t.Run("zero timeout expires after the first read", func(t *testing.T) {
 		h := newGreptileHarness(t)
 		reads := 0
@@ -402,6 +448,7 @@ func TestWaitGreptileRecord(t *testing.T) {
 	t.Run("records the adoption body in-process", func(t *testing.T) {
 		h := newGreptileHarness(t)
 		var recorded RecordOptions
+		var recordedDeps Deps
 		var recordedBody string
 		var recordedPath string
 		status := h.run(
@@ -415,10 +462,11 @@ func TestWaitGreptileRecord(t *testing.T) {
 			func(
 				_ context.Context,
 				options RecordOptions,
-				_ Deps,
+				deps Deps,
 				stdout, stderr io.Writer,
 			) int {
 				recorded = options
+				recordedDeps = deps
 				recordedPath = options.BodyFile
 				content, err := os.ReadFile(options.BodyFile)
 				if err != nil {
@@ -446,6 +494,9 @@ func TestWaitGreptileRecord(t *testing.T) {
 		}
 		if recorded != wantOptions {
 			t.Errorf("record options = %+v, want %+v", recorded, wantOptions)
+		}
+		if recordedDeps.Git == nil {
+			t.Errorf("record deps = %+v, want default Git", recordedDeps)
 		}
 		for _, want := range []string{"Recorded finding", "Reviewed commit: " + greptileTestHead} {
 			if !strings.Contains(recordedBody, want) {
@@ -598,22 +649,91 @@ func TestWaitGreptileRecord(t *testing.T) {
 
 func TestWaitGreptileValidationAndCancellation(t *testing.T) {
 	t.Run("invalid options exit 2 without an API call", func(t *testing.T) {
-		cases := []WaitGreptileOptions{
-			{PullRequest: 0, HeadSHA: greptileTestHead, Timeout: time.Second, PollInterval: time.Second},
-			{PullRequest: 42, HeadSHA: "abc123", Timeout: time.Second, PollInterval: time.Second},
-			{PullRequest: 42, HeadSHA: greptileTestHead, Timeout: -time.Second, PollInterval: time.Second},
-			{PullRequest: 42, HeadSHA: greptileTestHead, Timeout: time.Second, PollInterval: 0},
+		cases := []struct {
+			options WaitGreptileOptions
+			message string
+		}{
+			{
+				options: WaitGreptileOptions{
+					PullRequest:  0,
+					HeadSHA:      greptileTestHead,
+					Timeout:      time.Second,
+					PollInterval: time.Second,
+				},
+				message: "expected a pull request number: 0",
+			},
+			{
+				options: WaitGreptileOptions{
+					PullRequest:  42,
+					HeadSHA:      "abc123",
+					Timeout:      time.Second,
+					PollInterval: time.Second,
+				},
+				message: "expected a 40-character commit sha: abc123",
+			},
+			{
+				options: WaitGreptileOptions{
+					PullRequest:  42,
+					HeadSHA:      greptileTestHead,
+					Timeout:      -time.Second,
+					PollInterval: time.Second,
+				},
+				message: "expected a timeout in whole seconds",
+			},
+			{
+				options: WaitGreptileOptions{
+					PullRequest:  42,
+					HeadSHA:      greptileTestHead,
+					Timeout:      -time.Nanosecond,
+					PollInterval: time.Second,
+				},
+				message: "expected a timeout in whole seconds",
+			},
+			{
+				options: WaitGreptileOptions{
+					PullRequest:  42,
+					HeadSHA:      greptileTestHead,
+					Timeout:      time.Second,
+					PollInterval: 0,
+				},
+				message: "expected a positive poll interval in seconds",
+			},
 		}
-		for _, options := range cases {
+		for _, testCase := range cases {
 			h := newGreptileHarness(t)
 			calls := 0
-			status := h.run(options, nil, func(context.Context, ...string) (string, error) {
+			status := h.run(testCase.options, nil, func(context.Context, ...string) (string, error) {
 				calls++
 				return "", errors.New("unexpected call")
 			})
 			if status != 2 || calls != 0 {
-				t.Errorf("options %+v: status = %d calls = %d, want 2 and 0", options, status, calls)
+				t.Errorf("options %+v: status = %d calls = %d, want 2 and 0", testCase.options, status, calls)
 			}
+			wantStderr := "wait-for-greptile: " + testCase.message + "\n"
+			if h.stderr.String() != wantStderr {
+				t.Errorf("options %+v: stderr = %q, want %q", testCase.options, h.stderr.String(), wantStderr)
+			}
+		}
+	})
+
+	t.Run("accepts boundary values", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		status := h.run(
+			WaitGreptileOptions{
+				PullRequest:  1,
+				HeadSHA:      greptileTestHead,
+				Timeout:      0,
+				PollInterval: time.Nanosecond,
+			},
+			nil,
+			func(context.Context, ...string) (string, error) {
+				return greptileCommentsBody(t,
+					greptileComment(greptileTestHead, "2026-12-20T13:23:13Z", "Boundary finding"),
+				), nil
+			},
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
 		}
 	})
 
@@ -651,8 +771,8 @@ func TestWaitGreptileValidationAndCancellation(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("WaitGreptile did not return after cancellation")
 		}
-		if strings.Contains(h.stderr.String(), "timed out") {
-			t.Errorf("stderr = %q, cancellation must not report a timeout", h.stderr.String())
+		if h.stderr.Len() != 0 {
+			t.Errorf("stderr = %q, cancellation must not report a retry or timeout", h.stderr.String())
 		}
 	})
 }
@@ -715,8 +835,11 @@ func TestWaitGreptileNilAndCancelledContext(t *testing.T) {
 func TestWaitGreptileSleepFailure(t *testing.T) {
 	h := newGreptileHarness(t)
 	h.sleeper.err = errors.New("sleep boom")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	reads := 0
-	status := h.run(
+	status := WaitGreptile(
+		ctx,
 		WaitGreptileOptions{
 			PullRequest:  42,
 			HeadSHA:      greptileTestHead,
@@ -724,12 +847,17 @@ func TestWaitGreptileSleepFailure(t *testing.T) {
 			PollInterval: 2 * time.Second,
 		},
 		nil,
-		func(context.Context, ...string) (string, error) {
+		h.deps(func(context.Context, ...string) (string, error) {
 			reads++
+			if reads > 1 {
+				cancel()
+			}
 			return greptileCommentsBody(t,
 				greptileComment(greptileOtherHead, "2026-12-20T13:23:13Z", "Wrong head"),
 			), nil
-		},
+		}),
+		&h.stdout,
+		&h.stderr,
 	)
 	if status != 1 {
 		t.Fatalf("status = %d, want 1", status)

@@ -97,6 +97,7 @@ func parseRequestCoderabbitReviewArgs(
 		SettleWindow: 0,
 	}
 	if len(args) > 0 && (args[0] == helpShort || args[0] == helpLong) {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero RequestReviewOptions; exhaustruct spells it out"
 		return empty, prReviewParseHelp, ""
 	}
 	options := empty
@@ -109,6 +110,7 @@ func parseRequestCoderabbitReviewArgs(
 		case "--list":
 			options.List = true
 		default:
+			// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero RequestReviewOptions; exhaustruct spells it out"
 			return empty, prReviewParseError, "unexpected argument: " + argument
 		}
 	}
@@ -118,9 +120,11 @@ func parseRequestCoderabbitReviewArgs(
 	}
 	settleSeconds, ok := parseWholeSecondsAllowZero(settleText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero RequestReviewOptions; exhaustruct spells it out"
 		return empty, prReviewParseError,
 			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS must be a non-negative integer: " + settleText
 	}
 	options.SettleWindow = time.Duration(settleSeconds) * time.Second
+	// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome, identical to *new(prReviewParseOutcome)"
 	return options, prReviewParseOK, ""
 }

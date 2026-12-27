@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -168,6 +169,16 @@ func (s *fakeSleeper) Sleep(ctx context.Context, delay time.Duration) error {
 type fixedClock struct{}
 
 func (fixedClock) Now() time.Time { return time.Unix(0, 0) }
+
+type failingGit struct{}
+
+func (failingGit) Run(context.Context, string, ...string) (string, error) {
+	return "", fmt.Errorf("failing git runner")
+}
+
+func (failingGit) RunInput(context.Context, string, string, ...string) (string, error) {
+	return "", fmt.Errorf("failing git runner")
+}
 
 type gateStub struct {
 	calls   []prreview.GateOptions
@@ -424,8 +435,9 @@ func assertCallOrder(t *testing.T, fake *fakeGH, before, after string) {
 func TestRunPreflights(t *testing.T) {
 	t.Run("conflict refuses before checks and enqueue", func(t *testing.T) {
 		for name, values := range map[string][2]string{
-			"CONFLICTING": {"CONFLICTING", "DIRTY"},
-			"DIRTY":       {"MERGEABLE", "DIRTY"},
+			"CONFLICTING":      {"CONFLICTING", "DIRTY"},
+			"CONFLICTING only": {"CONFLICTING", "CLEAN"},
+			"DIRTY":            {"MERGEABLE", "DIRTY"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				fake := newSingle(conflictRoute(42, values[0], values[1]))
@@ -435,6 +447,9 @@ func TestRunPreflights(t *testing.T) {
 
 				assertStatus(t, result, 1)
 				assertContains(t, "stderr", result.stderr, "PR #42 has merge conflicts")
+				if count := strings.Count(result.stderr, "has merge conflicts"); count != 1 {
+					t.Errorf("conflict diagnostics = %d, want 1; stderr:\n%s", count, result.stderr)
+				}
 				if fake.hasCall("pr checks") {
 					t.Errorf("checks were read for a conflicted PR: %v", fake.joinedCalls())
 				}
@@ -553,6 +568,9 @@ func TestRunPreflights(t *testing.T) {
 		result := runSingle(t, fake, gate)
 
 		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.stdout, "PR #42: resolving")
+		assertContains(t, "stdout", result.stdout, "PR #42: waiting for checks")
+		assertContains(t, "stdout", result.stdout, "PR #42: enqueueing")
 		if len(gate.calls) != 2 {
 			t.Errorf("gate calls = %d, want 2 (preflight and post-watch)", len(gate.calls))
 		}
@@ -735,6 +753,9 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "checks did not pass")
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want only the settle delay", sleeper.delays)
+		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after a failed check")
 		}
@@ -748,6 +769,11 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "not ready: its checks are still pending")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
+		assertNotContains(t, "stdout", result.stdout, "enqueueing")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called for pending checks")
 		}
@@ -823,6 +849,8 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 		if fake.countWatchCalls() != 1 {
 			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
 		}
+		assertNotContains(t, "stdout", result.stdout, "enqueueing")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after a confirmed failure")
 		}
@@ -840,6 +868,8 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
+		assertNotContains(t, "stdout", result.stdout, "enqueueing")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.countWatchCalls() != 3 {
 			t.Errorf("watches = %d, want 3", fake.countWatchCalls())
 		}
@@ -862,6 +892,11 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "was closed while waiting for its checks")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
+		assertNotContains(t, "stdout", result.stdout, "enqueueing")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called for a closed PR")
 		}
@@ -890,6 +925,22 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 			t.Errorf("merge-async called for conflicted PR")
 		}
 	})
+}
+
+func TestRunSuccessfulCheckOutputMentioningNoChecksDoesNotRetry(t *testing.T) {
+	fake := newSingle(checksPlainRoute(42, okResult("no checks reported")))
+	gate := &gateStub{calls: nil, results: nil}
+	sleeper := &fakeSleeper{delays: nil, err: nil}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+	assertStatus(t, result, 0)
+	if len(sleeper.delays) != 0 {
+		t.Errorf("sleeps = %v, want none for a successful check read", sleeper.delays)
+	}
+	if count := fake.countExact("pr", "checks", "42", "--required"); count != 1 {
+		t.Errorf("plain checks calls = %d, want 1", count)
+	}
 }
 
 func TestRunAsyncMergeAndMarker(t *testing.T) {
@@ -1121,21 +1172,30 @@ func TestRunAdmissionPolling(t *testing.T) {
 	t.Run("dropped after admission", func(t *testing.T) {
 		fake := newMulti([]int{41}, queueRoute(41, queuedOpen, unqueuedOpen))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, nil)
+		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "PR #41 was dropped from the merge queue")
+		if !slices.Equal(sleeper.delays, []time.Duration{3 * time.Second, 3 * time.Second, 3 * time.Second}) {
+			t.Errorf("sleeps = %v, want three poll delays", sleeper.delays)
+		}
 	})
 
 	t.Run("closed while waiting", func(t *testing.T) {
 		fake := newMulti([]int{41}, queueRoute(41, queuedOpen, closedQueue))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, nil)
+		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "PR #41 was closed while it waited in the merge queue")
+		if !slices.Equal(sleeper.delays, []time.Duration{3 * time.Second}) {
+			t.Errorf("sleeps = %v, want only the first poll delay", sleeper.delays)
+		}
+		assertNotContains(t, "stderr", result.stderr, "dropped from the merge queue")
 	})
 
 	t.Run("queue read failure refuses", func(t *testing.T) {
@@ -1144,12 +1204,17 @@ func TestRunAdmissionPolling(t *testing.T) {
 			failResult(1, "gh: HTTP 502\n"),
 		))
 		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, nil)
+		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "gh: HTTP 502")
 		assertContains(t, "stderr", result.stderr, "could not read its state while it waits in the queue")
+		assertNotContains(t, "stderr", result.stderr, "did not admit")
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none after a queue read failure", sleeper.delays)
+		}
 	})
 
 	t.Run("cancelled poll sleep stops the wait", func(t *testing.T) {
@@ -1237,6 +1302,8 @@ func TestRunValidation(t *testing.T) {
 		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
 
 		assertStatus(t, result, 1)
+		assertNotContains(t, "stdout", result.stdout, "enqueueing")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if !slices.Equal(sleeper.delays, []time.Duration{2 * time.Second}) {
 			t.Errorf("sleeps = %v, want the single cancelled retry delay", sleeper.delays)
 		}
@@ -1444,6 +1511,9 @@ func TestRunManualStack(t *testing.T) {
 		if fake.hasCall("/pulls/42/merge-async") {
 			t.Errorf("upper PR enqueued after its decision refusal")
 		}
+		if fake.hasCall("-F n=42") {
+			t.Errorf("upper PR was polled in the queue after its refusal: %v", fake.joinedCalls())
+		}
 	})
 
 	t.Run("default branch read failure propagates stderr and status", func(t *testing.T) {
@@ -1562,6 +1632,7 @@ func TestRunNativeStack(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.stdout, "stack 900: landing 41 42 43")
+		assertContains(t, "stdout", result.stdout, "PR #41: resolving")
 		assertContains(t, "stdout", result.stdout, "PR #43: stack landing request")
 		assertContains(t, "stdout", result.stdout, "PR #43: stack landing accepted (pending)")
 		assertContains(t, "stdout", result.stdout, "stack: merged")
@@ -1700,7 +1771,9 @@ func TestRunNativeStack(t *testing.T) {
 			"absent pull requests":  `{"number":900}`,
 			"null pull requests":    `{"number":900,"pull_requests":null}`,
 			"missing member state":  `{"number":900,"pull_requests":[{"number":41,"merged_at":null}]}`,
+			"empty member state":    `{"number":900,"pull_requests":[{"number":41,"state":"","merged_at":null}]}`,
 			"missing member number": `{"number":900,"pull_requests":[{"state":"open","merged_at":null}]}`,
+			"zero member number":    `{"number":900,"pull_requests":[{"number":0,"state":"open","merged_at":null}]}`,
 			"null member entry":     `{"number":900,"pull_requests":[null]}`,
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -1806,6 +1879,7 @@ func TestRunNativeStackPreflights(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "PR #42 checks did not pass")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("pr checks 43") {
 			t.Errorf("member after the failed one was watched")
 		}
@@ -2035,11 +2109,11 @@ func TestDefaultOptions(t *testing.T) {
 	if options.Mode != ModeSingle || options.PullRequests != nil || options.Force {
 		t.Errorf("options = %+v, want default single mode", options)
 	}
-	if options.RetryDelay != DefaultRetryDelay ||
-		options.PollDelay != DefaultPollDelay ||
-		options.SettleDelay != DefaultSettleDelay ||
-		options.AdmitPolls != DefaultAdmitPolls ||
-		options.APIVersion != DefaultAPIVersion {
+	if options.RetryDelay != 10*time.Second ||
+		options.PollDelay != 30*time.Second ||
+		options.SettleDelay != 20*time.Second ||
+		options.AdmitPolls != 10 ||
+		options.APIVersion != "2026-03-10" {
 		t.Errorf("options = %+v, want production defaults", options)
 	}
 	if options.GateDeps.GH == nil || options.GateDeps.Git == nil ||
@@ -2207,9 +2281,14 @@ func TestRunWaitForChecksCancellation(t *testing.T) {
 		}
 	}
 
-	result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+	sleeper := &fakeSleeper{delays: nil, err: nil}
+
+	result := runEnqueue(ctx, testOptions(42), fake, nil, sleeper)
 
 	assertStatus(t, result, 1)
+	if len(sleeper.delays) != 0 {
+		t.Errorf("sleeps = %v, want none after cancelled check wait", sleeper.delays)
+	}
 	if fake.hasCall("--watch") || fake.hasCall("merge-async") {
 		t.Errorf("calls after cancelled check wait: %v", fake.joinedCalls())
 	}
@@ -2227,10 +2306,14 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 				cancel()
 			}
 		}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
 
-		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+		result := runEnqueue(ctx, testOptions(42), fake, nil, sleeper)
 
 		assertStatus(t, result, 1)
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none after watch cancellation", sleeper.delays)
+		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after cancellation: %v", fake.joinedCalls())
 		}
@@ -2264,6 +2347,9 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after the follow-up conflict")
 		}
@@ -2288,6 +2374,7 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
 
 		assertStatus(t, result, 1)
+		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after confirmation cancellation")
 		}
@@ -2310,6 +2397,10 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
 		assertContains(t, "stderr", result.stderr, "has merge conflicts")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
+		assertNotContains(t, "stderr", result.stderr, "gave up after")
 	})
 }
 
@@ -2424,6 +2515,9 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
+		if count := strings.Count(result.stderr, "CHANGES_REQUESTED"); count != 1 {
+			t.Errorf("CHANGES_REQUESTED diagnostics = %d, want 1; stderr:\n%s", count, result.stderr)
+		}
 		if len(gate.pullRequests()) != 1 {
 			t.Errorf("gate PRs = %v, want one watch preflight", gate.pullRequests())
 		}
@@ -2448,6 +2542,9 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "PR #41: could not read its head commit")
+		if count := fake.countCalls("pr view 41 --json headRefOid"); count != 1 {
+			t.Errorf("head reads = %d, want 1", count)
+		}
 		if fake.hasCall("--watch") || fake.hasCall("merge-async") {
 			t.Errorf("member processed without a head: %v", fake.joinedCalls())
 		}
@@ -2489,4 +2586,504 @@ func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.stdout, "stack landing accepted (queued)")
 	})
+}
+
+func TestRunNilContextUsesBackground(t *testing.T) {
+	fake := newSingle()
+	gate := &gateStub{calls: nil, results: nil}
+	var stdout, stderr bytes.Buffer
+
+	status := Run(
+		nil, //nolint:staticcheck // exercises the nil-context default
+		testOptions(42),
+		fake,
+		gate.evaluate,
+		fixedClock{},
+		&fakeSleeper{},
+		&stdout,
+		&stderr,
+	)
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	if !fake.hasCall("merge-async") {
+		t.Errorf("PR was not enqueued with a nil context: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunNilGHRunnerUsesDefault(t *testing.T) {
+	binDir := t.TempDir()
+	ghPath := filepath.Join(binDir, "gh")
+	testutil.WriteExecutable(t, ghPath, []byte("#!/bin/sh\nprintf '{\"state\":\"MERGED\"}'\n"))
+	t.Setenv(
+		"PATH",
+		binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+	) //testenv:allow preserves the caller PATH beside the fake gh directory
+	gate := &gateStub{calls: nil, results: nil}
+	var stdout, stderr bytes.Buffer
+
+	status := Run(
+		context.Background(),
+		testOptions(42),
+		nil,
+		gate.evaluate,
+		fixedClock{},
+		&fakeSleeper{},
+		&stdout,
+		&stderr,
+	)
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "PR #42 is already merged") {
+		t.Errorf("stdout = %q, want the already-merged message", stdout.String())
+	}
+}
+
+func TestRunNilGateUsesDefaultGate(t *testing.T) {
+	options := testOptions(42)
+	options.GateDeps = prreview.Deps{Git: failingGit{}}
+	fake := newSingle()
+	var stdout, stderr bytes.Buffer
+
+	status := Run(
+		context.Background(),
+		options,
+		fake,
+		nil,
+		fixedClock{},
+		&fakeSleeper{},
+		&stdout,
+		&stderr,
+	)
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	assertContains(t, "stderr", stderr.String(), "the review gate names what is missing")
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR was enqueued without a passing gate: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunNilSleeperUsesRealSleeper(t *testing.T) {
+	options := testOptions(42)
+	options.RetryDelay = 0
+	fake := newSingle(checksPlainRoute(
+		42,
+		failResult(1, "no checks reported\n"),
+		okResult("pass"),
+	))
+	gate := &gateStub{calls: nil, results: nil}
+	var stdout, stderr bytes.Buffer
+
+	status := Run(
+		context.Background(),
+		options,
+		fake,
+		gate.evaluate,
+		fixedClock{},
+		nil,
+		&stdout,
+		&stderr,
+	)
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stdout:\n%s\nstderr:\n%s", status, stdout.String(), stderr.String())
+	}
+	if !fake.hasCall("merge-async") {
+		t.Errorf("PR was not enqueued with a nil sleeper: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunnerSleepReturnsFalseWhenContextCanceledDuringSleep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sleeper := poll.SleeperFunc(func(context.Context, time.Duration) error {
+		cancel()
+		return nil
+	})
+	r := &runner{ctx: ctx, sleeper: sleeper}
+
+	if r.sleep(time.Second) {
+		t.Fatal("sleep = true, want false when the context ended during the wait")
+	}
+}
+
+func TestValidateOptionsEdges(t *testing.T) {
+	t.Run("empty stack", func(t *testing.T) {
+		err := validateOptions(stackOptions())
+		if err == nil || !strings.Contains(err.Error(), "expected at least one pull request number") {
+			t.Fatalf("err = %v, want the empty-stack validation error", err)
+		}
+	})
+
+	t.Run("unknown mode", func(t *testing.T) {
+		options := testOptions(42)
+		options.Mode = Mode(99)
+		err := validateOptions(options)
+		if err == nil || !strings.Contains(err.Error(), "unknown mode") {
+			t.Fatalf("err = %v, want the unknown-mode validation error", err)
+		}
+	})
+
+	t.Run("zero pull request", func(t *testing.T) {
+		err := validateOptions(testOptions(0))
+		if err == nil || !strings.Contains(err.Error(), "expected a pull request number: 0") {
+			t.Fatalf("err = %v, want the zero pull request validation error", err)
+		}
+	})
+
+	t.Run("second pull request must be positive", func(t *testing.T) {
+		err := validateOptions(stackOptions(41, 0))
+		if err == nil || !strings.Contains(err.Error(), "expected a pull request number: 0") {
+			t.Fatalf("err = %v, want the second pull request validation error", err)
+		}
+	})
+
+	t.Run("pull request one accepted", func(t *testing.T) {
+		if err := validateOptions(testOptions(1)); err != nil {
+			t.Fatalf("err = %v, want pull request 1 accepted", err)
+		}
+	})
+
+	t.Run("zero delays accepted", func(t *testing.T) {
+		options := testOptions(42)
+		options.RetryDelay = 0
+		options.PollDelay = 0
+		options.SettleDelay = 0
+		if err := validateOptions(options); err != nil {
+			t.Fatalf("err = %v, want zero delays accepted", err)
+		}
+	})
+
+	for name, setNegative := range map[string]func(*Options){
+		"negative retry delay": func(options *Options) {
+			options.RetryDelay = -time.Nanosecond
+		},
+		"negative poll delay": func(options *Options) {
+			options.PollDelay = -time.Nanosecond
+		},
+		"negative settle delay": func(options *Options) {
+			options.SettleDelay = -time.Nanosecond
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			options := testOptions(42)
+			setNegative(&options)
+			err := validateOptions(options)
+			if err == nil || !strings.Contains(err.Error(), "must not be negative") {
+				t.Fatalf("err = %v, want a negative-delay validation error", err)
+			}
+		})
+	}
+}
+
+func TestRunCustomAPIVersionIsSent(t *testing.T) {
+	options := testOptions(42)
+	options.APIVersion = "2099-01-01"
+	fake := newSingle()
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runEnqueue(context.Background(), options, fake, gate, nil)
+
+	assertStatus(t, result, 0)
+	call, found := fake.callWith("/pulls/42/merge-async")
+	if !found {
+		t.Fatalf("merge-async call missing: %v", fake.joinedCalls())
+	}
+	if !slices.Contains(call, "X-GitHub-Api-Version: 2099-01-01") {
+		t.Errorf("merge-async args = %v, want the custom API version", call)
+	}
+}
+
+func TestRunLoadPRReadFailureReportsCommandError(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json state"),
+		failResult(1, "gh: state down\n"),
+	))
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runSingle(t, fake, gate)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "gh: state down")
+	assertContains(t, "stderr", result.stderr, "unexpected state")
+	if len(gate.calls) != 0 {
+		t.Errorf("gate calls = %v, want none", gate.pullRequests())
+	}
+	if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+		t.Errorf("calls after a state read failure: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunUnexpectedPRStateRefuses(t *testing.T) {
+	fake := newSingle(stateRoute(42, "DRAFT"))
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runSingle(t, fake, gate)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "unexpected state: DRAFT")
+	if len(gate.calls) != 0 {
+		t.Errorf("gate calls = %v, want none", gate.pullRequests())
+	}
+	if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+		t.Errorf("calls for an unexpected state: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunConflictReadCancellationRefuses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
+		failResult(1, "gh: conflict read down\n"),
+	))
+	fake.onCall = func(args []string) {
+		if strings.Contains(strings.Join(args, " "), "mergeable,mergeStateStatus") {
+			cancel()
+		}
+	}
+	options := testOptions(42)
+	options.Force = true
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runEnqueue(ctx, options, fake, gate, nil)
+
+	assertStatus(t, result, 1)
+	assertNotContains(t, "stderr", result.stderr, "could not read its review decision")
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR was enqueued after cancellation: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunChangesRequestedPartialReviewsDecodeIsUnnameable(t *testing.T) {
+	reviews := `[
+		{"author":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T00:00:00Z"},
+		{"submittedAt":123}
+	]`
+	fake := newSingle(
+		decisionRoute(42, "CHANGES_REQUESTED"),
+		reviewsRoute(42, reviews),
+	)
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runSingle(t, fake, gate)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "has a CHANGES_REQUESTED review;")
+	assertNotContains(t, "stderr", result.stderr, "review from")
+}
+
+func TestRunChangesRequestedScansPastCommentedReview(t *testing.T) {
+	reviews := `[
+		{"author":{"login":"commenter"},"state":"COMMENTED","submittedAt":"2026-12-01T00:00:00Z"},
+		{"author":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-02T00:00:00Z"}
+	]`
+	fake := newSingle(
+		decisionRoute(42, "CHANGES_REQUESTED"),
+		reviewsRoute(42, reviews),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "review from reviewer at 2026-12-02T00:00:00Z")
+}
+
+func TestRunChangesRequestedEqualTimestampsUseLaterReview(t *testing.T) {
+	reviews := `[
+		{"author":{"login":"reviewer"},"state":"APPROVED","submittedAt":"2026-12-01T00:00:00Z"},
+		{"author":{"login":"reviewer"},"state":"CHANGES_REQUESTED","submittedAt":"2026-12-01T00:00:00Z"}
+	]`
+	fake := newSingle(
+		decisionRoute(42, "CHANGES_REQUESTED"),
+		reviewsRoute(42, reviews),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "review from reviewer at 2026-12-01T00:00:00Z")
+}
+
+func TestRunUnreviewedGatePassCancellationRefuses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := newSingle()
+	var stdout, stderr bytes.Buffer
+	gate := func(
+		context.Context,
+		prreview.GateOptions,
+		prreview.Deps,
+		io.Writer,
+		io.Writer,
+	) int {
+		cancel()
+		return 0
+	}
+
+	status := Run(ctx, testOptions(42), fake, gate, fixedClock{}, &fakeSleeper{}, &stdout, &stderr)
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if strings.Contains(stdout.String(), "waiting for checks") {
+		t.Errorf("stdout = %q, want no check wait after cancellation", stdout.String())
+	}
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR was enqueued after cancellation: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunUnreadableHeadDuringWatchRewatchesUntilGaveUp(t *testing.T) {
+	fake := newSingle(
+		newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			failResult(1, "gh: head failed\n"),
+		),
+		checksWatchRoute(42, okResult("pass")),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stdout", result.stdout, "its head moved to ?; watching the new commit")
+	assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR was enqueued after unreadable heads: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunCarryBackportMarkerSkipsPartialClosingIssuesDecode(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json closingIssuesReferences"),
+		okResult(`{"closingIssuesReferences":[{"number":7},{"number":"bad"}]}`),
+	))
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 0)
+	if fake.hasCall("issue view") {
+		t.Errorf("linked issues were read after a partial decode: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunCarryBackportMarkerSkipsPartialLabelsDecode(t *testing.T) {
+	fake := newSingle(
+		closingIssuesRoute(42, 7),
+		newRoute(
+			containsArgs("issue view 7 --json labels"),
+			okResult(`{"labels":[{"name":"needs-backport"},{"name":123}]}`),
+		),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 0)
+	if fake.hasCall("pr edit") {
+		t.Errorf("marker was copied from a partially decoded label list: %v", fake.joinedCalls())
+	}
+}
+
+func TestNativeStackNumberZeroOnFailureOrMissingStack(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("read failure", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/pulls/41"),
+			failResult(1, "gh: pull failed\n"),
+		))
+		r := &runner{ctx: ctx, ghRunner: fake}
+
+		number, found, err := r.nativeStackNumber(41)
+
+		if err == nil || found || number != 0 {
+			t.Fatalf("nativeStackNumber = (%d, %t, %v), want (0, false, error)", number, found, err)
+		}
+	})
+
+	t.Run("missing stack number", func(t *testing.T) {
+		fake := newFakeGH(newRoute(
+			exactArgs("api", "repos/{owner}/{repo}/pulls/41"),
+			okResult(`{"stack":{}}`),
+		))
+		r := &runner{ctx: ctx, ghRunner: fake}
+
+		number, found, err := r.nativeStackNumber(41)
+
+		if err != nil || found || number != 0 {
+			t.Fatalf("nativeStackNumber = (%d, %t, %v), want (0, false, nil)", number, found, err)
+		}
+	})
+}
+
+func TestNativeStackPendingMembersAcceptsNumberOne(t *testing.T) {
+	fake := newFakeGH(stackRoute(stackMember(1, "open", "")))
+	r := &runner{ctx: context.Background(), ghRunner: fake}
+
+	members, ok := r.nativeStackPendingMembers(testStackNumber)
+
+	if !ok || !slices.Equal(members, []int{1}) {
+		t.Fatalf("nativeStackPendingMembers = (%v, %t), want ([1], true)", members, ok)
+	}
+}
+
+func TestCheckQueueProgressResetsAndDropsAtThreshold(t *testing.T) {
+	t.Run("queued poll resets stall", func(t *testing.T) {
+		r := &runner{stderr: io.Discard}
+		state := &queueWaitState{admitted: true, stalled: 2}
+
+		done := r.checkQueueProgress([]int{41}, queuePoll{queuedAny: true}, 3, state)
+
+		if done {
+			t.Fatal("checkQueueProgress dropped a queued poll")
+		}
+		if state.stalled != 0 {
+			t.Fatalf("stalled = %d, want 0", state.stalled)
+		}
+	})
+
+	t.Run("moved poll resets stall", func(t *testing.T) {
+		r := &runner{stderr: io.Discard}
+		state := &queueWaitState{admitted: true, stalled: 2}
+
+		done := r.checkQueueProgress([]int{41}, queuePoll{moved: true}, 3, state)
+
+		if done {
+			t.Fatal("checkQueueProgress dropped a moved poll")
+		}
+		if state.stalled != 0 {
+			t.Fatalf("stalled = %d, want 0", state.stalled)
+		}
+	})
+
+	t.Run("no progress drops at threshold", func(t *testing.T) {
+		var stderr bytes.Buffer
+		r := &runner{stderr: &stderr}
+		state := &queueWaitState{admitted: true, stalled: 2}
+
+		if !r.checkQueueProgress([]int{41}, queuePoll{}, 3, state) {
+			t.Fatal("checkQueueProgress = false, want a drop at the stalled threshold")
+		}
+		if state.stalled != 3 {
+			t.Fatalf("stalled = %d, want 3", state.stalled)
+		}
+		assertContains(t, "stderr", stderr.String(), "dropped from the merge queue")
+	})
+}
+
+func TestPollQueueMembersTracksStateChange(t *testing.T) {
+	fake := newFakeGH(queueRoute(41, unqueuedOpen))
+	r := &runner{ctx: context.Background(), ghRunner: fake}
+	lastStates := []string{"MERGED"}
+
+	poll, ok := r.pollQueueMembers([]int{41}, lastStates)
+
+	if !ok || !poll.moved {
+		t.Fatalf("pollQueueMembers = (%+v, %t), want moved true", poll, ok)
+	}
+	if lastStates[0] != "OPEN" {
+		t.Fatalf("lastStates = %v, want [OPEN]", lastStates)
+	}
 }
