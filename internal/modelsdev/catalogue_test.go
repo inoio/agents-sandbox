@@ -169,14 +169,28 @@ func TestKeyHeadersForCoversOnlyReviewedPackages(t *testing.T) {
 	}
 }
 
-func TestListedKeyHeadersForLeavesAnUnlistedProviderUnlimited(t *testing.T) {
+func TestListedKeyHeadersForLimitsAProviderAtItsOwnHostOnly(t *testing.T) {
 	t.Parallel()
 	catalogue := Pin()
+	openrouter, ok := catalogue.ProviderFor("openrouter")
+	require.True(t, ok)
 
-	for _, provider := range []string{"openai", "anthropic", "google"} {
-		require.Equal(t, KeyHeaders(), catalogue.ListedKeyHeadersFor(provider), provider)
+	for provider, host := range map[string]string{
+		"openai": "API.openai.com", "anthropic": "api.anthropic.com", "openrouter": openrouter.APIHost,
+	} {
+		require.Equal(t, KeyHeaders(), catalogue.ListedKeyHeadersFor(provider, []string{host}), provider)
 	}
-	for _, provider := range []string{"amazon-bedrock", "corp", "local", "custom", ""} {
-		require.Empty(t, catalogue.ListedKeyHeadersFor(provider), provider)
+	for name, test := range map[string]struct {
+		provider string
+		hosts    []string
+	}{
+		"gateway":                {"openai", []string{"gw.example"}},
+		"own host and a gateway": {"openai", []string{"api.openai.com", "gw.example"}},
+		"no host":                {"openai", nil},
+		"no fixed host":          {"azure", []string{"corp.openai.azure.com"}},
+		"unlisted":               {"corp", []string{"api.openai.com"}},
+		"no provider":            {"", []string{"api.openai.com"}},
+	} {
+		require.Empty(t, catalogue.ListedKeyHeadersFor(test.provider, test.hosts), name)
 	}
 }

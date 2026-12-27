@@ -400,6 +400,21 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 	require.Equal(t, modelsdev.KeyHeaders(), finding.Evidence.HeaderFields)
 }
 
+// TestConfigFindingsMovesAGatewaysKeyWithoutAHeaderLimit: a user's own gateway
+// under a listed provider id may take the key in a header of its own.
+func TestConfigFindingsMovesAGatewaysKeyWithoutAHeaderLimit(t *testing.T) {
+	f := configFacts(t, &viperconfig.Config{Agent: "opencode2"})
+	dir := filepath.Join(f.Paths.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	testutil.WriteFile(t, dir, "opencode.jsonc",
+		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://gw.example/v1"}}}}`)
+
+	finding := findingWithSecretFor(t, ConfigFindings(f), "OPENAI_API_KEY")
+
+	require.Empty(t, secretWriteFor(t, finding, false).Secret().HeaderFields)
+	require.Empty(t, finding.Evidence.HeaderFields)
+}
+
 // TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one
 // file can hold a provider entry's key and a top-level env entry for the same
 // env-var name. The apply-time value lookup cannot tell which value the proposal

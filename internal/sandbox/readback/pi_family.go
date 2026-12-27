@@ -319,7 +319,7 @@ func (w piFamilyWalk) providerNode(provider string, node any, hosts, path []stri
 			looksSecret(provider, "", value) {
 			w.add(credentialSite{
 				provider: provider, envVar: DerivedEnvVarName(provider), field: "", name: key,
-				hosts: hosts, path: childPath, headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
+				hosts: hosts, path: childPath, headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 			}, value)
 		}
 	}

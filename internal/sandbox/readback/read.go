@@ -746,7 +746,7 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
 			provider:     secretshape.NormalizeToken(provider),
 			hosts:        hosts,
-			headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
+			headerFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 		})
 	})
 	destinations := make(map[string]envKeyBinding, len(bindingsByName))
@@ -874,7 +874,7 @@ func entryCredentials(entry map[string]any, provider string, path []string, sour
 			// key headers.
 			var headerFields []string
 			if key == DerivedEnvVarName(provider) {
-				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider)
+				headerFields = modelsdev.Pin().ListedKeyHeadersFor(provider, hosts)
 			}
 			credentials = append(credentials, Credential{
 				Kind:     CredentialStatic,
@@ -915,7 +915,7 @@ func inlineKeyCredentials(
 				Source:       source,
 				Provider:     normalizedProvider,
 				EnvVar:       DerivedEnvVarName(provider),
-				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider),
+				HeaderFields: modelsdev.Pin().ListedKeyHeadersFor(provider, hosts),
 				Hosts:        hosts,
 				Value:        value,
 				Path:         appendPathSegment(path, key),

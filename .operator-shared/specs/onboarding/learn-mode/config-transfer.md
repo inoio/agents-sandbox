@@ -358,9 +358,12 @@ keys. An MCP header token, claude-code's key and codex's provider token are limi
 (codex: `authorization`).
 
 The default (heuristic) copy, learn read-back and `config harden`'s inline move see arbitrary providers, so they apply
-the list only to a provider the catalogue lists (`ListedKeyHeadersFor`), and only to that provider's own key: a
-credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Every other secret
-keeps all headers, and learn mode's observed headers or a dotenv key's header hint win over the list. A declaration
+the list only to a provider the catalogue lists, only when every host of the secret is that provider's own (the
+catalogue's API host, else the reviewed SDK default host) (`ListedKeyHeadersFor`), and only to that provider's own key:
+a credential key of its entry, the `env` entry or bound `env` table variable that carries the key. Every other secret
+keeps all headers: a gateway under a listed id may take the key in a header of its own. Learn mode's observed headers
+win over the list when every observed host received the key in the same headers; otherwise the config entry's hosts
+apply, with a dotenv key's header hint or the list. A declaration
 already saved without a limit is reused as it is, not migrated; `config harden` keeps a declared secret's list.
 
 ## Authorization
