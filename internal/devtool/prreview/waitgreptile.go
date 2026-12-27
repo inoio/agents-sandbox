@@ -22,6 +22,11 @@ const (
 
 var greptileWaitSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
+// writeTemporaryGreptileBody is a filesystem seam: writing the temporary record
+// body fails only on a full disk or a vanished file, which a test filesystem
+// cannot produce.
+var writeTemporaryGreptileBody = writeGreptileBody
+
 // WaitGreptileOptions controls one wait-for-greptile run.
 type WaitGreptileOptions struct {
 	PullRequest  int
@@ -199,7 +204,7 @@ func recordGreptile(
 		recordBody = file.Name()
 		_ = file.Close()
 		cleanup = func() { _ = os.Remove(recordBody) }
-		if writeErr := writeGreptileBody(recordBody, body); writeErr != nil {
+		if writeErr := writeTemporaryGreptileBody(recordBody, body); writeErr != nil {
 			_ = os.Remove(recordBody)
 			fmt.Fprintf(stderr, "wait-for-greptile: could not write body file %s\n", recordBody)
 			return waitGreptileExitFail

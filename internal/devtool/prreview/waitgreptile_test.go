@@ -656,3 +656,144 @@ func TestWaitGreptileValidationAndCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitGreptileNilAndCancelledContext(t *testing.T) {
+	options := WaitGreptileOptions{
+		PullRequest:  42,
+		HeadSHA:      greptileTestHead,
+		Timeout:      time.Second,
+		PollInterval: time.Second,
+	}
+
+	t.Run("nil context uses background", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		status := WaitGreptile(
+			nil, //nolint:staticcheck // exercises the nil-context default
+			options,
+			nil,
+			h.deps(func(context.Context, ...string) (string, error) {
+				return greptileCommentsBody(t,
+					greptileComment(greptileTestHead, "2026-12-20T13:23:13Z", "Finding"),
+				), nil
+			}),
+			&h.stdout,
+			&h.stderr,
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stdout.String(), "Finding") {
+			t.Errorf("stdout = %q, want the adoption body", h.stdout.String())
+		}
+	})
+
+	t.Run("cancelled context fails before reading", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		calls := 0
+		status := WaitGreptile(
+			ctx,
+			options,
+			nil,
+			h.deps(func(context.Context, ...string) (string, error) {
+				calls++
+				return "", nil
+			}),
+			&h.stdout,
+			&h.stderr,
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if calls != 0 {
+			t.Errorf("comment reads = %d, want none", calls)
+		}
+	})
+}
+
+func TestWaitGreptileSleepFailure(t *testing.T) {
+	h := newGreptileHarness(t)
+	h.sleeper.err = errors.New("sleep boom")
+	reads := 0
+	status := h.run(
+		WaitGreptileOptions{
+			PullRequest:  42,
+			HeadSHA:      greptileTestHead,
+			Timeout:      10 * time.Second,
+			PollInterval: 2 * time.Second,
+		},
+		nil,
+		func(context.Context, ...string) (string, error) {
+			reads++
+			return greptileCommentsBody(t,
+				greptileComment(greptileOtherHead, "2026-12-20T13:23:13Z", "Wrong head"),
+			), nil
+		},
+	)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if reads != 1 {
+		t.Errorf("comment reads = %d, want 1", reads)
+	}
+	if strings.Contains(h.stderr.String(), "timed out") {
+		t.Errorf("stderr = %q, sleep failure must not report a timeout", h.stderr.String())
+	}
+}
+
+func TestWaitGreptileRecordTemporaryBodyFailures(t *testing.T) {
+	options := WaitGreptileOptions{
+		PullRequest:  42,
+		HeadSHA:      greptileTestHead,
+		Timeout:      time.Second,
+		PollInterval: time.Second,
+		Record:       true,
+	}
+	runner := func(t *testing.T) greptileRunnerFunc {
+		return func(context.Context, ...string) (string, error) {
+			return greptileCommentsBody(t,
+				greptileComment(greptileTestHead, "2026-12-20T13:23:13Z", "Finding"),
+			), nil
+		}
+	}
+
+	t.Run("temp file creation fails", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+		status := h.run(options, nil, runner(t))
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stderr.String(), "could not create a temporary body file") {
+			t.Errorf("stderr = %q, want the creation failure", h.stderr.String())
+		}
+	})
+
+	t.Run("temp file write fails", func(t *testing.T) {
+		h := newGreptileHarness(t)
+		original := writeTemporaryGreptileBody
+		writeTemporaryGreptileBody = func(string, string) error {
+			return errors.New("write boom")
+		}
+		t.Cleanup(func() { writeTemporaryGreptileBody = original })
+		recordCalled := false
+		status := h.run(
+			options,
+			func(context.Context, RecordOptions, Deps, io.Writer, io.Writer) int {
+				recordCalled = true
+				return 0
+			},
+			runner(t),
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stderr.String(), "could not write body file") {
+			t.Errorf("stderr = %q, want the write failure", h.stderr.String())
+		}
+		if recordCalled {
+			t.Error("record ran after the temporary body write failed")
+		}
+	})
+}

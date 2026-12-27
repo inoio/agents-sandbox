@@ -221,6 +221,11 @@ func TestRunWaitForGreptileUsageErrors(t *testing.T) {
 			message: "expected a pull request number: 0",
 		},
 		{
+			name:    "overflow PR",
+			args:    []string{strings.Repeat("9", 100), waitForGreptileTestHead},
+			message: "expected a pull request number: " + strings.Repeat("9", 100),
+		},
+		{
 			name:    "short head",
 			args:    []string{"42", "abc123"},
 			message: "expected a 40-character commit sha: abc123",
@@ -270,6 +275,11 @@ func TestRunWaitForGreptileUsageErrors(t *testing.T) {
 			args:    []string{"42", waitForGreptileTestHead},
 			env:     map[string]string{"WAIT_FOR_GREPTILE_POLL_SECONDS": "08"},
 			message: "expected a positive poll interval in seconds: 08",
+		},
+		{
+			name:    "overflow poll",
+			args:    []string{"42", waitForGreptileTestHead, "--poll", strings.Repeat("9", 100)},
+			message: "expected a positive poll interval in seconds: " + strings.Repeat("9", 100),
 		},
 		{
 			name:    "extra argument",

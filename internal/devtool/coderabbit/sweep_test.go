@@ -77,11 +77,15 @@ type sweepFake struct {
 	checks            map[int][]map[string]any
 	files             map[int][]gh.ChangedFile
 	headReads         map[int]string
+	headRaw           map[int]string
+	checksRaw         map[int]string
+	commitRaw         map[string]string
 	allowanceComments []gh.IssueComment
 	allowanceEvents   []gh.IssueEvent
 	readErrors        []sweepFakeError
 	postError         error
 	listOverride      string
+	onCall            func([]string)
 	calls             []string
 }
 
@@ -97,11 +101,15 @@ func newSweepFake() *sweepFake {
 		checks:            map[int][]map[string]any{},
 		files:             map[int][]gh.ChangedFile{},
 		headReads:         map[int]string{},
+		headRaw:           map[int]string{},
+		checksRaw:         map[int]string{},
+		commitRaw:         map[string]string{},
 		allowanceComments: nil,
 		allowanceEvents:   nil,
 		readErrors:        nil,
 		postError:         nil,
 		listOverride:      "",
+		onCall:            nil,
 		calls:             nil,
 	}
 }
@@ -124,6 +132,9 @@ func (f *sweepFake) Run(ctx context.Context, args ...string) (string, error) {
 	f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if f.onCall != nil {
+		f.onCall(args)
 	}
 	for _, candidate := range f.readErrors {
 		if strings.Contains(joined, candidate.pattern) {
@@ -190,12 +201,18 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 			return "", err
 		}
 		if strings.Contains(strings.Join(args, " "), "--json statusCheckRollup") {
+			if raw, ok := f.checksRaw[number]; ok {
+				return raw, nil
+			}
 			checks := f.checks[number]
 			if checks == nil {
 				checks = []map[string]any{}
 			}
 			data, err := json.Marshal(map[string]any{"statusCheckRollup": checks})
 			return string(data), err
+		}
+		if raw, ok := f.headRaw[number]; ok {
+			return raw, nil
 		}
 		return fmt.Sprintf("{\"headRefOid\":%q}", f.headReads[number]), nil
 	case "edit", "comment":
@@ -220,6 +237,9 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 	}
 	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
 	if len(parts) == 5 && parts[3] == "commits" {
+		if raw, ok := f.commitRaw[parts[4]]; ok {
+			return raw, nil
+		}
 		at, ok := f.commits[parts[4]]
 		if !ok {
 			return "{}", nil
@@ -792,6 +812,20 @@ func TestRequestCoderabbitReviewPendingChecks(t *testing.T) {
 				},
 				expect: true,
 			},
+			{
+				name: "another check is ignored",
+				checks: []map[string]any{
+					{"__typename": "CheckRun", "name": "Other", "status": "IN_PROGRESS"},
+				},
+				expect: true,
+			},
+			{
+				name: "unnamed check is ignored",
+				checks: []map[string]any{
+					{"__typename": "CheckRun", "status": "COMPLETED"},
+				},
+				expect: true,
+			},
 		}
 		for _, testCase := range cases {
 			h := newSweepHarness(t)
@@ -1056,6 +1090,18 @@ func TestRequestCoderabbitReviewOrderingAndOutput(t *testing.T) {
 				},
 				want:  "pr edit 4 --add-label review-ready",
 				check: "PR #4 - labelled",
+			},
+			{
+				name: "labelled listed first stays ahead of older unlabelled",
+				prs: []sweepPRFixture{
+					{
+						number: 5, head: "head5", labels: []string{"review-ready"},
+						headDate: sweepNow.Add(-20 * time.Minute),
+					},
+					{number: 3, head: "head3", headDate: sweepNow.Add(-40 * time.Minute)},
+				},
+				want:  "pr comment 5 --body @coderabbitai review",
+				check: "PR #5 - commented",
 			},
 		}
 		for _, testCase := range cases {
@@ -1339,4 +1385,293 @@ func TestRequestCoderabbitReviewDefaultClassifier(t *testing.T) {
 			t.Errorf("stderr = %q, want a DEVTOOL_REPO_ROOT error", stderr.String())
 		}
 	})
+}
+
+func TestRequestCoderabbitReviewNilContext(t *testing.T) {
+	h := newSweepHarness(t)
+
+	status := RequestReview(
+		nil, //nolint:staticcheck // exercises the nil-context default
+		RequestReviewOptions{SettleWindow: 900 * time.Second},
+		Deps{
+			GH:         h.fake,
+			Clock:      h.clock,
+			Sleeper:    h.sleeper,
+			Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+		},
+		&h.stdout,
+		&h.stderr,
+	)
+
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+	}
+	if h.stdout.String() != sweepNothingNoCandidate {
+		t.Errorf("stdout = %q, want the nothing line", h.stdout.String())
+	}
+}
+
+func TestRequestCoderabbitReviewAllowanceCancellation(t *testing.T) {
+	t.Run("cancelled before waiting for allowance exits 1", func(t *testing.T) {
+		h := newSweepHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		h.fake.onCall = func(args []string) {
+			if len(args) == 2 && args[0] == "api" && args[1] == "user" {
+				calls++
+				if calls == 1 {
+					cancel()
+				}
+			}
+		}
+
+		status := RequestReview(
+			ctx,
+			RequestReviewOptions{SettleWindow: 900 * time.Second},
+			Deps{
+				GH:         h.fake,
+				Clock:      h.clock,
+				Sleeper:    h.sleeper,
+				Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+			},
+			&h.stdout,
+			&h.stderr,
+		)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+
+	t.Run("cancelled during allowance check exits 1", func(t *testing.T) {
+		h := newSweepHarness(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		h.fake.onCall = func(args []string) {
+			if len(args) == 2 && args[0] == "api" && args[1] == "user" {
+				calls++
+				if calls == 2 {
+					cancel()
+				}
+			}
+		}
+
+		status := RequestReview(
+			ctx,
+			RequestReviewOptions{SettleWindow: 900 * time.Second},
+			Deps{
+				GH:         h.fake,
+				Clock:      h.clock,
+				Sleeper:    h.sleeper,
+				Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+			},
+			&h.stdout,
+			&h.stderr,
+		)
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+	})
+}
+
+func TestRequestCoderabbitReviewCancellationBetweenCandidates(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{number: 42, head: "head42"})
+	ctx, cancel := context.WithCancel(context.Background())
+	h.fake.onCall = func(args []string) {
+		if len(args) > 1 && args[0] == "pr" && args[1] == "list" {
+			cancel()
+		}
+	}
+
+	status := RequestReview(
+		ctx,
+		RequestReviewOptions{SettleWindow: 900 * time.Second},
+		Deps{
+			GH:         h.fake,
+			Clock:      h.clock,
+			Sleeper:    h.sleeper,
+			Classifier: func(context.Context, []string) (bool, error) { return true, nil },
+		},
+		&h.stdout,
+		&h.stderr,
+	)
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+}
+
+func TestRequestCoderabbitReviewDecodeFailures(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*sweepHarness)
+		want  string
+	}{
+		{
+			name: "head commit payload",
+			setup: func(h *sweepHarness) {
+				h.fake.commitRaw["head42"] = "not-json"
+			},
+			want: "could not parse head commit head42 of PR #42:",
+		},
+		{
+			name: "head commit without timestamp",
+			setup: func(h *sweepHarness) {
+				h.fake.commitRaw["head42"] = "{}"
+			},
+			want: "head commit head42 of PR #42 has no timestamp",
+		},
+		{
+			name: "head commit invalid timestamp",
+			setup: func(h *sweepHarness) {
+				h.fake.commitRaw["head42"] = `{"commit":{"committer":{"date":"not-a-time"}}}`
+			},
+			want: "could not parse head commit head42 of PR #42:",
+		},
+		{
+			name: "open pull request list",
+			setup: func(h *sweepHarness) {
+				h.fake.listOverride = "not-json"
+			},
+			want: "could not parse the open pull request list:",
+		},
+		{
+			name: "checks payload",
+			setup: func(h *sweepHarness) {
+				h.fake.checksRaw[42] = "not-json"
+			},
+			want: "could not parse checks of PR #42:",
+		},
+		{
+			name: "selected head payload",
+			setup: func(h *sweepHarness) {
+				h.fake.headRaw[42] = "not-json"
+			},
+			want: "could not parse the head of PR #42:",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			h := newSweepHarness(t)
+			h.addPR(sweepPRFixture{number: 42, head: "head42"})
+			testCase.setup(h)
+
+			status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			if !strings.Contains(h.stderr.String(), testCase.want) {
+				t.Errorf("stderr = %q, want %q", h.stderr.String(), testCase.want)
+			}
+			h.assertNoWrites()
+		})
+	}
+}
+
+func TestSpentAllowanceMalformedResetLine(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "missing reset time",
+			line: "coderabbit-allowance: no reset time\n",
+			want: "could not parse the CodeRabbit allowance reset time: coderabbit-allowance: no reset time",
+		},
+		{
+			name: "unparseable reset time",
+			line: "coderabbit-allowance: spent until not-a-time (https://example.test) - note\n",
+			want: "could not parse the CodeRabbit allowance reset time:",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			h := newSweepHarness(t)
+			run := &sweepRun{
+				ctx:     context.Background(),
+				options: RequestReviewOptions{},
+				deps:    Deps{Clock: h.clock, Sleeper: h.sleeper},
+				stdout:  &h.stdout,
+				stderr:  &h.stderr,
+			}
+
+			outcome, code := run.spentAllowance(testCase.line)
+
+			if outcome != sweepAllowanceWait || code != 1 {
+				t.Fatalf("outcome/code = %d/%d, want %d/1", outcome, code, sweepAllowanceWait)
+			}
+			if !strings.Contains(h.stderr.String(), testCase.want) {
+				t.Errorf("stderr = %q, want %q", h.stderr.String(), testCase.want)
+			}
+		})
+	}
+}
+
+func TestRequestCoderabbitReviewMalformedActivityTimestamps(t *testing.T) {
+	t.Run("comment timestamp", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.setComments(42, gh.IssueComment{
+			User:      gh.User{Login: "me"},
+			Body:      "@coderabbitai review",
+			CreatedAt: "not-a-time",
+		})
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if !strings.Contains(h.stderr.String(), "could not inspect activity of PR #42") {
+			t.Errorf("stderr = %q, want the activity failure", h.stderr.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("event timestamp", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.setEvents(42, gh.IssueEvent{
+			Event:     "labeled",
+			Label:     gh.Label{Name: "review-ready"},
+			Actor:     gh.User{Login: "me"},
+			CreatedAt: "not-a-time",
+		})
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if !strings.Contains(h.stderr.String(), "could not inspect activity of PR #42") {
+			t.Errorf("stderr = %q, want the activity failure", h.stderr.String())
+		}
+		h.assertNoWrites()
+	})
+}
+
+func TestRequestCoderabbitReviewPlainCommandError(t *testing.T) {
+	h := newSweepHarness(t)
+	h.addPR(sweepPRFixture{number: 42, head: "head42"})
+	h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+		pattern: "/commits/head42",
+		err:     errors.New("plain failure"),
+	})
+
+	status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if !strings.Contains(
+		h.stderr.String(),
+		"could not read head commit head42 of PR #42: plain failure",
+	) {
+		t.Errorf("stderr = %q, want the plain error text", h.stderr.String())
+	}
+	h.assertNoWrites()
 }

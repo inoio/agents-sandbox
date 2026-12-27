@@ -59,10 +59,11 @@ func exactArgs(expected ...string) func([]string) bool {
 type fakeGH struct {
 	routes []*ghRoute
 	calls  [][]string
+	onCall func([]string)
 }
 
 func newFakeGH(routes ...*ghRoute) *fakeGH {
-	return &fakeGH{routes: routes, calls: make([][]string, 0)}
+	return &fakeGH{routes: routes, calls: make([][]string, 0), onCall: nil}
 }
 
 func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
@@ -71,6 +72,9 @@ func (f *fakeGH) Run(ctx context.Context, args ...string) (string, error) {
 		return "", &gh.CommandError{Stderr: err.Error(), ExitCode: 1}
 	}
 	joined := strings.Join(args, " ")
+	if f.onCall != nil {
+		f.onCall(args)
+	}
 	for _, route := range f.routes {
 		if !route.match(args) {
 			continue
@@ -2022,5 +2026,467 @@ func TestRunNativeStackQueue(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "PR #41: the merge queue did not admit it within 2 polls")
 		assertNotContains(t, "stderr", result.stderr, "dropped from the merge queue")
+	})
+}
+
+func TestDefaultOptions(t *testing.T) {
+	options := DefaultOptions()
+
+	if options.Mode != ModeSingle || options.PullRequests != nil || options.Force {
+		t.Errorf("options = %+v, want default single mode", options)
+	}
+	if options.RetryDelay != DefaultRetryDelay ||
+		options.PollDelay != DefaultPollDelay ||
+		options.SettleDelay != DefaultSettleDelay ||
+		options.AdmitPolls != DefaultAdmitPolls ||
+		options.APIVersion != DefaultAPIVersion {
+		t.Errorf("options = %+v, want production defaults", options)
+	}
+	if options.GateDeps.GH == nil || options.GateDeps.Git == nil ||
+		options.GateDeps.Clock == nil || options.GateDeps.Sleeper == nil {
+		t.Errorf("GateDeps = %+v, want production defaults", options.GateDeps)
+	}
+}
+
+func TestRunNilSeams(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	status := Run(
+		nil, //nolint:staticcheck // exercises the nil-context default
+		Options{Mode: ModeSingle, PullRequests: nil},
+		nil,
+		nil,
+		nil,
+		nil,
+		&stdout,
+		&stderr,
+	)
+
+	assertStatus(t, enqueueResult{status: status, stdout: stdout.String(), stderr: stderr.String()}, 2)
+	assertContains(t, "stderr", stderr.String(), "enqueue-pr: expected one pull request number")
+}
+
+func TestRunClosedPR(t *testing.T) {
+	fake := newSingle(stateRoute(42, "CLOSED"))
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runSingle(t, fake, gate)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "enqueue-pr: PR #42 is closed")
+	if len(gate.calls) != 0 {
+		t.Errorf("gate calls = %v, want none for a closed PR", gate.pullRequests())
+	}
+	if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+		t.Errorf("calls = %v, want no checks or merge for a closed PR", fake.joinedCalls())
+	}
+}
+
+func TestRunEmptyAPIVersionUsesDefault(t *testing.T) {
+	options := testOptions(42)
+	options.APIVersion = ""
+	fake := newSingle()
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runEnqueue(context.Background(), options, fake, gate, nil)
+
+	assertStatus(t, result, 0)
+	call, found := fake.callWith("/pulls/42/merge-async")
+	if !found {
+		t.Fatalf("merge-async call missing: %v", fake.joinedCalls())
+	}
+	if !slices.Contains(call, "X-GitHub-Api-Version: "+DefaultAPIVersion) {
+		t.Errorf("merge-async args = %v, want the default API version", call)
+	}
+}
+
+func TestRunStateReadFailureDuringFailedWatch(t *testing.T) {
+	fake := newSingle(
+		newRoute(
+			containsArgs("pr view 42 --json state"),
+			okResult(`{"state":"OPEN"}`),
+			failResult(1, "gh: state down\n"),
+		),
+		checksWatchRoute(42, failResult(1, "")),
+		checksPlainRoute(42, failResult(1, "")),
+	)
+	gate := &gateStub{calls: nil, results: nil}
+	sleeper := &fakeSleeper{delays: nil, err: nil}
+
+	result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "checks did not pass")
+	if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+		t.Errorf("sleeps = %v, want one settle delay", sleeper.delays)
+	}
+}
+
+func TestRunMovedHeadWithUnreadableNewHead(t *testing.T) {
+	fake := newSingle(
+		newRoute(
+			containsArgs("pr view 42 --json headRefOid"),
+			okResult(`{"headRefOid":"old-head"}`),
+			failResult(1, "gh: head failed\n"),
+			okResult(`{"headRefOid":"new-head"}`),
+			okResult(`{"headRefOid":"new-head"}`),
+		),
+		checksWatchRoute(42, okResult("pass"), okResult("pass")),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 0)
+	assertContains(t, "stdout", result.stdout, "its head moved to ?; watching the new commit")
+	if !fake.hasCall("sha=new-head") {
+		t.Errorf("enqueue did not pin the new head: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunConflictReadFailureContinues(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
+		failResult(1, "gh: conflict read down\n"),
+	))
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 0)
+	if !fake.hasCall("merge-async") {
+		t.Errorf("PR was not enqueued after a conflict read failure: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunChangesRequestedReviewsReadFailure(t *testing.T) {
+	fake := newSingle(
+		decisionRoute(42, "CHANGES_REQUESTED"),
+		newRoute(containsArgs("pr view 42 --json reviews"), failResult(1, "gh: reviews down\n")),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "has a CHANGES_REQUESTED review;")
+	assertNotContains(t, "stderr", result.stderr, "review from")
+	if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+		t.Errorf("calls after a changes-requested refusal: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunUnreviewedGateCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := newSingle()
+	var stdout, stderr bytes.Buffer
+	gate := func(
+		context.Context,
+		prreview.GateOptions,
+		prreview.Deps,
+		io.Writer,
+		io.Writer,
+	) int {
+		cancel()
+		return 1
+	}
+
+	status := Run(ctx, testOptions(42), fake, gate, fixedClock{}, &fakeSleeper{}, &stdout, &stderr)
+
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want no diagnostic on cancellation", stderr.String())
+	}
+}
+
+func TestRunWaitForChecksCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := newSingle(checksPlainRoute(42, failResult(1, "no checks reported\n")))
+	fake.onCall = func(args []string) {
+		if strings.Join(args, " ") == "pr checks 42 --required" {
+			cancel()
+		}
+	}
+
+	result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+	assertStatus(t, result, 1)
+	if fake.hasCall("--watch") || fake.hasCall("merge-async") {
+		t.Errorf("calls after cancelled check wait: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
+	const cleanConflict = `{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`
+	const conflicting = `{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`
+
+	t.Run("watch cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newSingle(checksWatchRoute(42, failResult(1, "")))
+		fake.onCall = func(args []string) {
+			if strings.Contains(strings.Join(args, " "), "--watch --fail-fast") {
+				cancel()
+			}
+		}
+
+		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after cancellation: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("settle sleep failure", func(t *testing.T) {
+		fake := newSingle(checksWatchRoute(42, failResult(1, "")))
+		sleeper := &fakeSleeper{delays: nil, err: context.Canceled}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, nil, sleeper)
+
+		assertStatus(t, result, 1)
+		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
+			t.Errorf("sleeps = %v, want the single settle delay", sleeper.delays)
+		}
+	})
+
+	t.Run("moved head follow-up wait fails", func(t *testing.T) {
+		fake := newSingle(
+			headRoute(42, "old-head", "new-head"),
+			newRoute(
+				containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
+				okResult(cleanConflict),
+				okResult(cleanConflict),
+				okResult(conflicting),
+			),
+			checksWatchRoute(42, okResult("pass")),
+		)
+
+		result := runSingle(t, fake, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "has merge conflicts")
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after the follow-up conflict")
+		}
+	})
+
+	t.Run("confirmation cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		fake := newSingle(
+			checksWatchRoute(42, failResult(1, "")),
+			checksPlainRoute(42, okResult("pass"), okResult("pass")),
+		)
+		plainCalls := 0
+		fake.onCall = func(args []string) {
+			if strings.Join(args, " ") == "pr checks 42 --required" {
+				plainCalls++
+				if plainCalls == 2 {
+					cancel()
+				}
+			}
+		}
+
+		result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after confirmation cancellation")
+		}
+	})
+
+	t.Run("changed checks follow-up wait fails", func(t *testing.T) {
+		fake := newSingle(
+			newRoute(
+				containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
+				okResult(cleanConflict),
+				okResult(cleanConflict),
+				okResult(conflicting),
+			),
+			checksWatchRoute(42, failResult(1, "")),
+			checksPlainRoute(42, okResult("pass"), okResult("pass")),
+		)
+
+		result := runSingle(t, fake, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
+		assertContains(t, "stderr", result.stderr, "has merge conflicts")
+	})
+}
+
+func TestRunMergeResponseDecodeFailure(t *testing.T) {
+	fake := newSingle(newRoute(
+		containsArgs("/pulls/42/merge-async"),
+		okResult("not-json"),
+	))
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "enqueue request failed")
+	assertNotContains(t, "stdout", result.stdout, "enqueued (")
+}
+
+func TestRunCarryBackportMarkerSkipsAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := newSingle(closingIssuesRoute(42, 7))
+	fake.onCall = func(args []string) {
+		if strings.Contains(strings.Join(args, " "), "/pulls/42/merge-async") {
+			cancel()
+		}
+	}
+
+	result := runEnqueue(ctx, testOptions(42), fake, nil, nil)
+
+	assertStatus(t, result, 0)
+	if fake.hasCall("closingIssuesReferences") {
+		t.Errorf("marker carry ran after cancellation: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunCarryBackportMarkerSkipsUnreadableIssueLabels(t *testing.T) {
+	fake := newSingle(
+		closingIssuesRoute(42, 7),
+		newRoute(
+			containsArgs("issue view 7 --json labels"),
+			failResult(1, "gh: labels down\n"),
+		),
+	)
+
+	result := runSingle(t, fake, nil)
+
+	assertStatus(t, result, 0)
+	if fake.hasCall("pr edit") {
+		t.Errorf("marker copied after an unreadable label list: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunManualStackEmptyBaseRefuses(t *testing.T) {
+	fake := newMulti([]int{41}, baseRoute(41, ""))
+
+	result := runEnqueue(context.Background(), stackOptions(41), fake, nil, nil)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stderr", result.stderr, "PR #41: could not read its base branch")
+	if fake.hasCall("merge-async") {
+		t.Errorf("PR enqueued without a base branch: %v", fake.joinedCalls())
+	}
+}
+
+func TestRunNativeStackWatchFailuresAndQueuedFallback(t *testing.T) {
+	t.Run("closed member fails at the watch", func(t *testing.T) {
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			stateRoute(41, "CLOSED"),
+		)
+
+		result := runEnqueue(context.Background(), nativeOptions(41), fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "PR #41 is closed")
+		if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+			t.Errorf("closed member was watched or landed: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("member changes requested at the watch", func(t *testing.T) {
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			decisionRoute(41, "CHANGES_REQUESTED"),
+			reviewsRoute(41, "[]"),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
+		if len(gate.calls) != 0 {
+			t.Errorf("gate calls = %v, want none", gate.pullRequests())
+		}
+		if fake.hasCall("pr checks") || fake.hasCall("merge-async") {
+			t.Errorf("member was watched or landed: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("member changes requested after prepare head", func(t *testing.T) {
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			decisionRoute(41, "APPROVED", "CHANGES_REQUESTED"),
+			reviewsRoute(41, "[]"),
+			checksWatchRoute(41, okResult("pass")),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), nativeOptions(41), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
+		if len(gate.pullRequests()) != 1 {
+			t.Errorf("gate PRs = %v, want one watch preflight", gate.pullRequests())
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("member landed after a changed decision: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("force member with unreadable head refuses at the watch", func(t *testing.T) {
+		options := nativeOptions(41)
+		options.Force = true
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			newRoute(
+				containsArgs("pr view 41 --json headRefOid"),
+				failResult(1, "gh: head failed\n"),
+			),
+		)
+
+		result := runEnqueue(context.Background(), options, fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "PR #41: could not read its head commit")
+		if fake.hasCall("--watch") || fake.hasCall("merge-async") {
+			t.Errorf("member processed without a head: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("head read failure before landing refuses", func(t *testing.T) {
+		options := nativeOptions(41)
+		options.Force = true
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			newRoute(
+				containsArgs("pr view 41 --json headRefOid"),
+				okResult(`{"headRefOid":"a41"}`),
+				failResult(1, "gh: head failed again\n"),
+			),
+		)
+
+		result := runEnqueue(context.Background(), options, fake, nil, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "PR #41: could not read its head commit")
+		if fake.hasCall("merge-async") {
+			t.Errorf("stack landed without a verified head: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("empty landing status reports queued", func(t *testing.T) {
+		fake := newMulti([]int{41},
+			pullStackRoute(41),
+			stackRoute(stackMember(41, "open", "")),
+			checksWatchRoute(41, okResult("pass")),
+			newRoute(containsArgs("/pulls/41/merge-async"), okResult("")),
+			queueRoute(41, queuedOpen, mergedQueue),
+		)
+
+		result := runEnqueue(context.Background(), nativeOptions(41), fake, nil, nil)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.stdout, "stack landing accepted (queued)")
 	})
 }

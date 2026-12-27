@@ -135,19 +135,17 @@ func Run(
 		stdout:   stdout,
 		stderr:   stderr,
 	}
-	switch options.Mode {
-	case ModeSingle:
+	if options.Mode == ModeSingle {
 		if _, ok := current.enqueuePR(options.PullRequests[0]); ok {
 			return 0
 		}
 		return 1
-	case ModeStack:
-		return current.runStack(options.PullRequests)
-	case ModeNativeStack:
-		return current.landNativeStack(options.PullRequests[0])
-	default:
-		return 2
 	}
+	if options.Mode == ModeStack {
+		return current.runStack(options.PullRequests)
+	}
+	// validateOptions leaves ModeNativeStack as the only remaining mode.
+	return current.landNativeStack(options.PullRequests[0])
 }
 
 func validateOptions(options Options) error {

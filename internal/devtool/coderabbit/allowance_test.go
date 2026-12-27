@@ -182,6 +182,22 @@ func assertFreeAllowance(t *testing.T, status int, stdout string) {
 
 var allowanceTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
+func TestDefaultDeps(t *testing.T) {
+	t.Setenv("DEVTOOL_REPO_ROOT", "/trusted/checkout")
+
+	deps := DefaultDeps()
+
+	if deps.GH == nil || deps.Clock == nil || deps.Sleeper == nil {
+		t.Errorf("deps = %+v, want non-nil production seams", deps)
+	}
+	if deps.RepoRoot != "/trusted/checkout" {
+		t.Errorf("RepoRoot = %q, want /trusted/checkout", deps.RepoRoot)
+	}
+	if deps.Classifier != nil {
+		t.Errorf("Classifier = %v, want nil", deps.Classifier)
+	}
+}
+
 func TestAllowanceFree(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)
