@@ -49,29 +49,35 @@ func runPrReviewRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 
 func parsePrReviewRecordArgs(args []string) (prreview.RecordOptions, prReviewParseOutcome, string) {
 	if len(args) > 0 && (args[0] == helpShort || args[0] == helpLong) {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""}, prReviewParseHelp, ""
 	}
 	if len(args) < 3 {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""},
 			prReviewParseError, "expected <PR> <SOURCE> <SHA> --body-file <FILE>"
 	}
 	prText, source, sha := args[0], args[1], args[2]
 	rest := args[3:]
 	if len(rest) == 0 || rest[0] != "--body-file" {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""},
 			prReviewParseError, "--body-file is required"
 	}
 	if len(rest) < 2 {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""},
 			prReviewParseError, "--body-file needs a file"
 	}
 	bodyFile := rest[1]
 	if len(rest) > 2 {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""},
 			prReviewParseError, "unexpected arguments: " + strings.Join(rest[2:], " ")
 	}
 	number, ok := parsePullRequestNumber(prText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="the explicit zero RecordOptions equals *new(prreview.RecordOptions)"
 		return prreview.RecordOptions{PullRequest: 0, Source: "", SHA: "", BodyFile: ""},
 			prReviewParseError, "expected a pull request number: " + prText
 	}
@@ -80,5 +86,6 @@ func parsePrReviewRecordArgs(args []string) (prreview.RecordOptions, prReviewPar
 		Source:      source,
 		SHA:         sha,
 		BodyFile:    bodyFile,
+		// gomutants:disable-next-line RETURN_ZERO reason="prReviewParseOK is the zero prReviewParseOutcome"
 	}, prReviewParseOK, ""
 }
