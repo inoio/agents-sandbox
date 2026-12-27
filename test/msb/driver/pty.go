@@ -56,12 +56,6 @@ type Session struct {
 	cmd    *exec.Cmd
 	master *os.File
 
-	// fd is the master's descriptor, captured once at construction before the
-	// read loop starts. The write path uses it instead of calling
-	// os.File.Fd, whose read of the file's poller state races the read loop's
-	// teardown.
-	fd int
-
 	// cancel stops the child; Close uses it to kill a session the test left
 	// running.
 	cancel context.CancelFunc
@@ -117,7 +111,6 @@ func StartUnderPTY(dir string, env []string, argv []string) (*Session, error) {
 	ses := &Session{
 		cmd:       cmd,
 		master:    master,
-		fd:        int(master.Fd()),
 		cancel:    cancel,
 		mu:        sync.Mutex{},
 		buffer:    bytes.Buffer{},
@@ -228,20 +221,36 @@ func (s *Session) Output() []byte {
 }
 
 // Write sends data to the child's terminal, bounding the wait so a slave that
-// has stopped reading its pty cannot block the caller past ptyWriteTimeout. The
-// master is a blocking descriptor on which SetWriteDeadline is a no-op, so it
-// polls for writability before each byte: the kernel reports the pty writable
-// only when the next write has room, and a byte is the most that guarantee
-// covers. A stalled slave fails the write with a timeout error instead of
-// hanging, so a caller like TapUntilMarker can enforce its own budget and name
-// the step it was driving.
+// has stopped reading its pty cannot block the caller past ptyWriteTimeout. A
+// closed session refuses the write: the master's descriptor is used only through
+// a reference Close respects, as it stays open while the read loop is reading it
+// and its number is free for reuse afterwards.
 func (s *Session) Write(data []byte) error {
+	master, err := s.master.SyscallConn()
+	// gomutants:disable-next-line BRANCH_IF reason="unreachable: SyscallConn fails only for a nil file, and a session always has its master"
+	if err != nil {
+		return err
+	}
+	var writeErr error
+	if err := master.Control(func(fd uintptr) { writeErr = writeBytes(int(fd), data) }); err != nil {
+		return fmt.Errorf("write to the pty: %w", err)
+	}
+	return writeErr
+}
+
+// writeBytes writes data to the pty master. The master is a blocking descriptor
+// on which SetWriteDeadline is a no-op, so it polls for writability before each
+// byte: the kernel reports the pty writable only when the next write has room,
+// and a byte is the most that guarantee covers. A stalled slave fails the write
+// with a timeout error instead of hanging, so a caller like TapUntilMarker can
+// enforce its own budget and name the step it was driving.
+func writeBytes(fd int, data []byte) error {
 	deadline := time.Now().Add(ptyWriteTimeout)
 	for len(data) > 0 {
-		if err := waitWritable(s.fd, deadline); err != nil {
+		if err := waitWritable(fd, deadline); err != nil {
 			return err
 		}
-		n, err := unix.Write(s.fd, data[:1])
+		n, err := unix.Write(fd, data[:1])
 		// gomutants:disable-next-line BRANCH_IF reason="unreachable in-process: a blocking pty write returns only after transferring the byte or with a fatal error, and Go restarts a signal-interrupted write, so the retry has no triggering input"
 		if err != nil {
 			if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EINTR) {
