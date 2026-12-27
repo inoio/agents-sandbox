@@ -2,6 +2,8 @@ package journeys
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,8 +57,13 @@ func TestUpgradeHostConfigNeedsAJSONHostConfig(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			c := upgradeContext(t, opencode2AgentName, Harness{Learn: tc.learn})
-			if _, err := upgradeHostConfig(c); err == nil || !strings.Contains(err.Error(), tc.want) {
+			_, err := upgradeHostConfig(c)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+			var syntax *json.SyntaxError
+			if name == "not JSON" && !errors.As(err, &syntax) {
+				t.Errorf("error = %v, want the parse failure wrapped", err)
 			}
 		})
 	}
@@ -81,14 +88,20 @@ func TestStepProvideNoProviderFileDropsTheHomeSeeds(t *testing.T) {
 }
 
 func TestStepAssertCompactionSavedOff(t *testing.T) {
+	var syntax *json.SyntaxError
 	cases := map[string]struct {
 		content string
 		want    string
+		cause   func(error) bool
 	}{
-		"saved":     {content: `{"compaction":{"auto":false},"model":"stub/stub"}`, want: ""},
-		"unsaved":   {content: `{"compaction":{"auto":true}}`, want: "want map[auto:false]"},
-		"not JSON":  {content: "x", want: "parse"},
-		"no config": {content: "", want: "read the managed config"},
+		"saved":   {content: `{"compaction":{"auto":false},"model":"stub/stub"}`, want: "", cause: nil},
+		"unsaved": {content: `{"compaction":{"auto":true}}`, want: "want map[auto:false]", cause: nil},
+		"not JSON": {content: "x", want: "parse", cause: func(err error) bool {
+			return errors.As(err, &syntax)
+		}},
+		"no config": {content: "", want: "read the managed config", cause: func(err error) bool {
+			return errors.Is(err, fs.ErrNotExist)
+		}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -106,6 +119,9 @@ func TestStepAssertCompactionSavedOff(t *testing.T) {
 			}
 			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+			if tc.cause != nil && !tc.cause(err) {
+				t.Errorf("error = %v, want its cause wrapped", err)
 			}
 		})
 	}
