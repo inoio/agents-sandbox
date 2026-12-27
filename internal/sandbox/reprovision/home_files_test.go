@@ -207,3 +207,10 @@ func TestLoadConfigFilesDoesNotRemoveHomeTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestUnappliedHomeFilesWithoutConfigFiles(t *testing.T) {
+	var cf *ConfigFiles
+	if got := cf.UnappliedHomeFiles(); got != nil {
+		t.Errorf("UnappliedHomeFiles() = %q, want none", got)
+	}
+}
