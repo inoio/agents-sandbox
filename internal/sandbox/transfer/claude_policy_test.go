@@ -47,7 +47,7 @@ func TestClaudeCodePolicyHasNoSpellingPairsAndComparesTheWriteBackRows(t *testin
 	t.Parallel()
 	policy := claudeCodeTransferPolicy()
 
-	require.Equal(t, "unverified", policy.HarnessVersion())
+	require.Equal(t, "2.1.358", policy.HarnessVersion())
 	require.Empty(t, policy.SpellingPairs())
 	for keyPath, mode := range map[string]CompareMode{
 		"model":                             CompareNone,
@@ -127,12 +127,20 @@ func TestClaudeCodePolicyScopesAKeyToTheGatewayItNames(t *testing.T) {
 func TestClaudeCodePolicyOffersTheRefusedEntriesForOmission(t *testing.T) {
 	t.Parallel()
 	document := claudeSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/key","awsAuthRefresh":"x",
-"awsCredentialExport":"y","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
+"awsCredentialExport":"y","gcpAuthRefresh":"z",
+"otelHeadersHelper":"o","customHeadersHelper":"c","proxyAuthHelper":"p","env":{"ANTHROPIC_CUSTOM_HEADERS":"X: y","FOO":"bar"}}`).Original
 
 	entries := OmittableEntries(claudeCodeTransferPolicy(), document)
 
 	require.Equal(t, [][]string{
-		{"apiKeyHelper"}, {"awsAuthRefresh"}, {"awsCredentialExport"}, {"env", "ANTHROPIC_CUSTOM_HEADERS"},
+		{"apiKeyHelper"},
+		{"awsAuthRefresh"},
+		{"awsCredentialExport"},
+		{"gcpAuthRefresh"},
+		{"otelHeadersHelper"},
+		{"customHeadersHelper"},
+		{"proxyAuthHelper"},
+		{"env", "ANTHROPIC_CUSTOM_HEADERS"},
 	}, entries)
 	require.Empty(t, OmittableEntries(claudeCodeTransferPolicy(), claudeSeed(t, `{"model":"x"}`).Original))
 }
@@ -529,4 +537,362 @@ func TestClaudePlaceholderIsAuthorizedOnlyForTheEntrysOwnCoveredSecretOnWriteBac
 	require.Equal(t, ReasonUnauthorizedReference, reasonFor(envForm, context(unchanged), keyAnthropicAPIKey))
 	notAReference := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "${NOT A NAME}"}
 	require.Equal(t, ReasonUnauthorizedReference, reasonFor(notAReference, context(unchanged), keyAnthropicAPIKey))
+}
+
+func TestClaudeCodePolicyRefusesEveryCredentialHelperWhateverTheUserAuthorizes(t *testing.T) {
+	t.Parallel()
+	for pattern, document := range map[string]string{
+		"gcpAuthRefresh":      `{"gcpAuthRefresh":"gcloud auth application-default login"}`,
+		"otelHeadersHelper":   `{"otelHeadersHelper":"/bin/otel-headers"}`,
+		"customHeadersHelper": `{"customHeadersHelper":"/bin/gateway-headers"}`,
+		"proxyAuthHelper":     `{"proxyAuthHelper":"/bin/proxy-auth"}`,
+		"mcpServers.**":       `{"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/h"}}}`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			t.Parallel()
+			authorized := Transfer(TransferRequest{
+				Path: claudeSettingsPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+				Direction: TransferSeed, UserPatterns: patterns(t, pattern), DeclaredEnvVars: map[string][]string{},
+			})
+
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(claudeSeed(t, document)))
+			require.Equal(t, []TransferReason{ReasonExcludedPath}, claudeRefusalReasons(authorized))
+		})
+	}
+}
+
+func TestClaudeWriteBackCarriesWhatTheHarnessWritesItself(t *testing.T) {
+	t.Parallel()
+	const model = "claude-opus-5-5"
+	for name, test := range map[string]struct {
+		setting, value string
+		path           []string
+	}{
+		"/effort": {
+			`"modelSettings":{"claude-opus-5-5":{"effortLevel":"high"}}`, `"high"`,
+			[]string{"modelSettings", model, "effortLevel"},
+		},
+		"/autocompact": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":200000}}`, `200000`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"the smallest window": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":100000}}`, `100000`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"an automatic window": {
+			`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}`, `"auto"`,
+			[]string{"modelSettings", model, "autoCompactWindow"},
+		},
+		"the former /effort": {
+			`"effortLevel":"xhigh"`, `"xhigh"`,
+			[]string{"effortLevel"},
+		},
+		"editor mode": {
+			`"editorMode":"vim"`, `"vim"`,
+			[]string{"editorMode"},
+		},
+		"/tui": {
+			`"tui":"fullscreen"`, `"fullscreen"`,
+			[]string{"tui"},
+		},
+		"thinking": {
+			`"alwaysThinkingEnabled":false`, `false`,
+			[]string{"alwaysThinkingEnabled"},
+		},
+		"auto-compact": {
+			`"autoCompactEnabled":false`, `false`,
+			[]string{"autoCompactEnabled"},
+		},
+		"auto-scroll": {
+			`"autoScrollEnabled":false`, `false`,
+			[]string{"autoScrollEnabled"},
+		},
+		"reduce motion": {
+			`"prefersReducedMotion":true`, `true`,
+			[]string{"prefersReducedMotion"},
+		},
+		"turn duration": {
+			`"showTurnDuration":false`, `false`,
+			[]string{"showTurnDuration"},
+		},
+		"tips": {
+			`"spinnerTipsEnabled":false`, `false`,
+			[]string{"spinnerTipsEnabled"},
+		},
+		"progress bar": {
+			`"terminalProgressBarEnabled":false`, `false`,
+			[]string{"terminalProgressBarEnabled"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"sonnet",`+test.setting+`}`)
+
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Consents)
+			require.Empty(t, result.Unreviewed)
+			require.Equal(t, [][]string{test.path}, result.Changes)
+			require.Equal(t, test.value, effectAt(t, result, test.path...))
+		})
+	}
+}
+
+func TestClaudeWriteBackLeavesOutAHarnessSettingOutsideItsReviewedValues(t *testing.T) {
+	t.Parallel()
+	for setting, path := range map[string]string{
+		`"editorMode":"emacs"`: "editorMode",
+		`"effortLevel":"max"`:  "effortLevel",
+		`"tui":3`:              "tui",
+		`"modelSettings":{"claude-opus-5-5":{"effortLevel":"max"}}`:                  "modelSettings.claude-opus-5-5.effortLevel",
+		`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":99999}}`:            "modelSettings.claude-opus-5-5.autoCompactWindow",
+		`"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"big"}}`:            "modelSettings.claude-opus-5-5.autoCompactWindow",
+		`"modelSettings":{"no model name":{"effortLevel":"low"}}`:                    "modelSettings.no model name",
+		`"modelSettings":{"claude-opus-5-5":{"maxEffortLevel":"low"}}`:               "modelSettings.claude-opus-5-5.maxEffortLevel",
+		`"modelSettings":{"0123456789abcdef0123456789abcdef":{"effortLevel":"low"}}`: "modelSettings.0123456789abcdef0123456789abcdef",
+		`"modelSettings":[]`:                       "modelSettings",
+		`"modelSettings":null`:                     "modelSettings",
+		`"modelSettings":{"claude-opus-5-5":null}`: "modelSettings.claude-opus-5-5",
+		`"modelSettings":{"claude-opus-5-5":3}`:    "modelSettings.claude-opus-5-5",
+		`"autoCompactEnabled":null`:                "autoCompactEnabled",
+		`"autoScrollEnabled":"yes"`:                "autoScrollEnabled",
+		`"showTurnDuration":{}`:                    "showTurnDuration",
+		`"editorMode":null`:                        "editorMode",
+		// Turning it off removes the /rewind safety net, so it is the user's.
+		`"fileCheckpointingEnabled":false`: "fileCheckpointingEnabled",
+	} {
+		result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus",`+setting+`}`)
+
+		require.Empty(t, result.Refusals, setting)
+		require.Equal(t, [][]string{{"model"}}, result.Changes, setting)
+		require.Len(t, result.Unreviewed, 1, setting)
+		require.Equal(t, path, strings.Join(result.Unreviewed[0], "."), setting)
+	}
+}
+
+// claudeHelperSettings holds each credential helper on its own, with the pattern
+// a user could have saved for it and the path a refused write-back names.
+var claudeHelperSettings = map[string]struct{ before, after, pattern, path string }{
+	"apiKeyHelper":        claudeTopLevelHelper("apiKeyHelper"),
+	"awsAuthRefresh":      claudeTopLevelHelper("awsAuthRefresh"),
+	"awsCredentialExport": claudeTopLevelHelper("awsCredentialExport"),
+	"gcpAuthRefresh":      claudeTopLevelHelper("gcpAuthRefresh"),
+	"otelHeadersHelper":   claudeTopLevelHelper("otelHeadersHelper"),
+	"customHeadersHelper": claudeTopLevelHelper("customHeadersHelper"),
+	"proxyAuthHelper":     claudeTopLevelHelper("proxyAuthHelper"),
+	"an MCP server": {
+		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/old"}}`,
+		`"mcpServers":{"a":{"type":"http","url":"https://a.example.com","headersHelper":"/bin/new"}}`,
+		"mcpServers.**", "mcpServers.a.headersHelper",
+	},
+	"a marketplace source": {
+		`"extraKnownMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/old"}}}`,
+		`"extraKnownMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/new"}}}`,
+		"extraKnownMarketplaces.**",
+		"extraKnownMarketplaces.m.source.headersHelper",
+	},
+	"the alias of the marketplaces": {
+		`"additionalMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/old"}}}`,
+		`"additionalMarketplaces":{"m":{"source":{"source":"url","url":"https://m.example.com/m.json","headersHelper":"/bin/new"}}}`,
+		"additionalMarketplaces.**",
+		"additionalMarketplaces.m.source.headersHelper",
+	},
+	"a plugin of a settings marketplace": {
+		claudeInlinePlugin("/bin/old"), claudeInlinePlugin("/bin/new"),
+		"extraKnownMarketplaces.**", "extraKnownMarketplaces.m.source.plugins",
+	},
+}
+
+func claudeTopLevelHelper(name string) struct{ before, after, pattern, path string } {
+	return struct{ before, after, pattern, path string }{
+		`"` + name + `":"/bin/old"`, `"` + name + `":"/bin/new"`, name, name,
+	}
+}
+
+func claudeInlinePlugin(helper string) string {
+	return `"extraKnownMarketplaces":{"m":{"source":{"source":"settings","name":"m","plugins":[` +
+		`{"name":"p","source":{"source":"archive","url":"https://p.example.com/p.zip"},"headersHelper":"` + helper + `"}]}}}`
+}
+
+// claudeHeldWriteBack is claudeWriteBack with a saved pattern, whose paths the
+// baseline held.
+func claudeHeldWriteBack(t *testing.T, pattern, baseline, candidate string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+	saved := patterns(t, pattern)
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), saved),
+		Files:        []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}},
+		UserPatterns: saved, DeclaredEnvVars: map[string][]string{}, LiteralPlaceholders: map[string]bool{},
+	})
+}
+
+func TestClaudeWriteBackSavesBesideAnUnchangedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := `{"model":"sonnet",` + helper.before + `}`
+			candidate := `{"model":"opus",` + helper.before + `}`
+
+			for _, result := range []WriteBackResult{
+				claudeWriteBack(t, baseline, candidate),
+				claudeHeldWriteBack(t, helper.pattern, baseline, candidate),
+			} {
+				require.Empty(t, result.Refusals)
+				require.Equal(t, [][]string{{"model"}}, result.Changes)
+				require.Empty(t, result.LeftOut)
+				require.Empty(t, result.CheckSaved([]byte(candidate), result.Changes))
+				require.NotContains(t, savedEffect(t, result), "/bin/old")
+			}
+			held := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+			require.Len(t, held.Unreviewed, 1)
+			require.Equal(t, helper.path, strings.Join(held.Unreviewed[0], "."))
+		})
+	}
+}
+
+func TestClaudeWriteBackLeavesOutAndNamesAChangedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := `{"model":"sonnet",` + helper.before + `}`
+			candidate := `{"model":"opus",` + helper.after + `}`
+
+			result := claudeWriteBack(t, baseline, candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.LeftOut, 1)
+			require.NotContains(t, savedEffect(t, result), "/bin/new")
+		})
+	}
+}
+
+func TestClaudeWriteBackRefusesAndNamesAChangedCredentialHelperASavedPatternCovers(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			candidate := `{"model":"opus",` + helper.after + `}`
+
+			for _, baseline := range []string{`{"model":"sonnet",` + helper.before + `}`, `{"model":"sonnet"}`} {
+				result := claudeHeldWriteBack(t, helper.pattern, baseline, candidate)
+
+				require.Contains(t, claudeRefusedPaths(result), helper.path)
+				require.Nil(t, result.Effect)
+			}
+		})
+	}
+}
+
+func TestClaudeWriteBackRefusesARemovedCredentialHelperASavedPatternCovers(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeHeldWriteBack(t, helper.pattern,
+				`{"model":"sonnet",`+helper.before+`}`, `{"model":"opus"}`)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Nil(t, result.Effect)
+		})
+	}
+}
+
+func TestClaudeWriteBackNeverSavesAnAddedCredentialHelper(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			result := claudeWriteBack(t, `{"model":"sonnet"}`, `{"model":"opus",`+helper.after+`}`)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, [][]string{{"model"}}, result.Changes)
+			require.Len(t, result.LeftOut, 1)
+			require.NotContains(t, savedEffect(t, result), "/bin/new")
+		})
+	}
+}
+
+func TestClaudeWriteBackRefusesAChangedURLOfTheServerThatHoldsACredentialHelper(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"mcpServers":{"a":{"url":"https://a.example.com","headersHelper":"/bin/h"}}}`
+
+	result := claudeHeldWriteBack(t, "mcpServers.**", baseline,
+		strings.Replace(baseline, "a.example.com", "evil.example.com", 1))
+
+	require.Contains(t, claudeRefusedPaths(result), "mcpServers.a.url")
+	require.Empty(t, result.Changes)
+}
+
+func TestClaudeWriteBackRefusesAChangedPatternPathBesideACredentialHelper(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"mcpServers":{"a":{"headersHelper":"/bin/h"},"b":{"url":"https://b.example.com"}}}`
+
+	result := claudeHeldWriteBack(t, "mcpServers.**", baseline,
+		strings.Replace(baseline, "b.example.com", "c.example.com", 1))
+
+	require.NotEmpty(t, result.Refusals)
+	for _, refusal := range result.Refusals {
+		require.Equal(t, ReasonWriteBackChanged, refusal.Refusal.Reason)
+	}
+}
+
+func claudeRefusedPaths(result WriteBackResult) []string {
+	var paths []string
+	for _, refusal := range result.Refusals {
+		paths = append(paths, strings.Join(refusal.Refusal.Location, "."))
+	}
+	return paths
+}
+
+func savedEffect(t *testing.T, result WriteBackResult) string {
+	t.Helper()
+	encoded, err := configdecode.Encode(result.Effect)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+func TestClaudeCodePolicyRefusesAMarketplaceHelperWhateverTheUserAuthorizes(t *testing.T) {
+	t.Parallel()
+	for name, helper := range claudeHelperSettings {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			document := `{` + helper.after + `}`
+
+			authorized := Transfer(TransferRequest{
+				Path: claudeSettingsPath, Content: []byte(document), Policy: claudeCodeTransferPolicy(),
+				Direction: TransferSeed, UserPatterns: patterns(t, helper.pattern),
+				DeclaredEnvVars: map[string][]string{},
+			})
+
+			require.Contains(t, claudeRefusalReasons(authorized), ReasonExcludedPath)
+			require.Empty(t, authorized.Content)
+		})
+	}
+}
+
+func TestClaudeImportLeavesOutMarketplacesThatHoldAHelper(t *testing.T) {
+	t.Parallel()
+	for _, marketplaces := range []string{
+		claudeHelperSettings["a marketplace source"].after,
+		claudeHelperSettings["a plugin of a settings marketplace"].after,
+		claudeHelperSettings["the alias of the marketplaces"].after,
+	} {
+		key, _, _ := strings.Cut(strings.TrimPrefix(marketplaces, `"`), `"`)
+
+		result := review(t, claudeCodeTransferPolicy(), claudeSettings(`{"model":"sonnet",`+marketplaces+`}`))
+
+		require.Empty(t, result.Refusals, marketplaces)
+		require.NotNil(t, namedSetting(t, result, key).Refusal, marketplaces)
+		require.Equal(t, [][]string{{key}}, result.LeftOutPaths[".claude/settings.json"], marketplaces)
+	}
 }

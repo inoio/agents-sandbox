@@ -39,7 +39,6 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 		"statusLine": {"type": "command", "command": "jq -r .model.display_name"},
 		"mcpServers": {
 			"local": {"command": "npx", "args": ["-y", "a b", ""]},
-			"remote": {"url": "https://example.com", "headersHelper": "helper"},
 			"hidden": {"command": "run\nrm"},
 			"unnamed": {"command": ["npx", "x"]},
 			"nested": {"command": "npx", "args": [{"a": 1}]}
@@ -54,7 +53,6 @@ func TestReviewImportShowsReviewedValuesAndCommandsWhole(t *testing.T) {
 		"permissions.allow":  "a list with 31 entries",
 		"statusLine":         "jq -r .model.display_name",
 		"mcpServers.local":   `npx -y "a b" ""`,
-		"mcpServers.remote":  "helper",
 		"mcpServers.hidden":  "a table with 1 entry",
 		"mcpServers.unnamed": "npx x",
 		"mcpServers.nested":  "a table with 2 entries",

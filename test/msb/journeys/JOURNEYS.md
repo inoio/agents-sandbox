@@ -330,6 +330,35 @@ Scenario: strict-claude-subscription-seed
   And the user answers the exit prompt with Save all
 ```
 
+## strict-claude-save
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, and the other harnesses have no reviewed write-back policy (#1151)
+
+```gherkin
+Scenario: strict-claude-save
+  Given the journey runs on a project of its own (strictclaudesave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user runs /model claude-opus-5-5
+  And the user runs /effort high
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug managed settings hold the model and its effort level
+```
+
 ## strict-codex-seed
 
 Runs on: codex

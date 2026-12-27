@@ -91,6 +91,11 @@ type Decision struct {
 	// it. It never holds a value of the document.
 	//exhaustruct:optional
 	Meaning string
+	// CredentialHelper marks a refused command that yields a credential. A
+	// write-back never saves it: it leaves it out, and refuses only a changed one
+	// that a user pattern covers.
+	//exhaustruct:optional
+	CredentialHelper bool
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -402,8 +407,8 @@ type TransferResult struct {
 	// walk removed.
 	DroppedState [][]string
 	// SetAside holds the topmost path of each unreviewed setting left out under
-	// TransferRequest.SetAsideUnreviewed. Original still holds them; Installed
-	// and Content never do.
+	// TransferRequest.SetAsideUnreviewed, and of each credential helper.
+	// Original still holds them; Installed and Content never do.
 	SetAside [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
@@ -798,6 +803,10 @@ func (v *transferVisitor) visit(decoded []string, rendered []int, node *configde
 	}
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
+		if decision.CredentialHelper && v.setAsideUnreviewed {
+			v.setAsideHelper(decoded, container)
+			return
+		}
 		v.refuse(decision.Reason, rendered, node.Offset)
 		v.walk.refusals[len(v.walk.refusals)-1].Meaning = decision.Meaning
 		if decision.Binding != nil {
@@ -883,6 +892,26 @@ func (v *transferVisitor) setsAside(
 	}
 	v.walk.setAside = append(v.walk.setAside, slices.Clone(decoded))
 	return true
+}
+
+// setAsideHelper leaves the credential helper at the decoded path out. A helper
+// inside a list has no path of its own, so the whole list is left out. One a
+// user pattern covers is approved too, so the write-back holds it fixed.
+func (v *transferVisitor) setAsideHelper(decoded []string, container bool) {
+	path := slices.Clone(removablePath(v.context.Document, decoded))
+	v.walk.setAside = append(v.walk.setAside, path)
+	v.approve(path, v.userAuthorized(decoded, container))
+}
+
+// removablePath is decoded, a path the walk visited, cut at the first list on it.
+func removablePath(document *configdecode.TransferDocument, decoded []string) []string {
+	node := document.Root
+	for index, name := range decoded {
+		if node = lookupChild(node, name); node.Kind == configdecode.TransferArray {
+			return decoded[:index+1]
+		}
+	}
+	return decoded
 }
 
 // recordMissing records the secret that would satisfy the refusal just made, so

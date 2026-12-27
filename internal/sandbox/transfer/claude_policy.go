@@ -18,9 +18,9 @@ import (
 
 const (
 	claudeCodePolicyName = "claude-code"
-	// claudeCodeReviewedVersion marks the policy as reviewed from claude-code's
-	// documented settings, not against a release.
-	claudeCodeReviewedVersion = "unverified"
+	// claudeCodeReviewedVersion is the claude-code release the policy rows were
+	// checked against, with its settings reference.
+	claudeCodeReviewedVersion = "2.1.358"
 	// claudeCodeAPIHost is where claude-code sends its credentials unless a
 	// base URL says otherwise; the policy admits no other base URL.
 	claudeCodeAPIHost  = "api.anthropic.com"
@@ -50,6 +50,11 @@ const (
 	keySchema               = "$schema"
 	maxPermissionRuneCount  = 200
 	maxClaudeCleanupDays    = 3650
+	minClaudeCompactWindow  = 100_000
+	claudeAutoCompactWindow = "auto"
+	keyHeadersHelper        = "headersHelper"
+	keyModelSettings        = "modelSettings"
+	keyEffortLevel          = "effortLevel"
 	claudeAPIKeyHeader      = "x-api-key"
 	claudeAuthTokenHeader   = "authorization"
 )
@@ -66,11 +71,24 @@ var (
 	}
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
-	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+	claudeOmittableTopLevel = []string{
+		"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+		"otelHeadersHelper", "customHeadersHelper", "proxyAuthHelper",
+	}
 	// claudeUnreviewedTopLevel are the top-level entries that run commands or
 	// start servers; the user tier may authorize them, and the seed may leave them out.
 	claudeUnreviewedTopLevel = []string{keyHooks, keyStatusLine, keySubagentStatusLine, keyFileSuggestion}
 	claudeMCPServers         = "mcpServers"
+	// claudeMarketplaces are the two spellings of the registered plugin
+	// marketplaces.
+	claudeMarketplaces = []string{"extraKnownMarketplaces", "additionalMarketplaces"}
+	// claudeEffortLevels are the levels `/effort` saves.
+	claudeEffortLevels = []string{"low", "medium", "high", "xhigh"}
+	// claudeSwitches are the on/off preferences claude-code saves itself.
+	claudeSwitches = []string{
+		"alwaysThinkingEnabled", "autoCompactEnabled", "autoScrollEnabled",
+		"prefersReducedMotion", "showTurnDuration", "spinnerTipsEnabled", "terminalProgressBarEnabled",
+	}
 )
 
 // claudeCodeConfigUnit is the profile's statement of the file claude-code
@@ -149,6 +167,24 @@ var claudeCodeRows = []policyRow{
 	row(boolRow, named("includeCoAuthoredBy", "verbose")).having(harmless),
 	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")).having(harmless),
 
+	// What claude-code saves itself (/config, /effort, /autocompact, /tui). A
+	// value outside the reviewed ones is left to the user, so that it never
+	// blocks a save.
+	row(reviewedSwitchRow, named(claudeSwitches...)).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "normal", "vim"), named("editorMode")).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "default", "fullscreen"), named("tui")).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...), named(keyEffortLevel)).having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings)).having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings), matching(isClaudeModelName)).having(harmless),
+	row(
+		reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...),
+		named(keyModelSettings), matching(isClaudeModelName), named(keyEffortLevel),
+	).having(harmless),
+	row(
+		valueRow(claudeCompactWindowDecision),
+		named(keyModelSettings), matching(isClaudeModelName), named("autoCompactWindow"),
+	).having(harmless),
+
 	row(objectRow, named("permissions")).having(harmless),
 	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).
 		comparing(CompareHeld).consenting(claudeDefaultModeConsent).havingByValue(claudeDefaultModeEffects, undecided),
@@ -175,13 +211,50 @@ var claudeCodeRows = []policyRow{
 		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
-	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
+	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)),
+	rowAndBelow(credentialHelper, named(claudeMCPServers), anyKey, named(keyHeadersHelper)),
+	rowAndBelow(credentialHelper, named(claudeMarketplaces...), anyKey, named("source"), named(keyHeadersHelper)),
+	// The plugins an inline marketplace declares are a list, whose members share
+	// its path.
+	rowAndBelow(
+		credentialHelper,
+		named(claudeMarketplaces...), anyKey, named("source"), named("plugins"), named(keyHeadersHelper),
+	),
 	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
 	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
 	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
 	row(nil, named(claudeMCPServers)),
 	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
 	rowAndBelow(nil, named(claudeMCPServers), anyKey),
+}
+
+// reviewedSwitchRow admits an on/off value and leaves any other to the user
+// tier.
+var reviewedSwitchRow = reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
+
+// reviewedObjectRow admits a table and leaves any other value to the user tier.
+var reviewedObjectRow = valueRow(func(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferObject {
+		return allow()
+	}
+	return unreviewed()
+})
+
+// isClaudeModelName reports whether name is a model name claude-code keys its
+// per-model settings by.
+func isClaudeModelName(name string) bool {
+	return modelName.MatchString(name) && !opaqueModelName.MatchString(name)
+}
+
+// claudeCompactWindowDecision admits a token count or "auto" as the window of
+// one model.
+func claudeCompactWindowDecision(node *configdecode.TransferValue) Decision {
+	// No other kind of value has this scalar.
+	if node.Scalar == claudeAutoCompactWindow ||
+		numberIn(node, minClaudeCompactWindow, maxModelLimit, true).Disposition == Allow {
+		return allow()
+	}
+	return unreviewed()
 }
 
 // claudeProvider is the provider claude-code's one endpoint belongs to.

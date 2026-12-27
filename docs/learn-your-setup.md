@@ -88,10 +88,16 @@ secret scoped to the endpoint's host and to the one header claude-code sends it 
 `https` URL (a lowercase DNS name, no port, userinfo or query). A base URL on another host, such as a gateway's, or
 with a path, is [yours to choose](#provider-endpoints). Any other base URL, or a path that may hold a token, leaves the
 key refused. A
-credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` is left out.
+credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `otelHeadersHelper`,
+`customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
+`extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
+telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
+it names a changed one and saves the other settings, or refuses the save when one of your saved patterns covers the
+changed helper. What Claude Code saves itself is
+taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
+`modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
-[import summary](#choosing-what-to-import). The reviewed rows come from claude-code's documented settings and were not
-checked against a release.
+[import summary](#choosing-what-to-import). The reviewed rows were checked against claude-code 2.1.358.
 
 ### Choosing what to import
 
