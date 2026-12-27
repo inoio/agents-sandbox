@@ -150,8 +150,9 @@ jobs:
           base=$(ci/event-base.sh)
           # `--no-renames` for the same reason as the `changes` step: a detected
           # rename would otherwise hide the source path from the presence rule.
-          git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt
-          args=(--changed /tmp/changed.txt --author "$PR_AUTHOR")
+          # The status tells an added fragment from an edited one.
+          git diff --no-renames --name-status "$base" "$GITHUB_SHA" > /tmp/changed.txt
+          args=(--changed-status /tmp/changed.txt --author "$PR_AUTHOR")
           if [ -n "${PR_NUMBER:-}" ]; then
             args+=(--pr "$PR_NUMBER")
           fi
