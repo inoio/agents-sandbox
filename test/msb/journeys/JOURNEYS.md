@@ -18,6 +18,7 @@ Scenario: uc1-learn-by-using
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the provider is configured inside the VM
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-by-using
@@ -37,11 +38,12 @@ Scenario: uc1-learn-by-using
 
 ## uc4-learn-from-host
 
-Runs on: opencode2, pi, oh-my-pi, codex
+Runs on: opencode2, pi, oh-my-pi
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
+- codex: the strict import leaves out a codex provider that holds a key for a local host, which the stub is; strict-codex-seed and imported-key-upstream drive codex's import
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 
 ```gherkin
@@ -50,10 +52,12 @@ Scenario: uc4-learn-from-host
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the host holds the harness's own config
   When the user runs `agents-sandbox run`
   Then the first-run menu offers learn-from-host
   When the user chooses learn-from-host in the first-run menu
+  And the user accepts what a strict import asks, if the harness has one
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
   When the user sends the prompt "hello"
@@ -63,6 +67,52 @@ Scenario: uc4-learn-from-host
   Then the per-slug scope holds the learned credential
   # check
   And the per-slug scope excludes the host login store
+```
+
+## strict-upgrade-from-default-copy
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)
+
+```gherkin
+Scenario: strict-upgrade-from-default-copy
+  Given the journey runs on a project of its own (upgrade)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the host holds the harness's own config
+  And the provider comes only from the host's config
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user sends the prompt "hello"
+  Then the stub provider served the turn
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug scope holds the learned credential
+  When the strict config transfer is on
+  And the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys upgrade turn"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  When the user turns compaction off in the agent's config
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug managed config holds the changed setting
 ```
 
 ## config-learn-replay
@@ -80,6 +130,7 @@ Scenario: config-learn-replay
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the provider is configured inside the VM
   And the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
@@ -114,6 +165,7 @@ Scenario: attribution-observed-pair
   And a fresh isolated home
   And the stub provider is provisioned into the VM on a route through the learn proxy
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the host holds the harness's own config
   And the host configures the harness's key as a secret for the stub
   When the user runs `agents-sandbox run --learn`
@@ -618,6 +670,7 @@ Scenario: learn-exposed-login-key
   Given a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up
@@ -651,6 +704,7 @@ Scenario: learn-login-key-env-route
   And a fresh isolated home
   And the stub provider is provisioned into the VM
   And the experimental learn gate is on
+  And the strict config transfer is on
   And the harness's login store holds a plain-text API key
   When the user runs `agents-sandbox run --learn`
   Then the harness TUI comes up

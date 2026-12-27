@@ -47,17 +47,19 @@ var uc4Scope = ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: n
 // config's provider baseURL can carry the stub's runtime address.
 var uc4Journey = Journey{
 	Name:      "uc4-learn-from-host",
-	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("uc4")),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
+		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedHostConfig(uc4HostConfig)),
 		When(StepLaunch("run")),
 		Then(StepAssertFirstRunOffered(firstrun.ChoiceLearnFromHost)),
 		When(StepChooseFirstRun(firstrun.ChoiceLearnFromHost)),
+		And(StepAnswerStrictImport()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepSendPrompt(uc4Prompt)),

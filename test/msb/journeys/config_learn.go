@@ -2,18 +2,11 @@ package journeys
 
 // configLearnScope is what the `config learn` replay asserts it wrote to the
 // per-slug user scope: the stub provider's inline apiKey is a static credential,
-// saved to env.secret.yaml scoped to the stub host, and the managed agent config
-// carries the ${STUB_API_KEY} placeholder.
-//
-// The placeholder holds here even though UC1 cannot assert one. UC1's live path
-// captures its baseline after the launcher provisions the stub config, so the
-// read-back never reports that file as changed and the write-back emits nothing.
-// The replay's baseline is whatever StepSeedLearnSession recorded, and the
-// journey records none: an empty baseline makes every read-back path "changed",
-// so the provisioned stub config reaches ManagedConfigFindings and is written
-// back sanitized. That is the same placeholder effect UC4 asserts for its host
-// seed, produced through the replay's changed-config path instead.
-var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: true, HeaderFields: nil}
+// saved to env.secret.yaml scoped to the stub host. It asserts no managed
+// config. The harnesses whose config holds the credential have a reviewed
+// transfer policy, under which the replay writes none without the run's recorded
+// baseline, and StepSeedLearnSession records none.
+var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields: nil}
 
 // configLearnJourney is the `config learn` journey: it replays a recorded
 // learning session whose owning process is gone.
@@ -36,6 +29,7 @@ var configLearnJourney = Journey{
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepEnableLearnMode()),
+		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedProviderInVM()),
 		And(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),

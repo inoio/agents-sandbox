@@ -8,6 +8,7 @@ import "slices"
 var Journeys = []Journey{
 	uc1Journey,
 	uc4Journey,
+	upgradeJourney,
 	configLearnJourney,
 	attributionJourney,
 	strictWriteBackJourney,
@@ -94,8 +95,16 @@ const (
 // to be covered or exempted with a non-empty reason, so a newly registered
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
-	uc1Journey.Name:         exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:         exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	uc1Journey.Name: exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name: exemptionsFor(uc4Journey, rolloutLearnReason, map[string]string{
+		"claude-code": learnBlockers["claude-code"],
+		codexAgentName: "the strict import leaves out a codex provider that holds a key for a local host, which the " +
+			"stub is; strict-codex-seed and imported-key-upstream drive codex's import",
+	}),
+	upgradeJourney.Name: exemptionsFor(
+		upgradeJourney,
+		"the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)", nil,
+	),
 	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
 	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
