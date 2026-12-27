@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -24,6 +25,8 @@ type upstreamAuth struct {
 	headerFields []string
 	// envVar names the imported secret and value is the synthetic key.
 	envVar, value string
+	// vmConfigReference is what the VM's managed config names the key by.
+	vmConfigReference string
 	// hostConfig is the host setup the import reads.
 	hostConfig func(*Context) (map[string]string, error)
 	// hostEnv are the host variables that setup refers to.
@@ -51,6 +54,8 @@ var upstreamAuths = map[string]upstreamAuth{
 		headerFields: []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"},
 		envVar:       upstreamAnthropicVar,
 		value:        upstreamOpenCodeKey,
+
+		vmConfigReference: envsecret.PlaceholderFor(upstreamAnthropicVar),
 		hostConfig: func(*Context) (map[string]string, error) {
 			return map[string]string{opencodeHostConfigRelPath: `{
   "provider": {"anthropic": {"options": {"apiKey": "` + upstreamOpenCodeKey + `"}}},
@@ -71,6 +76,8 @@ var upstreamAuths = map[string]upstreamAuth{
 		headerFields: []string{"x-api-key"},
 		envVar:       claudeSeedKeyEnvVar,
 		value:        claudeSeedKeyValue,
+
+		vmConfigReference: envsecret.PlaceholderFor(claudeSeedKeyEnvVar),
 		hostConfig: func(c *Context) (map[string]string, error) {
 			return c.Harness.Learn.HostConfig(""), nil
 		},
@@ -93,6 +100,8 @@ var upstreamAuths = map[string]upstreamAuth{
 		headerFields: []string{"authorization"},
 		envVar:       upstreamCodexEnvVar,
 		value:        upstreamCodexKey,
+		// codex's config names the variable that holds the placeholder.
+		vmConfigReference: upstreamCodexEnvVar,
 		hostConfig: func(*Context) (map[string]string, error) {
 			return map[string]string{codexSeedConfigRelPath: `model = "` + stubProviderModel + `"
 model_provider = "` + upstreamCodexID + `"
@@ -162,6 +171,9 @@ var importedKeyUpstreamJourney = Journey{
 		When(StepSendPrompt("journeys imported key turn")),
 		Then(StepAssertReplyShown()),
 		And(StepAssertImportedKeyReachedProvider()),
+		// After the turn: a second shell client before it leaves claude-code
+		// signed out.
+		And(StepAssertVMConfigHoldsNoImportedKey()),
 	},
 }
 
@@ -358,6 +370,52 @@ func StepAssertVMHoldsOnlyTheImportedPlaceholder() Step {
 			}
 			return StepAssertVMHoldsOnlyAPlaceholderFor(facts.envVar, facts.value).Run(c)
 		}},
+	)
+}
+
+// StepAssertVMConfigHoldsNoImportedKey asserts the config the harness reads in
+// the VM names the key by reference, and neither the VM's home nor its system
+// config holds the key itself. A config that kept the key would authenticate
+// without any substitution.
+func StepAssertVMConfigHoldsNoImportedKey() Step {
+	return stepAssertVMConfigHoldsNoImportedKeyWithRunner(runInShellAside)
+}
+
+func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner) Step {
+	return AsCheck(
+		Step{
+			Name: "the VM's config names the key by reference and nothing there holds it",
+			Run: func(c *Context) error {
+				facts, err := upstreamAuthFor(c)
+				if err != nil {
+					return err
+				}
+				profile, ok := agent.Lookup(c.Agent)
+				if !ok {
+					return fmt.Errorf("unknown agent %q", c.Agent)
+				}
+				unit, ok := agent.ConfigUnitOf(profile)
+				if !ok {
+					return fmt.Errorf("agent %s declares no config unit", c.Agent)
+				}
+				managed := "~/" + unit.ManagedPath()
+				// The shell history is left out: the journey's own checks type the key
+				// into a shell of the VM.
+				command := "test -f " + managed +
+					" && grep -qF -e " + shellQuote(facts.vmConfigReference) + " " + managed +
+					" && ! grep -rqF -D skip --exclude=.bash_history -e " + shellQuote(facts.value) +
+					" ~ /etc/claude-code /etc/codex 2>/dev/null"
+				code, ses, err := runShell(c, command)
+				if err != nil {
+					return err
+				}
+				if code != 0 {
+					return fmt.Errorf("%s in the VM lacks %q, or the VM holds the key (exit %d): %s",
+						managed, facts.vmConfigReference, code, ses.OutputTail())
+				}
+				return nil
+			},
+		},
 	)
 }
 

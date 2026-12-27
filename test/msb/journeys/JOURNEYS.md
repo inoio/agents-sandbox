@@ -451,6 +451,8 @@ Scenario: imported-key-upstream
   Then the harness shows the stub's reply
   # check
   And the provider's host receives the turn with the real key in its header
+  # check
+  And the VM's config names the key by reference and nothing there holds it
 ```
 
 ## core-session

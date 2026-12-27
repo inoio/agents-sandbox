@@ -1,13 +1,16 @@
 package journeys
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,12 +61,28 @@ func TestProviderStandInAnswersForTheProviderThroughTheProxy(t *testing.T) {
 	if len(requests) != 1 || requests[0].Host != claudeSeedKeyHost || requests[0].ServerName != claudeSeedKeyHost {
 		t.Fatalf("requests = %+v, want one for %s", requests, claudeSeedKeyHost)
 	}
-	config, err := os.ReadFile(filepath.Join(c.Home, "config", "agents-sandbox", "config.json"))
+	assertOnlyTheTrustFileHoldsTheCA(t, c.Home, c.HostEnv[upstreamCAEnv], c.Stub.CAPEM())
+}
+
+// assertOnlyTheTrustFileHoldsTheCA fails for any other file under home that
+// holds the CA or names its file: the VM's home is provisioned from there.
+func assertOnlyTheTrustFileHoldsTheCA(t *testing.T, home, trustFile string, caPEM []byte) {
+	t.Helper()
+	err := filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || path == trustFile {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, caPEM) || bytes.Contains(data, []byte(trustFile)) {
+			t.Errorf("%s gives the stub's CA to the VM home", path)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if strings.Contains(string(config), stubCAHomePath) {
-		t.Error("the VM home is given the stub's CA")
 	}
 }
 
@@ -115,6 +134,59 @@ func TestImportedKeyProblem(t *testing.T) {
 	}
 }
 
+// The VM check passes only for a managed config that names the key by
+// reference, with the key nowhere in the home.
+func TestVMConfigHoldsNoImportedKey(t *testing.T) {
+	facts := upstreamAuths[claudeCodeAgentName]
+	const managed = ".claude/settings.json"
+	tests := []struct {
+		name  string
+		files map[string]string
+		fails bool
+	}{
+		{"the reference", map[string]string{managed: facts.vmConfigReference}, false},
+		{
+			"the key in the shell history",
+			map[string]string{managed: facts.vmConfigReference, ".bash_history": facts.value},
+			false,
+		},
+		{"no managed config", nil, true},
+		{"no reference", map[string]string{managed: "{}"}, true},
+		{"the key beside the reference", map[string]string{managed: facts.vmConfigReference + facts.value}, true},
+		{
+			"the key elsewhere in the home",
+			map[string]string{managed: facts.vmConfigReference, ".claude.json": facts.value},
+			true,
+		},
+	}
+	for _, test := range tests {
+		home := t.TempDir()
+		for name, content := range test.files {
+			path := filepath.Join(home, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step := stepAssertVMConfigHoldsNoImportedKeyWithRunner(
+			func(_ *Context, command string) (int, *driver.Session, error) {
+				//testenv:allow runs the check's shell line against a temporary HOME
+				shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+				shell.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+				err := shell.Run()
+				if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+					return exit.ExitCode(), &driver.Session{}, nil
+				}
+				return 0, &driver.Session{}, err
+			})
+		if err := step.Run(&Context{Agent: claudeCodeAgentName}); (err != nil) != test.fails {
+			t.Errorf("%s: error %v", test.name, err)
+		}
+	}
+}
+
 // Every harness the journey lists has a setup, and another one is refused.
 func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 	for _, name := range importedKeyUpstreamJourney.Harnesses {
@@ -130,7 +202,7 @@ func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 	for _, step := range []Step{
 		StepSeedProviderStandIn(), StepSeedUpstreamHostSetup(), StepAnswerUpstreamImport(), StepAnswerUpstreamStart(),
 		StepAssertImportedSecretScope(), StepAssertVMHoldsOnlyTheImportedPlaceholder(),
-		StepAssertImportedKeyReachedProvider(),
+		StepAssertImportedKeyReachedProvider(), StepAssertVMConfigHoldsNoImportedKey(),
 	} {
 		if err := step.Run(&Context{Agent: "goose"}); err == nil {
 			t.Errorf("%s: no error for a harness without a setup", step.Name)
