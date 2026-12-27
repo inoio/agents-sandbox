@@ -123,7 +123,7 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
    not clear an older `CHANGES_REQUESTED`. It also refuses a non-trivial PR that carries no review of
-   its current content: `scripts/pr-review-gate.sh <n>` makes that decision, and its clauses, accepted
+   its current content: `scripts/devtool.sh pr-review-gate <n>` makes that decision, and its clauses, accepted
    sources, records, and freshness rule are in [the review guide](ai-code-review.md). It watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does. `--force` also works with
@@ -147,7 +147,7 @@ rejects its slug on the upper PR; `scripts/enqueue-pr.sh` retargets but does not
 the lower merges, retarget the upper PR and `gh pr update-branch` it so its checks run against the
 narrower diff.
 
-`scripts/wait-for-checks.sh <n> <sha>` waits for a PR's checks in one call, binding a required-check
+`scripts/devtool.sh wait-for-checks <n> <sha>` waits for a PR's checks in one call, binding a required-check
 verdict to the pushed head; it polls `gh pr checks` and retries transport failures with exponential
 backoff until the timeout, still waits for advisory checks by default and names any advisory failure, and
 takes `--required` to scope itself to the required set (use it while the advisory mutation sweep runs).

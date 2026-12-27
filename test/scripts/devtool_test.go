@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -115,5 +117,81 @@ func TestDevtoolLauncherRejectsNonExecutableOverride(t *testing.T) {
 	assertStatus(t, result, 1)
 	if !strings.Contains(result.Stderr, "is not an executable file") {
 		t.Fatalf("stderr = %q, want the executable-file diagnostic", result.Stderr)
+	}
+}
+
+// TestDevtoolLauncherForwardsSignalToBuiltChild pins that a signal delivered
+// only to the launcher is forwarded to the built devtool child instead of
+// letting the child outlive the launcher.
+func TestDevtoolLauncherForwardsSignalToBuiltChild(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	checkout := filepath.Join(root, "checkout")
+	scriptDir := filepath.Join(checkout, "scripts")
+	if err := os.MkdirAll(scriptDir, 0o750); err != nil {
+		t.Fatalf("create scripts dir: %v", err)
+	}
+	launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+	if err != nil {
+		t.Fatalf("read devtool launcher: %v", err)
+	}
+	launcherPath := filepath.Join(scriptDir, "devtool.sh")
+	testutil.WriteExecutable(t, launcherPath, launcher)
+
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	fakeGo := filepath.Join(binDir, "go")
+	testutil.WriteExecutable(t, fakeGo, []byte(`#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+cat >"$out" <<'BINARY'
+#!/bin/sh
+trap 'echo term > "$LAUNCHER_TEST_SIGNAL"; exit 143' TERM
+echo started > "$LAUNCHER_TEST_STARTED"
+while :; do sleep 1; done
+BINARY
+chmod +x "$out"
+`))
+
+	started := filepath.Join(root, "started")
+	signaled := filepath.Join(root, "signaled")
+	cmd := scriptCommand(t, checkout, map[string]string{
+		"DEVTOOL":               "",
+		"DEVTOOL_REPO_ROOT":     "",
+		"PATH":                  binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"LAUNCHER_TEST_STARTED": started,
+		"LAUNCHER_TEST_SIGNAL":  signaled,
+	}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launcher: %v", err)
+	}
+	waitFor(t, "the built child to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("signal launcher: %v", err)
+	}
+	if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 143 {
+		t.Fatalf("launcher exit status = %d, want 143", status)
+	}
+	data, err := os.ReadFile(signaled)
+	if err != nil {
+		t.Fatalf("read child signal marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "term" {
+		t.Fatalf("child received %q, want term", got)
 	}
 }

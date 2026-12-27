@@ -287,6 +287,21 @@ func TestRunWaitForReviewUsageErrors(t *testing.T) {
 			args:    []string{"42", waitForReviewTestHead, ""},
 			message: "expected a timeout in whole seconds: ",
 		},
+		{
+			name:    "overflow pull request",
+			args:    []string{strings.Repeat("9", 400), waitForReviewTestHead},
+			message: "expected a pull request number: " + strings.Repeat("9", 400),
+		},
+		{
+			name:    "overflow timeout",
+			args:    []string{"42", waitForReviewTestHead, strings.Repeat("9", 400)},
+			message: "expected a timeout in whole seconds: " + strings.Repeat("9", 400),
+		},
+		{
+			name:    "timeout beyond duration range",
+			args:    []string{"42", waitForReviewTestHead, "9223372037"},
+			message: "expected a timeout in whole seconds: 9223372037",
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -111,6 +111,9 @@ func TestRealImplementations(t *testing.T) {
 	if err := (Real{}).Sleep(ctx, time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Sleep on canceled context = %v, want context.Canceled", err)
 	}
+	if err := (Real{}).Sleep(ctx, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Sleep(0) on canceled context = %v, want context.Canceled", err)
+	}
 	if err := (Real{}).Sleep(context.Background(), 0); err != nil {
 		t.Fatalf("Sleep(0) = %v, want nil", err)
 	}
@@ -136,5 +139,18 @@ func TestFuncAdapters(t *testing.T) {
 	}
 	if slept != 3*time.Second {
 		t.Fatalf("slept = %s, want 3s", slept)
+	}
+}
+
+func TestDeadlineNilClockAndBackwardsClock(t *testing.T) {
+	defaulted := NewDeadline(nil, time.Second)
+	if defaulted.Remaining() <= 0 {
+		t.Fatalf("Remaining with nil clock = %s, want positive", defaulted.Remaining())
+	}
+	clock := &fakeClock{now: time.Unix(200, 0)}
+	deadline := NewDeadline(clock, 10*time.Second)
+	clock.now = time.Unix(100, 0)
+	if got := deadline.Remaining(); got != 10*time.Second {
+		t.Fatalf("Remaining with backwards clock = %s, want 10s capped at timeout", got)
 	}
 }

@@ -113,6 +113,22 @@ func TestProcHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		os.Exit(0)
+	case "term-exit":
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM)
+		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
+		file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			os.Exit(2)
+		}
+		if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+			os.Exit(2)
+		}
+		if err := file.Close(); err != nil {
+			os.Exit(2)
+		}
+		<-signals
+		os.Exit(0)
 	case "spawn":
 		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
 		//testenv:allow the re-exec'd helper child inherits the parent environment
@@ -412,4 +428,87 @@ func TestRunCleansUpProcessGroup(t *testing.T) {
 			t.Fatalf("term-ignoring child %d still exists after cancellation: %v", pid, err)
 		}
 	})
+}
+
+func TestRealClockTimerAndEarlyTermination(t *testing.T) {
+	timer, stop := (realClock{}).NewTimer(time.Millisecond)
+	<-timer
+	stop()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Run(ctx, []string{"true"}, Options{}); err == nil {
+		t.Fatal("Run accepted a canceled context")
+	}
+
+	rtClock := newFakeClock()
+	stubProcClock(t, rtClock)
+	fifo := filepath.Join(t.TempDir(), "ready.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	cancelCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	type result struct {
+		output Output
+		err    error
+	}
+	results := make(chan result, 1)
+	argv := helperCommand(t)
+	go func() {
+		output, err := Run(cancelCtx, argv, Options{
+			Env:   helperEnv("term-exit", "PROC_HELPER_READY_FIFO="+fifo),
+			Grace: time.Second,
+		})
+		results <- result{output: output, err: err}
+	}()
+	_ = readReadyFIFO(t, fifo)
+	cancelRun()
+	select {
+	case got := <-results:
+		if got.err == nil {
+			t.Fatal("canceled Run returned nil error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the child exited on SIGTERM")
+	}
+}
+
+func TestCreateTempFailures(t *testing.T) {
+	previous := createTempFile
+	t.Cleanup(func() { createTempFile = previous })
+	createTempFile = func(string, string) (*os.File, error) {
+		return nil, errors.New("no temp files")
+	}
+	if _, err := Run(context.Background(), []string{"true"}, Options{}); err == nil ||
+		!strings.Contains(err.Error(), "no temp files") {
+		t.Fatalf("first temp failure err = %v, want no temp files", err)
+	}
+
+	calls := 0
+	createTempFile = func(dir, pattern string) (*os.File, error) {
+		calls++
+		if calls == 2 {
+			return nil, errors.New("second temp failed")
+		}
+		return os.CreateTemp(dir, pattern)
+	}
+	if _, err := Run(context.Background(), []string{"true"}, Options{}); err == nil ||
+		!strings.Contains(err.Error(), "second temp failed") {
+		t.Fatalf("second temp failure err = %v, want second temp failed", err)
+	}
+}
+
+func TestRunKillsTermIgnoringDescendantAfterGrace(t *testing.T) {
+	start := time.Now()
+	if _, err := Run(
+		context.Background(),
+		[]string{"/bin/sh", "-c", "(trap '' TERM; sleep 30) &"},
+		Options{Grace: 40 * time.Millisecond},
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Run took %s, want termination after grace", elapsed)
+	}
 }

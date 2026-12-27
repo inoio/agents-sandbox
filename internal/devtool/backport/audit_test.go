@@ -793,7 +793,7 @@ func TestExpectedPullsDeduplicates(t *testing.T) {
 		return "", nil
 	})
 	var stderr bytes.Buffer
-	merged, status := expectedPulls(auditDefaults(), &stderr)
+	merged, status := expectedPulls(context.Background(), auditDefaults(), &stderr)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
@@ -822,7 +822,7 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 		return "", nil
 	})
 	var stderr bytes.Buffer
-	labeled, status := issueLabeledPulls(auditDefaults(), &stderr)
+	labeled, status := issueLabeledPulls(context.Background(), auditDefaults(), &stderr)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
@@ -844,7 +844,7 @@ func TestPullListReturnsGHFailureStatus(t *testing.T) {
 		return "", &gh.CommandError{Stderr: "gh failed\n", ExitCode: 4}
 	})
 	var stderr bytes.Buffer
-	pulls, status := pullList(&stderr, "source", 10, "pr", "list")
+	pulls, status := pullList(context.Background(), &stderr, "source", 10, "pr", "list")
 	if status != 4 || pulls != nil {
 		t.Fatalf("pullList = (%v, %d), want (nil, 4)", pulls, status)
 	}

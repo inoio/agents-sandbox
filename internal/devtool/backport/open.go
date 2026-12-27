@@ -25,6 +25,16 @@ type OpenOptions struct {
 // RunOpen ports one merged pull request onto the newest release line, opens
 // the backport pull request, and returns the script-compatible exit status.
 func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int {
+	return RunOpenContext(context.Background(), options, pullRequest, stdout, stderr)
+}
+
+// RunOpenContext is RunOpen with cancellation threaded through its gh calls.
+func RunOpenContext(
+	ctx context.Context,
+	options OpenOptions,
+	pullRequest int,
+	stdout, stderr io.Writer,
+) int {
 	resolvedRepo, err := filepath.EvalSymlinks(options.Repo)
 	if err != nil || !git.IsRepository(resolvedRepo) {
 		fmt.Fprintf(stderr, "open-backport-pr: not a git repository: %s\n", options.Repo)
@@ -36,7 +46,7 @@ func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int
 		return status
 	}
 	line := strings.TrimPrefix(releaseName, "release/")
-	mergeOID, status := resolveMergeOID(pullRequest, stderr)
+	mergeOID, status := resolveMergeOID(ctx, pullRequest, stderr)
 	if status != 0 {
 		return status
 	}
@@ -80,7 +90,7 @@ func RunOpen(options OpenOptions, pullRequest int, stdout, stderr io.Writer) int
 		return status
 	}
 	body := PullRequestBody(subjects, pullRequest, options.TrackerIssue)
-	url, err := ghRunner.Run(context.Background(),
+	url, err := ghRunner.Run(ctx,
 		"pr", "create", "--base", releaseName, "--head", backportBranch,
 		"--title", PullRequestTitle(pullRequest, line), "--body", body,
 	)
@@ -112,8 +122,8 @@ func resolveOpenRelease(options OpenOptions, stderr io.Writer) (string, int) {
 	return branch.Name, 0
 }
 
-func resolveMergeOID(pullRequest int, stderr io.Writer) (string, int) {
-	output, err := ghRunner.Run(context.Background(),
+func resolveMergeOID(ctx context.Context, pullRequest int, stderr io.Writer) (string, int) {
+	output, err := ghRunner.Run(ctx,
 		"pr", "view", strconv.Itoa(pullRequest),
 		"--json", "mergeCommit", "-q", ".mergeCommit.oid",
 	)

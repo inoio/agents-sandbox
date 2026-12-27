@@ -35,6 +35,8 @@ func (realClock) Sleep(delay time.Duration) { time.Sleep(delay) }
 
 var procClock clock = realClock{}
 
+var createTempFile = os.CreateTemp
+
 // Options controls one child execution.
 type Options struct {
 	Dir   string
@@ -90,7 +92,7 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		grace = defaultGrace
 	}
 
-	stdoutFile, err := os.CreateTemp("", "devtool-proc-stdout-*")
+	stdoutFile, err := createTempFile("", "devtool-proc-stdout-*")
 	if err != nil {
 		return Output{}, &Error{Stderr: err.Error(), ExitCode: 1}
 	}
@@ -98,7 +100,7 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		_ = stdoutFile.Close()
 		_ = os.Remove(stdoutFile.Name())
 	}()
-	stderrFile, err := os.CreateTemp("", "devtool-proc-stderr-*")
+	stderrFile, err := createTempFile("", "devtool-proc-stderr-*")
 	if err != nil {
 		return Output{}, &Error{Stderr: err.Error(), ExitCode: 1}
 	}

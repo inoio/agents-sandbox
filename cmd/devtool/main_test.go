@@ -47,8 +47,8 @@ type testSeams struct {
 	selectAll     func([]string) []string
 	latestBranch  func(string) (release.Branch, bool, error)
 	getwd         func() (string, error)
-	backportAudit func(backport.AuditOptions, io.Writer, io.Writer) int
-	backportOpen  func(backport.OpenOptions, int, io.Writer, io.Writer) int
+	backportAudit func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int
+	backportOpen  func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int
 	nowEpoch      func() int64
 }
 
@@ -92,12 +92,12 @@ func withSeams(t *testing.T, seams testSeams) {
 		seams.getwd = func() (string, error) { panic("unexpected workingDirectory call") }
 	}
 	if seams.backportAudit == nil {
-		seams.backportAudit = func(backport.AuditOptions, io.Writer, io.Writer) int {
+		seams.backportAudit = func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int {
 			panic("unexpected backportAudit call")
 		}
 	}
 	if seams.backportOpen == nil {
-		seams.backportOpen = func(backport.OpenOptions, int, io.Writer, io.Writer) int {
+		seams.backportOpen = func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int {
 			panic("unexpected backportOpen call")
 		}
 	}
@@ -1333,7 +1333,7 @@ func TestRunBackportAudit(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		var got backport.AuditOptions
 		withSeams(t, testSeams{
-			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+			backportAudit: func(_ context.Context, options backport.AuditOptions, stdout, stderr io.Writer) int {
 				got = options
 				return 0
 			},
@@ -1356,7 +1356,7 @@ func TestRunBackportAudit(t *testing.T) {
 	t.Run("env overrides", func(t *testing.T) {
 		var got backport.AuditOptions
 		withSeams(t, testSeams{
-			backportAudit: func(options backport.AuditOptions, stdout, stderr io.Writer) int {
+			backportAudit: func(_ context.Context, options backport.AuditOptions, stdout, stderr io.Writer) int {
 				got = options
 				return 0
 			},
@@ -1420,7 +1420,7 @@ func TestRunBackportAudit(t *testing.T) {
 
 	t.Run("propagates status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			backportAudit: func(backport.AuditOptions, io.Writer, io.Writer) int { return 7 },
+			backportAudit: func(context.Context, backport.AuditOptions, io.Writer, io.Writer) int { return 7 },
 		})
 		var stdout, stderr bytes.Buffer
 		status := run([]string{"backport-audit"}, &stdout, &stderr, envMap())
@@ -1488,7 +1488,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 		var gotOptions backport.OpenOptions
 		var gotNumber int
 		withSeams(t, testSeams{
-			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+			backportOpen: func(_ context.Context, options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
 				gotOptions = options
 				gotNumber = number
 				return 0
@@ -1508,7 +1508,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 	t.Run("env overrides", func(t *testing.T) {
 		var gotOptions backport.OpenOptions
 		withSeams(t, testSeams{
-			backportOpen: func(options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
+			backportOpen: func(_ context.Context, options backport.OpenOptions, number int, stdout, stderr io.Writer) int {
 				gotOptions = options
 				return 0
 			},
@@ -1534,7 +1534,7 @@ func TestRunOpenBackportPR(t *testing.T) {
 
 	t.Run("propagates status", func(t *testing.T) {
 		withSeams(t, testSeams{
-			backportOpen: func(backport.OpenOptions, int, io.Writer, io.Writer) int { return 3 },
+			backportOpen: func(context.Context, backport.OpenOptions, int, io.Writer, io.Writer) int { return 3 },
 		})
 		var stdout, stderr bytes.Buffer
 		status := run([]string{"open-backport-pr", "7"}, &stdout, &stderr, envMap())
@@ -1546,6 +1546,8 @@ func TestRunOpenBackportPR(t *testing.T) {
 
 func TestCommandHonorsCancellation(t *testing.T) {
 	for _, command := range []string{
+		"backport-audit",
+		"open-backport-pr",
 		"pr-review-state",
 		"pr-review-record",
 		"pr-review-resolve",
@@ -1567,8 +1569,6 @@ func TestCommandHonorsCancellation(t *testing.T) {
 		{"changed-packages"},
 		{"changed-targets"},
 		{"release-branch"},
-		{"backport-audit"},
-		{"open-backport-pr"},
 		{"unknown"},
 	} {
 		if commandHonorsCancellation(args) {
@@ -1585,6 +1585,35 @@ func TestRunContextThreadsContextToCancellationAwareCommands(t *testing.T) {
 		args    []string
 		install func(*testing.T, func(context.Context))
 	}{
+		{
+			name: "backport-audit",
+			args: []string{"backport-audit"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &backportAudit, func(
+					ctx context.Context,
+					_ backport.AuditOptions,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
+		{
+			name: "open-backport-pr",
+			args: []string{"open-backport-pr", "7"},
+			install: func(t *testing.T, record func(context.Context)) {
+				stub(t, &backportOpen, func(
+					ctx context.Context,
+					_ backport.OpenOptions,
+					_ int,
+					_, _ io.Writer,
+				) int {
+					record(ctx)
+					return 0
+				})
+			},
+		},
 		{
 			name: "pr-review-state",
 			args: []string{"pr-review-state", "12"},

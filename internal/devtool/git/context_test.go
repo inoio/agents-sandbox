@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -340,4 +341,25 @@ func writeFakeGit(t *testing.T, script string) string {
 	path := filepath.Join(dir, "git")
 	testutil.WriteExecutable(t, path, []byte("#!/bin/sh\n"+script))
 	return dir
+}
+
+func TestDiffNamesPropagatesError(t *testing.T) {
+	wantErr := errors.New("diff failed")
+	runner := fakeContextRunner{run: func(string, []string) (string, error) {
+		return "", wantErr
+	}}
+	if _, err := DiffNames(context.Background(), runner, "repo", "from", "to"); !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+}
+
+func TestDefaultRunnerPropagatesNonProcError(t *testing.T) {
+	previous := procRun
+	procRun = func(context.Context, []string, proc.Options) (proc.Output, error) {
+		return proc.Output{}, errors.New("plain failure")
+	}
+	t.Cleanup(func() { procRun = previous })
+	if _, err := DefaultRunner().Run(context.Background(), "repo", "status"); err == nil {
+		t.Fatal("DefaultRunner.Run accepted a plain error")
+	}
 }

@@ -3,8 +3,11 @@ package checks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -812,4 +815,62 @@ func TestWaitReadFailures(t *testing.T) {
 			t.Errorf("stderr = %q, want timeout", stderr)
 		}
 	})
+}
+
+func TestWaitDefaults(t *testing.T) {
+	dir := t.TempDir()
+	write := filepath.Join(dir, "gh")
+	if err := os.WriteFile(write, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatalf("write fake gh: %v", err)
+	}
+	t.Setenv("PATH", dir)
+	var stdout, stderr bytes.Buffer
+	status := Wait(nil, Options{PullRequest: 42, HeadSHA: testHead, Timeout: 0}, nil, nil, nil, &stdout, &stderr)
+	if status != 1 {
+		t.Fatalf("status = %d, want 1", status)
+	}
+}
+
+func TestWaitReadFailureBranches(t *testing.T) {
+	fake, clock, sleeper := newWaitHarness()
+	fake.requiredReplies = []ghReply{{err: errors.New("required failed")}}
+	status, _, stderr := runWait(
+		t,
+		Options{RequiredOnly: true, Timeout: time.Second, Interval: time.Second},
+		fake,
+		clock,
+		sleeper,
+	)
+	if status != 1 || !strings.Contains(stderr, "timed out") {
+		t.Fatalf("required-only failure = %d, %q", status, stderr)
+	}
+
+	fake, clock, sleeper = newWaitHarness()
+	fake.allReplies = []ghReply{
+		{stdout: checksJSON(checkEntry("lint", "pass", ""))},
+		{stdout: checksJSON(checkEntry("lint", "pass", ""))},
+	}
+	fake.requiredReplies = []ghReply{{stdout: "not json"}, {stdout: checksJSON(checkEntry("lint", "pass", ""))}}
+	status, stdout, _ := runWait(t, Options{Interval: time.Second}, fake, clock, sleeper)
+	if status != 0 || !strings.Contains(stdout, "checks: all pass") {
+		t.Fatalf("required parse retry = %d, %q", status, stdout)
+	}
+}
+
+func TestParseChecksEdgeCases(t *testing.T) {
+	if _, err := decodeRequiredString(
+		map[string]json.RawMessage{"name": json.RawMessage(`"unterminated`)},
+		"name",
+	); err == nil {
+		t.Fatal("decodeRequiredString accepted invalid JSON")
+	}
+	if candidateSupersedes("2026-01-01T00:00:00Z", "") {
+		t.Fatal("non-empty candidate replaced empty existing")
+	}
+	all := []check{{Name: "lint", Bucket: "fail", StartedAt: "2026-01-02T00:00:00Z"}}
+	required := []check{{Name: "lint", Bucket: "pass", StartedAt: "2026-01-01T00:00:00Z"}}
+	verdict := evaluateVerdict(all, required, false)
+	if verdict.kind != verdictPass || len(verdict.advisory) != 0 {
+		t.Fatalf("verdict = %+v, want pass with no advisory", verdict)
+	}
 }

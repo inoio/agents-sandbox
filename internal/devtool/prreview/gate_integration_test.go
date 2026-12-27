@@ -19,7 +19,12 @@ import (
 func isolateGateIntegrationGitEnvironment(t *testing.T) {
 	t.Helper()
 	original := os.Environ()
-	isolated := testutil.GitIsolationEnvironment(original)
+	isolated := append(
+		testutil.GitIsolationEnvironment(original),
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=core.attributesfile",
+		"GIT_CONFIG_VALUE_0="+os.DevNull,
+	)
 	originalValues := make(map[string]string, len(original))
 	for _, entry := range original {
 		name, value, _ := strings.Cut(entry, "=")

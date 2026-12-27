@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,8 +35,8 @@ var (
 
 	releaseLatestBranch = release.LatestBranch
 
-	backportAudit = backport.RunAudit
-	backportOpen  = backport.RunOpen
+	backportAudit = backport.RunAuditContext
+	backportOpen  = backport.RunOpenContext
 	nowEpoch      = func() int64 { return time.Now().Unix() }
 
 	prReviewState   = prreview.State
@@ -228,6 +227,8 @@ and exit status.
 `
 
 var cancellationAwareCommands = map[string]struct{}{
+	"backport-audit":       {},
+	"open-backport-pr":     {},
 	"pr-review-state":      {},
 	"pr-review-record":     {},
 	"pr-review-resolve":    {},
@@ -253,19 +254,35 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
-	var received atomic.Int64
+	received := make(chan os.Signal, 1)
+	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
-		receivedSignal := <-signals
-		if number, ok := receivedSignal.(syscall.Signal); ok {
-			received.Store(int64(number))
+		defer close(done)
+		select {
+		case receivedSignal := <-signals:
+			received <- receivedSignal
+			cancel()
+		case <-stop:
+			select {
+			case receivedSignal := <-signals:
+				received <- receivedSignal
+				cancel()
+			default:
+			}
 		}
-		cancel()
 	}()
 	status := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.Getenv)
 	signal.Stop(signals)
+	close(stop)
+	<-done
 	cancel()
-	if number := received.Load(); number != 0 {
-		os.Exit(int(number) + 128)
+	select {
+	case receivedSignal := <-received:
+		if number, ok := receivedSignal.(syscall.Signal); ok {
+			os.Exit(int(number) + 128)
+		}
+	default:
 	}
 	os.Exit(status)
 }
@@ -300,9 +317,9 @@ func runContext(
 	case "release-branch":
 		return runReleaseBranch(args[1:], stdout, stderr)
 	case "backport-audit":
-		return runBackportAudit(args[1:], stdout, stderr, getenv)
+		return runBackportAudit(ctx, args[1:], stdout, stderr, getenv)
 	case "open-backport-pr":
-		return runOpenBackportPR(args[1:], stdout, stderr, getenv)
+		return runOpenBackportPR(ctx, args[1:], stdout, stderr, getenv)
 	case "pr-review-state":
 		return runPrReviewState(ctx, args[1:], stdout, stderr, getenv)
 	case "pr-review-record":
@@ -325,7 +342,7 @@ func runContext(
 	}
 }
 
-func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runBackportAudit(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	for _, argument := range args {
 		switch argument {
 		case helpShort, helpLong:
@@ -360,10 +377,10 @@ func runBackportAudit(args []string, stdout, stderr io.Writer, getenv func(strin
 		NowEpoch:      now,
 		PageLimit:     pageLimit,
 	}
-	return backportAudit(options, stdout, stderr)
+	return backportAudit(ctx, options, stdout, stderr)
 }
 
-func runOpenBackportPR(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func runOpenBackportPR(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 1 && (args[0] == helpShort || args[0] == helpLong) {
 		fmt.Fprint(stdout, openBackportPRHelp)
 		return 0
@@ -383,7 +400,7 @@ func runOpenBackportPR(args []string, stdout, stderr io.Writer, getenv func(stri
 		BranchPrefix:  environmentOrDefault(getenv, "BACKPORT_BRANCH_PREFIX", "backport/"),
 		TrackerIssue:  getenv("BACKPORT_TRACKER_ISSUE"),
 	}
-	return backportOpen(options, number, stdout, stderr)
+	return backportOpen(ctx, options, number, stdout, stderr)
 }
 
 func environmentOrDefault(getenv func(string) string, name, fallback string) string {

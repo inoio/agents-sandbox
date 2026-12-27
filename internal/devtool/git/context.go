@@ -18,6 +18,8 @@ type Runner interface {
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
 
+var procRun = proc.Run
+
 type productionRunner struct{}
 
 func (productionRunner) Run(ctx context.Context, repo string, args ...string) (string, error) {
@@ -30,7 +32,7 @@ func (productionRunner) RunInput(ctx context.Context, repo, input string, args .
 
 func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) (string, error) {
 	fullArgs := append([]string{"git", "-C", repo}, args...)
-	output, err := proc.Run(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
+	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
 	if err != nil {
 		if commandErr, ok := errors.AsType[*proc.Error](err); ok {
 			return "", &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}

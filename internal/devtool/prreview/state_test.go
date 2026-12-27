@@ -538,6 +538,22 @@ func TestStateSnapshotTableAndJSON(t *testing.T) {
 	}
 }
 
+func TestStateRowEscapesTSVFields(t *testing.T) {
+	name := "lint\tlinux\\path\r\nnext"
+	row := stateRow(statePull{
+		Number:     1,
+		HeadRefOid: "abcdef0123456789abcdef0123456789abcdef01",
+		Checks:     []stateCheck{{Name: name, Bucket: checkBucketFail}},
+	})
+	fields := strings.Split(row, "\t")
+	if len(fields) != 10 {
+		t.Fatalf("row has %d tab-separated fields, want 10: %q", len(fields), row)
+	}
+	if got, want := fields[5], `ok=0/1 fail=lint\tlinux\\path\r\nnext`; got != want {
+		t.Errorf("CHECKS = %q, want %q", got, want)
+	}
+}
+
 func TestStateAttention(t *testing.T) {
 	fake := newFakeStateGH()
 	fake.meta = func(pr int) (string, error) {

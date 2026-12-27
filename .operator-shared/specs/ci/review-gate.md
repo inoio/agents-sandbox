@@ -1,6 +1,6 @@
 ---
 description: 'The review a non-trivial PR needs before enqueueing (sources, records, freshness, the hosted rule) and the loop''s review-churn protocol (detection, the bar, the verdicts, the park state).'
-read_if: 'Changing scripts/pr-review-gate.sh or the enqueue preflight; deciding what counts as a review or whether a PR is trivial; parking or simplifying a PR whose rounds keep re-finding one mechanism.'
+read_if: 'Changing scripts/devtool.sh pr-review-gate or the enqueue preflight; deciding what counts as a review or whether a PR is trivial; parking or simplifying a PR whose rounds keep re-finding one mechanism.'
 ---
 
 # Review gate and churn protocol
@@ -28,7 +28,7 @@ contract those procedures implement.
 - **Review at content:** the base commit GitHub reports for the pull request merges with the record's
   commit and with the head into the same tree (§Freshness).
 - **Hosted source:** CodeRabbit, Greptile, or a human reviewer. A delegated review is not hosted.
-- **High-risk paths:** the paths in `scripts/pr-review-gate.sh`'s `requires_hosted_review` pattern. They
+- **High-risk paths:** the paths in `scripts/devtool.sh pr-review-gate`'s `requires_hosted_review` pattern. They
   are the subset of `.coderabbit.yaml`'s `merge_risk_instructions` that a path can express: the secret,
   network, trust-gate, mount, image-build, self-update, atomicwrite, and state-locking packages. The
   prose source is behavioural and broader - a RootState read-modify-write in another package is high risk
@@ -68,12 +68,12 @@ as blocked rather than merging on a delegated review alone.
   `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
   pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as
   an issue comment and the approval with no body.
-- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which
+- **Greptile** - adopt it with `scripts/devtool.sh pr-review-record <n> greptile <sha> --body-file <file>`, which
   posts one `gh pr review <n> --comment` carrying
   `<!-- review-record source=greptile sha=<sha> -->` and the body quoting the confidence score, the reviewed
   commit, and the findings; the helper refuses a stale head or a pending review.
 - **Delegated** - post the aggregated report with
-  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>` immediately after the round, with the
+  `scripts/devtool.sh pr-review-record <n> delegated <sha> --body-file <file>` immediately after the round, with the
   head unchanged; the helper adds `<!-- review-record source=delegated sha=<sha> -->` and refuses a stale head
   or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands. A bot
@@ -95,7 +95,7 @@ An adoption or record is never posted for any commit but the current head. GitHu
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
 review and the recording. The helper reads `headRefOid` and refuses both a stale head, naming both commits,
 and a PENDING review by the recording account: GitHub keeps one pending review per pull request, so the
-record cannot be posted until it is submitted. `scripts/pr-review-resolve.sh` submits it: a reply it posts
+record cannot be posted until it is submitted. `scripts/devtool.sh pr-review-resolve` submits it: a reply it posts
 belongs to that review, and the script submits the PENDING review that owns the reply after resolving the
 thread, so the reply becomes visible and the next record is not blocked.
 
@@ -155,7 +155,7 @@ refuses the PR rather than assuming equality.
 
 ## Enforcement
 
-`scripts/pr-review-gate.sh <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
+`scripts/devtool.sh pr-review-gate <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
 next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
 it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
 exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
@@ -164,7 +164,7 @@ one-argument form after the review-decision preflight and, unless `--force` skip
 again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
 the gate's lines.
 
-`scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
+`scripts/devtool.sh wait-for-review <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -
 a `pass (...)`, or a `fail (unresolved-threads)` or `fail (hosted-review-required)` verdict, which are
 reachable only after a review of the content was found - and likewise when the PR passes trivially
@@ -198,7 +198,7 @@ poll that ends in a review runs five children (the head, the gate, and three con
 wait can run about ten seconds past it. The three-poll read-failure count is consecutive: a poll whose
 gate reports a review resets it, even when that review could not be confirmed.
 
-`scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
+`scripts/devtool.sh pr-review-state` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is
 advisory and no approval rule applies, while `GATE` is this gate's verdict. The gate is read for the PRs the
 user names and not for a discovery query, which would cost a run per PR, and it is asked about the head the

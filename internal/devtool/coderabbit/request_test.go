@@ -254,3 +254,35 @@ func TestRequestErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestRequestMalformedPullRequestAndPlainErrors(t *testing.T) {
+	now := allowanceTestNow
+	t.Run("malformed pull request JSON", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.prViewResponse = "not json"
+		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
+		if status != 1 || !strings.Contains(stderr, "could not read PR #42") {
+			t.Fatalf("status = %d stderr = %q", status, stderr)
+		}
+	})
+	t.Run("plain pull request error uses its message", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.prViewErr = errors.New("plain failure")
+		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
+		if status != 1 || !strings.Contains(stderr, "read pull request") {
+			t.Fatalf("status = %d stderr = %q", status, stderr)
+		}
+	})
+}
+
+func TestRequestFailureDetailHelpers(t *testing.T) {
+	if got := failureDetail("", &gh.CommandError{Stderr: "srv failure", ExitCode: 1}); got != "srv failure" {
+		t.Fatalf("failureDetail command error = %q", got)
+	}
+	if got := failureDetail("", errors.New("plain failure")); got != "plain failure" {
+		t.Fatalf("failureDetail plain error = %q", got)
+	}
+	if got := detailOrFallback("   ", "fallback"); got != "fallback" {
+		t.Fatalf("detailOrFallback blank = %q", got)
+	}
+}

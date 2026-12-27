@@ -483,3 +483,41 @@ func callsContain(calls []string, needle string) bool {
 	}
 	return false
 }
+
+func TestDefaultDepsAndCutoffHelpers(t *testing.T) {
+	defaults := DefaultDeps()
+	if defaults.GH == nil || defaults.Clock == nil {
+		t.Fatalf("DefaultDeps = %+v", defaults)
+	}
+	zero := (Deps{}).withDefaults()
+	if zero.GH == nil || zero.Clock == nil {
+		t.Fatalf("withDefaults(Deps{}) = %+v", zero)
+	}
+	partial := (Deps{GH: defaults.GH}).withDefaults()
+	if partial.Clock == nil {
+		t.Fatalf("withDefaults(partial).Clock = nil")
+	}
+	partialClock := (Deps{Clock: defaults.Clock}).withDefaults()
+	if partialClock.GH == nil {
+		t.Fatalf("withDefaults(partial).GH = nil")
+	}
+	if pageReachesPastCutoff(
+		[]gh.IssueComment{{CreatedAt: "not-a-time"}},
+		func(c gh.IssueComment) string { return c.CreatedAt },
+		0,
+	) {
+		t.Fatal("pageReachesPastCutoff accepted an invalid timestamp")
+	}
+}
+
+func TestAllowanceEventTimestampParseFailure(t *testing.T) {
+	fake := newAllowanceFake()
+	event := coderabbitLabelEvent("me", "review-ready", allowanceTestNow, "https://example.test/pull/1", true)
+	event.CreatedAt = "not-a-time"
+	fake.events[1] = []gh.IssueEvent{event}
+	var stdout, stderr bytes.Buffer
+	_, status := Allowance(context.Background(), allowanceDeps(fake, allowanceTestNow), &stdout, &stderr)
+	if status != 1 || !strings.Contains(stderr.String(), "cannot parse the comments and events") {
+		t.Fatalf("status = %d stderr = %q", status, stderr.String())
+	}
+}

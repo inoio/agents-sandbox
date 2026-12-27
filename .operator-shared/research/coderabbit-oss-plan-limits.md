@@ -97,7 +97,7 @@ There is no table to look up. The documented envelope for a public repository is
 - **Under 10 stars:** reviews may need a manual trigger.
 
 This repository's applied allowance is **2 reviews per developer per hour** (observed 23 Dec 2026),
-within that band; `scripts/coderabbit-allowance.sh` and `scripts/request-coderabbit*.sh` enforce and
+within that band; `scripts/devtool.sh coderabbit-allowance` and `scripts/request-coderabbit*.sh` enforce and
 schedule against the two-slot rolling window.
 
 To learn a specific repository's applied cap, read the "Included review availability" line in its CodeRabbit

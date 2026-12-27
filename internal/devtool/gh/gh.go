@@ -52,8 +52,10 @@ func Default() Runner {
 
 type defaultRunner struct{}
 
+var procRun = proc.Run
+
 func (defaultRunner) Run(ctx context.Context, args ...string) (string, error) {
-	output, err := proc.Run(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
+	output, err := procRun(ctx, append([]string{"gh"}, args...), proc.Options{Dir: "", Env: nil, Stdin: nil, Grace: 0})
 	stdout := strings.TrimRight(output.Stdout, "\n")
 	if err == nil {
 		return stdout, nil

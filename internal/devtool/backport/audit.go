@@ -63,6 +63,11 @@ type auditIssue struct {
 // RunAudit reports merged needs-backport PRs missing from the newest release
 // line and returns the script-compatible exit status.
 func RunAudit(options AuditOptions, stdout, stderr io.Writer) int {
+	return RunAuditContext(context.Background(), options, stdout, stderr)
+}
+
+// RunAuditContext is RunAudit with cancellation threaded through its gh calls.
+func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr io.Writer) int {
 	if !git.IsRepository(options.Repo) {
 		fmt.Fprintf(stderr, "backport-audit: not a git repository: %s\n", options.Repo)
 		return 2
@@ -77,7 +82,7 @@ func RunAudit(options AuditOptions, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	merged, status := expectedPulls(options, stderr)
+	merged, status := expectedPulls(ctx, options, stderr)
 	if status != 0 {
 		return status
 	}
@@ -89,11 +94,18 @@ func RunAudit(options AuditOptions, stdout, stderr io.Writer) int {
 		writeGitFailure(stderr, err)
 		return git.ExitStatus(err)
 	}
-	openBackports, status := backportList(options, branch.Name, "open", "gh pr list (open backports)", stderr)
+	openBackports, status := backportList(ctx, options, branch.Name, "open", "gh pr list (open backports)", stderr)
 	if status != 0 {
 		return status
 	}
-	mergedBackports, status := backportList(options, branch.Name, "merged", "gh pr list (merged backports)", stderr)
+	mergedBackports, status := backportList(
+		ctx,
+		options,
+		branch.Name,
+		"merged",
+		"gh pr list (merged backports)",
+		stderr,
+	)
 	if status != 0 {
 		return status
 	}
@@ -126,9 +138,10 @@ func RunAudit(options AuditOptions, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func expectedPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
+func expectedPulls(ctx context.Context, options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 	limit := strconv.Itoa(options.PageLimit)
 	prLabeled, status := pullList(
+		ctx,
 		stderr,
 		"gh pr list (merged, labeled)",
 		options.PageLimit,
@@ -138,7 +151,7 @@ func expectedPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 	if status != 0 {
 		return nil, status
 	}
-	issueLabeled, status := issueLabeledPulls(options, stderr)
+	issueLabeled, status := issueLabeledPulls(ctx, options, stderr)
 	if status != 0 {
 		return nil, status
 	}
@@ -154,9 +167,9 @@ func expectedPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 	return merged, 0
 }
 
-func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int) {
+func issueLabeledPulls(ctx context.Context, options AuditOptions, stderr io.Writer) ([]auditPull, int) {
 	limit := strconv.Itoa(options.PageLimit)
-	issuesOutput, err := ghRunner.Run(context.Background(),
+	issuesOutput, err := ghRunner.Run(ctx,
 		"issue", "list", "--state", "all", "--label", options.Label,
 		"--json", "number,closedByPullRequestsReferences", "--limit", limit,
 	)
@@ -179,7 +192,7 @@ func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int
 	referenced := slices.Sorted(maps.Keys(issueNumbers))
 	var issueLabeled []auditPull
 	for _, number := range referenced {
-		output, viewErr := ghRunner.Run(context.Background(),
+		output, viewErr := ghRunner.Run(ctx,
 			"pr", "view", strconv.Itoa(number),
 			"--json", "number,title,url,mergedAt,mergeCommit,state",
 		)
@@ -197,8 +210,8 @@ func issueLabeledPulls(options AuditOptions, stderr io.Writer) ([]auditPull, int
 	return issueLabeled, 0
 }
 
-func pullList(stderr io.Writer, source string, pageLimit int, args ...string) ([]auditPull, int) {
-	output, err := ghRunner.Run(context.Background(), args...)
+func pullList(ctx context.Context, stderr io.Writer, source string, pageLimit int, args ...string) ([]auditPull, int) {
+	output, err := ghRunner.Run(ctx, args...)
 	if err != nil {
 		return nil, writeGHFailure(stderr, err)
 	}
@@ -213,11 +226,13 @@ func pullList(stderr io.Writer, source string, pageLimit int, args ...string) ([
 }
 
 func backportList(
+	ctx context.Context,
 	options AuditOptions,
 	branchName, state, source string,
 	stderr io.Writer,
 ) ([]auditPull, int) {
 	return pullList(
+		ctx,
 		stderr,
 		source,
 		options.PageLimit,

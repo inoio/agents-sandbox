@@ -582,7 +582,7 @@ func printStateTable(stdout io.Writer, snapshot stateSnapshot, attention bool) {
 	}
 	fmt.Fprintln(
 		stdout,
-		"checks: the full statusCheckRollup set; attention flags any check not pass/skipping; ./scripts/devtool.sh enqueue-pr is the merge preflight",
+		"checks: the full statusCheckRollup set; attention flags any check not pass/skipping; scripts/enqueue-pr.sh is the merge preflight",
 	)
 	fmt.Fprintln(
 		stdout,
@@ -638,8 +638,19 @@ func stateRow(pull statePull) string {
 		queue,
 		stack,
 	}
-	return strings.Join(fields, "\t")
+	escaped := make([]string, len(fields))
+	for index, field := range fields {
+		escaped[index] = tsvEscaper.Replace(field)
+	}
+	return strings.Join(escaped, "\t")
 }
+
+var tsvEscaper = strings.NewReplacer(
+	"\\", `\\`,
+	"\t", `\t`,
+	"\r", `\r`,
+	"\n", `\n`,
+)
 
 func stateCheckSummary(checks []stateCheck) string {
 	ok := 0
