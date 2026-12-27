@@ -836,6 +836,56 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 	}
 }
 
+// A run that executes the boot hooks writes their scripts again, whatever a
+// record on the VM's /tmp says: an interrupted setup left it, or the agent did.
+func TestSetUpSandboxWritesHookScriptsWheneverItRunsBootHooks(t *testing.T) {
+	const script = "/home/dev/.hello.sh"
+	for name, tc := range map[string]struct {
+		boot    VMBoot
+		pending LiveModifyPending
+		writes  bool
+	}{
+		"connected VM keeps the file": {boot: VMBootConnected},
+		"started VM":                  {boot: VMBootStarted, writes: true},
+		"pending mount record": {
+			boot:    VMBootConnected,
+			pending: ownedPendingLiveModify(LiveModifyMounts, "mount-token", func() error { return nil }),
+			writes:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seams := healthyOpencodeDaemon(t)
+			seams.HookInteractive = func() bool { return false }
+			configpathstest.WithMockConfigPaths(t)
+			fs := newSetupTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")})
+			ui := &termiotest.Mock{}
+
+			if _, err := SetUpSandbox(context.Background(), SandboxSetup{
+				Key:     testVMKey(),
+				Sandbox: &msbtest.MockSandbox{Name_: "vm", FSValue_: fs},
+				Agent:   opencodeResolved(t),
+				ConfigFiles: &reprovision.ConfigFiles{
+					HomeFiles: map[string][]byte{script: []byte("#!/bin/sh")},
+					Hooks:     []homeconfig.HookSpec{{Target: script, Source: "x", HasShebang: true}},
+				},
+				UI:                 ui,
+				Boot:               tc.boot,
+				Pending:            tc.pending,
+				GuestCWD:           mounts.WorkspaceMountPath,
+				DockerReadyTimeout: testReadinessTimeout,
+				DaemonReadyTimeout: testReadinessTimeout,
+				Seams:              seams,
+			}); err != nil {
+				t.Fatalf("SetUpSandbox: %v", err)
+			}
+
+			if _, wrote := fs.Writes[script]; wrote != tc.writes {
+				t.Errorf("wrote the hook script = %v, want %v", wrote, tc.writes)
+			}
+		})
+	}
+}
+
 // TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly pins that serve-only
 // opts out of interactive hooks: its stdin is owned by the stop watcher, so a
 // prompt could not reach a reader and the hook must run without input.

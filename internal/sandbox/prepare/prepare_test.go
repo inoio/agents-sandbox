@@ -2269,6 +2269,18 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 	if !provisioned || !reflect.DeepEqual(files, want) {
 		t.Errorf("LauncherHomeFiles = %q, %v; want %q, true", files, provisioned, want)
 	}
+	const gitconfig = "/home/dev/.gitconfig"
+	//exhaustruct:ignore // only the home file matters here
+	changed := &reprovision.ConfigFiles{HomeFiles: map[string][]byte{gitconfig: []byte("b")}}
+	attached := &msbtest.MockSandbox{
+		FSValue_: newPrepareTestFS(map[string][]byte{"/tmp/agents-sandbox-home-files.json": []byte("{}")}),
+	}
+	if err := reprovision.Provision(context.Background(), attached, changed, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if got := newWith(changed).UnappliedHomeFiles; !reflect.DeepEqual(got, []string{gitconfig}) {
+		t.Errorf("UnappliedHomeFiles = %q, want the file the VM does not hold", got)
+	}
 	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
 		t.Errorf(
 			"LauncherHomeFiles = %q, %v without config files, want none",

@@ -279,9 +279,11 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 (`recordImageProvenance`). Every run provisions the agent config (the main config's launcher keys, drop-in copy, mirror,
 state defaults); `home:` files are written only once per VM start. `reprovision.Provision` records their digests in
 `/tmp/agents-sandbox-home-files.json` after a provisioning that succeeded, and `/tmp` is emptied by every start, a mount
-restart included. While the record exists, a run writes no home file, names those whose host content or mode differs
+restart included. While the record exists, a run writes no home file, names those whose host content, mode or `keep-login` flag differs
 from it, and leaves them out of `ConfigFiles.LauncherHomeFiles`. The record, rather than the boot kind, decides so that
-a failed or interrupted first provisioning is retried by the next run. No home target is in `ConfigFiles.Remove`, since
+a failed or interrupted first provisioning is retried by the next run. A run that executes the boot hooks (a booted VM
+or a pending mount record) ignores the record and writes every home file, since the hook scripts are among them and
+`/tmp` is writable by the agent. No home target is in `ConfigFiles.Remove`, since
 nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
 pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
 hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including

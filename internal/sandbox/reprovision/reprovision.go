@@ -26,8 +26,8 @@ const defaultSandboxUser = "dev"
 // (reconcileMainConfig), and writes the drop-in copy and the mirror into the
 // sandbox. It writes each home file (but a keep-login target holding a
 // renewing login) only until it has written them once since the VM started;
-// after that it names the ones changed on the host instead. For that it creates parent directories as
-// needed, removes the marked stale paths, then chowns every written path and
+// after that it names the ones changed on the host instead, unless
+// cf.RewriteHomeFiles. For that it creates parent directories as needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and home hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is

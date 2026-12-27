@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -941,6 +944,15 @@ func recordManagedBaseline(
 	}
 	policy, hasPolicy := transfer.WriteBackPolicyFor(k.Agent)
 	if !hasPolicy {
+		return
+	}
+	// A baseline without such a file would report its old content in the VM as
+	// this session's change.
+	if slices.ContainsFunc(policy.UnitFiles(), func(member string) bool {
+		return slices.Contains(provisioned.UnappliedHomeFiles, path.Join(mounts.VMHomeDir, member))
+	}) {
+		ui.Warnf("learn mode: a home file of the agent config changed on the host since the VM started, " +
+			"so this session's config changes cannot be written back; run 'agents-sandbox stop' before learning")
 		return
 	}
 	if err := learnRun.RecordManagedBaseline(

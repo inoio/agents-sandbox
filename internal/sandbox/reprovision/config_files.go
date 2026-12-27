@@ -251,6 +251,10 @@ type ConfigFiles struct {
 	// machine where the agent itself may write them.
 	Retired []string
 	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
+	// RewriteHomeFiles makes Provision write the home files even when this VM
+	// start already has them. A run that executes the hooks sets it, since their
+	// scripts are home files.
+	RewriteHomeFiles bool
 	// HostHome is the host home the drop-in copies from. Materialize never
 	// deletes a file in it.
 	HostHome string
@@ -425,6 +429,7 @@ func LoadConfigFilesForHost(
 		Remove:              remove,
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
+		RewriteHomeFiles:    false,
 		HostHome:            hostHome,
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),

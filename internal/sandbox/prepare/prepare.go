@@ -81,6 +81,9 @@ type Session struct {
 	// HomeProvisioned is false when this run did not provision the home
 	// completely, so LauncherHomeFiles is not what it holds.
 	HomeProvisioned bool
+	// UnappliedHomeFiles are the home files, by VM path, changed on the host
+	// since the VM started, which it does not hold as the host has them.
+	UnappliedHomeFiles []string
 	// ProvisioningGeneration is the key's provisioning generation this run's
 	// provisioning advanced to (learn.GuardProvisioning); 0 without one.
 	ProvisioningGeneration uint64
@@ -448,6 +451,7 @@ func newSession(
 		OfferBootMaxMemoryMiB: offerBootMaxMemoryMiB,
 		LauncherHomeFiles:     launcherHomeFiles,
 		HomeProvisioned:       homeProvisioned,
+		UnappliedHomeFiles:    plan.configFiles.UnappliedHomeFiles(),
 		// Set by PrepareSandbox from the setup and ensure-vm stages.
 		ProvisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
 		StartupKeepAlive:       nil,

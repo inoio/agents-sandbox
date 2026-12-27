@@ -82,6 +82,9 @@ func TestProvisionNamesHomeFilesChangedOnTheHostSinceTheVMStarted(t *testing.T) 
 	}{
 		"content": {func(cf *ConfigFiles) { cf.HomeFiles[gitconfigFile] = []byte("b") }, ": .gitconfig"},
 		"mode":    {func(cf *ConfigFiles) { cf.Modes[gitconfigFile] = 0o700 }, ": .gitconfig"},
+		"keep-login": {func(cf *ConfigFiles) {
+			cf.KeepLogin = map[string]bool{gitconfigFile: true}
+		}, ": .gitconfig"},
 		"added": {func(cf *ConfigFiles) {
 			for _, target := range []string{".e", ".c", ".ssh/config", ".d", ".a", ".b"} {
 				cf.HomeFiles[filepath.Join(VMHomeDir, target)] = []byte("b")
@@ -103,6 +106,16 @@ func TestProvisionNamesHomeFilesChangedOnTheHostSinceTheVMStarted(t *testing.T) 
 				t.Errorf("messages = %v, want one ending in %q", messages, tc.want)
 			}
 		})
+	}
+}
+
+func TestUnappliedHomeFilesAreThoseChangedSinceTheVMStarted(t *testing.T) {
+	afterStart, _ := provisionAndCollect(t, homeConfigFiles(map[string]string{gitconfigFile: "a"}), nil)
+	cf := homeConfigFiles(map[string]string{gitconfigFile: "b"})
+	provisionAndCollect(t, cf, afterStart)
+
+	if got := cf.UnappliedHomeFiles(); !slices.Equal(got, []string{gitconfigFile}) {
+		t.Errorf("UnappliedHomeFiles() = %q, want the changed file", got)
 	}
 }
 

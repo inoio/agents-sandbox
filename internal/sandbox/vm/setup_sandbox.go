@@ -390,6 +390,7 @@ type SandboxSetup struct {
 func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
 	ui := setup.UI
 	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
+	setup.ConfigFiles.RewriteHomeFiles = setup.Boot.Booted() || setup.Pending.Kind == LiveModifyMounts
 
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the

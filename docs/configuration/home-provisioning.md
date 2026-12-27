@@ -40,8 +40,18 @@ what the agent or you changed in such a file inside the VM stays. The next start
 are not merged.
 
 A change on the host therefore does not reach a running VM. The launcher names the changed files when you attach; run
-`agents-sandbox stop` and start again to apply them. Removing a `home:` entry does not delete the file in the VM. If
-writing the files fails, the next attach tries again.
+`agents-sandbox stop` and start again to apply them. If writing the files fails, the next attach tries again. A launch
+that retries the boot hooks of an interrupted mount restart writes the files again, since the hook scripts are among
+them.
+
+Removing a `home:` entry leaves the file in the VM, unless the launcher manages that path itself. These take effect at
+the next run, an attach included:
+
+- another file of the agent's main-config family (for opencode2, `config.json` or `opencode.json`) is deleted, so it
+  cannot shadow the merged config;
+- a path covered by the config mirror or the [drop-in copy]({% link configuration/agent.md %}#drop-in-provisioning-opt-in)
+  gets that content;
+- with `provision-host-config` off, a config or credential file the drop-in copy would take from the host is deleted.
 
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 

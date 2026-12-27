@@ -16,11 +16,12 @@ import (
 // once per start and what the agent writes to it survives every attach.
 const writtenHomeFilesPath = "/tmp/agents-sandbox-home-files.json"
 
-// homeFileDigests maps each home file to a digest of its host content and mode.
+// homeFileDigests maps each home file to a digest of its host content, mode and
+// keep-login flag.
 func homeFileDigests(cf *ConfigFiles) map[string]string {
 	digests := make(map[string]string, len(cf.HomeFiles))
 	for path, content := range cf.HomeFiles {
-		header := fmt.Sprintf("%o\n", cf.Modes[path])
+		header := fmt.Sprintf("%o %t\n", cf.Modes[path], cf.KeepLogin[path])
 		digests[path] = fmt.Sprintf("%x", sha256.Sum256(append([]byte(header), content...)))
 	}
 	return digests
@@ -36,8 +37,8 @@ func readWrittenHomeFiles(read func(string) ([]byte, bool)) (map[string]string, 
 	return digests, digests != nil
 }
 
-// homeFilesChangedSince returns the home files whose host content or mode is not
-// what written records, sorted.
+// homeFilesChangedSince returns the home files whose host content, mode or
+// keep-login flag is not what written records, sorted.
 func homeFilesChangedSince(cf *ConfigFiles, written map[string]string) []string {
 	var changed []string
 	for path, digest := range homeFileDigests(cf) {
@@ -60,13 +61,23 @@ func unappliedHomeFilesNotice(changed []string) string {
 		"(run 'agents-sandbox stop' first): " + strings.Join(targets, ", ")
 }
 
+// UnappliedHomeFiles returns the home files Provision found changed on the host
+// since the VM started, which the VM does not get before its next start.
+func (cf *ConfigFiles) UnappliedHomeFiles() []string {
+	if cf == nil {
+		return nil
+	}
+	return cf.unappliedHomeFiles
+}
+
 // homeFilesForThisRun returns the home files to write and the record to store
 // once they are written. After the first provisioning of a VM start it returns
-// neither, and marks and names the files changed on the host since.
+// neither, and marks and names the files changed on the host since, unless the
+// run rewrites them (ConfigFiles.RewriteHomeFiles).
 func homeFilesForThisRun(
 	read func(string) ([]byte, bool), cf *ConfigFiles, ui termio.Logger,
 ) (map[string][]byte, []byte) {
-	if written, recorded := readWrittenHomeFiles(read); recorded {
+	if written, recorded := readWrittenHomeFiles(read); recorded && !cf.RewriteHomeFiles {
 		cf.unappliedHomeFiles = homeFilesChangedSince(cf, written)
 		if len(cf.unappliedHomeFiles) > 0 {
 			ui.Infof("%s", unappliedHomeFilesNotice(cf.unappliedHomeFiles))
