@@ -120,9 +120,10 @@ func (c *Catalogue) ListedKeyHeadersFor(provider string, hosts []string) []strin
 		if secretshape.NormalizeToken(id) != wanted {
 			continue
 		}
-		own, fixed := c.OwnHost(id)
+		// A provider without a fixed host has no own host, so every host is foreign.
+		own, _ := c.OwnHost(id)
 		isForeign := func(host string) bool { return !strings.EqualFold(host, own) }
-		if !fixed || len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
+		if len(hosts) == 0 || slices.ContainsFunc(hosts, isForeign) {
 			return nil
 		}
 		return c.KeyHeadersFor(provider)
