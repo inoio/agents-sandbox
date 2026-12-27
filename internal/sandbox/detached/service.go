@@ -31,9 +31,14 @@ type detachedService struct {
 	// launch binary.
 	helper detachedHelper
 
-	// probe reports the service's health; it drives both the idempotency
-	// pre-check and every readiness poll.
+	// probe reports the service's health; it drives the readiness polls and,
+	// when preCheckProbe is nil, the idempotency pre-check.
 	probe func(context.Context) (bool, string)
+
+	// preCheckProbe reports the service's health for the idempotency pre-check;
+	// nil uses probe. A service whose probe has a short per-request bound uses
+	// it to retry a transient timeout before stopping a running instance.
+	preCheckProbe func(context.Context) (bool, string)
 
 	// onUnhealthy logs an unhealthy readiness poll; it may be nil.
 	onUnhealthy func(detail string)
@@ -98,7 +103,11 @@ func ensureDetachedService(
 	service detachedService,
 ) error {
 	if !service.skipPreCheck {
-		healthy, detail := service.probe(ctx)
+		preCheckProbe := service.probe
+		if service.preCheckProbe != nil {
+			preCheckProbe = service.preCheckProbe
+		}
+		healthy, detail := preCheckProbe(ctx)
 		if healthy {
 			ui.Verbose(service.alreadyHealthyNote)
 			return nil

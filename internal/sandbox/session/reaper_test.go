@@ -177,6 +177,29 @@ func TestReapOnLastClientNoContainerProbeWhenSandboxNil(t *testing.T) {
 	}
 }
 
+// TestParseRunningContainers pins the container count and that an unparseable
+// response yields zero even when JSON decoding left a partial slice behind.
+func TestParseRunningContainers(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"containers", `[{"Id":"id1"},{"Id":"id2"}]`, 2},
+		{"none", `[]`, 0},
+		{"malformed JSON", "id1\nid2\n", 0},
+		{"truncated JSON", `[{"Id":`, 0},
+		{"partially decoded array", `[{"Id":"id1"}, 5]`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseRunningContainers([]byte(tt.body)); got != tt.want {
+				t.Errorf("parseRunningContainers(%q) = %d, want %d", tt.body, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestWarnRunningContainers covers the container probe: it warns only when the
 // Docker API answers 2xx with at least one running container.
 func TestWarnRunningContainers(t *testing.T) {

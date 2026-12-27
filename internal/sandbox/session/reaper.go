@@ -54,16 +54,16 @@ func runningContainersRequest() guest.HTTPRequest {
 }
 
 // parseRunningContainers counts the containers in a Docker /containers/json
-// response. A response that is not a JSON array of container summaries is
-// reported as unparseable so the probe stays silent.
-func parseRunningContainers(body []byte) (int, bool) {
+// response. A response that is not a JSON array of container summaries yields
+// zero so the probe stays silent.
+func parseRunningContainers(body []byte) int {
 	var containers []struct {
 		ID string `json:"Id"`
 	}
 	if err := json.Unmarshal(body, &containers); err != nil {
-		return 0, false
+		return 0
 	}
-	return len(containers), true
+	return len(containers)
 }
 
 // warnRunningContainers warns that the sandbox's idle stop will also stop any
@@ -85,18 +85,15 @@ func warnRunningContainers(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), containerProbeTimeout)
 	defer cancel()
 	body, err := guesthelper.Do(probeCtx, sb, runningContainersRequest())
-	if err != nil {
-		return
+	if err == nil {
+		if running := parseRunningContainers(body); running > 0 {
+			ui.Warnf(
+				"%d running container(s) will be stopped when the sandbox idles; "+
+					"restart them with 'docker start' after the next connect",
+				running,
+			)
+		}
 	}
-	running, ok := parseRunningContainers(body)
-	if !ok || running == 0 {
-		return
-	}
-	ui.Warnf(
-		"%d running container(s) will be stopped when the sandbox idles; "+
-			"restart them with 'docker start' after the next connect",
-		running,
-	)
 }
 
 // keepVMAlive is the session keeper: it touches the VM at the shared keeper

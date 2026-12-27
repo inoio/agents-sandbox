@@ -27,8 +27,10 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   logfile read.
 - **No live log streaming.** `JobLogQuery.Follow` is deliberately unused; verbose behaviour is unchanged (the daemon's
   per-poll detail is still logged) and job logs are read only on failure/timeout.
-- **Idempotency is health-probe based, with a direct-binary identity.** A healthy dockerd/daemon is left running; before
-  (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
+- **Idempotency is health-probe based, with a direct-binary identity.** A healthy dockerd/daemon is left running; a
+  dockerd reuse pre-check retries a timed-out `GET /_ping` within the readiness window (a connection or HTTP-status
+  failure confirms the engine is unhealthy and replaces immediately), so a transient slow answer does not kill a
+  working engine. Before (re)starting, any live job belonging to the helper is killed first. The jobs ABI exposes no labels — `JobInfo` carries
   the id, the recorded command, and the process state, nothing naming a helper — so identity is the launched binary: a
   helper launches directly as `<binary> <args…>`, and rediscovery matches `JobInfo.Command[0]` against the helper's
   launch or legacy binary (the default `ListJobs` → `GetJob(id)` → `Kill`). Matching the binary rather than the full

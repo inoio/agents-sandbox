@@ -484,6 +484,18 @@ func TestStepAssertDockerCLINotProbed(t *testing.T) {
 	}
 }
 
+func TestStepAssertDockerCLINotProbedReportsReadFailures(t *testing.T) {
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Project: project}
+	if err := os.Mkdir(filepath.Join(project, dockerCLIProbeLogFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepAssertDockerCLINotProbed().Run(ctx); err == nil ||
+		!strings.Contains(err.Error(), "read the docker CLI probe log") {
+		t.Fatalf("probe log read error = %v, want the read failure", err)
+	}
+}
+
 func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing.T) {
 	dockerfile := string(dockerProbeShadowProjectDockerfile)
 	for _, want := range []string{

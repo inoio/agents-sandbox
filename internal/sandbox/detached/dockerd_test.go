@@ -917,6 +917,68 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 	}
 }
 
+// TestStartDockerdIfPresentRetriesATimedOutPreCheck pins the reuse pre-check:
+// one short-probe timeout is transient, so a retry that answers keeps the
+// running engine instead of killing and replacing it.
+func TestStartDockerdIfPresentRetriesATimedOutPreCheck(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	calls := &[]msbtest.MockDetachedCall{}
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{ExecDetachedCalls: calls},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+			msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+	}
+	origInterval := dockerdPollInterval
+	t.Cleanup(func() { dockerdPollInterval = origInterval })
+	dockerdPollInterval = time.Millisecond
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
+		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want the running engine preserved", *calls)
+	}
+	if sb.calls != 2 {
+		t.Errorf("readiness probes = %d, want the timed-out probe retried", sb.calls)
+	}
+	if !slices.Contains(ui.VerboseCalls, "using already running dockerd") {
+		t.Errorf("verbose calls = %v, want the already-running note", ui.VerboseCalls)
+	}
+}
+
+// TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries pins that persistent
+// pre-check timeouts end at the readiness window and proceed to replace the
+// engine rather than retrying forever.
+func TestStartDockerdIfPresentBoundsPreCheckTimeoutRetries(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+	origInterval := dockerdPollInterval
+	t.Cleanup(func() { dockerdPollInterval = origInterval })
+	dockerdPollInterval = time.Millisecond
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not become ready") {
+		t.Fatalf("error = %v, want dockerd reported as not ready after the replacement attempt", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if sb.execCalls != 1 {
+		t.Errorf("detached launches = %d, want one replacement after the pre-check window", sb.execCalls)
+	}
+}
+
 // TestDockerdHelperKillCmdUsesShellBuiltins pins that the helper kill needs only
 // the shell: a custom base provides no pkill.
 func TestDockerdHelperKillCmdUsesShellBuiltins(t *testing.T) {
@@ -1201,4 +1263,41 @@ func newCountingSandbox(readyCallsBeforeHealthy int) *countingSandbox {
 		MockSandbox:             &msbtest.MockSandbox{},
 		readyCallsBeforeHealthy: readyCallsBeforeHealthy,
 	}
+}
+
+// scriptedReadySandbox replays a sequence of guest-helper readiness results,
+// repeating the last one after the script ends.
+type scriptedReadySandbox struct {
+	*msbtest.MockSandbox
+
+	results   []msb.ShellResult
+	calls     int
+	execCalls int
+}
+
+func (s *scriptedReadySandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.calls++
+		index := s.calls - 1
+		if index >= len(s.results) {
+			index = len(s.results) - 1
+		}
+		return s.results[index], nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+func (s *scriptedReadySandbox) ExecDetached(
+	ctx context.Context,
+	cmd string,
+	args []string,
+	spec msb.JobSpec,
+) (msb.Job, error) {
+	s.execCalls++
+	return s.MockSandbox.ExecDetached(ctx, cmd, args, spec)
 }

@@ -247,10 +247,14 @@ func StartDockerdIfPresent(
 		return false, nil
 	}
 
+	resolvedTimeout := resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout)
 	err := ensureDetachedService(ctx, sb, ui, detachedService{
 		helper: dockerdHelper(),
 		probe: func(probeCtx context.Context) (bool, string) {
 			return probeDockerdReady(probeCtx, sb)
+		},
+		preCheckProbe: func(probeCtx context.Context) (bool, string) {
+			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout, dockerdPollInterval)
 		},
 		onUnhealthy: func(detail string) {
 			ui.Verbosef("dockerd not ready: %s", detail)
@@ -276,7 +280,7 @@ func StartDockerdIfPresent(
 		cleanup: func(cleanupCtx context.Context) error {
 			return cleanDockerdResidue(cleanupCtx, sb)
 		},
-		timeout:            resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout),
+		timeout:            resolvedTimeout,
 		pollInterval:       dockerdPollInterval,
 		alreadyHealthyNote: "using already running dockerd",
 		readyNote:          "dockerd is ready",
@@ -305,7 +309,41 @@ func dockerdReadyRequest() guest.HTTPRequest {
 // endpoint. A missing socket or unresponsive daemon is unhealthy with a
 // diagnostic detail, never a fatal error.
 func probeDockerdReady(ctx context.Context, sb msb.Sandbox) (bool, string) {
-	if _, err := guesthelper.Do(ctx, sb, dockerdReadyRequest()); err != nil {
+	_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest())
+	return classifyDockerdProbe(err)
+}
+
+// probeDockerdReadyForReuse is the idempotency pre-check: the short per-probe
+// bound means one timeout can be transient, so retry timed-out probes within
+// the readiness window. A connection or HTTP-status failure confirms the
+// engine is not serving and lets the caller replace it.
+func probeDockerdReadyForReuse(
+	ctx context.Context,
+	sb msb.Sandbox,
+	timeout, pollInterval time.Duration,
+) (bool, string) {
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest())
+		healthy, detail := classifyDockerdProbe(err)
+		if healthy || !errors.Is(err, guesthelper.ErrTimeout) {
+			return healthy, detail
+		}
+		if !time.Now().Before(deadline) {
+			return false, detail
+		}
+		select {
+		case <-ctx.Done():
+			return false, detail
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+// classifyDockerdProbe turns a Docker API probe error into the readiness
+// outcome.
+func classifyDockerdProbe(err error) (bool, string) {
+	if err != nil {
 		return false, fmt.Sprintf("dockerd readiness probe failed: %v", err)
 	}
 	return true, ""
