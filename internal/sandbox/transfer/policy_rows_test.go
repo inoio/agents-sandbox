@@ -82,3 +82,12 @@ func TestRowTableTakesTheConsentOfTheFirstRowThatDecidesThePath(t *testing.T) {
 	_, ok = table.consentFor(table.receiver, []string{"c"}, nil, nil)
 	require.False(t, ok)
 }
+
+func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}
+
+	require.True(t, table.reviews([]string{"a"}))
+	require.False(t, table.reviews([]string{"b"}), "a row may only name a path")
+	require.False(t, table.reviews([]string{"c"}))
+}

@@ -35,6 +35,48 @@ func egressAllowWrite(t *testing.T, finding Finding) Write {
 	return Write{}
 }
 
+func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
+	const hint = `env_key = "CORP_API_KEY"`
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
+		EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example"},
+	}
+	for name, test := range map[string]struct {
+		agent  string
+		strict bool
+		source string
+		says   bool
+	}{
+		"strict codex":          {agent: "codex", strict: true, source: ".codex/config.toml", says: true},
+		"switch off":            {agent: "codex", source: ".codex/config.toml"},
+		"another file":          {agent: "codex", strict: true, source: ".codex/other.json"},
+		"with a write-back":     {agent: "opencode2", strict: true, source: ".config/opencode/opencode.jsonc"},
+		"an agent with no rows": {agent: "pi", strict: true, source: ".codex/config.toml"},
+	} {
+		credential.Source = test.source
+		findings := ObservationFindings(SessionFacts{
+			Agent: test.agent, StrictTransfer: test.strict,
+			ReadBack: readback.ReadBack{Static: []readback.Credential{credential}},
+		})
+
+		require.Len(t, findings, 1, name)
+		require.Equal(t, test.says, strings.Contains(findings[0].Writes[0].Text, hint), name)
+		require.Contains(t, findings[0].Writes[0].Text, "The per-slug user config scopes this secret", name)
+		require.Equal(t, test.says, strings.Contains(findings[0].Writes[0].Text, "Your launcher config"), name)
+	}
+
+	// Only the name the unsaved file holds is named by hand.
+	credential.Source = ".codex/config.toml"
+	other := credential
+	other.Source, other.EnvVar = ".codex/other.json", "OTHER_API_KEY"
+	findings := ObservationFindings(SessionFacts{
+		Agent: "codex", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{credential, other}},
+	})
+	require.Len(t, findings, 2)
+	require.NotContains(t, findings[1].Writes[0].Text, "env_key")
+}
+
 // TestObservationNetworkDiffNeverWidens: the proposed allow set is the current
 // allow set plus only the destinations the session used, so a user-set entry is
 // never removed and never dropped in favor of a broader profile.

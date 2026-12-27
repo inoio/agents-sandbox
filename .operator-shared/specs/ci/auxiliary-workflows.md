@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the auxiliary GitHub workflows that never gate a release: `codeql.yml` scanning, `fuzz.yml` target discovery and budgets, and `backport-audit.yml`''s missing-backport detection.'
-read_if: 'Changing `.github/workflows/codeql.yml`/`fuzz.yml`/`backport-audit.yml`, the CodeQL languages/path filter/default-setup state, the `make fuzz` target or its knobs, or `devtool backport-audit`/`open-backport-pr` (`internal/devtool/backport`) and the `[Tracker] Missing backports` issue.'
+description: 'Contract for the auxiliary GitHub workflows that never gate a release: `codeql.yml` scanning, `fuzz.yml` target discovery and budgets, `scheduled-failure.yml`''s failure issues, and `backport-audit.yml`''s missing-backport detection.'
+read_if: 'Changing `.github/workflows/scheduled-failure.yml` or `ci/report-scheduled-failure.sh`, or adding a `schedule:` trigger to any workflow. Changing `.github/workflows/codeql.yml`/`fuzz.yml`/`backport-audit.yml`, the CodeQL languages/path filter/default-setup state, the `make fuzz` target or its knobs, or `devtool backport-audit`/`open-backport-pr` (`internal/devtool/backport`) and the `[Tracker] Missing backports` issue.'
 ---
 
 # Auxiliary workflows
@@ -66,3 +66,13 @@ The workflow only sequences the two commands that own the logic — **`devtool b
 The tracker is found with `gh issue list --state open` and an exact title match on `[Tracker] Missing backports` (GitHub tokenizes `[Tracker]` away, so a title search's first hit is not trustworthy), created when debt appears, and pinned with the `pinIssue` GraphQL mutation (`unpinIssue` before close); the porter gets its number as `BACKPORT_TRACKER_ISSUE`. Its body is rewritten from this run's audit output on every run while debt remains, and once the debt clears it is unpinned and closed, and a later run recreates it. It is the workflow's only notification surface.
 
 A backport PR the workflow opens is authored by `GITHUB_TOKEN`, so its own workflow run parks at `action_required` until a maintainer approves it — expected, not a bug (see [github-workflow](../../guides/github-workflow.md)).
+
+## Scheduled failure reports
+
+`.github/workflows/scheduled-failure.yml` listens on `workflow_run` for every workflow that has a `schedule:` trigger (`ci`, `msb`, `CodeQL`, `fuzz`, `backport-audit`) and runs `ci/report-scheduled-failure.sh`. A new scheduled workflow must be added to its list; `make scheduled-failure-test` fails otherwise. GitHub triggers it only from the default branch's copy.
+
+- **Reported**: a run on `main` with event `schedule` and conclusion `failure`, `timed_out`, or `startup_failure`. Dispatches, pushes, and cancelled runs are not.
+- **Issue**: one per workflow, titled `[Scheduled failure] <workflow>`, matched by exact title and the `github-actions` author. The first failure opens it; later ones comment with the run attempt, commit, and failed jobs.
+- **Closing**: manual. A later green run leaves it open so an intermittent failure stays visible.
+- **Duplicates**: a per-workflow concurrency group serializes scheduled non-green runs; all other completions get their own group so they cannot displace a pending report.
+- **Permissions**: `actions: read`, `contents: read`, `issues: write` on the one job. Run values reach the script through `env`, never interpolated into `run:`.

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestCoveragePatchScript(t *testing.T) {
@@ -226,13 +228,7 @@ func TestCoveragePatchScript(t *testing.T) {
 		repo := seedCoveragePatchRepo(t)
 		marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
 		hook := filepath.Join(t.TempDir(), "fsmonitor.sh")
-		if err := os.WriteFile(
-			hook,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write fsmonitor hook: %v", err)
-		}
+		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"))
 		gitConfig(t, repo.Dir(), "core.fsmonitor", hook)
 
 		result := RunScript(
@@ -367,13 +363,7 @@ func TestCoveragePatchScript(t *testing.T) {
 				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n")
 		marker := filepath.Join(t.TempDir(), "external-diff-ran")
 		externalDiff := filepath.Join(t.TempDir(), "external-diff.sh")
-		if err := os.WriteFile(
-			externalDiff,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write external diff program: %v", err)
-		}
+		testutil.WriteExecutable(t, externalDiff, []byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"))
 
 		result := RunScript(
 			t,
@@ -534,13 +524,7 @@ func TestCoveragePatchScript(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		if err := os.WriteFile(
-			hook,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write reference-transaction hook: %v", err)
-		}
+		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"))
 
 		result := RunScript(
 			t,
@@ -706,13 +690,7 @@ func TestCoveragePatchScript(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		if err := os.WriteFile(
-			hook,
-			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
-			0o755,
-		); err != nil {
-			t.Fatalf("write post-index-change hook: %v", err)
-		}
+		testutil.WriteExecutable(t, hook, []byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"))
 		stale := time.Unix(1, 0)
 		staleFile := func(path string) {
 			t.Helper()

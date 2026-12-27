@@ -3,6 +3,7 @@ package transfer
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
 import (
+	"regexp"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -76,9 +77,10 @@ type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.Tra
 // policyRow is one reviewed path of a policy. A row decides the path its
 // segments spell; a deeper row also decides every path below it. A nil decision
 // leaves the path unreviewed while naming its segments. The row also carries the
-// write-back rules for its path, so authorization, comparison, and consent are
+// write-back rules for its path, so authorization, comparison, consent, and effect are
 // one definition: compare holds the path (and, for compareBelow, everything
-// below it) at the baseline's value, and consent names what an addition at the path needs.
+// below it) at the baseline's value, consent names what an addition at the path
+// needs, and effect says what the setting does for the user who chooses.
 type policyRow struct {
 	path    []segment
 	deeper  bool
@@ -87,6 +89,11 @@ type policyRow struct {
 	// compareBelow extends compare to every path below the row's.
 	compareBelow bool
 	consent      rowConsent
+	// effect says what a value at the path changes for the user; nil for a row
+	// nobody classified, which gets no recommendation.
+	effect rowEffect
+	// part says how an import divides what the row matches.
+	part partRule
 }
 
 // comparingExactly returns the row with an exact write-back comparison of its
@@ -132,11 +139,29 @@ func (r policyRow) spells(keyPath []string) bool {
 }
 
 func row(decide rowDecision, path ...segment) policyRow {
-	return policyRow{path: path, deeper: false, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+	return policyRow{
+		path:         path,
+		deeper:       false,
+		decide:       decide,
+		compare:      CompareNone,
+		compareBelow: false,
+		consent:      nil,
+		effect:       nil,
+		part:         dividedByRows,
+	}
 }
 
 func rowAndBelow(decide rowDecision, path ...segment) policyRow {
-	return policyRow{path: path, deeper: true, decide: decide, compare: CompareNone, compareBelow: false, consent: nil}
+	return policyRow{
+		path:         path,
+		deeper:       true,
+		decide:       decide,
+		compare:      CompareNone,
+		compareBelow: false,
+		consent:      nil,
+		effect:       nil,
+		part:         dividedByRows,
+	}
 }
 
 // Decisions that read only the value.
@@ -168,6 +193,10 @@ func inSetRow(values []string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return inSet(node, values) })
 }
 
+func matchingRow(pattern *regexp.Regexp) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision { return matches(node, pattern) })
+}
+
 func numberRow(low, high float64, integer bool) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision { return numberIn(node, low, high, integer) })
 }
@@ -196,6 +225,17 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 		}
 	}
 	return unreviewed()
+}
+
+// reviews reports whether the row that decides keyPath has a decision of its
+// own, rather than only naming it.
+func (t rowTable) reviews(keyPath []string) bool {
+	for _, candidate := range t.rows {
+		if candidate.matches(keyPath) {
+			return candidate.decide != nil
+		}
+	}
+	return false
 }
 
 // compareMode is the comparison of the first row that carries one and covers

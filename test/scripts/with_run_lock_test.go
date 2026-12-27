@@ -26,6 +26,7 @@ func lockEnvironment(t *testing.T, dir string, env map[string]string) map[string
 		"RUN_LOCK_HEARTBEAT_SECONDS":  "30",
 		"RUN_LOCK_STALE_SECONDS":      "600",
 		"RUN_LOCK_TERM_GRACE_SECONDS": "10",
+		"RUN_LOCK_WAIT_SECONDS":       "0",
 	}
 	maps.Copy(pinned, env)
 	return pinned

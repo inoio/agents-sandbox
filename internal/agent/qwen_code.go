@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // qwenCodeName is the canonical registry name of the Qwen Code CLI. Its binary
@@ -41,20 +43,12 @@ const qwenCodeLauncherShim = `printf '%s\n' '#!/bin/sh' 'exec ` + qwenCodeInstal
 	`> /opt/agents-sandbox/bin/qwen && chmod 755 /opt/agents-sandbox/bin/qwen`
 
 // qwenCodeSystemSettingsEnv relocates qwen's system settings file, the scope
-// that outranks user and project settings. It is set in the image so the file
-// can live under the install dir: only toolDir is copied from the agent stage
-// into the runner image, so the default /etc/qwen-code/settings.json would be
-// dropped.
+// that outranks user and project settings, so a base image's
+// /etc/qwen-code/settings.json is not overwritten.
 const qwenCodeSystemSettingsEnv = "QWEN_CODE_SYSTEM_SETTINGS_PATH"
 
-// qwenCodeSystemSettingsPath is the system settings file the image bakes,
-// under the copied tool tree (see qwenCodeSystemSettingsEnv).
+// qwenCodeSystemSettingsPath is the system settings file the image carries.
 const qwenCodeSystemSettingsPath = qwenCodeInstallDir + "/system-settings.json"
-
-// qwenCodeDisableUpdates turns off qwen's update check and auto-install in the
-// system settings file: the sandbox pins the baked version and offers upgrades
-// itself.
-const qwenCodeDisableUpdates = `printf '%s\n' '{"general":{"enableAutoUpdate":false}}' > ` + qwenCodeSystemSettingsPath
 
 type qwenCodeProfile struct{}
 
@@ -69,8 +63,7 @@ func (qwenCodeProfile) Experimental() bool    { return true }
 func (qwenCodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
 		VersionArg: versionArgFor(qwenCodeName),
-		// Qwen has no env switch for its update check; qwenCodeDisableUpdates
-		// writes the system settings file and this points qwen at it.
+		// The file ReportingHooks returns.
 		AgentEnv: map[string]string{qwenCodeSystemSettingsEnv: qwenCodeSystemSettingsPath},
 		InstallCommand: qwenCodeResolveAsset + ` && ` +
 			`qwen_dir=/tmp/qwen-code && mkdir -p "$qwen_dir" && ` +
@@ -81,15 +74,13 @@ func (qwenCodeProfile) ImageSpec() ImageSpec {
 			`mkdir -p ` + qwenCodeInstallDir + ` && ` +
 			`tar -xzf "$qwen_dir/$qwen_asset" -C ` + qwenCodeInstallDir + ` --strip-components=1 && rm -rf "$qwen_dir" && ` +
 			qwenCodeLauncherShim + ` && ` +
-			qwenCodeDisableUpdates + ` && ` +
 			`/opt/agents-sandbox/bin/qwen --version`,
 		RequiresNode: false,
 		// qwen keeps its sessions, managed tools, and caches under ~/.qwen on the
 		// home volume, so the tool tree stays root-owned.
 		OwnsToolTree: false,
 		// The bundled Node and the prebuilt native modules link the C++ runtime.
-		RuntimeLibs:   []string{"libstdc++.so.6", "libgcc_s.so.1"},
-		RunnerCommand: "",
+		RuntimeLibs: []string{"libstdc++.so.6", "libgcc_s.so.1"},
 	}
 }
 
@@ -166,4 +157,20 @@ func (qwenCodeProfile) ParseVersion(stdout string) (string, error) {
 // the global instructions and the command, skill, subagent, and workflow trees.
 func (qwenCodeProfile) InstructionPaths() []string {
 	return []string{"QWEN.md", agentsRulesFileName, commandsDirName, skillsDirName, agentsDirName, "workflows/"}
+}
+
+// ReportingHooks is qwen's system settings file. Its hooks report the end of a
+// turn, a failed turn, and a request for input, which is an approval or a
+// question; they run beside the user's and without a trust prompt. The update
+// check is off, for which qwen has no environment variable: the sandbox pins the
+// baked version and offers upgrades itself.
+func (qwenCodeProfile) ReportingHooks() HookFile {
+	return jsonHookFile(qwenCodeSystemSettingsPath, map[string]any{
+		"general": map[string]any{"enableAutoUpdate": false},
+		hooksKey: map[string]any{
+			hookStop:              reportGroup(guest.EventDone, ""),
+			hookStopFailure:       reportGroup(guest.EventError, ""),
+			hookPermissionRequest: reportGroup(guest.EventInput, ""),
+		},
+	})
 }

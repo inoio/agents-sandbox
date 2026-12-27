@@ -165,6 +165,15 @@ legacy `KEY=value@host` format has no place for it.
 
 Changing the list changes the sandbox's secret fingerprint, so the next run recreates the project VM once.
 
+Two imports limit a provider API key to `api-key`, `authorization`, `x-api-key`, and `x-goog-api-key`: the opencode2
+config copy with `experimental.strict-config-transfer` on, and learn mode moving a key out of codex's or claude-code's
+login store. A provider whose SDK package has not been reviewed for the header it uses, such as `perplexity`, gets no
+limit. The strict copy limits a token it knows the header of to that header alone: an MCP server's header token,
+claude-code's API key or token, and codex's `experimental_bearer_token` (`authorization`). The default config copy adds no limit. Otherwise learn mode limits a new secret to the headers it observed or knows for the key, if any, and `config harden` keeps a secret's list. If a client sends the
+key in another header, add that header to `header_fields`. A declaration you already have is not rewritten; an
+`{env:NAME}` provider key in opencode2 uses one with `header_fields` only if the list names all four headers, and
+codex's `env_key` only if the list names `authorization`.
+
 ## Registry and Basic authentication
 
 You can authenticate to a Docker registry, or any service that uses HTTP Basic authentication, with the placeholder

@@ -1,8 +1,11 @@
 package testutil
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,6 +201,27 @@ func TestWritePath_OverwritesExisting(t *testing.T) {
 	}
 	if string(got) != "new" {
 		t.Errorf("file content = %q, want %q", got, "new")
+	}
+}
+
+// Without the helper's lock, a concurrently forked child inherits the write
+// descriptor and a few percent of these executions fail with ETXTBSY
+// (golang/go#22315).
+func TestWriteExecutableCanRunWhileOtherTestsFork(t *testing.T) {
+	t.Parallel()
+	const writers, runsPerWriter = 8, 100
+	dir := t.TempDir()
+	for writer := range writers {
+		t.Run(strconv.Itoa(writer), func(t *testing.T) {
+			t.Parallel()
+			for run := range runsPerWriter {
+				path := filepath.Join(dir, fmt.Sprintf("script-%d-%d", writer, run))
+				WriteExecutable(t, path, []byte("#!/bin/sh\nexit 0\n"))
+				if err := exec.Command(path).Run(); err != nil {
+					t.Fatalf("run %s: %v", path, err)
+				}
+			}
+		})
 	}
 }
 
@@ -398,5 +422,20 @@ func TestUnsetEnvRestoresTheVariableOnCleanup(t *testing.T) {
 	value, ok := os.LookupEnv(name) //testenv:allow asserts UnsetEnv restored the variable on cleanup
 	if !ok || value != "original" {
 		t.Errorf("after cleanup %s = %q (present=%v), want %q present", name, value, ok, "original")
+	}
+}
+
+func TestWriteExecutableOpensTheFileToItsOwnerAlone(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "script")
+
+	WriteExecutable(t, path, []byte("#!/bin/sh\n"))
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode&0o077 != 0 || mode&0o700 != 0o700 {
+		t.Errorf("mode = %o, want the owner alone to read, write, and execute", mode)
 	}
 }

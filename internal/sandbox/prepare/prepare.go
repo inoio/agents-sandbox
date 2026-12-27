@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hostenv"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/interceptconflict"
 	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -80,6 +81,9 @@ type Session struct {
 	// HomeProvisioned is false when this run did not provision the home
 	// completely, so LauncherHomeFiles is not what it holds.
 	HomeProvisioned bool
+	// UnappliedHomeFiles are the home files, by VM path, changed on the host
+	// since the VM started, which it does not hold as the host has them.
+	UnappliedHomeFiles []string
 	// ProvisioningGeneration is the key's provisioning generation this run's
 	// provisioning advanced to (learn.GuardProvisioning); 0 without one.
 	ProvisioningGeneration uint64
@@ -447,6 +451,7 @@ func newSession(
 		OfferBootMaxMemoryMiB: offerBootMaxMemoryMiB,
 		LauncherHomeFiles:     launcherHomeFiles,
 		HomeProvisioned:       homeProvisioned,
+		UnappliedHomeFiles:    plan.configFiles.UnappliedHomeFiles(),
 		// Set by PrepareSandbox from the setup and ensure-vm stages.
 		ProvisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
 		StartupKeepAlive:       nil,
@@ -1071,8 +1076,8 @@ func assessReconfig(
 	// before any prompt or VM read: the runtime re-enables interception to
 	// substitute secret placeholders, so a recreate cannot honour `off`, and the
 	// user must not be prompted for one that will fail.
-	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
-		return reconfigAssessment{}, fmt.Errorf("network config: %w", err)
+	if err := validateNetworkWithSecrets(paths, opts, home.env.Secrets); err != nil {
+		return reconfigAssessment{}, err
 	}
 	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
 	if err != nil {
@@ -1112,6 +1117,20 @@ func assessReconfig(
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}
 	return reconfigAssessment{configFiles: configFiles, live: live, opts: opts}, nil
+}
+
+// validateNetworkWithSecrets refuses a network policy the run cannot apply
+// beside its secrets.
+func validateNetworkWithSecrets(
+	paths configpaths.ConfigPaths, opts options.RunOptions, secrets []msb.SecretEntry,
+) error {
+	launch := interceptconflict.Launch{
+		Paths: paths, Slug: opts.ConfigSlug, Agent: opts.Agent, Policy: opts.Network,
+	}
+	if err := launch.Validate(secrets); err != nil {
+		return fmt.Errorf("network config: %w", err)
+	}
+	return nil
 }
 
 // resolveImageDispositionStage assesses the reconfiguration facts once and
@@ -1744,7 +1763,7 @@ func setupSandboxStage(
 // guardWriteBackBaseline provisions the home through learn.GuardProvisioning
 // for an agent with a write-back policy, which drops the strict write-back
 // baseline of the key's learning session once this run provisioned different
-// agent config, or not all of it, and tells the user why that session's
+// agent config, or not all of it, or left a unit file unapplied, and tells the user why that session's
 // config will not be saved. It returns the provisioning generation.
 func guardWriteBackBaseline(
 	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
@@ -1756,7 +1775,8 @@ func guardWriteBackBaseline(
 	}
 	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
 		provision()
-		return launcherHomeFilesOf(configFiles)
+		files, provisioned := launcherHomeFilesOf(configFiles)
+		return files, provisioned && !learn.LacksUnitFile(policy, configFiles.UnappliedHomeFiles())
 	})
 	switch {
 	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):

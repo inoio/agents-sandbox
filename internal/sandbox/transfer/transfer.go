@@ -39,13 +39,15 @@ const (
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"
 	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
-	// ReasonOmittedEntryReferenced marks a setting that refers to an entry the seed leaves out.
-	ReasonOmittedEntryReferenced TransferReason = "omitted-entry-referenced"
-	// ReasonOmittedEntryChanged marks an entry that changed after the user chose to leave it out.
+	// ReasonOmittedEntryChanged marks an entry that changed after the user was asked about it.
 	ReasonOmittedEntryChanged TransferReason = "omitted-entry-changed"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
 	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
+	// ReasonCredentialEndpointPort marks a credential for an https endpoint on
+	// a port the runtime substitutes no secret on.
+	//nolint:gosec // G101: a reason code, not a credential
+	ReasonCredentialEndpointPort TransferReason = "credential-endpoint-port"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialConflict    TransferReason = "credential-conflict"
 	ReasonDependencyMissing     TransferReason = "dependency-missing"
@@ -80,10 +82,20 @@ type Decision struct {
 	// decision binds, and the secret a refusal for a missing declaration
 	// lacks; nil otherwise.
 	Binding *CredentialBinding
-	// ChildrenDecided marks a container whose every child a row decides, so
-	// the shape rules for the container as a whole do not apply.
+	// ChildrenDecided marks a container whose every child a row decides, or a
+	// leaf whose domain holds no credential, so the shape rules, which go by the
+	// key's wording, do not apply to it.
 	//exhaustruct:optional
 	ChildrenDecided bool
+	// Meaning replaces the reason's generic meaning in a refusal; empty keeps
+	// it. It never holds a value of the document.
+	//exhaustruct:optional
+	Meaning string
+	// CredentialHelper marks a refused command that yields a credential. A
+	// write-back never saves it: it leaves it out, and refuses only a changed one
+	// that a user pattern covers.
+	//exhaustruct:optional
+	CredentialHelper bool
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -102,6 +114,26 @@ type CredentialBinding struct {
 	// empty for any.
 	//exhaustruct:optional
 	HeaderField string
+	// KeyHeaders are the headers a key outside a header is limited to, empty
+	// for any.
+	//exhaustruct:optional
+	KeyHeaders []string
+	// RenamedTo, when set, is the member that names EnvVar in place of the
+	// literal credential, for a harness that expands no placeholder.
+	//exhaustruct:optional
+	RenamedTo string
+	// Form is the spelling of a reference.
+	//exhaustruct:optional
+	Form ReferenceForm
+}
+
+// HeaderFields returns the headers the binding's secret is limited to, empty
+// for any.
+func (b CredentialBinding) HeaderFields() []string {
+	if b.HeaderField != "" {
+		return []string{b.HeaderField}
+	}
+	return b.KeyHeaders
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -182,8 +214,8 @@ type TransferPolicy interface {
 	// setting, as dotted key paths, v1 first; a unit carrying both refuses.
 	SpellingPairs() [][2]string
 	// StaticSegment reports whether the last segment of path is a member name
-	// the policy names statically, so a refusal location may show it. Every
-	// other segment renders as "<key N>".
+	// the policy names statically, which a refusal location always shows and the
+	// member-key checks exempt.
 	StaticSegment(path []string) bool
 	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
@@ -222,6 +254,7 @@ func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
 var transferPolicies = map[string]func() TransferPolicy{
 	"opencode2":   opencode2TransferPolicy,
 	"claude-code": claudeCodeTransferPolicy,
+	"codex":       codexTransferPolicy,
 }
 
 // PolicyFor returns the reviewed transfer policy for a harness.
@@ -256,15 +289,37 @@ type TransferRequest struct {
 	// UnitDocuments are the parsed documents of the other files the harness
 	// merges with this one: a name one of them declares resolves here too.
 	UnitDocuments []*configdecode.TransferDocument
-	// Omit lists the decoded paths of whole entries (from OmittableEntries) the
-	// seed leaves out: they are removed before the walk, and a remaining
-	// setting that refers to one refuses the file.
+	// LeftOut are the paths of the settings the user switched off in this file
+	// (ReviewImport): they are removed before the walk, with the tables that
+	// empties. A remaining setting may mention them.
 	//exhaustruct:optional
-	Omit []OmitEntry
-	// OmitNames are the names of every entry the seed leaves out of the whole
-	// unit, so a setting in this file that refers to one refuses it too.
+	LeftOut [][]string
+	// PruneHooks, when set, is the fingerprint of the hooks table the user
+	// reviewed (ReviewHooks): the handlers not among KeptHooks are removed before
+	// the walk. A table that changed since, or a kept handler that can no longer
+	// run, refuses the file.
 	//exhaustruct:optional
-	OmitNames []string
+	PruneHooks string
+	// KeptHooks are the positions (Hook.Position) of the handlers the user
+	// selected.
+	//exhaustruct:optional
+	KeptHooks []int
+	// PrunePlugins, when its Fingerprint is set, removes the plugin entries the
+	// user left out after ReviewPlugins.
+	//exhaustruct:optional
+	PrunePlugins PluginSelection
+	// HookScripts decides the scripts the pruned hooks may call, as the review did.
+	HookScripts HookScripts
+	// SetAsideUnreviewed removes each unreviewed setting the user did not
+	// authorize from the content instead of refusing the file for it, and lists
+	// it in TransferResult.SetAside. Every other setting is still decided with
+	// the whole file in view.
+	//exhaustruct:optional
+	SetAsideUnreviewed bool
+	// authorizeAll walks as if the user had authorized every unreviewed
+	// setting, which leaves what the walk refuses in any case.
+	//exhaustruct:optional
+	authorizeAll bool
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -277,11 +332,25 @@ type HeaderSecret struct {
 // TransferRefusal is one value-free refusal.
 type TransferRefusal struct {
 	Reason TransferReason
-	// Location is rendered for display: a statically named policy segment or
-	// "<key N>". It never holds a decoded key or a value.
+	// Location is rendered for display: a key name that is safe to print or
+	// "<key N>". It never holds a value.
 	Location []string
 	// Offset is the byte offset in the input, -1 when the refusal has none.
 	Offset int
+	// Meaning replaces the reason's generic meaning; empty keeps it.
+	//exhaustruct:optional
+	Meaning string
+	// Lacks is the secret a bare variable name refers to and nothing declares,
+	// when the name can be shown.
+	//exhaustruct:optional
+	Lacks *CredentialBinding
+	// path is the decoded path of the refused setting, nil for a refusal of the
+	// whole file.
+	//exhaustruct:optional
+	path []string
+	// keys are the walked keys Location is rendered from, until it is.
+	//exhaustruct:optional
+	keys []int
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
@@ -295,9 +364,9 @@ type CredentialReference struct {
 	Hosts    []string
 	Host     string
 	Form     ReferenceForm
-	// HeaderField is the header the reference sits in, empty outside a header.
+	// HeaderFields are the headers the reference is sent in, empty for any.
 	//exhaustruct:optional
-	HeaderField string
+	HeaderFields []string
 }
 
 // BoundBy reports whether the declarations still bind the reference the way the
@@ -309,7 +378,7 @@ func (r CredentialReference) BoundBy(
 	hosts map[string][]string, headers map[string]envsecret.HeaderScope, literal map[string]bool,
 ) bool {
 	// An undeclared name has no scopes, so none covers the host.
-	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderField)
+	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderFields)
 	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(scopes, r.Host)) > 0
 }
 
@@ -334,21 +403,34 @@ type TransferResult struct {
 	// order; the seed may offer to create them.
 	Missing  []MissingSecret
 	Approved [][]string
-	// Omitted holds the decoded path of each entry the walk left out.
-	Omitted [][]string
+	// DroppedState holds the path of each piece of the harness's own state the
+	// walk removed.
+	DroppedState [][]string
+	// SetAside holds the topmost path of each unreviewed setting left out under
+	// TransferRequest.SetAsideUnreviewed, and of each credential helper.
+	// Original still holds them; Installed and Content never do.
+	SetAside [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
+	// removedCredentials are the values that may be credentials of the settings
+	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
+	removedCredentials []string
+	// stored are the literal credentials the walk classified, also of a walk
+	// that refuses and so replaces none.
+	stored []HeaderSecret
+	// storedValues are those credentials themselves, of any length.
+	storedValues []string
 }
 
-// MissingSecret is a secret an {env:NAME} reference needs and nothing declares:
-// the env-var name, the host it would be sent to, the one header it would be
+// MissingSecret is a secret a reference needs and nothing declares:
+// the env-var name, the host it would be sent to, the headers it would be
 // limited to (empty for any), and the path of the reference.
 type MissingSecret struct {
-	EnvVar      string
-	Host        string
-	HeaderField string
-	Path        []string
+	EnvVar       string
+	Host         string
+	HeaderFields []string
+	Path         []string
 }
 
 // DeclarablePath is an unreviewed path the walk refused: its decoded key path,
@@ -368,17 +450,34 @@ type staticLocation struct {
 
 // transferWalk is what the walk collected.
 type transferWalk struct {
-	document   *configdecode.TransferDocument
-	automatic  bool
-	refusals   []TransferRefusal
-	statics    []staticLocation
-	references []CredentialReference
-	approved   [][]string
+	// removedCredentials is TransferResult.removedCredentials.
+	removedCredentials []string
+	document           *configdecode.TransferDocument
+	automatic          bool
+	refusals           []TransferRefusal
+	statics            []staticLocation
+	references         []CredentialReference
+	approved           [][]string
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
 	missing      []MissingSecret
-	omitted      [][]string
+	droppedState [][]string
+	setAside     [][]string
+	// keys are the member names the walk visited, in document order.
+	keys []walkedKey
+}
+
+// walkedKey is one visited member name, kept until a refusal location needs it.
+type walkedKey struct {
+	path  []string
+	named bool
+}
+
+// stateDropper is the optional policy role that removes what a harness keeps in
+// its config beside the user's settings. It returns the paths to report.
+type stateDropper interface {
+	DropState(document *configdecode.TransferDocument) [][]string
 }
 
 // Transfer walks one file through its harness's policy and the user path tier
@@ -397,24 +496,44 @@ func Transfer(req TransferRequest) TransferResult {
 		Declarable: walk.declarable,
 		Missing:    walk.missing,
 		Automatic:  walk.automatic,
-		Omitted:    walk.omitted,
+
+		DroppedState: walk.droppedState,
+		SetAside:     walk.setAside,
+	}
+	for _, static := range walk.statics {
+		result.storedValues = append(result.storedValues, static.value)
+		// A literal bound to no secret refuses and stores nothing.
+		if len(static.binding.Hosts) > 0 {
+			result.stored = append(result.stored, HeaderSecret{Path: static.path, Host: static.binding.Hosts[0]})
+		}
 	}
 	if len(walk.refusals) > 0 {
 		return result
 	}
 	result.Original = cloneTransferDocument(walk.document)
+	removeSettings(walk.document, walk.setAside)
 	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
 	if !replaced {
 		result.Refusals = []TransferRefusal{refusal}
 		return result
 	}
 	result.Credentials = credentials
+	result.removedCredentials = walk.removedCredentials
 	result.References = walk.references
-	// Encode fails only for a nil or a TOML document, and the walk parsed this
-	// one as JSON or YAML.
+	// Encode fails only for a tree no parser produces, and the walk parsed this
+	// one.
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
 	result.Dependencies = ReferenceNames(walk.document.Root)
+	// ReferenceNames does not know a bare variable name, such as codex's env_key
+	// or an opencode2 env list entry, as a reference.
+	for _, reference := range walk.references {
+		if reference.EnvVar != "" {
+			result.Dependencies = append(result.Dependencies, reference.EnvVar)
+		}
+	}
+	slices.Sort(result.Dependencies)
+	result.Dependencies = slices.Compact(result.Dependencies)
 	return result
 }
 
@@ -434,21 +553,27 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
-	removed, changed := omitEntries(document, req.Omit)
-	walk.omitted = removed
+	if dropper, ok := policy.(stateDropper); ok {
+		walk.droppedState = dropper.DropState(document)
+	}
+	walk.removedCredentials = credentialsAt(document, req.LeftOut)
+	changed := false
+	if req.PruneHooks != "" {
+		changed = EntryFingerprint(document, []string{keyHooks}) != req.PruneHooks ||
+			!pruneHooks(document, req.HookScripts, req.KeptHooks)
+	}
+	if selection := req.PrunePlugins; selection.Fingerprint != "" {
+		if pluginFingerprint(document) == selection.Fingerprint {
+			prunePlugins(document, selection.Left)
+		} else {
+			changed = true
+		}
+	}
+	// After the pruning, whose fingerprints are of the whole file.
+	removeSettings(document, req.LeftOut)
 	if changed {
 		walk.refusals = []TransferRefusal{
 			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
-		}
-		return walk
-	}
-	names := slices.Clone(req.OmitNames)
-	for _, path := range removed {
-		names = append(names, path[len(path)-1])
-	}
-	if referencesAny(document.Root, names) {
-		walk.refusals = []TransferRefusal{
-			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
 		}
 		return walk
 	}
@@ -474,13 +599,45 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 			LiteralPlaceholders: req.LiteralPlaceholders,
 			UnitDocuments:       req.UnitDocuments,
 		},
-		walk:             &walk,
-		unnamed:          0,
-		assumeAuthorized: false,
+		walk:               &walk,
+		assumeAuthorized:   req.authorizeAll,
+		at:                 nil,
+		setAsideUnreviewed: req.SetAsideUnreviewed,
 	}
 	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
 	visitor.visitContainer(nil, nil, document.Root, memberName{key: "", named: true, offset: -1, own: false})
+	walk.renderLocations(policy, req)
 	return walk
+}
+
+// renderLocations names every refusal's location. It does nothing without a
+// refusal, so that a clean walk collects no credentials.
+func (w *transferWalk) renderLocations(policy TransferPolicy, req TransferRequest) {
+	// gomutants:disable-next-line INTEGER_DECREMENT,BRANCH_IF reason="the early return only saves work: without a refusal there is no location to name"
+	if len(w.refusals) == 0 {
+		return
+	}
+	// Parsed afresh: a key may spell a value the walk removed from its document.
+	format, _ := configdecode.FormatFor(path.Base(req.Path))
+	original, _ := configdecode.ParseTransfer(format, req.Content, readback.MaxHashedBytes)
+	credentials := documentCredentials(append(slices.Clone(req.UnitDocuments), original)...)
+	shown := make([]string, len(w.keys))
+	// unnamed numbers the keys a location hides, per document, in order.
+	unnamed := 0
+	for index, key := range w.keys {
+		if key.named || showsKeyName(policy, key.path, credentials) {
+			shown[index] = key.path[len(key.path)-1]
+			continue
+		}
+		unnamed++
+		shown[index] = "<key " + strconv.Itoa(unnamed) + ">"
+	}
+	for index, refusal := range w.refusals {
+		for _, key := range refusal.keys {
+			w.refusals[index].Location = append(w.refusals[index].Location, shown[key])
+		}
+		w.refusals[index].keys = nil
+	}
 }
 
 // parseRefusal maps a parse error to its refusal.
@@ -529,11 +686,13 @@ type transferVisitor struct {
 	patterns keypattern.Set
 	context  *PolicyContext
 	walk     *transferWalk
-	// unnamed numbers the keys no policy names, per document, in order.
-	unnamed int
 	// assumeAuthorized treats every path as user-authorized: a trial walk
 	// below an offered container sets it to see what accepting the offer leaves.
 	assumeAuthorized bool
+	// setAsideUnreviewed is TransferRequest.SetAsideUnreviewed.
+	setAsideUnreviewed bool
+	// at is the decoded path of the node being decided.
+	at []string
 }
 
 // segmentShower is the optional policy role that lets a refusal location print
@@ -560,7 +719,7 @@ type memberName struct {
 
 // visitContainer walks a container's members or elements.
 func (v *transferVisitor) visitContainer(
-	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName,
 ) {
 	// Only a container reaches the walk.
 	//exhaustive:ignore
@@ -569,8 +728,8 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			shown := named || shownSegment(v.policy, childDecoded)
-			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
+			childRendered := append(slices.Clone(rendered), len(v.walk.keys))
+			v.walk.keys = append(v.walk.keys, walkedKey{path: childDecoded, named: named})
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
 		}
@@ -584,14 +743,18 @@ func (v *transferVisitor) visitContainer(
 	}
 }
 
-// renderSegment returns a segment as a refusal location shows it: the member
-// name when the policy names it, else the next "<key N>".
-func (v *transferVisitor) renderSegment(name string, named bool) string {
-	if named {
-		return name
-	}
-	v.unnamed++
-	return "<key " + strconv.Itoa(v.unnamed) + ">"
+// showsKeyName reports whether a location may print the member name ending
+// keyPath, which the policy does not name statically: a name the policy shows or
+// a plain one, without a token run and holding none of the credentials.
+func showsKeyName(policy TransferPolicy, keyPath, credentials []string) bool {
+	name := keyPath[len(keyPath)-1]
+	return (shownSegment(policy, keyPath) && !holdsOpaqueRun(name) || PrintableName(name)) &&
+		!holdsAny(name, credentials)
+}
+
+// holdsAny reports whether name contains one of values.
+func holdsAny(name string, values []string) bool {
+	return slices.ContainsFunc(values, func(value string) bool { return strings.Contains(name, value) })
 }
 
 // refusesMemberKey records a refusal for a member name no policy names when it
@@ -599,7 +762,7 @@ func (v *transferVisitor) renderSegment(name string, named bool) string {
 // admits, when it names a stored secret. A dynamic key under a reviewed path
 // (a provider id, a permission pattern) is the policy's to judge by name, so
 // a deny rule for "*secret*" is not refused for its wording.
-func (v *transferVisitor) refusesMemberKey(name memberName, rendered []string, tier bool) bool {
+func (v *transferVisitor) refusesMemberKey(name memberName, rendered []int, tier bool) bool {
 	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL,BRANCH_IF reason="no reviewed opencode2 row names a key that holds a reference or a secret, and an element re-check refuses nothing its member did not (see visitContainer)"
 	if name.named || !name.own {
 		return false
@@ -629,7 +792,8 @@ func shapeKey(name memberName, tier bool) string {
 }
 
 // visit decides one node and walks into an admitted container.
-func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.TransferValue, name memberName) {
+func (v *transferVisitor) visit(decoded []string, rendered []int, node *configdecode.TransferValue, name memberName) {
+	v.at = decoded
 	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
 	var decision Decision
 	if container {
@@ -639,14 +803,18 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
-		// Only a missing declaration refuses with a binding: the secret that would satisfy it.
-		if decision.Binding != nil {
-			v.walk.missing = append(v.walk.missing, MissingSecret{
-				EnvVar: decision.Binding.EnvVar, Host: decision.Binding.Host,
-				HeaderField: decision.Binding.HeaderField, Path: slices.Clone(decoded),
-			})
+		if decision.CredentialHelper && v.setAsideUnreviewed {
+			v.setAsideHelper(decoded, container)
+			return
 		}
 		v.refuse(decision.Reason, rendered, node.Offset)
+		v.walk.refusals[len(v.walk.refusals)-1].Meaning = decision.Meaning
+		if decision.Binding != nil {
+			v.recordMissing(*decision.Binding, decoded)
+		}
+		return
+	}
+	if v.setsAside(decision, decoded, node, container) {
 		return
 	}
 	// A key that refuses on its own wording is never offered as declarable.
@@ -660,17 +828,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		key = ""
 	}
 	if tier && !v.userAuthorized(decoded, container) {
-		// A path whose own shape refuses, or a container a descendant of
-		// which would still refuse, is never offered: authorizing it could
-		// not clear the refusal.
-		if !v.admitsShape(rendered, node, container, key) {
-			return
-		}
-		if v.descendantsRefuse(decoded, rendered, node, name) {
-			return
-		}
-		v.refuse(ReasonUnsupportedPath, rendered, node.Offset)
-		v.walk.declarable = append(v.walk.declarable, DeclarablePath{Path: slices.Clone(decoded), Container: container})
+		v.visitUnauthorized(decoded, rendered, node, name, container, key)
 		return
 	}
 	switch decision.Disposition {
@@ -682,10 +840,9 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
-		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
+			Host: binding.Host, Form: binding.Form, HeaderFields: binding.HeaderFields(),
 		})
 		return
 	case Refuse, Allow, Unreviewed:
@@ -699,14 +856,88 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 }
 
+// visitUnauthorized walks a table with consent for single members member by
+// member, and refuses any other unreviewed node, offering its path where
+// authorizing it would clear the refusal.
+func (v *transferVisitor) visitUnauthorized(
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName, container bool, key string,
+) {
+	// A path whose own shape refuses, or a container a descendant of which
+	// would still refuse, is never offered: authorizing it could not clear the
+	// refusal.
+	if !v.admitsShape(rendered, node, container, key) {
+		return
+	}
+	if v.authorizesMembers(decoded, node) {
+		v.visitContainer(decoded, rendered, node, name)
+		return
+	}
+	if v.descendantsRefuse(decoded, rendered, node, name) {
+		return
+	}
+	v.refuse(ReasonUnsupportedPath, rendered, node.Offset)
+	v.walk.declarable = append(v.walk.declarable, DeclarablePath{Path: slices.Clone(decoded), Container: container})
+}
+
+// setsAside records an unreviewed node that is left out rather than refused, and
+// reports whether it did. A node inside a list has no path of its own to leave
+// out, so it refuses.
+func (v *transferVisitor) setsAside(
+	decision Decision, decoded []string, node *configdecode.TransferValue, container bool,
+) bool {
+	if !v.setAsideUnreviewed || decision.Disposition != Unreviewed || v.userAuthorized(decoded, container) ||
+		v.authorizesMembers(decoded, node) ||
+		lookupMember(v.context.Document, decoded...) != node {
+		return false
+	}
+	v.walk.setAside = append(v.walk.setAside, slices.Clone(decoded))
+	return true
+}
+
+// setAsideHelper leaves the credential helper at the decoded path out. A helper
+// inside a list has no path of its own, so the whole list is left out. One a
+// user pattern covers is approved too, so the write-back holds it fixed.
+func (v *transferVisitor) setAsideHelper(decoded []string, container bool) {
+	path := slices.Clone(removablePath(v.context.Document, decoded))
+	v.walk.setAside = append(v.walk.setAside, path)
+	v.approve(path, v.userAuthorized(decoded, container))
+}
+
+// removablePath is decoded, a path the walk visited, cut at the first list on it.
+func removablePath(document *configdecode.TransferDocument, decoded []string) []string {
+	node := document.Root
+	for index, name := range decoded {
+		if node = lookupChild(node, name); node.Kind == configdecode.TransferArray {
+			return decoded[:index+1]
+		}
+	}
+	return decoded
+}
+
+// recordMissing records the secret that would satisfy the refusal just made, so
+// the seed can offer to create it. A bare variable name is named in the refusal
+// too, also when no secret may be offered for it.
+func (v *transferVisitor) recordMissing(binding CredentialBinding, decoded []string) {
+	if binding.Form == ReferenceVariable {
+		v.walk.refusals[len(v.walk.refusals)-1].Lacks = &binding
+		if !offerableSecretBinding(v.context.Direction, binding) {
+			return
+		}
+	}
+	v.walk.missing = append(v.walk.missing, MissingSecret{
+		EnvVar: binding.EnvVar, Host: binding.Host, HeaderFields: binding.HeaderFields(),
+		Path: slices.Clone(decoded),
+	})
+}
+
 // descendantsRefuse walks an offered container's members as if its offer were
 // accepted and, when any of them would still refuse, records those refusals in
 // place of the offer and reports true. A leaf has no members to refuse.
 func (v *transferVisitor) descendantsRefuse(
-	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName,
 ) bool {
 	//exhaustruct:ignore // a trial walk only collects refusals
-	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic}
+	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic, keys: v.walk.keys}
 	trialVisitor := *v
 	trialVisitor.walk = &trial
 	trialVisitor.assumeAuthorized = true
@@ -716,14 +947,14 @@ func (v *transferVisitor) descendantsRefuse(
 	}
 	v.walk.refusals = append(v.walk.refusals, trial.refusals...)
 	v.walk.missing = append(v.walk.missing, trial.missing...)
-	v.unnamed = trialVisitor.unnamed
+	v.walk.keys = trial.keys
 	return true
 }
 
 // admitsShape applies the shape rules to a node under key, refusing it when
 // they find a credential.
 func (v *transferVisitor) admitsShape(
-	rendered []string, node *configdecode.TransferValue, container bool, key string,
+	rendered []int, node *configdecode.TransferValue, container bool, key string,
 ) bool {
 	if container {
 		return v.admitsContainer(rendered, node, key)
@@ -752,7 +983,7 @@ func approvedKey(decoded []string) string {
 }
 
 // admitsLeaf applies the reference and shape rules to an admitted value leaf.
-func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.TransferValue, key string) bool {
+func (v *transferVisitor) admitsLeaf(rendered []int, node *configdecode.TransferValue, key string) bool {
 	switch {
 	case holdsReference(node.Scalar):
 		v.refuse(ReasonUnauthorizedReference, rendered, node.Offset)
@@ -768,7 +999,7 @@ func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.Trans
 // command's flag and its credential argument, a name/value record whose name
 // marks its value as a secret, or an env, header, or query table under key
 // holding an entry its table rule does not clear.
-func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.TransferValue, key string) bool {
+func (v *transferVisitor) admitsContainer(rendered []int, node *configdecode.TransferValue, key string) bool {
 	converted := transferToAny(node)
 	elements, _ := converted.([]any)
 	record, _ := converted.(map[string]any)
@@ -780,6 +1011,13 @@ func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.
 	return true
 }
 
+// authorizesMembers reports whether a user pattern authorizes something inside
+// the table at the decoded path. It never does for an empty table, which consent
+// for a member would otherwise admit.
+func (v *transferVisitor) authorizesMembers(decoded []string, node *configdecode.TransferValue) bool {
+	return len(node.Members) > 0 && v.patterns.Below(decoded)
+}
+
 // userAuthorized reports whether a user pattern authorizes the node at the
 // decoded path, or the walk assumes its offer accepted.
 func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool {
@@ -789,9 +1027,9 @@ func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool 
 	return v.patterns.Match(decoded, container)
 }
 
-func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
+func (v *transferVisitor) refuse(reason TransferReason, rendered []int, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
-		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
+		Reason: reason, Location: nil, Offset: offset, keys: slices.Clone(rendered), path: slices.Clone(v.at),
 	})
 }
 

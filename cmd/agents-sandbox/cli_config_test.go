@@ -81,14 +81,14 @@ func TestConfigAgentPrintsMergedAndHostFiles(t *testing.T) {
 	if !strings.Contains(joined, "agent: opencode2") {
 		t.Errorf("expected the agent header line, got:\n%s", joined)
 	}
-	sawMerged := false
+	sawSkipped := false
 	for _, line := range ui.OutCalls {
-		if strings.HasPrefix(line, "  merged ") {
-			sawMerged = true
+		if strings.HasPrefix(line, "  skipped ") {
+			sawSkipped = true
 		}
 	}
-	if !sawMerged {
-		t.Errorf("expected a 'merged' host-file status, got:\n%s", joined)
+	if !sawSkipped {
+		t.Errorf("expected a 'skipped' host-file status, got:\n%s", joined)
 	}
 }
 
@@ -131,6 +131,51 @@ func TestConfigAgentNoSnippetsMarksReconciledMainConfigMerged(t *testing.T) {
 	if strings.Contains(joined, "no merged config is provisioned") {
 		t.Errorf("the no-snippets notice contradicts the 'merged' listing:\n%s", joined)
 	}
+}
+
+func TestConfigAgentWithSnippetsListsHostConfigFamilyAsSkipped(t *testing.T) {
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "provision-host-config: true\n")
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-model.json"),
+		`{"model":"snippet"}`)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	hostDir := filepath.Join(hostHome, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	testutil.WritePath(t, filepath.Join(hostDir, "opencode.json"), `{"model":"host"}`)
+
+	require.NoError(t, cmd.Execute())
+
+	var statuses []string
+	for _, line := range ui.OutCalls {
+		if strings.Contains(line, "  ->  "+filepath.Join(reprovision.VMHomeDir, ".config", "opencode")) {
+			statuses = append(statuses, strings.Fields(line)[0])
+		}
+	}
+	require.Equal(t, []string{"skipped"}, statuses, strings.Join(ui.OutCalls, "\n"))
+}
+
+func TestConfigProvisionIntoTheHostHomeKeepsHostConfigFiles(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "config", "provision")
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "provision-host-config: true\n")
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-model.json"),
+		`{"model":"snippet"}`)
+	hostHome, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	hostFile := filepath.Join(hostHome, ".config", "opencode", "opencode.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o700))
+	testutil.WritePath(t, hostFile, `{"theme":"host"}`)
+	cmd.SetArgs([]string{"config", "provision", "--target", hostHome})
+
+	require.NoError(t, cmd.Execute())
+
+	content, err := os.ReadFile(hostFile)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"theme":"host"}`, string(content))
 }
 
 func TestConfigHomeListsMappings(t *testing.T) {

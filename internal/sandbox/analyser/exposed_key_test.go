@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -46,8 +47,13 @@ func TestObservationFindingsMoveAnExposedCodexKeyIntoASecretAndAProvisionedStore
 	secret := finding.Writes[0]
 	require.Equal(t, ScopePerSlugUser, secret.Scope)
 	//exhaustruct:ignore // the value is resolved at apply time
-	require.Equal(t, &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
-		secret.Secret())
+	require.Equal(t, &SecretWrite{
+		EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"},
+		HeaderFields: modelsdev.KeyHeaders(),
+	}, secret.Secret())
+	require.Contains(t, secret.Text, "a new one is sent only in authentication headers",
+		"a reused declaration keeps its own header scope")
+	require.Empty(t, finding.Evidence.HeaderFields, "evidence names observed headers, and a stored decline stays valid")
 	store := finding.Writes[1]
 	require.Equal(t, &HomeFileWrite{
 		Target:  ".codex/auth.json",

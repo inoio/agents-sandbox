@@ -76,7 +76,7 @@ password, are printed as `<credentials>`; fill them in again.
 | `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
 | `--learn` | — | `false` | Start a learning session directly. Requires the [experimental learn gate]({% link learn-your-setup.md %}#learn-from-a-session). |
 | `--setup` | — | `false` | Reopen the [setup menu]({% link learn-your-setup.md %}#reopen-the-setup-menu), even after a previous decision. Requires an interactive run with the experimental learn gate enabled. Cannot be combined with `--learn`. |
-| `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode2` agent (the only agent with a session event stream). |
+| `--notify`     | —     | `off`     | Notification channels: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Session status comes from `opencode2`, `claude-code`, `codex`, `grok-build`, `kimi-code`, `mistral-vibe` and `qwen-code`; with any other agent the channels carry what [`notify-send` in the sandbox]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) sends. |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
 | `--docker`     | —     | `false`  | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
@@ -565,7 +565,7 @@ config dirs (primary):
 
 One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading its legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
 
-Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings, or one of its removed siblings) or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
+Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings), `skipped` (a file of the config-file family, not copied because snippets exist), or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
 
 #### config provision [name]
 
@@ -573,6 +573,8 @@ Materialize the agent's provisioned config into a host directory instead of a VM
 launcher would provision into a sandbox — the merged snippet config, the verbatim config-dir mirror, the host drop-in
 copy, and the `home:` files — under the target directory, mapping each VM path to the same relative path. Used to seed
 a machine that runs the agent directly, or another host-side tool that needs the provisioned config without a VM.
+If the target reaches your own home, the command still writes into it but does not delete your agent config files
+there.
 
 ```console
 agents-sandbox config provision --target /home/dev

@@ -40,7 +40,7 @@ read_if: 'Working on scripts/, cmd/devtool/, internal/devtool/, ci/, test/, docs
 
 ## `.github/` Index
 
-- `workflows/` — `ci.yml`, `msb.yml` (nightly/dispatch KVM acceptance), `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`, `backport-audit.yml`.
+- `workflows/` — `ci.yml`, `msb.yml` (nightly/dispatch KVM acceptance), `pages.yml`, `codeql.yml`, `fuzz.yml`, `mutation.yml`, `backport-audit.yml`, `scheduled-failure.yml` (issue per failing scheduled workflow, via `ci/report-scheduled-failure.sh`).
 - `stubs/*.tbd` — macOS framework/library stubs the darwin cross-build needs (see `specs/release/darwin-cross-compile.md`); `ISSUE_TEMPLATE/`, `PULL_REQUEST_TEMPLATE.md`, `dependabot.yml`.
 
 ## `Formula/` Index
@@ -57,4 +57,4 @@ read_if: 'Working on scripts/, cmd/devtool/, internal/devtool/, ci/, test/, docs
 - `handle-pr-feedback/`, `maintain/`, `pr/` — repo-adapted skills: the PR-mergeability loop (with the review-churn park protocol and the review-gate call before landing), the GitHub maintainer flow, and the PR-body template.
 - `opencode2-self-management/`, `opencode2-probe/`, `terminal-reset/` — runbooks retired from the shared brain (the `session.compact` API, driving the opencode2 daemon's event stream, and verifying the post-attach terminal reset).
 - `upstream-drift/`, `rebase-status/` — the two reporter scripts (`scripts/upstream-drift.sh`, `scripts/rebase-status.sh`) for checking how far `origin/main` moved before a rebase, and the state of an in-progress rebase.
-- `correctness-review/` — a maintainer-run correctness review (cross-component bugs, invariant bypasses, under-asserting tests, overstated docs), the third axis beside `code-review`; ships `RULES.md` (14 families), `mine.sh`+`corpus.tsv` (the mined Greptile corpus), and `validation.md` (RED/GREEN records).
+- `correctness-review/` — a maintainer-run correctness review (cross-component bugs, invariant bypasses, under-asserting tests, overstated docs), the third axis beside `code-review`; ships `RULES.md` (16 families), `mine.sh`+`corpus.tsv` (the mined Greptile corpus), and `validation.md` (RED/GREEN records).

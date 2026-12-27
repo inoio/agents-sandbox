@@ -21,6 +21,10 @@ points `DOCKER_HOST` at it, and runs the same `make test-integration` as the Doc
 run of that job is the evidence behind the docs naming podman a **Tested** engine; without it the docs claim is
 unfounded.
 
+Podman has no embedded BuildKit, so buildx in a container that mounts its socket picks the `docker-container` driver and
+starts a privileged `moby/buildkit` container. The in-image `docker build` step
+(`requirePlainDockerBuildUsesBuildKit`) therefore skips on podman and is covered on Docker only.
+
 ## Short-name resolution
 
 The runner image's distro base is registry-qualified (`distroBaseRef` in the image package) where it is rendered, in both

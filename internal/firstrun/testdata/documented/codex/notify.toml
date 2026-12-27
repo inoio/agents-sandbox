@@ -1,0 +1,1 @@
+notify = ["python3", "/path/to/notify.py"]

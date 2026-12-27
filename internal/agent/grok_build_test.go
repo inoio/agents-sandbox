@@ -2,12 +2,15 @@ package agent_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
@@ -47,15 +50,6 @@ func TestGrokBuildImageSpec(t *testing.T) {
 		if !strings.Contains(spec.InstallCommand, want) {
 			t.Errorf("InstallCommand = %q, want it to contain %q", spec.InstallCommand, want)
 		}
-	}
-	if want := `'[cli]' 'auto_update = false' > /etc/grok/requirements.toml`; !strings.Contains(
-		spec.RunnerCommand,
-		want,
-	) {
-		t.Errorf("RunnerCommand = %q, want it to contain %q", spec.RunnerCommand, want)
-	}
-	if strings.Contains(spec.InstallCommand, "requirements.toml") {
-		t.Errorf("InstallCommand = %q must not write the runner-stage requirements pin", spec.InstallCommand)
 	}
 	if got := spec.AgentEnv["GROK_DISABLE_AUTOUPDATER"]; got != "1" || len(spec.AgentEnv) != 1 {
 		t.Errorf("AgentEnv = %v, want only GROK_DISABLE_AUTOUPDATER=1", spec.AgentEnv)
@@ -289,5 +283,33 @@ func TestGrokBuildHasNoDaemonOrWorktree(t *testing.T) {
 	}
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("grok-build must not implement EventStreamProvider")
+	}
+}
+
+// grok runs the hooks of its system requirements file without a trust prompt
+// and beside the user's. The file pins the auto-updater off too: it is the
+// highest-priority config layer, so no user or project setting turns it back on.
+func TestGrokBuildRequirementsCarryTheUpdatePinAndHooks(t *testing.T) {
+	file := reportingHooks(t, "grok-build")
+	if file.Path != "/etc/grok/requirements.toml" {
+		t.Errorf("path = %q", file.Path)
+	}
+	var requirements struct {
+		CLI map[string]bool `toml:"cli"`
+	}
+	if err := toml.Unmarshal(file.Content, &requirements); err != nil {
+		t.Fatalf("not valid TOML: %v\n%s", err, file.Content)
+	}
+	if enabled, set := requirements.CLI["auto_update"]; !set || enabled {
+		t.Errorf("cli = %v, want auto_update false", requirements.CLI)
+	}
+	want := map[string]string{
+		"Stop ":                          "command done",
+		"StopFailure ":                   "command error",
+		"Notification permission_prompt": "command input",
+		"PreToolUse ^ask_user_question$": "command input",
+	}
+	if got := tomlHooks(t, file.Content); !maps.Equal(got, want) {
+		t.Errorf("hooks = %v, want %v", got, want)
 	}
 }

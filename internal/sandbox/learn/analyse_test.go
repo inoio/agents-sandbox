@@ -114,6 +114,23 @@ func TestFindingsLockKeepsTheSessionAgentsLoginHosts(t *testing.T) {
 	}
 }
 
+// TestFindingsPassTheStrictSwitchToTheSecretFindings pins that a strict codex
+// secret says how the launcher config has to name it.
+func TestFindingsPassTheStrictSwitchToTheSecretFindings(t *testing.T) {
+	analysis := Analysis{
+		Agent: "codex", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
+			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example.com"},
+		}}},
+	}
+
+	findings := findingsOf(t, analysis, nil)
+
+	require.Len(t, findings, 1)
+	require.Contains(t, findings[0].Writes[0].Text, `env_key = "CORP_API_KEY"`)
+}
+
 // TestFindingsSecretFromConfigEntryFallback pins the config-entry attribution
 // fallback: a static credential with no channel attribution is scoped to the
 // endpoint its config entry names (readback.Credential.Hosts).

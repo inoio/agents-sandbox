@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // Configuration names the gate's matrix derives from its tag sets (a space
@@ -137,9 +139,7 @@ func TestDeadcode(t *testing.T) {
 		h := newDeadcodeHarness(t, checker, "")
 		h.writeAllConfigurations(h.deadLine, "Dead")
 		stub := filepath.Join(t.TempDir(), "stub-checker")
-		if err := os.WriteFile(stub, []byte("#!/usr/bin/env bash\nexit 3\n"), 0o755); err != nil {
-			t.Fatalf("write stub checker: %v", err)
-		}
+		testutil.WriteExecutable(t, stub, []byte("#!/usr/bin/env bash\nexit 3\n"))
 
 		h.expect("supplied checker is executed", 3, "", map[string]string{"DEADCODE_CHECKER": stub})
 	})

@@ -30,7 +30,9 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   intro does not take the keyboard on a fresh home and hide the stub's reply. Its screen is up before its startup ends, and a prompt submitted then gets "Startup is still in progress"
   with the text kept; `Drive.StartupBusyMarker` makes the prompt step press Enter again while the notice
   shows and no turn arrived, ending on a turn at the stub or a screen quiet for a few scaled rechecks. Its MCP
-  OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`.
+  OAuth server is in the user-level `mcp.json` and signs in through `pi mcp login`. In learn journeys the seedable
+  host config is `settings.json` (with `radiusIntroShown`); its key stays in `models.json`, which the read-back reads
+  but neither seed nor write-back copies.
 - **oh-my-pi:** pi's adapter with `models.yml`, plus a snippet that turns off the setup wizard, forked titles,
   and predictions (they would take numbered replies); `smol` on the stub's small model; its status line as the
   readiness marker. In learn journeys its wizard is turned off by a `home:`-provisioned overlay the run loads with a
@@ -105,7 +107,8 @@ run in seconds on the shared project and assert only state in their own HOME.
 `secret-substitution-spike` (opencode2) asks whether the host-gateway route can support promotion check B.
 It is opt-in through `AGENTS_SANDBOX_JOURNEYS_SECRET_SPIKE=1`: the KVM-host probe on msb 0.8.3 completes a real HTTPS turn
 and verifies the guest placeholder, but the stub receives that unchanged placeholder, not the key. Thus
-the host-gateway route does not establish substitution; B needs an intercepted stub route. It runs on its
+the host-gateway route does not establish substitution: the stub listens on an ephemeral port, and the runtime
+intercepts only 443. [`imported-key-upstream`](#imported-key-upstream-1454) takes an intercepted route. The spike runs on its
 own project because secrets and interception are creation-time settings; it does not change core-session.
 
 - The key is synthetic and lives only in the isolated host's `env.secret.yaml`, scoped to the gateway and
@@ -118,6 +121,32 @@ own project because secrets and interception are creation-time settings; it does
   sending the key to the VM. The model turn must complete over HTTPS and the stub must receive the key,
   not the placeholder. Model probes, title requests, and a mixture of substituted and unsubstituted turns
   cannot satisfy that assertion. Neither a successful TLS connection nor a displayed reply alone proves B.
+
+## Imported key upstream (#1454)
+
+`imported-key-upstream` (opencode2, claude-code, codex) proves that the secret the strict import creates authenticates
+at the provider. opencode2 imports a literal `provider.anthropic` key and claude-code a literal
+`ANTHROPIC_API_KEY` (both for `api.anthropic.com`, header `x-api-key`); codex imports an `env_key` provider on
+`api.openai.com` (`authorization: Bearer`), whose secret the seed creates from the host variable.
+
+- **A stand-in under the provider's name.** `StepSeedProviderStandIn` serves the stub over TLS with a certificate for
+  the provider's host and makes a loopback CONNECT proxy the sandbox's outbound proxy. The proxy answers every
+  tunnel to port 443 with the stub and refuses other ports, so the harness's own config keeps the real host name. The
+  runtime intercepts the connection, substitutes the key, and verifies the stub against `SSL_CERT_FILE`, set in the
+  launcher's environment to the stub's CA alone. The VM gets neither that CA nor the stub's address.
+- **Nothing reaches a provider.** A connection that missed the proxy fails the runtime's upstream handshake, before
+  any request. The import's own session runs under `hostNetwork`, which the provider is outside of.
+- **The turn is sent by a later run.** The session after "Learn from my host setup" is a learning session, whose
+  observation proxy replaces the configured outbound proxy, so the journey quits it, stops the VM, and runs again
+  under the `public` profile.
+- **The harness's state is seeded once.** The startup smoke's seeds are `home:` files, which the launcher writes again
+  for every client that attaches. Before the later run the journey drops them: otherwise a `shell` beside claude-code
+  overwrites `~/.claude.json`, and with it the approval of the key, and the turn answers `Not logged in`.
+- **Evidence.** The VM's variable does not hold the key; the managed config the harness reads names it by reference
+  (the placeholder, for codex the variable's name), and no file in the VM's home or system config holds it, the shell
+  history aside, which the journey's own checks write. Every turn the stub received came over TLS with the
+  provider's name as SNI and `Host` and carried the key in the provider's header; `env.secret.yaml` limits the secret
+  to that host and its key headers.
 
 ## The login journeys (#875)
 
@@ -325,7 +354,7 @@ with a 1 MiB bound; the Docker result uses its narrower limit.
 
 ## Notifications (#791)
 
-`notify` (opencode2) drives `run --notify desktop` and asserts what the launcher asks the host to show. A
+`notify` drives `run --notify desktop` and asserts what the launcher asks the host to show. A
 fake desktop notifier, named like the launcher's command (`notify-send`, `osascript` on macOS), is first on
 each launcher's `PATH` and records title and body instead of showing them; each client gets its own, so a
 check reads one client's notifications. A check matches the title from `specs/agents/notify.md` alone: the
@@ -346,11 +375,11 @@ that. The journey runs with no `notify.*` key configured, so `--notify` alone mu
 
 The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
 call without asking, so a permission prompt would need a config change, while the `question` tool needs
-none. The other profiles have no event stream.
+none. The other harnesses report through hooks (`specs/agents/notify.md`); which journey each runs in is in `table.go`.
 
 ## Curl-less custom base (#263)
 
-Two opencode2 journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
+Two journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
 fixture (`curl-less-worktree-session`, `curl-less-notify`). The fixture (`driver.CurlLessProjectDockerfile`)
 builds `FROM debian:trixie-slim` with git from `trixie-backports` (for relative worktrees) and the test
 label, installing no `curl`; the steps select their own projects and prebuild those images through

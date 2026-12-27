@@ -73,11 +73,21 @@ type Driving struct {
 	// Keep it separate because reply timeouts happen after data reached the
 	// harness, where a general diagnostic may contain conversation content.
 	ReplyDiagnostics string
+	// AnimatedDialog marks a harness whose question dialog keeps repainting,
+	// so the answer step cannot wait for quiet output and waits a fixed time.
+	AnimatedDialog bool
+	// AnswerReviewMarker, when set, is text of the screen on which the harness's
+	// question dialog asks to submit the chosen answers, which takes another
+	// Enter.
+	AnswerReviewMarker string
 	// ResumeArgs are the agent arguments that continue the last session.
 	ResumeArgs []string
 	// WriteFileCall is the harness's tool call that writes content to the
 	// guest's absolute path, which the stub answers a turn with.
 	WriteFileCall func(guestPath, content string) ToolCall
+	// ShellCall is the harness's tool call that runs a shell command line, which
+	// the stub answers a turn with; nil where no journey needs one.
+	ShellCall func(command string) ToolCall
 	// QuestionCall is the harness's tool call that asks the user question and
 	// waits for the answer, which the stub answers a turn with.
 	QuestionCall func(question string) ToolCall
@@ -125,8 +135,16 @@ type LearnFacts struct {
 	// ManagedConfigKeys are config keys the managed agent config carries once
 	// the host seed or the write-back copied HostConfig.
 	ManagedConfigKeys []string
+	// CredentialReference is the text the managed config names the credential
+	// with, for a harness whose config does not expand ${ENVVAR}; empty means
+	// ${CredentialEnvVar}.
+	CredentialReference string
+	// ProviderConfigInVM marks a harness whose HostConfig holds the provider in
+	// a file the home: key refuses, so a journey without host config writes it
+	// inside the VM (StepSeedProviderInVM).
+	ProviderConfigInVM bool
 	// ManagedConfigHoldsCredential is whether the managed agent config carries
-	// the stub credential, as the ${ENVVAR} placeholder, once the host seed or
+	// the stub credential, as its reference, once the host seed or
 	// the write-back copied the harness's config. A harness whose provider and
 	// key live in a file neither copies (the pi family's models file) never
 	// carries it.
@@ -216,4 +234,17 @@ const continueFlag = "--continue"
 // path under pathKey (the harness's own name for it) and the content.
 func writeToolArguments(pathKey, guestPath, content string) string {
 	return jsonObject(map[string]string{pathKey: guestPath, "content": content})
+}
+
+// questionToolArguments renders a question tool's JSON arguments: question with
+// a header and two options.
+func questionToolArguments(question string) string {
+	return mustJSON(map[string]any{"questions": []map[string]any{{
+		"question": question,
+		"header":   "Choice",
+		"options": []map[string]any{
+			{"label": "Yes", "description": "go on"},
+			{"label": "No", "description": "stop"},
+		},
+	}}})
 }

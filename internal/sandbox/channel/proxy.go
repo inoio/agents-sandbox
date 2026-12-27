@@ -168,6 +168,11 @@ func Start(bindHost string, skipUpstreamVerify bool, openLog func() (*os.File, e
 	}
 	state.server = &http.Server{
 		Handler: proxyHandler{Handler: terminateProxy(ca, state, skipUpstreamVerify)},
+		ConnState: func(connection net.Conn, connState http.ConnState) {
+			if tracked, ok := connection.(*proxyConnection); ok {
+				tracked.trackHandOver(connState)
+			}
+		},
 		// A defensive ceiling on reading a request's headers; the value is not
 		// a contract and a local test server answers before it can fire.
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a defensive ReadHeaderTimeout cannot be observed by a local test server and the value is not a contract"

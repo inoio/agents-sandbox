@@ -63,9 +63,16 @@ type ManagedConfigFacts struct {
 // be read under readback.MaxHashedBytes, or still holds any static value after
 // substitution is reported through Logger and yields no finding. Its error is
 // the strict write-back's: a per-slug managed config it cannot read.
+//
+// An agent whose strict policy has no write-back gets no finding: a changed
+// config that differs from the launcher's is reported as not saved.
 func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
 	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
+	}
+	if policy, seedOnly := seedOnlyPolicy(f.Agent, f.StrictTransfer); seedOnly {
+		f.reportUnsaved(policy)
+		return nil, nil
 	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)

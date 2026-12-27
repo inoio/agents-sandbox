@@ -243,9 +243,7 @@ func writeRaceWrapper(tb testing.TB) string {
 		"}\n" +
 		"export -f mkdir\n" +
 		"source \"$NEW_CHANGELOG_FRAGMENT_SCRIPT\" \"$@\"\n"
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		tb.Fatalf("write race wrapper: %v", err)
-	}
+	testutil.WriteExecutable(tb, path, []byte(content))
 	return path
 }
 

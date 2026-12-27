@@ -2,6 +2,7 @@ package analyser
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -285,6 +287,20 @@ func TestStrictWriteBackNeedsNoSecretForAnUnchangedLiteral(t *testing.T) {
 	require.Empty(t, ui.WarnCalls)
 }
 
+// The seed refuses a literal key for an endpoint on another port, but one the
+// user keeps in the managed config must not block saving an unrelated change.
+func TestStrictWriteBackSavesAChangeBesideALiteralKeyForAnotherPort(t *testing.T) {
+	const provider = `"provider":{"p":{"options":{"baseURL":"https://llm.example.com:8443/v1",` +
+		`"apiKey":"sk-literal-abc123def456"}}}`
+	facts, ui := strictFacts(t, `{`+provider+`}`, `{`+provider+`,"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{`+provider+`}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{`+provider+`,"compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
 // TestStrictWriteBackWritesTheWholeEffectWithoutASnippet pins the drop-in
 // case: the launcher provisioned the host's own file, which the written
 // snippet replaces on the next run, so it carries every checked setting.
@@ -436,7 +452,7 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	require.Equal(t, []transfer.CredentialReference{{
 		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
 		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com",
-		Form: transfer.ReferenceEnv,
+		Form: transfer.ReferenceEnv, HeaderFields: modelsdev.KeyHeaders(),
 	}}, managed.References)
 }
 
@@ -527,12 +543,14 @@ func TestStrictWriteBackReplacesTheOtherSpellingOfASetting(t *testing.T) {
 }
 
 func TestStrictWriteBackLeavesOutASettingBelowAValueTheProjectSets(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"},"model":"openai/gpt-4o"}`)
+	const interleaved = `{"provider":{"openrouter":{"models":{"m":{"interleaved":%s}}}}`
+	facts, ui := strictFacts(t, `{}`,
+		fmt.Sprintf(interleaved, `{"field":"reasoning_content"}`)+`,"model":"openai/gpt-4o"}`)
 	projectDir := configpaths.ConfigScope{Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir()}.
 		AgentConfigDir("opencode2")
 	require.NoError(t, os.MkdirAll(projectDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "opencode.jsonc"),
-		[]byte(`{"compaction":true}`), 0o600))
+		[]byte(fmt.Sprintf(interleaved, `true`)+`}`), 0o600))
 
 	findings := managedConfigFindings(t, facts)
 
@@ -591,7 +609,7 @@ func TestEncodedConfigReportsAConfigItCannotEncode(t *testing.T) {
 
 	_, ok := encodedConfig(
 		facts,
-		&configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		&configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	)
 
 	require.False(t, ok)
@@ -668,13 +686,6 @@ func TestStrictWriteBackReplacesAPerSlugValueTheSessionChanged(t *testing.T) {
 	writePerSlugConfig(t, facts.Paths, `{"compaction":{"buffer":"1%"}}`)
 
 	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, managedContent(t, managedConfigFindings(t, facts)))
-}
-
-func TestStrictWriteBackReplacesAPerSlugObjectWithTheSessionsValue(t *testing.T) {
-	facts, _ := strictFacts(t, `{}`, `{"model":"anthropic/claude-fable-5"}`)
-	writePerSlugConfig(t, facts.Paths, `{"model":{"a":1}}`)
-
-	require.JSONEq(t, `{"model":"anthropic/claude-fable-5"}`, managedContent(t, managedConfigFindings(t, facts)))
 }
 
 func TestStrictWriteBackBuildsTheObjectsAboveANewEmptyObject(t *testing.T) {
@@ -1165,9 +1176,9 @@ func TestStrictWriteBackIgnoresIntegrationConsentForAnOmittedSibling(t *testing.
 		t,
 		facts.Home,
 		".config/opencode/opencode.json",
-		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}}`,
 	)
-	genericSnippet(t, facts, "opencode.jsonc", `{"plugin":["existing@1.2.3"]}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"mcp":{"servers":{"existing":{"command":["npx","x"]}}}}`)
 
 	findings := managedConfigFindings(t, facts)
 	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
@@ -1363,7 +1374,7 @@ func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) 
 	facts, ui := strictFacts(t, `{}`, `{}`)
 	//exhaustruct:ignore // only the effect is read
 	result := transfer.WriteBackResult{
-		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+		Effect: &configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
 	}
 
 	require.Nil(t, facts.wholeEffectWrite(result, nil))
@@ -1625,6 +1636,19 @@ func TestStrictWriteBackNamesTheClaudeCodePermissionsASessionWidened(t *testing.
 		"the permission rule Bash(curl:*) (the agent may use it without asking)")
 	require.Contains(t, findings[0].Evidence.Summary,
 		"the default permission mode acceptEdits (the agent edits files without asking)")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackSaysWhatClaudeCodesDontAskModeDoes(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"permissions":{"defaultMode":"plan"}}`, `{"permissions":{"defaultMode":"dontAsk"}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"permissions":{"defaultMode":"dontAsk"}}`, claudeManagedContent(t, findings))
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary, "the default permission mode dontAsk "+
+		"(the agent denies what it would ask for and runs what your allow rules permit)")
 	require.Empty(t, ui.WarnCalls)
 }
 

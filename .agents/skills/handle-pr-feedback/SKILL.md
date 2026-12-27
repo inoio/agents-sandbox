@@ -226,7 +226,7 @@ lower one alone.
 
 For each PR, all of these hold at the head you report:
 
-- `scripts/wait-for-checks.sh` reports its required checks passing, and every advisory `codecov/patch` finding and mutation LIVED survivor for that head is triaged as above.
+- `scripts/wait-for-checks.sh` reports its required checks passing, and every advisory `codecov/patch` finding and mutation LIVED survivor for that head is triaged as above. Neither blocks the merge and no gate checks them, so do this before enqueueing.
 - The snapshot has zero unresolved threads and no unread later reply (see above).
 - `scripts/pr-review-gate.sh <PR>` passes at that head; a high-risk PR has the hosted review its clause requires.
 - The snapshot's `review_body` has no unaddressed finding or failed pre-merge check (for example the PR title must pass the Conventional Commits check); fix or explicitly explain each before reporting done. Check `review_body.at_head`: a body from an older head is stale after a push until the next CodeRabbit review, so verify its findings against the current head instead of assuming the latest body describes it.

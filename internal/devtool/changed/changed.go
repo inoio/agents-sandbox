@@ -219,6 +219,8 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/event_base_test.go":              {"event-base-test", ciGuardsCheck},
 	"ci/classify-changes.sh":                       {"classify-changes-test", ciGuardsCheck},
 	"test/scripts/classify_changes_test.go":        {"classify-changes-test", ciGuardsCheck},
+	"ci/report-scheduled-failure.sh":               {"scheduled-failure-test"},
+	"test/scripts/scheduled_failure_test.go":       {"scheduled-failure-test"},
 	"ci/check-deadcode.sh":                         {"deadcode-test"},
 	"test/scripts/deadcode_test.go":                {"deadcode-test"},
 	"test/scripts/changed_files_test.go":           {"changed-files-test"},
@@ -298,7 +300,7 @@ func addNamedTargets(path string, add func(...string)) bool {
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):
-		add("actionlint", ciGuardsCheck)
+		add("actionlint", ciGuardsCheck, "scheduled-failure-test")
 		return true
 	case shellMatch("ci/deadcodecheck/*", path):
 		add("deadcode-test")

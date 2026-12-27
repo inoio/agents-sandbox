@@ -1,10 +1,15 @@
 package firstrun
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -22,6 +27,51 @@ const (
 // instructionFileExtension is the only file type the seed copies from an
 // instruction tree: free text the secret scan can judge, never a script.
 const instructionFileExtension = ".md"
+
+// unreviewedFrontmatterKeys are the YAML frontmatter keys with which a skill,
+// subagent, or command widens what claude-code may do.
+var unreviewedFrontmatterKeys = []string{"hooks", "mcpServers", "permissionMode", "allowed-tools"}
+
+var (
+	frontmatterBlock = regexp.MustCompile(`(?s)\A\x{FEFF}?---[ \t]*\r?\n(.*?\n)---[ \t]*\r?(\n|\z)`)
+	// topLevelKey reads the lines of a frontmatter that is no strict YAML, as
+	// claude-code's often is not (an unquoted colon in a description).
+	topLevelKey = regexp.MustCompile(`(?m)^["']?([A-Za-z-]+)["']?[ \t]*:`)
+)
+
+// UnreviewedInstruction is a copied instruction file, by its path below the
+// managed config dir, and the frontmatter keys it declares that nothing
+// reviewed. It holds no value of the file.
+type UnreviewedInstruction struct {
+	Path string
+	Keys []string
+}
+
+// unreviewedKeys returns which of unreviewedFrontmatterKeys content declares.
+func unreviewedKeys(content []byte) []string {
+	block := frontmatterBlock.FindSubmatch(content)
+	if block == nil {
+		return nil
+	}
+	var declared []string
+	var root map[string]any
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="the delimiter lines only mark the YAML document"
+	if yaml.Unmarshal(block[1], &root) == nil {
+		declared = slices.Collect(maps.Keys(root))
+	} else {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the delimiter lines hold no key, and any negative limit means all matches"
+		for _, match := range topLevelKey.FindAllSubmatch(block[1], -1) {
+			declared = append(declared, string(match[1]))
+		}
+	}
+	var keys []string
+	for _, key := range unreviewedFrontmatterKeys {
+		if slices.Contains(declared, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // prunedInstructionDirs are directories never descended into inside an
 // instruction tree: a checkout's history and installed dependencies.
@@ -78,41 +128,54 @@ func instructionFileNames(a agent.Agent) []string {
 // instructionSeedOutcome is what the seed copied and what it left uncopied, by
 // reason.
 type instructionSeedOutcome struct {
-	copied         int
-	unseedable     []string // unreadable, over the per-file cap, or failed to write
-	secretShaped   []string // a line looks like a literal credential
-	scriptedSkills []string // root-relative skill dirs holding a non-Markdown file
-	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
-	overCap        int      // files of the units past the seed's file-count or byte cap
-	admitted       []string // host paths of the files that were copied
+	copied       int
+	unseedable   []string // unreadable, over the per-file cap, or failed to write
+	secretShaped []string // a line looks like a literal credential
+	screened     []string // host path and the variables whose value it holds
+	// unscreened are the host files not copied beside unreadableConfigs.
+	unscreened        []string
+	unreadableConfigs []string
+	scriptedSkills    []string // root-relative skill dirs holding a non-Markdown file
+	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
+	overCap           int      // files of the units past the seed's file-count or byte cap
+	admitted          []string // host paths of the files that were copied
+	unreviewed        []UnreviewedInstruction
 }
 
 // seedInstructions copies a's planned instruction units (planInstructions) to
 // the same root-relative paths under targetDir, the managed config dir the
 // mirror copies into the VM's config dir. Each unit is admitted or refused
-// whole, in sorted order: it is refused when a file is unreadable or any line
-// looks like a literal credential (secretshape.TextLeaksSecret), and skipped when
+// whole, in sorted order: it is refused when a file is unreadable, any line
+// looks like a literal credential (secretshape.TextLeaksSecret), or a file holds
+// a value of screen, and skipped when
 // it would take the copy past maxSeedInstructionFiles or
 // maxSeedInstructionBytes, while a later smaller unit may still fit.
 func seedInstructions(
-	a agent.Agent, hostHome, targetDir string, write func(string, []byte, os.FileMode) error,
+	a agent.Agent, hostHome, targetDir string, screen secretScreen, write func(string, []byte, os.FileMode) error,
 ) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
-		copied:         0,
-		unseedable:     nil,
-		secretShaped:   nil,
-		scriptedSkills: plan.scriptedSkills,
-		escapingLinks:  plan.escapingLinks,
-		overCap:        0,
-		admitted:       nil,
+		copied:       0,
+		unseedable:   nil,
+		secretShaped: nil,
+		screened:     nil,
+		unscreened:   nil,
+		// seedRun refuses the copy before this where a config cannot be read.
+		unreadableConfigs: nil,
+		scriptedSkills:    plan.scriptedSkills,
+		escapingLinks:     plan.escapingLinks,
+		overCap:           0,
+		admitted:          nil,
+		unreviewed:        nil,
 	}
 	copiedBytes := 0
 	for _, unit := range plan.units {
 		contents, unreadable, secretShaped := readInstructionUnit(unit)
 		outcome.unseedable = append(outcome.unseedable, unreadable...)
 		outcome.secretShaped = append(outcome.secretShaped, secretShaped...)
-		if len(unreadable) > 0 || len(secretShaped) > 0 {
+		screened := screenedSources(unit, contents, screen)
+		outcome.screened = append(outcome.screened, screened...)
+		if len(unreadable) > 0 || len(secretShaped) > 0 || len(screened) > 0 {
 			continue
 		}
 		unitBytes := 0
@@ -133,6 +196,9 @@ func seedInstructions(
 			outcome.copied++
 			outcome.admitted = append(outcome.admitted, source.hostPath)
 			copiedBytes += len(contents[index])
+			if keys := unreviewedKeys(contents[index]); len(keys) > 0 {
+				outcome.unreviewed = append(outcome.unreviewed, UnreviewedInstruction{Path: source.rel, Keys: keys})
+			}
 		}
 	}
 	return outcome
@@ -155,4 +221,16 @@ func readInstructionUnit(unit instructionUnit) ([][]byte, []string, []string) {
 		contents = append(contents, content)
 	}
 	return contents, unreadable, secretShaped
+}
+
+// screenedSources names each file of unit that holds a value of screen, with
+// the variables, never the values.
+func screenedSources(unit instructionUnit, contents [][]byte, screen secretScreen) []string {
+	var found []string
+	for index, source := range unit.sources {
+		if variables := screen.variablesIn(contents[index]); len(variables) > 0 {
+			found = append(found, source.hostPath+" ("+strings.Join(variables, ", ")+")")
+		}
+	}
+	return found
 }

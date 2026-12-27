@@ -19,6 +19,10 @@ import (
 // shim hardcodes the same path.
 const SpoolRelativePath = ".local/state/agents-sandbox/open"
 
+// NotificationSpoolRelativePath is the spool of the in-VM notify-send, relative
+// to the home volume root. Its requests get no response.
+const NotificationSpoolRelativePath = ".local/state/agents-sandbox/notify"
+
 // File suffixes of the spool protocol. The shim writes <id>.request atomically
 // (temp file plus rename). A watcher claims it by renaming it to <id>.claimed,
 // which is atomic, so with several attached launchers exactly one handles it.
@@ -37,20 +41,21 @@ var requestIdentifierPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // os.Root on the home volume, so a guest-planted symlink cannot point the
 // watcher at host files outside the volume.
 type spool struct {
-	root *os.Root
+	root      *os.Root
+	directory string
 }
 
-func openSpool(homeVolumePath string) (*spool, error) {
+func openSpool(homeVolumePath, directory string) (*spool, error) {
 	root, err := os.OpenRoot(homeVolumePath)
 	if err != nil {
 		return nil, fmt.Errorf("open home volume %s: %w", homeVolumePath, err)
 	}
-	return &spool{root: root}, nil
+	return &spool{root: root, directory: directory}, nil
 }
 
 func (s *spool) close() { _ = s.root.Close() }
 
-func spoolPath(name string) string { return path.Join(SpoolRelativePath, name) }
+func (s *spool) path(name string) string { return path.Join(s.directory, name) }
 
 // spoolDirectoryFlags opens the spool directory as a directory without blocking
 // on a guest-planted FIFO (there is no O_CREATE, so the permission argument is
@@ -84,7 +89,7 @@ type spoolEntry struct {
 // session shutdown, which waits for it).
 func (s *spool) entries() ([]spoolEntry, error) {
 	directory, err := s.root.OpenFile(
-		SpoolRelativePath,
+		s.directory,
 		spoolDirectoryFlags,
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="the permission is ignored without O_CREATE"
 		0,
@@ -124,7 +129,7 @@ func parseSpoolName(name string) (spoolEntry, bool) {
 // claim atomically takes ownership of a pending request. It reports false when
 // another watcher (or the shim giving up) got there first.
 func (s *spool) claim(identifier string) bool {
-	return s.root.Rename(spoolPath(identifier+requestSuffix), spoolPath(identifier+claimedSuffix)) == nil
+	return s.root.Rename(s.path(identifier+requestSuffix), s.path(identifier+claimedSuffix)) == nil
 }
 
 // readClaimed returns the target of a claimed request. It refuses anything but
@@ -132,7 +137,7 @@ func (s *spool) claim(identifier string) bool {
 // MaxTargetBytes+1 bytes so ClassifyTarget can reject oversized targets.
 func (s *spool) readClaimed(identifier string) (string, error) {
 	file, err := s.root.OpenFile(
-		spoolPath(identifier+claimedSuffix),
+		s.path(identifier+claimedSuffix),
 		claimedFileFlags,
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="the permission is ignored without O_CREATE"
 		0,
@@ -152,17 +157,22 @@ func (s *spool) readClaimed(identifier string) (string, error) {
 	return strings.TrimSuffix(string(content), "\n"), err
 }
 
+// release drops the claim of a request that gets no response.
+func (s *spool) release(identifier string) {
+	_ = s.root.Remove(s.path(identifier + claimedSuffix))
+}
+
 // respond publishes the verdict for a claimed request and drops the claim. The
 // response is written to a fresh exclusive temp file and renamed into place,
 // so a guest-planted <id>.response symlink is replaced, never written through.
 // A response that cannot be written is dropped: the shim then times out and
 // tells its caller that the host did not answer.
 func (s *spool) respond(identifier, response string) {
-	defer func() { _ = s.root.Remove(spoolPath(identifier + claimedSuffix)) }()
+	defer s.release(identifier)
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="the random suffix only needs enough bytes to avoid collision; its length is unobservable"
 	suffix := make([]byte, 8)
 	_, _ = rand.Read(suffix)
-	temporaryName := spoolPath("." + identifier + "." + hex.EncodeToString(suffix) + ".tmp")
+	temporaryName := s.path("." + identifier + "." + hex.EncodeToString(suffix) + ".tmp")
 	file, err := s.root.OpenFile(
 		temporaryName,
 		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
@@ -177,11 +187,11 @@ func (s *spool) respond(identifier, response string) {
 	closeErr := file.Close()
 	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a write or close on a freshly created regular file cannot fail in a test, so the Join check is unobservable"
 	if errors.Join(writeErr, closeErr) != nil ||
-		s.root.Rename(temporaryName, spoolPath(identifier+responseSuffix)) != nil {
+		s.root.Rename(temporaryName, s.path(identifier+responseSuffix)) != nil {
 		_ = s.root.Remove(temporaryName)
 	}
 }
 
 func (s *spool) remove(entry spoolEntry) {
-	_ = s.root.Remove(spoolPath(entry.identifier + entry.suffix))
+	_ = s.root.Remove(s.path(entry.identifier + entry.suffix))
 }

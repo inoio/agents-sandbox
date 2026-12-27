@@ -19,19 +19,23 @@ var chmodPath = os.Chmod
 // the sandbox SDK; Materialize writes them under targetDir instead, mapping each
 // VM-absolute path relative to vmHome. It is for host-side tooling that needs the
 // exact config the launcher would provision into a sandbox, such as seeding a
-// host directory for a tool that runs the agent without a VM.
+// host directory for a tool that runs the agent without a VM. A removal that
+// would delete a file of the host home cf was loaded from is skipped, so a
+// target reaching that home keeps the host's own config.
 func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
-	store := hostConfigStore{vmHome: vmHome, targetDir: targetDir}
+	store := hostConfigStore{
+		vmHome: vmHome, targetDir: targetDir,
+		hostHome: cf.HostHome, basePath: cf.MergedBasePath,
+	}
 	// Remove stale targets first so a previous materialization cannot shadow the
 	// files written below. Best-effort, as Provision's removal is: the merged
 	// config is written to the last-loaded filename, so a failed removal is
 	// non-fatal.
 	for _, vmPath := range cf.Remove {
-		dest, err := targetPath(vmPath, vmHome, targetDir)
-		if err != nil {
+		if _, err := targetPath(vmPath, vmHome, targetDir); err != nil {
 			return err
 		}
-		_ = os.Remove(dest)
+		_ = store.remove(vmPath)
 	}
 	if _, err := reconcileMainConfig(store, cf); err != nil {
 		return fmt.Errorf("materialize the agent's main config: %w", err)
@@ -100,7 +104,7 @@ func targetPath(vmPath, vmHome, targetDir string) (string, error) {
 
 // hostConfigStore is the mainConfigStore over a host directory, mapping each VM
 // path under vmHome into targetDir.
-type hostConfigStore struct{ vmHome, targetDir string }
+type hostConfigStore struct{ vmHome, targetDir, hostHome, basePath string }
 
 func (s hostConfigStore) read(vmPath string) ([]byte, bool) {
 	// A path outside the home maps to "", which reads as absent; a write to
@@ -123,10 +127,27 @@ func (s hostConfigStore) write(vmPath string, data []byte, mode os.FileMode) err
 }
 
 // remove removes the materialized file best-effort: Materialize renders a
-// target directory, which records no provisioning.
+// target directory, which records no provisioning. A file of the host home is
+// kept. The base is the launcher's own record, so it goes wherever it is.
 func (s hostConfigStore) remove(vmPath string) error {
-	if dest, err := targetPath(vmPath, s.vmHome, s.targetDir); err == nil {
+	// A path outside the home maps to "", which no removal affects.
+	dest, _ := targetPath(vmPath, s.vmHome, s.targetDir)
+	if vmPath == s.basePath || !s.isHostFile(vmPath, dest) {
 		_ = os.Remove(dest)
 	}
 	return nil
+}
+
+// isHostFile reports whether dest is, after following symlinks, the host home's
+// file at the same home-relative path as vmPath.
+func (s hostConfigStore) isHostFile(vmPath, dest string) bool {
+	if s.hostHome == "" {
+		return false
+	}
+	// A path outside the home maps to "", which no stat finds.
+	source, _ := targetPath(vmPath, s.vmHome, s.hostHome)
+	// SameFile is false for the nil info of a file that cannot be read.
+	sourceInfo, _ := os.Stat(source)
+	destInfo, _ := os.Stat(dest)
+	return os.SameFile(sourceInfo, destInfo)
 }

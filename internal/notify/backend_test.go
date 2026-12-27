@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNewBackendActiveConfigs(t *testing.T) {
@@ -97,7 +98,7 @@ func TestBuildDesktopCommandLinux(t *testing.T) {
 
 	buildDesktopCommand("linux", `a"b\c`, "plain body")
 
-	want := []string{"notify-send", `a"b\c`, "plain body"}
+	want := []string{"notify-send", "--", `a"b\c`, "plain body"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("notify-send args mismatch:\n got: %#v\nwant: %#v", got, want)
 	}
@@ -158,8 +159,17 @@ func TestSystemAudioNotifierWithToolInPath(t *testing.T) {
 			fake := &fakeCmd{}
 			execCommand = fake.cmd
 
+			var player *exec.Cmd
+			execCommand = func(name string, args ...string) *exec.Cmd {
+				player = fake.cmd(name, args...)
+				return player
+			}
+
 			(&SystemAudioNotifier{}).Notify(Notification{Trigger: TriggerDone})
 
+			if player == nil || player.ProcessState == nil {
+				t.Errorf("the player of %q did not run", tool)
+			}
 			if len(fake.got) != 2 || fake.got[0] != tool {
 				t.Errorf("expected exec of %q with wav path, got %v", tool, fake.got)
 			}
@@ -293,4 +303,40 @@ func TestCompositeBackendHonorsTriggerToggles(t *testing.T) {
 	if len(sink.got) != 2 {
 		t.Errorf("expected 2 notifications (input, error), got %+v", sink.got)
 	}
+}
+
+func TestLinuxBodyKeepsBackslashesFromBeingExpanded(t *testing.T) {
+	original := execCommand
+	defer func() { execCommand = original }()
+	fake := &fakeCmd{}
+	execCommand = fake.cmd
+
+	buildDesktopCommand("linux", `\074t`, `\074a\076`)
+
+	want := []string{"notify-send", "--", `\074t`, `\\074a\\076`}
+	if !reflect.DeepEqual(fake.got, want) {
+		t.Errorf("args = %q, want %q", fake.got, want)
+	}
+}
+
+// A notifier that hangs must not keep the session from ending.
+func TestRunBoundedKillsACommandThatDoesNotReturn(t *testing.T) {
+	original := commandTimeout
+	defer func() { commandTimeout = original }()
+	commandTimeout = 50 * time.Millisecond
+	command := exec.Command("/bin/sleep", "30") //testenv:allow a harmless sleeper stands in for a stuck notifier
+
+	started := time.Now()
+	runBounded(command)
+
+	if command.ProcessState == nil || command.ProcessState.Success() {
+		t.Errorf("process state = %v, want the command waited for and killed", command.ProcessState)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Errorf("took %v", elapsed)
+	}
+}
+
+func TestRunBoundedIgnoresACommandThatCannotStart(t *testing.T) {
+	runBounded(exec.Command("/nonexistent/notifier")) //testenv:allow a missing program never runs
 }

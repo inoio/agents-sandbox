@@ -20,7 +20,7 @@ import (
 // ScopeWant is the evidence a journey expects in the per-slug user scope beyond
 // the scoped credential, which every learn journey asserts: the harness's
 // managed-config keys (LearnFacts.ManagedConfigKeys), and the credential as the
-// ${ENVVAR} placeholder in the managed config. What the keys and the env var are
+// the managed config's reference to it. What the keys and the env var are
 // is the adapter's; whether the journey's path produces them is the journey's.
 type ScopeWant struct {
 	ManagedConfig bool
@@ -41,6 +41,7 @@ type scopeExpectation struct {
 	headerFields []string
 	configKeys   []string
 	placeholder  bool
+	reference    string
 }
 
 // expectation resolves want against learn for the stub's host: the
@@ -56,6 +57,7 @@ func (want ScopeWant) expectation(learn LearnFacts, host string) scopeExpectatio
 		headerFields: want.HeaderFields,
 		configKeys:   configKeys,
 		placeholder:  want.Placeholder && learn.ManagedConfigHoldsCredential,
+		reference:    learn.CredentialReference,
 	}
 }
 
@@ -182,13 +184,30 @@ func assertManagedConfig(dir, agentName string, want scopeExpectation) error {
 		}
 	}
 	if want.placeholder {
-		if want.envVar == "" {
-			return errors.New("a placeholder assertion needs the credential's env-var name")
+		return assertCredentialReference(dir, text, want)
+	}
+	return nil
+}
+
+// assertCredentialReference checks that the managed config text refers to the
+// credential by the harness's reference form, ${ENVVAR} by default.
+func assertCredentialReference(dir, text string, want scopeExpectation) error {
+	if want.envVar == "" {
+		return errors.New("a placeholder assertion needs the credential's env-var name")
+	}
+	placeholder := want.reference
+	if placeholder == "" {
+		placeholder = "${" + want.envVar + "}"
+	} else {
+		// A write-back re-encodes TOML, which quotes strings with ' where the
+		// seed's substitution keeps ".
+		text = strings.ReplaceAll(text, "'", `"`)
+		if strings.Contains(text, "experimental_bearer_token") {
+			return fmt.Errorf("the managed agent config in %s still carries an inline token:\n%s", dir, text)
 		}
-		placeholder := "${" + want.envVar + "}"
-		if !strings.Contains(text, placeholder) {
-			return fmt.Errorf("the managed agent config in %s does not carry %s:\n%s", dir, placeholder, text)
-		}
+	}
+	if !strings.Contains(text, placeholder) {
+		return fmt.Errorf("the managed agent config in %s does not carry %s:\n%s", dir, placeholder, text)
 	}
 	return nil
 }

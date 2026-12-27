@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestPrReviewState drives scripts/pr-review-state.sh with a fake gh: every
@@ -2038,9 +2040,7 @@ func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
 func (h *prReviewStateHarness) writeGate(script string) {
 	h.t.Helper()
 	path := filepath.Join(h.t.TempDir(), "pr-review-gate.sh")
-	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o755); err != nil {
-		h.t.Fatalf("write fake gate: %v", err)
-	}
+	testutil.WriteExecutable(h.t, path, []byte("#!/usr/bin/env bash\n"+script+"\n"))
 	h.gatePath = path
 }
 
@@ -2479,9 +2479,7 @@ func (h *prReviewStateHarness) breakAggregation() {
 		"  esac\n" +
 		"fi\n" +
 		"exec " + quotedJQ + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "jq"), []byte(wrapper), 0o755); err != nil {
-		h.t.Fatalf("write jq wrapper: %v", err)
-	}
+	testutil.WriteExecutable(h.t, filepath.Join(shimDir, "jq"), []byte(wrapper))
 	h.shimDir = shimDir
 }
 
@@ -2510,9 +2508,7 @@ func (h *prReviewStateHarness) refuseGNUSedAlternation() {
 		"  fi\n" +
 		"done\n" +
 		"exec " + shellQuote(realSed) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shimDir, "sed"), []byte(script), 0o755); err != nil {
-		h.t.Fatalf("write sed wrapper: %v", err)
-	}
+	testutil.WriteExecutable(h.t, filepath.Join(shimDir, "sed"), []byte(script))
 	h.shimDir = shimDir
 }
 

@@ -364,3 +364,20 @@ func TestMissingRefusesAnApprovedFileReplacedByADanglingLink(t *testing.T) {
 		t.Errorf("Missing(dangling link) = %v, want ErrNotApproved", err)
 	}
 }
+
+func TestAdoptApprovesAFileTheApprovalDidNotHold(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Dockerfile")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	Adopt(path, []byte("y"))
+	t.Cleanup(Install([]string{root}, map[string]Approval{}))
+
+	Adopt(path, []byte("x"))
+	data, err := ReadFile(path, os.ReadFile)
+
+	if err != nil || string(data) != "x" {
+		t.Errorf("ReadFile = %q, %v", data, err)
+	}
+}

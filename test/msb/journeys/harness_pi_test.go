@@ -67,6 +67,40 @@ func TestPiJourneyDisablesTheRadiusIntro(t *testing.T) {
 	}
 }
 
+// pi's host setup is its settings file, which carries the intro setting; its
+// provider stays in models.json, which the seed never copies, so the managed
+// config cannot hold the credential.
+func TestPiLearnFactsSeedSettingsAndALoginStoreWithoutValues(t *testing.T) {
+	learn := Harnesses[piAgentName].Learn
+	if learn == nil {
+		t.Fatal("pi declares no learn facts")
+	}
+	config := learn.HostConfig("http://stub.test:1")
+	if config[piConfigPath] != piSettingsDocument || len(config) != 1 {
+		t.Errorf("HostConfig = %v, want only the settings file", config)
+	}
+	for _, key := range learn.ManagedConfigKeys {
+		if !strings.Contains(piSettingsDocument, key) {
+			t.Errorf("ManagedConfigKeys holds %q, which the host settings lack", key)
+		}
+	}
+	if got := learn.HostLoginStore[piLoginStorePath]; got != piLoginStoreDocument {
+		t.Errorf("HostLoginStore = %v, want %s", learn.HostLoginStore, piLoginStorePath)
+	}
+	var logins map[string]map[string]string
+	if err := json.Unmarshal([]byte(piLoginStoreDocument), &logins); err != nil {
+		t.Fatal(err)
+	}
+	for provider, login := range logins {
+		if len(login) != 1 || login["type"] == "" {
+			t.Errorf("login %s = %v, want a type and no value", provider, login)
+		}
+	}
+	if learn.CredentialEnvVar != stubCredentialEnvVar || learn.ManagedConfigHoldsCredential {
+		t.Errorf("learn facts = %+v, want %s outside the managed config", learn, stubCredentialEnvVar)
+	}
+}
+
 // pi and oh-my-pi share the adapter but read different models files;
 // oh-my-pi also loads a setup overlay so a fresh home reaches the stub.
 func TestPiFamilyAdaptersProvisionTheirOwnModelsFile(t *testing.T) {

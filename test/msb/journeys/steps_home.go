@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -24,6 +25,55 @@ func StepSeedHomeManifest(files map[string]string, hooks ...string) Step {
 		}
 		return markHomeManifestHooks(c.Home, hooks)
 	}}
+}
+
+// The provider config StepSeedProviderInVM provisions: each file is staged
+// below providerStagingDir and copied into place by the hook.
+const (
+	providerStagingDir = ".journeys/provider"
+	providerHookPath   = ".journeys/provider-hook.sh"
+)
+
+// StepSeedProviderInVM puts the harness's provider config into the VM home, as
+// a user who set it up inside the sandbox would have, for a harness whose config
+// file the launcher's home: key refuses (LearnFacts.ProviderConfigInVM): a
+// startup hook copies each HostConfig file there unless the home has one. It
+// does nothing for other harnesses, whose stub seeds hold the provider. It must
+// follow StepSeedStub.
+func StepSeedProviderInVM() Step {
+	return Step{Name: "the provider is configured inside the VM", Run: func(c *Context) error {
+		learn, err := learnFacts(c)
+		// gomutants:disable-next-line EXPRESSION_REMOVE reason="without facts learn is the zero value, which takes this branch and returns err either way"
+		if err != nil || !learn.ProviderConfigInVM {
+			return err
+		}
+		if c.Stub == nil {
+			return errors.New("no stub provider: StepSeedStub must run before StepSeedProviderInVM")
+		}
+		staged := map[string]string{}
+		var targets []string
+		for target, content := range learn.HostConfig(c.Stub.Addr()) {
+			staged[providerStagingDir+"/"+target] = content
+			targets = append(targets, target)
+		}
+		staged[providerHookPath] = providerHookScript(targets)
+		// The manifest is replaced as a whole, so the stub's seeds go in again.
+		manifest := stubSeeds(c).Merge(driver.Seeds{HomeManifest: staged}).HomeManifest
+		return StepSeedHomeManifest(manifest, providerHookPath).Run(c)
+	}}
+}
+
+// providerHookScript copies each staged target into the home unless it exists.
+func providerHookScript(targets []string) string {
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\nset -eu\n")
+	for _, target := range slices.Sorted(slices.Values(targets)) {
+		destination := `"$HOME/"` + shellQuote(target)
+		source := `"$HOME/"` + shellQuote(providerStagingDir+"/"+target)
+		fmt.Fprintf(&script, "if [ ! -e %[1]s ]; then\n  mkdir -p \"$(dirname %[1]s)\"\n  cp %[2]s %[1]s\nfi\n",
+			destination, source)
+	}
+	return script.String()
 }
 
 // markHomeManifestHooks rewrites each target in the isolated launcher config's

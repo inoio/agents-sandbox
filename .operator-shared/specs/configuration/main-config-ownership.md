@@ -16,7 +16,7 @@ read_if: 'Changing `reprovision.Provision`/`Materialize`, `reconcileMainConfig`,
 - **No difference, no write.** A result equal to the VM file, member order included, leaves it untouched, so its formatting and comments survive. A write re-serializes the whole document (comments are not preserved).
 - **No base counts as empty.** On a VM from before the base existed, or with an unreadable base, a snippet key removed in that same run stays in the file once, as if the agent had set it. A VM file that cannot be read is left alone, with its base, until a later run can read it; one that does not decode is replaced by the launcher's content.
 - **A file with no keys left is removed**, as is the base when the launcher has no content.
-- **Siblings are still removed.** The other names of the config-file family (`ConfigFileNames`) are deleted on every run, so a stale sibling cannot shadow the main config.
+- **Siblings are still removed.** The other names of the config-file family (`ConfigFileNames`) are deleted on every run, so a stale sibling cannot shadow the main config. With snippets the drop-in copies none of them back: opencode2 merges `opencode.json` and `opencode.jsonc` (verified on v2.6.6, which does not read `config.json`), so a copied host sibling would add to the launcher's config.
 - **Reconfig ignores the agent's own writes.** `ChangedAgentConfigPaths` compares the merged snippets with the recorded base, and with the VM file only when no base exists. A keyless launcher document owns nothing (the same `configmerge.LauncherContent` rule), so with no base it is no change even against a live file the agent has written; it is a change only when a base was recorded, meaning the launcher dropped keys it previously wrote.
 
 ## Rationale

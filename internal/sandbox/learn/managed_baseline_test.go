@@ -845,3 +845,21 @@ func TestGuardProvisioningKeepsTheMembersAndHeldPathsOfTheRecordedBaseline(t *te
 	require.Equal(t, recorded.Held, rebound.Held)
 	require.Equal(t, recorded.Members, rebound.Members)
 }
+
+func TestLacksUnitFile(t *testing.T) {
+	policy, _ := transfer.WriteBackPolicyFor("opencode2")
+	for name, tc := range map[string]struct {
+		unapplied []string
+		want      bool
+	}{
+		"none":        {},
+		"other file":  {unapplied: []string{"/home/dev/.gitconfig"}},
+		"unit member": {unapplied: []string{"/home/dev/.config/opencode/opencode.json"}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := LacksUnitFile(policy, tc.unapplied); got != tc.want {
+				t.Errorf("LacksUnitFile = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

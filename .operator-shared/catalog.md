@@ -99,7 +99,7 @@
 
 - `specs/agents/`
   - Description: Agent-profile contracts: `hermes-agent.md`, `notify.md`, `opencode2.md`.
-  - Read If: Changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthRequest`); the notify decode seam; an opencode2 session or dead daemon.
+  - Read If: Changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthRequest`); the notify decode seam or `notify-send` forwarding; an opencode2 session or dead daemon.
 
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 
@@ -111,7 +111,7 @@
 
 - `specs/ci/`
   - Description: CI contracts: `ci-pipeline.md`, `auxiliary-workflows.md`, `hosted-msb-workflows.md`, `changelog-fragments.md`, `quality-gates.md`, `mutation-testing.md`, `review-gate.md`.
-  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
+  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport/scheduled-failure issues, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
 
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
@@ -208,6 +208,16 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-25-codex-strict-transfer.md`
+  - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
+  - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.
+- `plans/2026-12-25-strict-default-readiness.md`
+  - Description: Preparing the strict config transfer to become the default: decisions and order of work.
+  - Read If: Working on #1227, #1447..#1459 or #1461; releasing or defaulting `strict-config-transfer`; harnesses without a policy.
+- `plans/2026-12-26-per-setting-selection.md`
+  - Description: Design for choosing per setting what the strict import and the after-run save take over: dialogs, classification, security, steps.
+  - Read If: Working on #1458, #1459 or #1450; classifying a `policyRow`; replacing the omission or declare offer; a Dockerfile offer for an imported program; a codex write-back policy; saving agent-writable config.
+
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`

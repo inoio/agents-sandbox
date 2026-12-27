@@ -16,6 +16,16 @@ import (
 // TestSeedHomeFiles pins that seeds are written under the isolated HOME
 // (<root>/home/...) with parents created, so the launcher provisions them into
 // the VM.
+func TestHomeDirIsWhereHomeFilesLand(t *testing.T) {
+	root := t.TempDir()
+	if err := SeedHomeFiles(root, map[string]string{"marker": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(HomeDir(root), "marker")); err != nil {
+		t.Errorf("HomeDir = %q: %v", HomeDir(root), err)
+	}
+}
+
 func TestSeedHomeFiles(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{

@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -60,11 +61,32 @@ type Backend interface {
 // SetExecCommand by the notifytest package.
 var execCommand = exec.Command //hostexec:allow desktop notifications and audio playback are host tools
 
+// commandTimeout bounds a host notifier or audio player: a session waits for
+// it when it ends.
+var commandTimeout = 10 * time.Second // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a ceiling on a hung host tool, not a contract; tests set their own"
+
+// runBounded runs command and kills it after commandTimeout. A failed
+// notification is not reported.
+func runBounded(command *exec.Cmd) {
+	// gomutants:disable-next-line BRANCH_IF reason="waiting on a command that did not start only returns an error"
+	if err := command.Start(); err != nil {
+		return
+	}
+	timer := time.AfterFunc(commandTimeout, func() { _ = command.Process.Kill() })
+	defer timer.Stop()
+	_ = command.Wait()
+}
+
 // NewBackend builds the effective backend for cfg, or nil when inactive.
 func NewBackend(cfg Config, ui termio.Logger) Backend {
 	if !cfg.Active() {
 		return nil
 	}
+	return &compositeBackend{cfg: cfg, parts: channelParts(cfg), ui: ui}
+}
+
+// channelParts builds the backends of the channels cfg turns on.
+func channelParts(cfg Config) []Backend {
 	var parts []Backend
 	if cfg.Desktop {
 		parts = append(parts, &DesktopNotifier{})
@@ -76,7 +98,7 @@ func NewBackend(cfg Config, ui termio.Logger) Backend {
 		parts = append(parts, &BellNotifier{})
 	case AudioOff:
 	}
-	return &compositeBackend{cfg: cfg, parts: parts, ui: ui}
+	return parts
 }
 
 // compositeBackend fans a notification out to each channel, honoring triggers.
@@ -143,7 +165,7 @@ func reasonEnabled(cfg Config, reason DoneReason) bool {
 type DesktopNotifier struct{}
 
 func (d *DesktopNotifier) Notify(n Notification) {
-	_ = d.buildCmd(n.Title, n.Body).Run()
+	runBounded(d.buildCmd(n.Title, n.Body))
 }
 
 // buildCmd constructs the platform desktop-notification command.
@@ -159,8 +181,11 @@ func buildDesktopCommand(goos, title, body string) *exec.Cmd {
 		//hostexec:allow macOS desktop notifications are delivered by osascript
 		return execCommand("osascript", "-e", script)
 	}
+	// "--" keeps a text that starts with a dash from being read as an option.
+	// notify-send expands backslash escapes in the body, which would bring back
+	// what was filtered or escaped before; a doubled backslash stays one.
 	//hostexec:allow Linux desktop notifications are delivered by notify-send
-	return execCommand("notify-send", title, body)
+	return execCommand("notify-send", "--", title, strings.ReplaceAll(body, `\`, `\\`))
 }
 
 // SystemAudioNotifier plays the bundled WAV via the host audio tool.
@@ -187,7 +212,8 @@ func (a *SystemAudioNotifier) Notify(_ Notification) {
 		return
 	}
 	//hostexec:allow audio playback is delegated to the host player chosen above
-	_ = execCommand(args[0], args[1:]...).Run()
+	player := execCommand(args[0], args[1:]...)
+	runBounded(player)
 }
 
 // BellNotifier emits a terminal BEL.

@@ -35,7 +35,7 @@ which one ran:
   what the issue or spec asked, and is anything here unasked-for". The two dispatches are aggregated into the
   one `source=delegated` record posted at that head.
 - **A whole-branch review** is `.agents/skills/correctness-review/`: defects at a distance - cross-component
-  breakage, invariant bypasses, tests that do not assert, prose that overstates - against fourteen rule
+  breakage, invariant bypasses, tests that do not assert, prose that overstates - against sixteen rule
   families, reporting P1/P2 findings with the trigger and the paths traced. It still pairs with the
   Spec-completeness pass, and it is the variant used when the PR is reviewed as a whole rather than after a
   round of fixes.

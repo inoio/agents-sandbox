@@ -2,6 +2,7 @@ package vm
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -160,4 +161,13 @@ func (r *recordingWorktreeAgent) WorktreeParseDir(string) (string, bool) {
 		return "", false
 	}
 	return "/workspace/wt/feat-x", true
+}
+
+// WorktreeParseError reads a bare {"message"} body, unlike opencode2's nesting.
+func (r *recordingWorktreeAgent) WorktreeParseError(body string) string {
+	var rejection struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal([]byte(body), &rejection)
+	return rejection.Message
 }

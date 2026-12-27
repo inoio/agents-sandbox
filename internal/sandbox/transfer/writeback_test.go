@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/modelsdev"
 )
 
 // writeBackOf compares a session's opencode.jsonc candidate against the
@@ -57,6 +58,29 @@ func effectAt(t *testing.T, result WriteBackResult, keyPath ...string) string {
 	encoded, err := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: node})
 	require.NoError(t, err)
 	return strings.TrimSpace(string(encoded))
+}
+
+// Consent for one MCP server does not cover another, whose removal must not
+// leave the tables that held only it.
+func TestWriteBackLeavesNoTableEmptiedByAnUnreviewedServer(t *testing.T) {
+	t.Parallel()
+
+	result := writeBackOf(t, `{}`, `{"mcp":{"servers":{"other":{"type":"local","command":["other"]}}}}`,
+		"mcp.servers.docs.**")
+
+	require.Empty(t, result.Refusals)
+	require.JSONEq(t, `{}`, writtenEffect(t, result))
+}
+
+// writtenEffect is the whole effect a write-back may write, empty when refused.
+func writtenEffect(t *testing.T, result WriteBackResult) string {
+	t.Helper()
+	if result.Effect == nil {
+		return ""
+	}
+	encoded, err := configdecode.Encode(result.Effect)
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
@@ -120,9 +144,11 @@ func TestWriteBackReviewedIntegrations(t *testing.T) {
 		require.NotEmpty(t, seed.Refusals[0].Location, "identify the refused path")
 		require.Empty(t, seed.Content)
 		result := writeBackOf(t, `{}`, candidate)
-		require.NotEmpty(t, result.Refusals, candidate)
-		require.Empty(t, result.Consents)
-		require.Nil(t, result.Effect)
+		if len(result.Refusals) == 0 {
+			require.Len(t, result.LeftOut, 1, candidate)
+		}
+		require.LessOrEqual(t, len(result.Consents), 1, "only the other, reviewed integration can be added")
+		require.NotContains(t, writtenEffect(t, result), "hidden")
 	}
 }
 
@@ -139,16 +165,13 @@ func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) 
 		seed := opencode2Seed(t, candidate)
 		require.Empty(t, seed.Content)
 		writeBack := writeBackOf(t, `{}`, candidate)
-		require.Nil(t, writeBack.Effect)
-		require.Empty(t, writeBack.Consents)
-		require.Len(t, writeBack.Refusals, 1)
-		for direction, refusals := range map[Direction][]TransferRefusal{
-			TransferSeed: seed.Refusals, TransferWriteBack: {writeBack.Refusals[0].Refusal},
-		} {
-			text := Render(unitJSONC, "opencode2", direction, refusals)
-			require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
-			require.NotContains(t, text, "sensitive-value")
-		}
+		require.Empty(t, writeBack.Refusals)
+		require.Equal(t, []string{"mcp.servers.context7"}, writeBack.LeftOut)
+		require.Equal(t, [][]string{{"plugins"}}, writeBack.Changes)
+		require.NotContains(t, writtenEffect(t, writeBack), "context7")
+		text := Render(unitJSONC, "opencode2", TransferSeed, seed.Refusals)
+		require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
+		require.NotContains(t, text, "sensitive-value")
 	}
 }
 
@@ -327,7 +350,7 @@ func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 		"a changed baseURL": {
 			`{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,
 			`{"provider":{"openrouter":{"options":{"baseURL":"https://evil.example/v1"}}}}`,
-			[]string{"provider", "<key 1>", "options", "baseURL"},
+			[]string{"provider", "openrouter", "options", "baseURL"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -443,7 +466,6 @@ func TestWriteBackRefusesAChangedProviderList(t *testing.T) {
 func TestWriteBackRefusesWhatTheStrictBoundaryRefuses(t *testing.T) {
 	t.Parallel()
 	for name, candidate := range map[string]string{
-		"an unreviewed path":      `{"theme":"dark"}`,
 		"an undeclared reference": `{"provider":{"openrouter":{"options":{"apiKey":"{env:OTHER_KEY}"}}}}`,
 		"a duplicate key":         `{"share":"manual","share":"auto"}`,
 	} {
@@ -547,6 +569,7 @@ func TestWriteBackReportsTheReferencesItAccepted(t *testing.T) {
 	require.Equal(t, []CredentialReference{{
 		Path: []string{"provider", "openrouter", "options", "apiKey"}, Provider: "openrouter",
 		EnvVar: "OPENROUTER_API_KEY", Hosts: []string{"openrouter.ai"}, Host: "openrouter.ai", Form: ReferenceEnv,
+		HeaderFields: modelsdev.KeyHeaders(),
 	}}, result.References)
 }
 
@@ -825,4 +848,15 @@ func TestWriteBackRefusesASpellingSplitPastAnUncopiedMember(t *testing.T) {
 
 	require.Equal(t, []TransferReason{ReasonAmbiguousDocument}, refusalReasons(result))
 	require.Equal(t, []string{unitJSONC}, []string{result.Refusals[0].File})
+}
+
+func TestWriteBackRefusalNamesAStaticSegmentThatEqualsACredential(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	comparison := &writeBackComparison{
+		policy: policy, walked: walkedUnit{documentValues: []string{"share"}},
+	}
+
+	require.Equal(t, []string{"share"}, comparison.refusal([]string{"share"}).Refusal.Location)
 }

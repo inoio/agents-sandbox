@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
@@ -20,6 +21,20 @@ func WriteFile(tb testing.TB, dir, name, content string) {
 func WritePath(tb testing.TB, path, content string) {
 	tb.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only adjusts reported stack frames"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		tb.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// WriteExecutable writes a script or binary a test runs afterwards. No process
+// is forked while the file is open for writing: a child forked then keeps the
+// descriptor until its own exec, and running the file in that window fails with
+// "text file busy" (golang/go#22315).
+func WriteExecutable(tb testing.TB, path string, content []byte) {
+	tb.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only adjusts reported stack frames"
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, content, 0o700) //nolint:gosec // an executable needs the owner's execute bit
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		tb.Fatalf("write %s: %v", path, err)
 	}
 }

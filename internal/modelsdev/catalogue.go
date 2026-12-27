@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // Catalogue is the pinned extract of models.dev with its provenance.
@@ -75,6 +77,36 @@ func Parse(data []byte) (*Catalogue, error) {
 // or empty upstream record. A provider with no API host is still eligible.
 func (p Provider) empty() bool {
 	return p.NPM == "" && p.APIHost == "" && p.APIPath == "" && len(p.Models) == 0 && len(p.Families) == 0
+}
+
+// keyHeaders are the request headers opencode2's reviewed provider packages
+// send an API key in. One list serves them all: a provider's models may use
+// different packages against one host.
+var keyHeaders = []string{"api-key", "authorization", "x-api-key", "x-goog-api-key"}
+
+// reviewedKeyPackages are the packages reviewed to send their key in one of
+// keyHeaders.
+var reviewedKeyPackages = []string{
+	"@ai-sdk/anthropic", "@ai-sdk/azure", "@ai-sdk/cerebras", "@ai-sdk/cohere", "@ai-sdk/deepinfra",
+	"@ai-sdk/google", "@ai-sdk/groq", "@ai-sdk/mistral", "@ai-sdk/openai", "@ai-sdk/openai-compatible",
+	"@ai-sdk/togetherai", "@ai-sdk/xai", "@openrouter/ai-sdk-provider",
+}
+
+// KeyHeaders returns the headers an imported API key is limited to.
+func KeyHeaders() []string { return slices.Clone(keyHeaders) }
+
+// KeyHeadersFor returns KeyHeaders for a provider whose package is reviewed,
+// and nil for any other, whose key stays unlimited. A provider outside the
+// catalogue uses the OpenAI-compatible package. The id may be spelled without
+// "-" and "_".
+func (c *Catalogue) KeyHeadersFor(provider string) []string {
+	wanted := secretshape.NormalizeToken(provider)
+	for id, known := range c.Providers {
+		if secretshape.NormalizeToken(id) == wanted && !slices.Contains(reviewedKeyPackages, known.NPM) {
+			return nil
+		}
+	}
+	return KeyHeaders()
 }
 
 // ProviderFor returns the provider with id.

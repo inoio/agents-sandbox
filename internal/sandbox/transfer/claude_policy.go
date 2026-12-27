@@ -18,9 +18,9 @@ import (
 
 const (
 	claudeCodePolicyName = "claude-code"
-	// claudeCodeReviewedVersion marks the policy as reviewed from claude-code's
-	// documented settings, not against a release.
-	claudeCodeReviewedVersion = "unverified"
+	// claudeCodeReviewedVersion is the claude-code release the policy rows were
+	// checked against, with its settings reference.
+	claudeCodeReviewedVersion = "2.1.358"
 	// claudeCodeAPIHost is where claude-code sends its credentials unless a
 	// base URL says otherwise; the policy admits no other base URL.
 	claudeCodeAPIHost  = "api.anthropic.com"
@@ -35,40 +35,60 @@ const (
 	keyAnthropicBaseURL     = "ANTHROPIC_BASE_URL"
 	keyAnthropicCustomHeads = "ANTHROPIC_CUSTOM_HEADERS"
 	keyDefaultMode          = "defaultMode"
+	keyStatusLine           = "statusLine"
+	keySubagentStatusLine   = "subagentStatusLine"
+	keyFileSuggestion       = "fileSuggestion"
 	claudePermissionAllow   = "allow"
 	claudePermissionAsk     = "ask"
 	claudePermissionDeny    = "deny"
 	claudeDefaultMode       = "default"
 	claudeStrictDefaultMode = "plan"
+	claudeDontAskMode       = "dontAsk"
+	claudeAutoMode          = "auto"
+	claudeBypassMode        = "bypassPermissions"
+	claudeSettingsSchema    = "https://json.schemastore.org/claude-code-settings.json"
+	keySchema               = "$schema"
 	maxPermissionRuneCount  = 200
 	maxClaudeCleanupDays    = 3650
+	minClaudeCompactWindow  = 100_000
+	claudeAutoCompactWindow = "auto"
+	keyHeadersHelper        = "headersHelper"
+	keyModelSettings        = "modelSettings"
+	keyEffortLevel          = "effortLevel"
 	claudeAPIKeyHeader      = "x-api-key"
 	claudeAuthTokenHeader   = "authorization"
 )
 
 var (
-	claudeModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
 	// claudeSecretRun is an assignment followed by a long token, which a
 	// permission rule has no reason to carry.
-	// claudeEndpointHost is a plain lowercase DNS name with at least two labels
-	// and a top label that starts with a letter, so a bare label and an address
-	// never match.
-	claudeEndpointHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])?$`)
-	claudeSecretRun    = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
-	// claudeOpaqueModel is a model name that is one long hex or base64 run
-	// rather than a model id (ids carry hyphens or dots).
-	claudeOpaqueModel = regexp.MustCompile(`^[A-Za-z0-9+/]{32,}$`)
-	claudeThemeName   = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
-	// claudeDefaultModes are the permission modes a seed may carry:
-	// bypassPermissions is left to the user tier.
-	claudeDefaultModes = []string{"default", "acceptEdits", "plan"}
+	claudeSecretRun = regexp.MustCompile(`=\s*['"]?[A-Za-z0-9/+_-]{20,}`)
+	claudeThemeName = regexp.MustCompile(`^[a-z][a-z-]{1,30}$`)
+	// claudeDefaultModes are the permission modes a config may carry.
+	claudeDefaultModes = []string{
+		claudeDefaultMode, "acceptEdits", claudeStrictDefaultMode, claudeDontAskMode,
+		claudeAutoMode, claudeBypassMode,
+	}
 	// claudeOmittableTopLevel are the top-level entries that run a command for a
 	// credential; the policy refuses them and the seed may leave them out.
-	claudeOmittableTopLevel = []string{"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"}
+	claudeOmittableTopLevel = []string{
+		"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+		"otelHeadersHelper", "customHeadersHelper", "proxyAuthHelper",
+	}
 	// claudeUnreviewedTopLevel are the top-level entries that run commands or
 	// start servers; the user tier may authorize them, and the seed may leave them out.
-	claudeUnreviewedTopLevel = []string{"hooks", "statusLine"}
+	claudeUnreviewedTopLevel = []string{keyHooks, keyStatusLine, keySubagentStatusLine, keyFileSuggestion}
 	claudeMCPServers         = "mcpServers"
+	// claudeMarketplaces are the two spellings of the registered plugin
+	// marketplaces.
+	claudeMarketplaces = []string{"extraKnownMarketplaces", "additionalMarketplaces"}
+	// claudeEffortLevels are the levels `/effort` saves.
+	claudeEffortLevels = []string{"low", "medium", "high", "xhigh"}
+	// claudeSwitches are the on/off preferences claude-code saves itself.
+	claudeSwitches = []string{
+		"alwaysThinkingEnabled", "autoCompactEnabled", "autoScrollEnabled",
+		"prefersReducedMotion", "showTurnDuration", "spinnerTipsEnabled", "terminalProgressBarEnabled",
+	}
 )
 
 // claudeCodeConfigUnit is the profile's statement of the file claude-code
@@ -141,35 +161,132 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
-	row(valueRow(claudeModelDecision), named("model")),
-	row(valueRow(claudeThemeDecision), named("theme")),
-	row(boolRow, named("includeCoAuthoredBy", "verbose")),
-	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")),
+	row(inSetRow([]string{claudeSettingsSchema}), named(keySchema)).having(harmless),
+	row(valueRow(modelNameDecision), named("model")).having(harmless),
+	row(matchingRow(claudeThemeName), named("theme")).having(harmless),
+	row(boolRow, named("includeCoAuthoredBy", "verbose")).having(harmless),
+	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")).having(harmless),
 
-	row(objectRow, named("permissions")),
+	// What claude-code saves itself (/config, /effort, /autocompact, /tui). A
+	// value outside the reviewed ones is left to the user, so that it never
+	// blocks a save.
+	row(reviewedSwitchRow, named(claudeSwitches...)).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "normal", "vim"), named("editorMode")).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "default", "fullscreen"), named("tui")).having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...), named(keyEffortLevel)).having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings)).having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings), matching(isClaudeModelName)).having(harmless),
+	row(
+		reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...),
+		named(keyModelSettings), matching(isClaudeModelName), named(keyEffortLevel),
+	).having(harmless),
+	row(
+		valueRow(claudeCompactWindowDecision),
+		named(keyModelSettings), matching(isClaudeModelName), named("autoCompactWindow"),
+	).having(harmless),
+
+	row(objectRow, named("permissions")).having(harmless),
 	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).
-		comparing(CompareHeld).consenting(claudeDefaultModeConsent),
+		comparing(CompareHeld).consenting(claudeDefaultModeConsent).havingByValue(claudeDefaultModeEffects, undecided),
 	// A rule the session adds to allow widens what the agent may do without
 	// asking, so it needs consent; a rule added to ask or deny only narrows it,
 	// and the baseline's rules there must stay.
 	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissionAllow)).
-		comparing(CompareElements).consenting(claudeAllowRuleConsent),
+		comparing(CompareElements).consenting(claudeAllowRuleConsent).
+		having(loosensByChoice("the agent does this without asking")),
 	rowAndBelow(
 		pathRow(claudePermissionRuleDecision),
 		named("permissions"),
 		named(claudePermissionAsk, claudePermissionDeny),
 	).
-		comparing(CompareAppend),
+		comparing(CompareAppend).having(restricts("restricts the agent")),
 
-	row(valueRow(claudeEnvTableDecision), named(keyEnv)),
-	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).comparingExactly(),
-	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).comparingExactly(),
-	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).comparingExactly(),
+	row(valueRow(claudeEnvTableDecision), named(keyEnv)).having(harmless),
+	// A key left without its base URL would be scoped to Anthropic's host.
+	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).
+		comparingExactly().having(harmless).asJointPart(),
+	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
+		comparingExactly().having(harmless).asJointPart(),
+	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
+		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
 
-	rowAndBelow(excluded, named(claudeOmittableTopLevel...)),
-	rowAndBelow(nil, named(slices.Concat(claudeUnreviewedTopLevel, []string{claudeMCPServers})...)),
+	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)),
+	rowAndBelow(credentialHelper, named(claudeMCPServers), anyKey, named(keyHeadersHelper)),
+	rowAndBelow(credentialHelper, named(claudeMarketplaces...), anyKey, named("source"), named(keyHeadersHelper)),
+	// The plugins an inline marketplace declares are a list, whose members share
+	// its path.
+	rowAndBelow(
+		credentialHelper,
+		named(claudeMarketplaces...), anyKey, named("source"), named("plugins"), named(keyHeadersHelper),
+	),
+	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
+	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
+	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
+	row(nil, named(claudeMCPServers)),
+	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
+	rowAndBelow(nil, named(claudeMCPServers), anyKey),
 }
+
+// reviewedSwitchRow admits an on/off value and leaves any other to the user
+// tier.
+var reviewedSwitchRow = reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
+
+// reviewedObjectRow admits a table and leaves any other value to the user tier.
+var reviewedObjectRow = valueRow(func(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferObject {
+		return allow()
+	}
+	return unreviewed()
+})
+
+// isClaudeModelName reports whether name is a model name claude-code keys its
+// per-model settings by.
+func isClaudeModelName(name string) bool {
+	return modelName.MatchString(name) && !opaqueModelName.MatchString(name)
+}
+
+// claudeCompactWindowDecision admits a token count or "auto" as the window of
+// one model.
+func claudeCompactWindowDecision(node *configdecode.TransferValue) Decision {
+	// No other kind of value has this scalar.
+	if node.Scalar == claudeAutoCompactWindow ||
+		numberIn(node, minClaudeCompactWindow, maxModelLimit, true).Disposition == Allow {
+		return allow()
+	}
+	return unreviewed()
+}
+
+// claudeProvider is the provider claude-code's one endpoint belongs to.
+func claudeProvider([]string) string { return claudeCodeProvider }
+
+// claudeDefaultModeEffects judges a mode against claude-code's own default,
+// which is auto in a terminal (since v2.1.283) and Manual where auto is not
+// available.
+var claudeDefaultModeEffects = func() map[string]settingEffect {
+	const without = "auto mode, or asking where auto mode is not available"
+	return map[string]settingEffect{
+		claudeDefaultMode:       restricts("the agent asks before it edits files or runs commands").otherwise(without),
+		claudeStrictDefaultMode: restricts("the agent plans before it changes anything").otherwise(without),
+		claudeDontAskMode:       restricts("whatever would ask is denied").otherwise(without),
+		"acceptEdits":           loosensByChoice("the agent edits files without asking").otherwise(without),
+		claudeAutoMode:          loosens("the agent hardly ever asks").otherwise(without),
+		claudeBypassMode:        loosens("the agent hardly ever asks").otherwise(without),
+	}
+}()
+
+// importOnlySettings names the permission modes that only the choice of an
+// import brings in.
+func (claudeCodePolicy) importOnlySettings(document *configdecode.TransferDocument) [][]string {
+	keyPath := []string{keyPermissions, keyDefaultMode}
+	mode := lookupMember(document, keyPath...)
+	if mode == nil || mode.Scalar != claudeAutoMode && mode.Scalar != claudeBypassMode {
+		return nil
+	}
+	return [][]string{keyPath}
+}
+
+func rootBasePath(urlPath string) bool { return urlPath == "" }
 
 // claudeAllowRuleConsent is the consent a rule added to the allow list needs.
 func claudeAllowRuleConsent(
@@ -200,21 +317,6 @@ func claudeEnvTableDecision(node *configdecode.TransferValue) Decision {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return Decision{Disposition: Allow, Reason: "", Binding: nil, ChildrenDecided: true}
-}
-
-func claudeModelDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeModelName.MatchString(node.Scalar) &&
-		!claudeOpaqueModel.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
-}
-
-func claudeThemeDecision(node *configdecode.TransferValue) Decision {
-	if node.Kind == configdecode.TransferString && claudeThemeName.MatchString(node.Scalar) {
-		return allow()
-	}
-	return refuseNonString(node)
 }
 
 // claudePermissionRuleDecision admits the rule lists and their printable rule
@@ -260,7 +362,7 @@ func claudeBaseURLDecision(node *configdecode.TransferValue) Decision {
 // address would never authenticate.
 func claudeEndpointHostOf(node *configdecode.TransferValue) (string, bool) {
 	endpoint, err := url.Parse(node.Scalar)
-	if err != nil || !claudeEndpointHost.MatchString(endpoint.Hostname()) {
+	if err != nil || !plainDNSName.MatchString(endpoint.Hostname()) {
 		return "", false
 	}
 	// A non-string node has no scalar and parses to no host. Rebuilding the URL
@@ -297,7 +399,7 @@ func claudeCredentialDecision(
 	case node.Scalar == "":
 		return allow()
 	case holdsReference(node.Scalar):
-		return claudePlaceholderDecision(node, ctx, envVar)
+		return claudePlaceholderDecision(node, ctx, envVar, header)
 	}
 	host, ok := claudeKeyHost(ctx.Document)
 	if !ok {
@@ -310,12 +412,14 @@ func claudeCredentialDecision(
 }
 
 // claudePlaceholderDecision authorizes the `${NAME}` placeholder of the entry's
-// own declared secret in a write-back, when the declaration covers the host the
-// key is sent to; any other reference is unauthorized.
-func claudePlaceholderDecision(node *configdecode.TransferValue, ctx *PolicyContext, envVar string) Decision {
+// own declared secret in a write-back, when the declaration covers the host and
+// the header the key is sent to; any other reference is unauthorized.
+func claudePlaceholderDecision(
+	node *configdecode.TransferValue, ctx *PolicyContext, envVar, header string,
+) Decision {
 	// A value that is no authorizable reference yields no name, which no entry owns.
 	form, name, _ := authorizableReference(node.Scalar)
-	scopes, declared := ctx.DeclaredEnvVars[name]
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{header})
 	if ctx.Direction != TransferWriteBack || form != ReferenceDollar || name != envVar ||
 		!declared || !ctx.LiteralPlaceholders[name] {
 		return refuse(ReasonUnauthorizedReference)
@@ -324,13 +428,9 @@ func claudePlaceholderDecision(node *configdecode.TransferValue, ctx *PolicyCont
 	if !ok {
 		return refuse(ReasonCredentialUnclassified)
 	}
-	covering := coveringScopes(scopes, host)
-	if len(covering) == 0 {
-		return refuse(ReasonWriteBackChanged)
-	}
-	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: claudeCodeProvider, EnvVar: name, Hosts: covering, Host: host, Prefix: "", HeaderField: "",
-	}}
+	return declaredReference(ctx, CredentialBinding{
+		Provider: claudeCodeProvider, EnvVar: name, Hosts: nil, Host: host, Prefix: "", HeaderField: header, Form: form,
+	})
 }
 
 // claudeKeyHost is the host a key of the document is scoped to: its base URL's,
@@ -341,7 +441,11 @@ func claudeKeyHost(document *configdecode.TransferDocument) (string, bool) {
 	if baseURL == nil {
 		return claudeCodeAPIHost, true
 	}
-	return claudeEndpointHostOf(baseURL)
+	// A path does not move the key to another host; the walk leaves the URL
+	// itself to the user.
+	bare := *baseURL
+	bare.Scalar = withoutPath(baseURL.Scalar, mayHoldToken)
+	return claudeEndpointHostOf(&bare)
 }
 
 // OmittableEntries names the entries a seed may leave out so the rest of the

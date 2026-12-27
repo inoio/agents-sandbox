@@ -680,6 +680,31 @@ func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T
 	}
 }
 
+// The VM still holds the old content of such a file, which a baseline without it
+// would report as the session's change.
+func TestRecordManagedBaselineRefusesAnUnappliedHomeFileOfTheUnit(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/home/dev/.config/opencode/opencode.json": false,
+		"/home/dev/.gitconfig":                     true,
+	} {
+		t.Run(path, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			fakeLearn := &fakeLearnRun{}
+			ui := &termiotest.Mock{}
+
+			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, "s",
+				&prepare.Session{UnappliedHomeFiles: []string{path}}, true, ui)
+
+			if recorded := fakeLearn.recordedBaseline; recorded != want {
+				t.Errorf("recorded = %v, want %v", recorded, want)
+			}
+			if warned := warnContains(ui, "agents-sandbox stop"); warned == want {
+				t.Errorf("warnings = %v, want the restart advice only for a unit file", ui.WarnCalls)
+			}
+		})
+	}
+}
+
 func TestRecordManagedBaselineWarnsWhenRecordingFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	fakeLearn := &fakeLearnRun{managedBaselineErr: errors.New("disk full")}

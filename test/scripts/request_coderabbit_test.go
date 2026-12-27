@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestRequestCoderabbit drives scripts/request-coderabbit.sh through a fake gh
@@ -233,9 +235,7 @@ exit "${FAKE_ALLOWANCE_STATUS:-0}"
 
 func writeExecutable(tb testing.TB, path, content string) {
 	tb.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
-		tb.Fatalf("write %s: %v", path, err)
-	}
+	testutil.WriteExecutable(tb, path, []byte(content))
 }
 
 func (h *requestCoderabbitHarness) run(args ...string) ScriptResult {

@@ -22,6 +22,25 @@ func StepOwnProject(label string) Step {
 	return stepOwnProject(label, false)
 }
 
+// StepOwnProjectForProviderConfig is StepOwnProject for a harness whose
+// journey writes its provider config into the home volume
+// (LearnFacts.ProviderConfigInVM), and does nothing for any other. A later
+// journey on the shared volume would otherwise inherit it: the launcher removes
+// only the keys it wrote itself, and codex refuses the provider that is left.
+func StepOwnProjectForProviderConfig(label string) Step {
+	return Step{
+		Name: "a harness that writes its provider config gets a project of its own (" + label + ")",
+		Run: func(c *Context) error {
+			learn, err := learnFacts(c)
+			// gomutants:disable-next-line EXPRESSION_REMOVE reason="without facts learn is the zero value, which takes this branch and returns err either way"
+			if err != nil || !learn.ProviderConfigInVM {
+				return err
+			}
+			return StepOwnProject(label).Run(c)
+		},
+	}
+}
+
 // StepOwnDockerProject moves the journey onto its own project and builds its
 // runner image with the in-VM Docker engine enabled.
 func StepOwnDockerProject(label string) Step {
@@ -36,7 +55,7 @@ func stepOwnProject(label string, docker bool) Step {
 	return Step{Name: name, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
 		tag, err := c.buildProjectImage(project, docker)
-		if docker && !c.RootReused && tag != "" {
+		if !c.RootReused && tag != "" {
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{tag}) })
 		}
 		if err != nil {
@@ -352,7 +371,7 @@ func StepSendPrompt(prompt string) Step {
 			return err
 		}
 		if !stubReachable(c) || c.Harness.Drive.EnterInterrupts {
-			return ses.Write([]byte("\r"))
+			return submitUnconfirmed(ses, c.Harness.Drive)
 		}
 		evidence := promptEvidence(c.Stub.Requests())
 		turns := countTurns(c.Stub.Requests())
@@ -387,11 +406,34 @@ func StepSendPrompt(prompt string) Step {
 	}}
 }
 
+// submitUnconfirmed submits the typed prompt where no turn can confirm it. A
+// harness with a busy notice gets Enter again while that notice rejects the
+// prompt (see resubmitWhileBusy), unless its Enter interrupts a turn.
+func submitUnconfirmed(ses *driver.Session, drive Driving) error {
+	enter := func() error { return ses.Write([]byte("\r")) }
+	submitted := len(ses.Output())
+	if err := enter(); err != nil {
+		return err
+	}
+	if drive.EnterInterrupts || drive.StartupBusyMarker == "" {
+		return nil
+	}
+	return resubmitWhileBusy(busySubmit{
+		busy:     drive.StartupBusyMarker,
+		offset:   submitted,
+		output:   ses.Output,
+		submit:   enter,
+		accepted: func() bool { return false },
+	}, scaled(startupBusyBudget), scaled(busyRecheck))
+}
+
 // stubReachable reports whether the journey's harness can reach the stub: a
-// stub is seeded and the run's network admits the host, where the stub listens.
-// Only then does a submit show at the stub.
+// stub is seeded and either the run's network admits the host, where the stub
+// listens, or an outbound proxy leads to it. Only then does a submit show at the
+// stub.
 func stubReachable(c *Context) bool {
-	return c.Stub != nil && slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork)
+	return c.Stub != nil && (slices.Contains(strings.Split(c.Spec.NetworkOrDefault(), ","), hostNetwork) ||
+		c.HostEnv[upstreamProxyAddressEnv] != "")
 }
 
 // submitConfirmWait is how long a submit gets to show at the stub before the

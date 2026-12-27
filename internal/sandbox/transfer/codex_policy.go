@@ -1,0 +1,521 @@
+package transfer
+
+// gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone|undecided)$ RETURN_ZERO reason="allow() is the zero Decision, CompareNone the zero CompareMode and undecided the zero settingEffect, so RETURN_ZERO compiles to the identical value"
+
+import (
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+const (
+	codexPolicyName = "codex"
+	// codexReviewedVersion is the codex release whose source the policy rows
+	// were read from.
+	codexReviewedVersion = "0.180.0"
+
+	maxCodexProviderNumber = 10_000_000
+
+	keyCodexTUI            = "tui"
+	keyCodexMCP            = "mcp_servers"
+	keyCodexBaseURL        = "base_url"
+	keyCodexEnvKey         = "env_key"
+	keyCodexBearerEnvVar   = "bearer_token_env_var" //nolint:gosec // a config key, not a credential
+	keyCodexEnvHTTPHeaders = "env_http_headers"
+	keyCodexBearerToken    = "experimental_bearer_token"
+	keyCodexSandboxMode    = "sandbox_mode"
+	codexReadOnly          = "read-only"
+	codexFullAccess        = "danger-full-access"
+	codexShellTool         = "shell_tool"
+	codexSearchOff         = "disabled"
+	// codexAuthHeader is the header codex sends a provider's key in.
+	codexAuthHeader = "authorization"
+)
+
+var (
+	codexEffort = regexp.MustCompile(`^[a-z]{1,16}$`)
+	codexTheme  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
+	// codexVariableName is a variable name a refusal may show: a pasted key is
+	// no upper-case words joined by underscores.
+	codexVariableName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$`)
+
+	// codexBuiltInProviders are the provider ids codex defines itself; it
+	// refuses a config that redefines one.
+	codexBuiltInProviders = []string{
+		"openai", "amazon-bedrock", "amazon-bedrock-runtime", "gcp", "ollama", "lmstudio",
+	}
+	// codexBuiltInAuthNames are the display names by which codex selects its own
+	// login for a provider of any id.
+	codexBuiltInAuthNames = []string{"OpenAI", "Amazon Bedrock", "Amazon Bedrock Runtime", "Google Cloud Vertex AI"}
+	codexBasePaths        = []string{"", "/v1", "/openai/v1", "/api/v1"}
+
+	// codexFeatures are the switches reviewed to neither reduce an approval prompt
+	// nor load remote code, whichever way they are set; any other is the user
+	// tier's.
+	codexFeatures = []string{
+		codexShellTool, "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
+		"fast_mode", "ultrafast_mode", "image_generation", "mentions_v2", "prevent_idle_sleep",
+		"enable_request_compression", "unbounded_connection_retries", "default_mode_request_user_input",
+	}
+
+	codexSizes = []string{
+		"model_context_window", "tool_output_token_limit", "model_auto_compact_token_limit", "project_doc_max_bytes",
+	}
+	codexProviderNumbers = []string{
+		"request_max_retries", "stream_max_retries", "stream_idle_timeout_ms", "websocket_connect_timeout_ms",
+	}
+
+	// codexState is what codex records in its config about its own use.
+	codexState = [][]string{{"projects"}, {"notice"}, {keyCodexTUI, "model_availability_nux"}}
+	// codexOmittableTopLevel are the top-level entries that run a command, load
+	// code or send telemetry; the user tier may authorize them, and the seed may
+	// leave them out.
+	codexOmittableTopLevel = []string{"notify", keyPlugins, "marketplaces", "otel"}
+)
+
+// codexConfigUnit is the profile's statement of the file codex reads; the
+// policy only decides what to do with each entry.
+var codexConfigUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(codexPolicyName) })
+
+// codexPolicy is the reviewed strict-transfer policy for codex's
+// ~/.codex/config.toml. It decides the seed only: the rows admit plain settings
+// and custom providers, whose key becomes a scoped secret.
+type codexPolicy struct{}
+
+func codexTransferPolicy() TransferPolicy { return codexPolicy{} }
+
+func (codexPolicy) Name() string           { return codexPolicyName }
+func (codexPolicy) HarnessVersion() string { return codexReviewedVersion }
+
+// FileSupported admits the file the profile's unit says the transfer copies.
+func (codexPolicy) FileSupported(filePath string) bool {
+	return codexConfigUnit().Copies(path.Base(filePath))
+}
+
+// UnitMember admits the same file: codex merges no other into it.
+func (codexPolicy) UnitMember(filePath string) bool {
+	return codexConfigUnit().Reads(path.Base(filePath))
+}
+
+// SpellingPairs is empty: codex has no second spelling of a reviewed setting.
+func (codexPolicy) SpellingPairs() [][2]string { return nil }
+
+// Compare is CompareNone: the policy supports no write-back.
+func (codexPolicy) Compare([]string) CompareMode { return CompareNone }
+
+// StaticSegment reports whether a row spells the last segment of keyPath.
+func (codexPolicy) StaticSegment(keyPath []string) bool { return codexTable.staticSegment(keyPath) }
+
+// ShownSegment reports whether a refusal may print the last segment of keyPath:
+// a provider or MCP server id, or an unreviewed setting, that is a plain name.
+func (codexPolicy) ShownSegment(keyPath []string) bool { return codexTable.shownSegment(keyPath) }
+
+func (p codexPolicy) DecidesContainer(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	return p.Decides(keyPath, node, ctx)
+}
+
+// Decides finds the first row that decides keyPath; a path no row matches is
+// unreviewed.
+func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return codexTable.decide(keyPath, node, ctx)
+}
+
+// DropState removes codex's own state and its hooks, which are imported on
+// their own, and returns the removed state.
+func (codexPolicy) DropState(document *configdecode.TransferDocument) [][]string {
+	removeMember(document, []string{keyHooks})
+	var dropped [][]string
+	for _, path := range codexState {
+		if removeMember(document, path) {
+			dropped = append(dropped, path)
+		}
+	}
+	if tui := lookupMember(document, keyCodexTUI); tui != nil && len(tui.Members) == 0 &&
+		tui.Kind == configdecode.TransferObject {
+		removeMember(document, []string{keyCodexTUI})
+	}
+	return dropped
+}
+
+// OmittableEntries names the entries a seed may leave out so the rest of the
+// file imports: each MCP server, and the settings that run a command, load code
+// or send telemetry.
+func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
+	var entries [][]string
+	for _, name := range codexOmittableTopLevel {
+		if lookupMember(document, name) != nil {
+			entries = append(entries, []string{name})
+		}
+	}
+	if servers := lookupMember(document, keyCodexMCP); servers != nil {
+		for _, server := range servers.Members {
+			entries = appendEntry(entries, server, keyCodexMCP)
+		}
+	}
+	return entries
+}
+
+// codexRows is the reviewed codex policy: the first row that matches a path
+// decides it, and a path no row matches is unreviewed.
+var codexRows = func() []policyRow {
+	id := segment{names: nil, match: nil, static: false, shown: SafeEntryName}
+	providers := named(codexConfigUnit().ProviderKey)
+	headersHelpers := named("headers_helper", "http_headers_helper")
+	switchRow := reviewedScalarRow(configdecode.TransferBool, jsonTrue, jsonFalse)
+	return []policyRow{
+		row(pathRow(codexCredentialStoreDecision),
+			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).having(harmless),
+		row(valueRow(modelNameDecision), named(keyModel, "review_model")).having(harmless),
+		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
+		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).having(harmless),
+		row(
+			inSetRow([]string{keyAuto, "concise", "detailed", jsonNone}),
+			named("model_reasoning_summary"),
+		).having(harmless),
+		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).having(harmless),
+		row(
+			inSetRow([]string{codexSearchOff, "cached", "indexed", "live"}),
+			named("web_search"),
+		).havingEffect(codexWebSearchEffect),
+		row(
+			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}),
+			named("file_opener"),
+		).having(harmless),
+		row(valueRow(codexSizeDecision), named(codexSizes...)).having(harmless),
+		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")).having(harmless),
+		row(objectRow, named(keyCodexTUI)).having(harmless),
+		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")).having(harmless),
+		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")).having(harmless),
+		row(objectRow, named("features")).having(harmless),
+		row(switchRow, named("features"), named(codexShellTool)).
+			havingByValue(map[string]settingEffect{
+				jsonFalse: restricts("the agent runs no commands").otherwise("the agent runs commands"),
+			}, harmless),
+		row(switchRow, named("features"), named(codexFeatures...)).having(harmless),
+		// "never" asks for nothing, so the user has to declare it.
+		row(valueRow(codexApprovalDecision), named("approval_policy")).
+			havingEffect(codexApprovalEffect),
+		row(inSetRow([]string{codexReadOnly, "workspace-write", codexFullAccess}), named(keyCodexSandboxMode)).
+			havingByValue(map[string]settingEffect{
+				codexReadOnly:     restricts("codex keeps its commands from writing").otherwise(codexSandboxDefault),
+				"workspace-write": restricts("codex limits where its commands write").otherwise(codexSandboxDefault),
+				codexFullAccess:   harmless,
+			}, undecided),
+
+		row(objectRow, providers).having(harmless),
+		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
+		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
+		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
+			havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
+		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
+		// Either sends a credential the import does not scope: the user's OpenAI
+		// login, or the key outside an HTTPS request.
+		row(pathRow(falseOnly), providers, id, named("requires_openai_auth", "supports_websockets")).having(harmless),
+		row(numberRow(0, maxCodexProviderNumber, true), providers, id, named(codexProviderNumbers...)).having(harmless),
+		row(pathRow(codexBearerTokenDecision), providers, id, named(keyCodexBearerToken)).having(harmless),
+		row(pathRow(codexEnvKeyDecision), providers, id, named(keyCodexEnvKey)).having(harmless),
+		rowAndBelow(pathRow(unsupportedSetting), providers, id, named(
+			"http_headers", keyCodexEnvHTTPHeaders, "query_params", "auth", "aws", "gateway_oauth", "credential_file")),
+		// They redirect the user's OpenAI login.
+		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
+		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("openai_base_url", "chatgpt_base_url")),
+
+		// A helper that prints headers or a token yields a credential. A profile
+		// may repeat each table.
+		rowAndBelow(credentialHelper, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(credentialHelper, named("otel"), headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, named("otel"), headersHelpers),
+		rowAndBelow(credentialHelper, named("profiles"), id, providers, id, named("auth")),
+		row(objectRow, named(keyCodexMCP)).having(harmless),
+		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
+		rowAndBelow(nil, named(keyCodexMCP), id),
+		rowAndBelow(nil, named("notify")).having(runsProgram("runs a program")),
+		rowAndBelow(nil, named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),
+		rowAndBelow(nil, named("otel")),
+		// Unreviewed settings, spelled so a refusal can name them.
+		rowAndBelow(nil, providers, id, id),
+		rowAndBelow(nil, named(keyCodexTUI), id),
+		rowAndBelow(nil, named("features"), id),
+		rowAndBelow(nil, id),
+	}
+}()
+
+// codexApprovalDecision admits codex's default policy and leaves any other to
+// the user tier, except the retired `untrusted`, which codex does not start
+// with.
+func codexApprovalDecision(node *configdecode.TransferValue) Decision {
+	switch {
+	case node.Kind != configdecode.TransferString:
+		return unreviewed()
+	case node.Scalar == "on-request":
+		return allow()
+	case node.Scalar == "untrusted":
+		decision := refuse(ReasonValueOutsideDomain)
+		decision.Meaning = "codex no longer accepts `untrusted` and does not start with it"
+		return decision
+	default:
+		return unreviewed()
+	}
+}
+
+// What codex does without a setting of the user's, in the sandbox: its sandbox
+// is off by the launcher's system config, and the workspace it trusts asks on
+// request.
+const (
+	codexSandboxDefault  = "`danger-full-access`, set by agents-sandbox: the VM is the boundary"
+	codexApprovalDefault = "`on-request`"
+)
+
+// codexSandboxMode is the document's sandbox mode, or the launcher's default
+// from the system config when it sets none.
+func codexSandboxMode(document *configdecode.TransferDocument) string {
+	if mode := lookupMember(document, keyCodexSandboxMode); mode != nil {
+		return mode.Scalar
+	}
+	return codexFullAccess
+}
+
+// codexApprovalEffect judges an approval policy against on-request, codex's
+// default for the workspace the launcher trusts. Without prompts a read-only
+// agent cannot get out of its sandbox; in any other it only asks less.
+var codexApprovalEffect rowEffect = func(
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	switch node.Scalar {
+	case "on-request":
+		return harmless
+	case "never":
+		if codexSandboxMode(document) == codexReadOnly {
+			return restricts("the agent cannot ask to leave its read-only sandbox").otherwise(codexApprovalDefault)
+		}
+		return loosens("the agent never asks").otherwise(codexApprovalDefault)
+	}
+	return undecided
+}
+
+// codexWebSearchEffect judges a search mode against codex's default, cached.
+// Without its own sandbox codex turns cached into live, but keeps a configured
+// indexed or disabled.
+var codexWebSearchEffect rowEffect = func(
+	_ []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
+) settingEffect {
+	searchesLive := codexSandboxMode(document) == codexFullAccess
+	without := "cached search results"
+	if searchesLive {
+		without = "live web search"
+	}
+	switch node.Scalar {
+	case codexSearchOff:
+		return restricts("the agent cannot search the web").otherwise(without)
+	case "indexed":
+		if searchesLive {
+			return restricts("the agent searches an index, not the live web").otherwise(without)
+		}
+		return loosens("the agent searches more than codex's cache").otherwise(without)
+	case "live":
+		if searchesLive {
+			return harmless
+		}
+		return loosens("the agent searches the live web").otherwise(without)
+	case "cached":
+		return harmless
+	}
+	return undecided
+}
+
+// codexTable is the codex rows; they read nothing from the opencode2 policy
+// value a decision is called with.
+var codexTable = rowTable{rows: codexRows, receiver: opencode2Policy{catalogue: nil, providers: nil}}
+
+// referringSettings collects the values no row of the policy decides, each
+// under its own name: only there can a word name an MCP server. A server's id
+// is its own name and refers to nothing.
+func (codexPolicy) referringSettings(document *configdecode.TransferDocument) *configdecode.TransferValue {
+	referring := *document.Root
+	referring.Members = codexUnreviewedSettings(nil, document.Root)
+	return &referring
+}
+
+func codexUnreviewedSettings(path []string, node *configdecode.TransferValue) []configdecode.TransferMember {
+	var settings []configdecode.TransferMember
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(path), member.Key)
+		if codexTable.reviews(memberPath) {
+			settings = append(settings, codexUnreviewedSettings(memberPath, member.Value)...)
+			continue
+		}
+		if memberPath[0] == keyCodexMCP {
+			member.Key = ""
+		}
+		settings = append(settings, member)
+	}
+	return settings
+}
+
+// codexSizeDecision admits a count. Its key may say "token", which the shape
+// rules would read as a credential's.
+func codexSizeDecision(node *configdecode.TransferValue) Decision {
+	decision := numberIn(node, 0, maxModelLimit, true)
+	decision.ChildrenDecided = decision.Disposition == Allow
+	return decision
+}
+
+// codexModelProviderDecision admits a provider codex defines or this file does.
+func codexModelProviderDecision(_ []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if lookupMember(ctx.Document, codexConfigUnit().ProviderKey, node.Scalar) != nil {
+		// The provider's own row judges the id.
+		return allow()
+	}
+	return inSet(node, codexBuiltInProviders)
+}
+
+func codexProviderDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if id := keyPath[1]; !SafeEntryName(id) || slices.Contains(codexBuiltInProviders, id) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	return objectOnly(node)
+}
+
+// codexProviderNameDecision admits a display name; one that selects a login of
+// codex's own is left to the user tier.
+func codexProviderNameDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if slices.Contains(codexBuiltInAuthNames, node.Scalar) {
+		return unreviewed()
+	}
+	return displayNameAllowed(keyPath, node, ctx)
+}
+
+// codexEndpoint parses a base URL codex may use: https to a plain DNS name, or
+// http or https to a local host, with no userinfo, query or fragment.
+func codexEndpoint(node *configdecode.TransferValue) (*url.URL, bool) {
+	if node == nil {
+		return nil, false
+	}
+	endpoint, err := url.Parse(node.Scalar)
+	if err != nil || endpoint.User != nil || strings.ContainsAny(node.Scalar, "?#") {
+		return nil, false
+	}
+	host := strings.ToLower(endpoint.Hostname())
+	switch {
+	case localEndpointHost(host):
+		return endpoint, endpoint.Scheme == schemeHTTP || endpoint.Scheme == schemeHTTPS
+	case !plainDNSName.MatchString(host) || ambiguousHostSpelling(host):
+		return nil, false
+	}
+	return endpoint, endpoint.Scheme == schemeHTTPS
+}
+
+// codexCredentialStoreDecision admits the stores that keep a login in the
+// sandbox. A keyring is probably missing there and an ephemeral login is lost,
+// so those are the user tier's.
+func codexCredentialStoreDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	switch {
+	case node.Kind != configdecode.TransferString ||
+		!slices.Contains(secretshape.CredentialStores(keyPath[0]), node.Scalar):
+		return refuseNonString(node)
+	case node.Scalar == "file" || node.Scalar == "auto":
+		return allow()
+	default:
+		return unreviewed()
+	}
+}
+
+func usualCodexBasePath(urlPath string) bool { return slices.Contains(codexBasePaths, urlPath) }
+
+// codexBaseURLDecision admits an endpoint with a usual API path; any other path
+// could hold a token, so it is the user tier's.
+func codexBaseURLDecision(node *configdecode.TransferValue) Decision {
+	endpoint, ok := codexEndpoint(node)
+	if !ok {
+		return refuseNonString(node)
+	}
+	if !usualCodexBasePath(strings.TrimSuffix(endpoint.EscapedPath(), "/")) {
+		return unreviewed()
+	}
+	return allow()
+}
+
+// codexKeyBinding is the secret a provider's key binds: it is sent to the host
+// of the provider's base URL, in codex's one credential header. ok is false
+// without a base URL the policy accepts.
+func codexKeyBinding(document *configdecode.TransferDocument, provider []string) (CredentialBinding, bool) {
+	endpoint, ok := codexEndpoint(lookupMember(document, append(slices.Clone(provider), keyCodexBaseURL)...))
+	if !ok {
+		return CredentialBinding{}, false
+	}
+	host := strings.ToLower(endpoint.Hostname())
+	return CredentialBinding{
+		Provider: provider[1], EnvVar: readback.DerivedEnvVarName(provider[1]), Hosts: []string{host}, Host: host,
+		HeaderField: codexAuthHeader, Form: ReferenceVariable,
+	}, true
+}
+
+// codexBearerTokenDecision turns a provider's literal token into a secret and
+// the member into the env_key that names it, since codex expands no placeholder.
+func codexBearerTokenDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	provider := keyPath[:2]
+	envKey := append(slices.Clone(provider), keyCodexEnvKey)
+	binding, ok := codexKeyBinding(ctx.Document, provider)
+	switch {
+	case node.Kind != configdecode.TransferString:
+		return refuse(ReasonCredentialUnclassified)
+	case node.Scalar == "":
+		return refuse(ReasonValueOutsideDomain)
+	case holdsReference(node.Scalar):
+		// gomutants:disable-next-line RETURN_ZERO reason="the walker refuses an admitted value that holds a reference with the same reason"
+		return refuse(ReasonUnauthorizedReference)
+	case lookupMember(ctx.Document, envKey...) != nil:
+		return refuse(ReasonCredentialConflict)
+	case !ok, localEndpointHost(binding.Host), !isEnvVarName(binding.EnvVar):
+		// The sandbox substitutes no secret for a local host, and a variable
+		// name cannot start with a digit.
+		return refuse(ReasonCredentialUnclassified)
+	case seedsForUninterceptedPort(ctx, append(slices.Clone(provider), keyCodexBaseURL)...):
+		return refuse(ReasonCredentialEndpointPort)
+	}
+	binding.RenamedTo = keyCodexEnvKey
+	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding}
+}
+
+// codexEnvKeyDecision admits the name of a variable a declared secret fills for
+// the provider's host and codex's credential header.
+func codexEnvKeyDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	name := node.Scalar
+	binding, ok := codexKeyBinding(ctx.Document, keyPath[:2])
+	if !ok || node.Kind != configdecode.TransferString || !isEnvVarName(name) ||
+		secretshape.LooksLikeSecretValue(name) {
+		// What is no variable name may be the key itself.
+		return refuse(ReasonCredentialUnclassified)
+	}
+	if localEndpointHost(binding.Host) {
+		// The sandbox substitutes no secret for a local host, declared or not.
+		return refuse(ReasonCredentialUnclassified)
+	}
+	_, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, name, []string{codexAuthHeader})
+	_, limited := ctx.HeaderScopes[name]
+	switch {
+	case !declared && limited:
+		conflict := refuse(ReasonCredentialConflict)
+		conflict.Meaning = headerLimitMeaning(binding.HeaderFields())
+		return conflict
+	case !declared && seedsForUninterceptedPort(ctx, append(slices.Clone(keyPath[:2]), keyCodexBaseURL)...):
+		return refuse(ReasonCredentialEndpointPort)
+	}
+	binding.EnvVar = name
+	decision := declaredReference(ctx, binding)
+	if !declared && codexVariableName.MatchString(name) {
+		decision.Binding = &binding
+	}
+	return decision
+}

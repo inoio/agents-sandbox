@@ -75,6 +75,7 @@ It reports, via `termio`:
    run would recover, rather than an unfaithful `would create`. Report `would create home volume` (the fresh volume's
    name embeds a timestamp, so the preview prints no name it cannot honour) or `would reuse home volume <name>`. No
    volume is created and no recovered state is written.
+   A preview fails like a real run on a secret file that cannot be parsed and on `intercept-tls: off` beside a secret.
 4. **Session.** Report `would start agent session` (or the shell equivalent).
 
 The result is carried in a small value (e.g. `prepare.Preview{Image, NeedsBuild, Reasons, AgentVersion, HomeVolume,

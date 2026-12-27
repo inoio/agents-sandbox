@@ -14,4 +14,9 @@ func TestHelperContractConstants(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("exit codes = %v, want %v", got, want)
 	}
+	// Images already built carry these names in their hook files.
+	events := []string{EventDone, EventInput, EventError}
+	if wantEvents := []string{"done", "input", "error"}; !slices.Equal(events, wantEvents) {
+		t.Fatalf("events = %v, want %v", events, wantEvents)
+	}
 }

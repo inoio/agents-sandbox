@@ -46,8 +46,9 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
     may use `--exclude-calls` instead. A record is a claim of unobservability, not a shortcut: demonstrate it by hand-applying
     the mutant and trying and failing to make a test fail before recording, then re-sweep the package — a too-eager record hides
     a testable change and can leave the package reading 0 LIVED while survivors remain.
-  A survivor left open is tracked debt in the `#268` queue, not a blocked PR. A PR's survivor list is a signal to
-  investigate, not a mandate to reach zero. A dedicated reduction pass (`#268`) works the backlog and aims at reduction, not
+  A PR's author, human or agent, handles the survivors of the PR's sweep before merging; the sticky comment,
+  `AGENTS.md` and the `handle-pr-feedback` skill ask for it. Nothing blocks a merge on them. A survivor left open is
+  tracked debt in the `#268` queue. A dedicated reduction pass (`#268`) works the backlog and aims at reduction, not
   elimination. See `guides/mutation-testing.md` for the recurring types and their kills, and
   `guides/mutation-testing.md` for the reduction-pass runbook.
 

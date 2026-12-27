@@ -50,6 +50,7 @@ func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) er
 		if policy.FileSupported(hostRelativePath(hostHome, path)) {
 			// The seed reports invalid source files through its transfer diagnostics.
 			if document, err := readSetupSnippet(path); err == nil {
+				transfer.RemoveUntransferred(policy, document)
 				candidates = append(candidates, document)
 			}
 		}

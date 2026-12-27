@@ -4995,6 +4995,9 @@ func TestPrepareSandboxAssessmentFailureBeforeUpgradeDecisionWritesNoOfferedMark
 	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
 		t.Fatalf("PrepareSandbox error = %v, want ErrInterceptOffWithSecrets", err)
 	}
+	if want := "TOKEN from " + configpaths.Get().ProjectConfigDir(); !strings.Contains(err.Error(), want) {
+		t.Errorf("PrepareSandbox error = %q, want it to contain %q", err, want)
+	}
 	if len(*tasks) != 0 {
 		t.Errorf("registered tasks = %d, want none before disposition", len(*tasks))
 	}

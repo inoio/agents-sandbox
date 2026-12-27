@@ -1,0 +1,13 @@
+model = "gpt-6.1-sol"
+model_provider = "proxy"
+[model_providers.proxy]
+name = "OpenAI using LLM proxy"
+base_url = "http://proxy.example.com"
+env_key = "OPENAI_API_KEY"
+[model_providers.local_ollama]
+name = "Ollama"
+base_url = "http://localhost:11434/v1"
+[model_providers.mistral]
+name = "Mistral"
+base_url = "https://api.mistral.ai/v1"
+env_key = "MISTRAL_API_KEY"

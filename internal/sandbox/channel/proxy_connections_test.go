@@ -4,7 +4,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestProxyConnectionsAbortJoinsTheWorkerClose(t *testing.T) {
@@ -100,6 +103,7 @@ func assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
 	relay.setClient(client)
 	connection := &proxyConnection{Conn: client}
 	connection.setUpgradeRelay(relay)
+	connection.trackHandOver(http.StateHijacked)
 	relay.shutdown()
 
 	if _, err := connection.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
@@ -116,6 +120,94 @@ func TestProxyConnectionsRejectsUntrackableUpgradedConnections(t *testing.T) {
 
 func TestProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t *testing.T) {
 	assertProxyConnectionRejectsIOAfterUpgradeRelayShutdown(t)
+}
+
+// net/http aborts its background read with a past deadline while it hands a
+// connection over, and goproxy never warns about that failure.
+func TestProxyConnectionRelayDoesNotAwaitAWarningForNetHTTPsOwnIO(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	relay := newUpgradeRelay(7, &proxyLog{})
+	relay.setClient(client)
+	connection := &proxyConnection{Conn: client}
+	connection.setUpgradeRelay(relay)
+	if err := client.SetReadDeadline(time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Read = %v, want the aborted read's timeout", err)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		relay.shutdown()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay shutdown still awaits a goproxy warning for net/http's read")
+	}
+}
+
+func TestProxyConnectionRelayAwaitsTheWarningForIOAfterTheHandOver(t *testing.T) {
+	client, peer := net.Pipe()
+	defer peer.Close()
+	logger := &proxyLog{}
+	relay := newUpgradeRelay(7, logger)
+	relay.setClient(client)
+	connection := &proxyConnection{Conn: client}
+	connection.setUpgradeRelay(relay)
+	connection.trackHandOver(http.StateHijacked)
+	if err := client.SetReadDeadline(time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Read = %v, want a timeout", err)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		relay.shutdown()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("relay shutdown did not await the warning for the failed read")
+	case <-time.After(50 * time.Millisecond):
+	}
+	logger.Printf(upgradeCopyWarning, int64(7), os.ErrDeadlineExceeded)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay shutdown did not finish after the warning")
+	}
+}
+
+// goproxy half-closes a TLS client with a close_notify it never warns about, so
+// a relay must not await a warning for a failed write to the client.
+func TestProxyConnectionRelayDoesNotAwaitAWarningForAFailedClientWrite(t *testing.T) {
+	client, peer := net.Pipe()
+	_ = peer.Close()
+	relay := newUpgradeRelay(7, &proxyLog{})
+	relay.setClient(client)
+	connection := &proxyConnection{Conn: client}
+	connection.setUpgradeRelay(relay)
+	connection.trackHandOver(http.StateHijacked)
+	if _, err := connection.Write([]byte("x")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("Write = %v, want a failed write", err)
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		relay.shutdown()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay shutdown still awaits a goproxy warning for the failed write")
+	}
 }
 
 func TestProxyConnectionShutsDownItsRelay(t *testing.T) {

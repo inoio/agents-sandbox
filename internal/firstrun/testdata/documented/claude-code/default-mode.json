@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": ["Bash(npm run *)"],
+    "ask": ["Bash(git push *)"],
+    "deny": ["Read(./.env)"],
+    "defaultMode": "acceptEdits"
+  }
+}

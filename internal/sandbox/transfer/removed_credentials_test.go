@@ -1,0 +1,85 @@
+package transfer
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A reference in a secret-named record names a variable and holds no secret, so
+// another setting may use it.
+func TestAReferenceInASecretNamedListIsNoCredential(t *testing.T) {
+	t.Parallel()
+	document, refusal := parseUnitDocument(UnitFile{Path: unitJSON, Content: []byte(
+		`{"records":[{"name":"API_KEY","value":["literal-value","{env:ACME_KEY}","${OTHER_KEY}",` +
+			`"${FALLBACK_KEY:-fallback-value}","{env:ACME_KEY} literal-tail","{file:~/.keys/acme}","{file:acmekey}"]}]}`)})
+	require.Nil(t, refusal)
+
+	found := credentialsAt(document, [][]string{{"records"}})
+
+	require.Subset(t, found, []string{
+		"literal-value", "${FALLBACK_KEY:-fallback-value}", "{env:ACME_KEY} literal-tail", "{file:~/.keys/acme}",
+		"{file:acmekey}",
+	})
+	require.NotContains(t, found, "{env:ACME_KEY}")
+	require.NotContains(t, found, "${OTHER_KEY}")
+}
+
+func TestNamedCredentialsAreThoseANameAFlagOrAShapeGivesAway(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "apiKey": "value-of-a-key",
+  "server": {"args": ["--api-key", "value-of-a-flag", "--password", "/etc/keys/password"]},
+  "inputs": [{"name": "API_KEY", "value": "value-of-a-record"}, {"name": "project", "value": "value-of-a-name"}],
+  "env": {"APP_ENV": "value-of-a-word", "API_KEY_FILE": "~/.ssh/id_ed25519"},
+  "note": "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+}`))
+
+	require.Subset(t, found, []string{
+		"value-of-a-key", "value-of-a-flag", "value-of-a-record", "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+	})
+	for _, plain := range []string{
+		"value-of-a-name", "value-of-a-word", "/etc/keys/password", "~/.ssh/id_ed25519",
+	} {
+		require.NotContains(t, found, plain)
+	}
+	require.Empty(t, NamedCredentials(unitJSON, []byte(`{`)))
+}
+
+func TestNamedCredentialsIncludeTheFlagValuesInsideACommandString(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "command": "tool --api-key value-of-a-flag --verbose",
+  "args": ["-c", "sh -c 'tool --token \"value-of-a-quoted-flag\" --quiet'"],
+  "helper": "tool --password --non-interactive --secret $FROM_ENVIRONMENT --password-stdin plain-word-after end"
+}`))
+
+	require.Subset(t, found, []string{"value-of-a-flag", "value-of-a-quoted-flag"})
+	for _, plain := range []string{"--non-interactive", "$FROM_ENVIRONMENT", "plain-word-after"} {
+		require.NotContains(t, found, plain)
+	}
+}
+
+func TestNamedCredentialsIncludeTheValuesNestedUnderASecretName(t *testing.T) {
+	t.Parallel()
+
+	found := NamedCredentials(unitJSON, []byte(`{
+  "apiKey": {"primary": "value-of-a-primary", "more": [{"backup": "value-of-a-backup"}]},
+  "credentials": {"type": "service_account", "url": "https://example.com/token", "env": "ACME_API_KEY",
+    "file": "keys/acme.json", "provider": "acme-provider", "source": "environment", "name": "acme-account"},
+  "maxTokens": {"default": "value-of-a-count"},
+  "source": {"clientSecret": {"type": "service_account", "value": "value-after-a-type"}},
+  "token": {"primary": "${ACME_NESTED_TOKEN}"},
+  "keybinds": {"submit": "shift+enter"}
+}`))
+
+	require.Subset(t, found, []string{"value-of-a-primary", "value-of-a-backup", "value-after-a-type"})
+	for _, plain := range []string{
+		"service_account", "https://example.com/token", "ACME_API_KEY", "keys/acme.json", "acme-provider",
+		"environment", "acme-account", "value-of-a-count", "shift+enter", "${ACME_NESTED_TOKEN}",
+	} {
+		require.NotContains(t, found, plain)
+	}
+}

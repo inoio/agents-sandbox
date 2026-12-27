@@ -399,6 +399,7 @@ func buildContextFiles() []buildContextFile {
 		{trustHelperAsset, trustHelperScript(), executableFileMode},
 		{trustHelperLicenseAsset, trustHelperLicense(), dockerfileMode},
 	}
+	files = append(files, hookFiles()...)
 	return append(files, guestHelperSourceFiles()...)
 }
 

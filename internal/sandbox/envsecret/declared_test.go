@@ -138,6 +138,20 @@ func TestSpecsCompatibleRefusesAnAnyHostProposal(t *testing.T) {
 	require.False(t, SpecsCompatible(existing, proposed))
 }
 
+// TestABlankHeaderListIsNotUnlimited pins that a list holding only blank names,
+// which the runtime keeps as a limit, serves neither an unlimited proposal nor
+// one naming a header.
+func TestABlankHeaderListIsNotUnlimited(t *testing.T) {
+	blank := SecretSpec{Value: "v", Hosts: []string{"a.example"}, HeaderFields: []string{""}}
+	unlimited := SecretSpec{Value: "v", Hosts: []string{"a.example"}}
+	limited := SecretSpec{Value: "v", Hosts: []string{"a.example"}, HeaderFields: []string{"authorization"}}
+
+	for name, proposed := range map[string]SecretSpec{"unlimited": unlimited, "naming a header": limited} {
+		require.False(t, SpecsCompatible(blank, proposed), name)
+		require.False(t, SpecProvides(blank, proposed), name)
+	}
+}
+
 // TestDeclaredSecretSpecsRefusesADeletedApprovedFile pins that a guard refusal
 // of an approved, since deleted secret file is an error, not an absent file.
 func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {
@@ -154,4 +168,22 @@ func TestDeclaredSecretSpecsRefusesADeletedApprovedFile(t *testing.T) {
 	_, err := DeclaredSecretSpecs(dir, "KEY")
 
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+// TestSpecProvidesAcceptsAWiderHeaderScope: a declaration reaching every
+// proposed header, or all headers, provides the proposed binding.
+func TestSpecProvidesAcceptsAWiderHeaderScope(t *testing.T) {
+	t.Parallel()
+	spec := func(headers ...string) SecretSpec {
+		return SecretSpec{Value: "v", Host: "a.example", HeaderFields: headers}
+	}
+	proposed := spec("authorization", "x-api-key")
+
+	require.True(t, SpecProvides(spec(), proposed), "unlimited")
+	require.True(t, SpecProvides(proposed, proposed), "the same")
+	require.True(t, SpecProvides(spec("Authorization", "cookie", "X-API-Key"), proposed), "superset")
+	require.False(t, SpecProvides(spec("authorization"), proposed), "subset")
+	require.True(t, SpecProvides(proposed, spec("x-api-key")), "one proposed header")
+	require.False(t, SpecProvides(proposed, spec()), "narrower than an unlimited proposal")
+	require.False(t, SpecProvides(SecretSpec{Value: "v", Host: "b.example"}, proposed), "another host")
 }

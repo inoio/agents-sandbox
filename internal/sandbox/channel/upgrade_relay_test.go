@@ -51,6 +51,40 @@ func TestUpgradeRelayCancelsClosedWriteWarning(t *testing.T) {
 	relay.shutdown()
 }
 
+// A read that fails while the closed client takes its last bytes draws no
+// warning: goproxy reports only the write's error, and discards that one.
+func TestUpgradeRelayCancelsAReadWarningWhenTheClientIsClosed(t *testing.T) {
+	relay := newUpgradeRelay(7, &proxyLog{})
+	if !relay.beginIO() {
+		t.Fatal("beginIO = false, want an active read")
+	}
+	relay.finishIO(upstreamToClient, false, 1, 2, errors.New("read failed"))
+	if !relay.beginIO() {
+		t.Fatal("beginIO = false, want an active write")
+	}
+	relay.finishClientWrite(net.ErrClosed)
+
+	relay.group.mu.Lock()
+	pending := relay.group.pending
+	relay.group.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("pending warnings = %d, want the closed client to cancel the read's warning", pending)
+	}
+
+	if !relay.beginIO() {
+		t.Fatal("beginIO = false, want another active read")
+	}
+	relay.finishIO(upstreamToClient, false, 1, 2, errors.New("read failed"))
+	relay.group.mu.Lock()
+	pending = relay.group.pending
+	relay.group.mu.Unlock()
+	if pending != 1 {
+		t.Fatalf("pending warnings = %d, want a later failure awaited again", pending)
+	}
+	relay.logger.Printf(upgradeCopyWarning, int64(7), errors.New("read failed"))
+	relay.shutdown()
+}
+
 func TestUpgradeRelayTracksShortWritesUntilLogged(t *testing.T) {
 	logger := &proxyLog{}
 	relay := newUpgradeRelay(7, logger)

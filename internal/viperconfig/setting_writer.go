@@ -42,8 +42,8 @@ var evalSymlinks = filepath.EvalSymlinks
 // literal prefix first. A layer whose file cannot be read or parsed is skipped,
 // so one broken file cannot abort the whole resolution.
 func LayerSettingOwner(paths configpaths.ConfigPaths, slug, key string) (string, bool) {
-	dir, _, ok := mergedLayerSetting(paths, slug, key)
-	return dir, ok
+	owner, _, ok := mergedLayerSetting(paths, slug, key)
+	return owner.dir, ok
 }
 
 // SettingValue returns the value the launcher resolves for key from the file
@@ -60,6 +60,7 @@ func SettingValue(paths configpaths.ConfigPaths, slug, key string) (any, bool) {
 // layerSetting is one readable config file layer and its decoded document.
 type layerSetting struct {
 	dir    string
+	file   string
 	values map[string]any
 }
 
@@ -76,7 +77,7 @@ type sourcedSetting struct {
 // key shadows a nested path at any layer because the longest literal prefix
 // wins. The winning layer is the one the write must target for the next launch
 // to resolve it.
-func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (string, any, bool) {
+func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (layerSetting, any, bool) {
 	layers := readableSettingLayers(paths, slug)
 	merged := make(map[string]sourcedSetting)
 	for index, layer := range layers {
@@ -91,9 +92,9 @@ func mergedLayerSetting(paths configpaths.ConfigPaths, slug, key string) (string
 		setting, ok = resolveSourcedSetting(merged, path, true)
 	}
 	if !ok {
-		return "", nil, false
+		return layerSetting{dir: "", file: "", values: nil}, nil, false
 	}
-	return layers[setting.layer].dir, setting.value, true
+	return layers[setting.layer], setting.value, true
 }
 
 // readableSettingLayers returns the file layers that could be decoded, lowest
@@ -115,7 +116,7 @@ func readableSettingLayers(paths configpaths.ConfigPaths, slug string) []layerSe
 		if err != nil {
 			continue
 		}
-		layers = append(layers, layerSetting{dir: layer.Path, values: values})
+		layers = append(layers, layerSetting{dir: layer.Path, file: path, values: values})
 	}
 	return layers
 }
