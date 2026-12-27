@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -122,4 +123,29 @@ func TestStepAssertFirstRunRecorded(t *testing.T) {
 			t.Error("mismatched choice: got nil error, want failure")
 		}
 	})
+}
+
+// A harness without a reviewed policy asks nothing; a reviewed one has its
+// summary accepted and then the stub's endpoint taken over.
+func TestStepAnswerStrictImport(t *testing.T) {
+	if err := StepAnswerStrictImport().Run(&Context{Agent: piAgentName}); err != nil {
+		t.Errorf("a harness without a policy: %v", err)
+	}
+	if err := StepAnswerStrictImport().Run(&Context{Agent: opencode2AgentName}); err == nil ||
+		!strings.Contains(err.Error(), "no session") {
+		t.Errorf("error = %v, want the missing session", err)
+	}
+
+	stub := fakeStubProvider{}
+	script := `echo 'stored as a secret for ` + stubHost + `'; echo '` + importSummaryClosing + `'; read a; ` +
+		`echo '` + endpointWarning("stub.invalid") + `'; read b; test -z "$a" && test "$b" = t && echo answered`
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+	c := &Context{TB: t, Agent: opencode2AgentName, Stub: stub, Session: ses}
+	if err := StepAnswerStrictImport().Run(c); err != nil {
+		t.Fatal(err)
+	}
+	code, err := ses.WaitExit(10 * time.Second)
+	if err != nil || code != 0 {
+		t.Errorf("the answers were not the expected ones (exit %d): %v\n%s", code, err, ses.Output())
+	}
 }

@@ -56,6 +56,7 @@ var attributionJourney = Journey{
 		And(StepFreshHome()),
 		And(StepSeedProxiedStub()),
 		And(StepEnableLearnMode()),
+		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedHostConfig(attributionHostConfig)),
 		And(StepSeedStubSecret()),
 		When(StepLaunch("run", "--learn")),
