@@ -44,9 +44,10 @@ const (
 	// default Unix socket. The host name is only the Host header; the helper
 	// dials the socket, never the network.
 	dockerdReadyURL = "http://localhost/_ping"
-	// dockerdReadyProbeTimeout bounds one readiness API request so an
-	// unresponsive daemon makes the next poll instead of stalling the whole
-	// readiness window.
+	// dockerdReadyProbeTimeout bounds one dockerd reuse pre-check request so an
+	// unresponsive daemon times out and retries within the readiness window. A
+	// fresh-start readiness probe instead budgets each request to the configured
+	// window, so a slow but working engine can answer before setup fails.
 	dockerdReadyProbeTimeout = 2 * time.Second
 
 	// dockerdTunCheckCmd verifies the rootless engine's networking device before
@@ -251,7 +252,7 @@ func StartDockerdIfPresent(
 	err := ensureDetachedService(ctx, sb, ui, detachedService{
 		helper: dockerdHelper(),
 		probe: func(probeCtx context.Context) (bool, string) {
-			return probeDockerdReady(probeCtx, sb)
+			return probeDockerdReady(probeCtx, sb, resolvedTimeout)
 		},
 		preCheckProbe: func(probeCtx context.Context) (bool, string) {
 			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout, dockerdPollInterval)
@@ -292,13 +293,13 @@ func StartDockerdIfPresent(
 
 // dockerdReadyRequest is the Docker API readiness probe: GET /_ping over the
 // default Docker Unix socket, with any non-2xx response treated as unhealthy.
-func dockerdReadyRequest() guest.HTTPRequest {
+func dockerdReadyRequest(timeout time.Duration) guest.HTTPRequest {
 	return guest.HTTPRequest{
 		Method:       http.MethodGet,
 		URL:          dockerdReadyURL,
 		Header:       nil,
 		Body:         nil,
-		Timeout:      dockerdReadyProbeTimeout,
+		Timeout:      timeout,
 		FailOnStatus: true,
 		Include:      false,
 		UnixSocket:   dockerdDefaultSocket,
@@ -306,10 +307,14 @@ func dockerdReadyRequest() guest.HTTPRequest {
 }
 
 // probeDockerdReady reports whether the Docker API answers its readiness
-// endpoint. A missing socket or unresponsive daemon is unhealthy with a
-// diagnostic detail, never a fatal error.
-func probeDockerdReady(ctx context.Context, sb msb.Sandbox) (bool, string) {
-	_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest())
+// endpoint within timeout. A missing socket or unresponsive daemon is unhealthy
+// with a diagnostic detail, never a fatal error.
+func probeDockerdReady(
+	ctx context.Context,
+	sb msb.Sandbox,
+	timeout time.Duration,
+) (bool, string) {
+	_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest(timeout))
 	return classifyDockerdProbe(err)
 }
 
@@ -323,17 +328,21 @@ func probeDockerdReadyForReuse(
 	timeout, pollInterval time.Duration,
 ) (bool, string) {
 	deadline := time.Now().Add(timeout)
+	readyCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	var detail string
 	for {
-		_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest())
-		healthy, detail := classifyDockerdProbe(err)
-		if healthy || !errors.Is(err, guesthelper.ErrTimeout) {
-			return healthy, detail
-		}
 		if !time.Now().Before(deadline) {
 			return false, detail
 		}
+		_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(dockerdReadyProbeTimeout))
+		var healthy bool
+		healthy, detail = classifyDockerdProbe(err)
+		if !errors.Is(err, guesthelper.ErrTimeout) {
+			return healthy, detail
+		}
 		select {
-		case <-ctx.Done():
+		case <-readyCtx.Done():
 			return false, detail
 		case <-time.After(pollInterval):
 		}

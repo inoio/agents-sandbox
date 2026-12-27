@@ -21,24 +21,57 @@ const (
 	dockerBuildResultLimit = 1024
 )
 
+// dockerProbeShadowScript renders the shadowing /usr/local/bin/docker shim. It
+// records and refuses the CLI probe shapes the launcher used to run
+// (`docker info` readiness and `docker ps -q`/`--quiet` on the last-client
+// detach, including combined short flags such as `-aq`). Other invocations pass
+// through to the real Docker CLI, so the journey's own build and run still
+// exercise the engine.
+func dockerProbeShadowScript(realDockerPath, logPath string) string {
+	return `#!/bin/sh
+probe=
+case "$1" in
+  info) probe=1 ;;
+  ps)
+    for arg in "$@"; do
+      case "$arg" in
+        -q|--quiet|-[!-]*q*) probe=1 ;;
+      esac
+    done
+    ;;
+esac
+if [ -n "$probe" ]; then
+  printf '%s\n' "$*" >> ` + shellQuote(logPath) + `
+  exit 97
+fi
+exec ` + shellQuote(realDockerPath) + ` "$@"
+`
+}
+
+// dockerProbeShadowDockerfile embeds the shim as one printf line per script
+// line so the Dockerfile stays a single portable RUN instruction.
+func dockerProbeShadowDockerfile(realDockerPath, logPath string) []byte {
+	var commands strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(dockerProbeShadowScript(realDockerPath, logPath), "\n"), "\n") {
+		if commands.Len() > 0 {
+			commands.WriteString(" ")
+		}
+		commands.WriteString(shellQuote(line))
+	}
+	return []byte(
+		"FROM agents-sandbox/runner-base-docker:latest\n" +
+			"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue + "\n" +
+			"USER root\n" +
+			"RUN printf '%s\\n' " + commands.String() +
+			" > /usr/local/bin/docker && chmod 0755 /usr/local/bin/docker\n",
+	)
+}
+
 // dockerProbeShadowProjectDockerfile is the Docker-in-sandbox journey's project
-// image: the managed Docker base with a shadowing /usr/local/bin/docker that
-// records and refuses the two probes the launcher used to run through the CLI
-// (`docker info` readiness and `docker ps -q` on the last-client detach). All
-// other invocations pass through to the real Docker CLI, so the journey's own
-// Docker build and run still exercise the engine.
-var dockerProbeShadowProjectDockerfile = []byte(
-	"FROM agents-sandbox/runner-base-docker:latest\n" +
-		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue + "\n" +
-		"USER root\n" +
-		"RUN printf '%s\\n' " +
-		"'#!/bin/sh' " +
-		"'if [ \"$*\" = \"info\" ] || [ \"$*\" = \"ps -q\" ]; then' " +
-		"'  echo \"$*\" >> /workspace/" + dockerCLIProbeLogFile + "' " +
-		"'  exit 97' " +
-		"'fi' " +
-		"'exec /opt/agents-sandbox/bin/docker \"$@\"' " +
-		"> /usr/local/bin/docker && chmod 0755 /usr/local/bin/docker\n",
+// image: the managed Docker base with the shadowing /usr/local/bin/docker shim.
+var dockerProbeShadowProjectDockerfile = dockerProbeShadowDockerfile(
+	"/opt/agents-sandbox/bin/docker",
+	"/workspace/"+dockerCLIProbeLogFile,
 )
 
 var dockerInSandboxJourney = Journey{

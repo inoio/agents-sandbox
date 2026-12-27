@@ -222,7 +222,7 @@ func TestPreviewSandboxNoRebuildAllowsSupportedOrAbsentImage(t *testing.T) {
 					Config: &dockerspec.DockerOCIImageConfig{
 						Labels: map[string]string{
 							dockerfileIDLabel: id,
-							guestHelperLabel:  guestHelperFilesystem,
+							guestHelperLabel:  guestHelperCapability,
 						},
 					},
 				}, nil
@@ -663,11 +663,11 @@ const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
 const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
 
 // guestHelperLabel is the image label marking a runner image that carries the
-// protected guest helper with the filesystem verbs (image.guestHelperLabelKey,
-// which is unexported).
+// protected guest helper with the filesystem verbs and Unix-socket HTTP probes
+// (image.guestHelperLabelKey/guestHelperLabelValue, which are unexported).
 const (
 	guestHelperLabel      = "org.agents-sandbox.guest-helper"
-	guestHelperFilesystem = "filesystem"
+	guestHelperCapability = "filesystem-unix-socket"
 )
 
 // absentImageDockerMock makes the local image inspect report a missing image, so

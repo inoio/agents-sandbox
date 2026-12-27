@@ -167,6 +167,8 @@ func awaitJobReady(
 	timeout, pollInterval time.Duration,
 ) error {
 	deadline := time.Now().Add(timeout)
+	probeCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	var lastDetail string
 	for {
 		if code, exited := jobExited(inspectJob(ctx, job)); exited {
@@ -177,7 +179,7 @@ func awaitJobReady(
 				jobTailLogs(ctx, job),
 			)
 		}
-		healthy, detail := probe(ctx)
+		healthy, detail := probe(probeCtx)
 		if healthy {
 			return nil
 		}

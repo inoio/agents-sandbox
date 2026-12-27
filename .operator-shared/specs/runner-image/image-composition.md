@@ -266,10 +266,11 @@ working without a rebuild; current-image code paths must not depend on it, and r
 for filesystem setup and the disk probe. Because a pre-helper image cannot complete helper-backed setup before a
 background task starts, the image disposition does not offer background or skip for such a stale image and rebuilds now.
 
-**Guest-helper capability label.** A rendered runner image carries `org.agents-sandbox.guest-helper=filesystem`; the
-image disposition reads the label to decide whether a stale current image may be kept. Released images without the label
-are pre-helper: normally they force the synchronous rebuild described above, and under `--no-rebuild` their reuse is
-rejected with rebuild guidance.
+**Guest-helper capability label.** A rendered runner image carries
+`org.agents-sandbox.guest-helper=filesystem-unix-socket`; the image disposition reads the label to decide whether a stale
+current image may be kept. Images without the label, or carrying the earlier `filesystem` value whose helper rejects
+`--unix-socket`, are incompatible: normally they force the synchronous rebuild described above, and under `--no-rebuild`
+their reuse is rejected with rebuild guidance.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch including the shim names, `http.go`,

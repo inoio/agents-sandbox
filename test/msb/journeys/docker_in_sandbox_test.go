@@ -490,9 +490,12 @@ func TestStepAssertDockerCLINotProbedReportsReadFailures(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(project, dockerCLIProbeLogFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := StepAssertDockerCLINotProbed().Run(ctx); err == nil ||
-		!strings.Contains(err.Error(), "read the docker CLI probe log") {
+	err := StepAssertDockerCLINotProbed().Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "read the docker CLI probe log") {
 		t.Fatalf("probe log read error = %v, want the read failure", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		t.Errorf("probe log read error = %v, want the read cause preserved", err)
 	}
 }
 
@@ -501,7 +504,7 @@ func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing
 	for _, want := range []string{
 		"FROM agents-sandbox/runner-base-docker:latest",
 		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue,
-		"if [ \"$*\" = \"info\" ] || [ \"$*\" = \"ps -q\" ]",
+		"-q|--quiet|-[!-]*q*)",
 		"> /usr/local/bin/docker",
 	} {
 		if !strings.Contains(dockerfile, want) {
@@ -528,6 +531,63 @@ func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing
 	}
 	if !strings.Contains(out, "> /usr/local/bin/docker") {
 		t.Errorf("rendered Dockerfile lost the docker shim:\n%s", out)
+	}
+}
+
+func TestDockerProbeShadowScriptRecordsEquivalentProbeShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantLog    string
+		wantExit   int
+		wantStdout string
+	}{
+		{name: "info", args: []string{"info"}, wantLog: "info", wantExit: 97},
+		{name: "ps short quiet", args: []string{"ps", "-q"}, wantLog: "ps -q", wantExit: 97},
+		{name: "ps long quiet", args: []string{"ps", "--quiet"}, wantLog: "ps --quiet", wantExit: 97},
+		{name: "ps combined quiet", args: []string{"ps", "-aq"}, wantLog: "ps -aq", wantExit: 97},
+		{name: "ps unquiet passes through", args: []string{"ps", "-a"}, wantStdout: "real:ps -a\n"},
+		{name: "build passes through", args: []string{"build", "-t", "x", "."}, wantStdout: "real:build -t x .\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			realDocker := filepath.Join(dir, "docker-real")
+			writeDockerScriptTool(t, realDocker, "#!/bin/sh\nprintf 'real:%s\\n' \"$*\"\n")
+			logPath := filepath.Join(dir, "probes.log")
+			shimPath := filepath.Join(dir, "docker")
+			writeDockerScriptTool(t, shimPath, dockerProbeShadowScript(realDocker, logPath))
+
+			//testenv:allow executes the journey's shim against a fake real docker in a temporary directory
+			command := exec.Command("/bin/sh", append([]string{shimPath}, tc.args...)...)
+			output, err := command.CombinedOutput()
+			exit := 0
+			if err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("run shim: %v; output: %s", err, output)
+				}
+				exit = exitErr.ExitCode()
+			}
+			if exit != tc.wantExit {
+				t.Fatalf("exit = %d, want %d; output: %s", exit, tc.wantExit, output)
+			}
+			if string(output) != tc.wantStdout {
+				t.Errorf("stdout = %q, want %q", output, tc.wantStdout)
+			}
+			logged, readErr := os.ReadFile(logPath)
+			if tc.wantLog == "" {
+				if !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("probe log read error = %v (content %q), want no log", readErr, logged)
+				}
+				return
+			}
+			if readErr != nil {
+				t.Fatalf("read probe log: %v", readErr)
+			}
+			if string(logged) != tc.wantLog+"\n" {
+				t.Errorf("probe log = %q, want %q", logged, tc.wantLog+"\n")
+			}
+		})
 	}
 }
 

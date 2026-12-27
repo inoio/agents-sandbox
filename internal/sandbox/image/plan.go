@@ -254,7 +254,7 @@ func imageInfoFromInspection(
 }
 
 // guestHelperSupported reports whether the image labels mark the protected guest
-// helper with the filesystem verbs.
+// helper with the filesystem verbs and Unix-socket HTTP probes.
 func guestHelperSupported(labels map[string]string) bool {
 	return labels[guestHelperLabelKey] == guestHelperLabelValue
 }

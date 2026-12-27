@@ -144,8 +144,8 @@ or disk raise, config, or mount change), and the rebuilt image is adopted when a
 attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
 the background choice is omitted so you are never promised a second build.
 
-A current image that predates the guest helper's filesystem verbs cannot be kept: fresh-home prefill or rootless Docker
-setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
+A current image that lacks the guest helper capability this release requires (filesystem verbs and Unix-socket HTTP
+probes) cannot be kept: fresh-home prefill or rootless Docker setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
 reuse with rebuild guidance); background is ineligible and skip is not offered, including in the upgrade dialog. A
 retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance.
 

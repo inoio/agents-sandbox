@@ -22,6 +22,10 @@ const dockerdReadyExecKey = "/opt/agents-sandbox/libexec/agents-sandbox-guest " 
 	"http --method GET --unix-socket /var/run/docker.sock --timeout 2s " +
 	"--fail-on-status http://localhost/_ping"
 
+func dockerdReadyExecKeyWithTimeout(timeout time.Duration) string {
+	return strings.Replace(dockerdReadyExecKey, "--timeout 2s", "--timeout "+timeout.String(), 1)
+}
+
 func TestProbeDockerdReadyUsesUnixSocketHTTPRequest(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -57,7 +61,7 @@ func TestProbeDockerdReadyUsesUnixSocketHTTPRequest(t *testing.T) {
 				ExecOut:    map[string]msb.ShellResult{dockerdReadyExecKey: tt.result},
 			}
 
-			healthy, detail := probeDockerdReady(context.Background(), sb)
+			healthy, detail := probeDockerdReady(context.Background(), sb, dockerdReadyProbeTimeout)
 			if healthy != (tt.wantDetail == "") {
 				t.Fatalf("healthy = %v (detail %q), want detail %q", healthy, detail, tt.wantDetail)
 			}
@@ -344,6 +348,9 @@ func TestStartDockerdStopsWhenCancelled(t *testing.T) {
 		},
 		ExecOut: map[string]msb.ShellResult{
 			dockerdReadyExecKey: msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+				false, guest.ExitConnect, "", "could not connect", nil,
+			),
 		},
 	}
 
@@ -917,6 +924,106 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 	}
 }
 
+// TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail pins that a
+// connection or HTTP-status failure confirms the engine is unhealthy at once,
+// keeps its diagnostic detail, and does not retry.
+func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+		},
+	}
+
+	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, time.Second, time.Millisecond)
+	if healthy {
+		t.Error("healthy = true, want unhealthy")
+	}
+	if !strings.Contains(detail, "could not connect") {
+		t.Errorf("detail = %q, want the connection failure detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want no retry after a non-timeout failure", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow pins that persistent
+// timeouts keep their diagnostic detail when the readiness window expires.
+func TestProbeDockerdReadyForReuseReturnsTimeoutDetailAtWindow(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond, time.Millisecond)
+	if healthy {
+		t.Error("healthy = true, want unhealthy when the window expires")
+	}
+	if !strings.Contains(detail, "timed out") {
+		t.Errorf("detail = %q, want the timed-out detail preserved", detail)
+	}
+	if sb.calls == 0 {
+		t.Error("probes = 0, want at least one timed-out probe before the window expired")
+	}
+}
+
+// TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow pins that no probe
+// starts once the readiness window has already expired.
+func TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	healthy, detail := probeDockerdReadyForReuse(context.Background(), sb, 0, time.Millisecond)
+	if healthy || detail != "" {
+		t.Errorf("probe = (%v, %q), want unhealthy with no detail", healthy, detail)
+	}
+	if sb.calls != 0 {
+		t.Errorf("probes = %d, want none after the window expired", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentFreshReadinessProbeGetsTheWholeWindow pins that the
+// fresh-start probe request is budgeted to the configured readiness window,
+// while the reuse pre-check keeps its short 2-second per-probe bound.
+func TestStartDockerdIfPresentFreshReadinessProbeGetsTheWholeWindow(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+	}
+	const window = 17 * time.Second
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, window)
+	if err != nil {
+		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if len(sb.readyArgs) != 2 {
+		t.Fatalf("readiness requests = %d, want one pre-check and one fresh probe", len(sb.readyArgs))
+	}
+	assertTimeoutArg := func(index int, want string) {
+		t.Helper()
+		args := sb.readyArgs[index]
+		at := slices.Index(args, "--timeout")
+		if at < 0 || at+1 >= len(args) || args[at+1] != want {
+			t.Errorf("request %d args = %v, want --timeout %s", index, args, want)
+		}
+	}
+	assertTimeoutArg(0, "2s")
+	assertTimeoutArg(1, "17s")
+}
+
 // TestStartDockerdIfPresentRetriesATimedOutPreCheck pins the reuse pre-check:
 // one short-probe timeout is transient, so a retry that answers keeps the
 // running engine instead of killing and replacing it.
@@ -1295,6 +1402,7 @@ type scriptedReadySandbox struct {
 	*msbtest.MockSandbox
 
 	results   []msb.ShellResult
+	readyArgs [][]string
 	calls     int
 	execCalls int
 }
@@ -1307,6 +1415,7 @@ func (s *scriptedReadySandbox) Exec(
 ) (msb.ShellResult, error) {
 	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
 		s.calls++
+		s.readyArgs = append(s.readyArgs, slices.Clone(args))
 		index := s.calls - 1
 		if index >= len(s.results) {
 			index = len(s.results) - 1

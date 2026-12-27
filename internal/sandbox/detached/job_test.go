@@ -504,6 +504,31 @@ func TestAwaitJobReadyReturnsOnProbe(t *testing.T) {
 	}
 }
 
+func TestAwaitJobReadyBoundsProbeByReadinessWindow(t *testing.T) {
+	const timeout = 5 * time.Second
+	var hasDeadline bool
+	var remaining time.Duration
+	probe := func(ctx context.Context) (bool, string) {
+		var deadline time.Time
+		deadline, hasDeadline = ctx.Deadline()
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		return true, ""
+	}
+	if err := awaitJobReady(
+		context.Background(), &msbtest.MockJob{}, "dockerd", probe, nil, timeout, time.Millisecond,
+	); err != nil {
+		t.Fatalf("awaitJobReady() = %v, want nil", err)
+	}
+	if !hasDeadline {
+		t.Fatal("probe context has no deadline, want it bounded by the readiness window")
+	}
+	if remaining <= 0 || remaining > timeout {
+		t.Errorf("remaining probe window = %v, want in (0, %v]", remaining, timeout)
+	}
+}
+
 func TestAwaitJobReadyCrashReturnsExitAndLogs(t *testing.T) {
 	code := 1
 	job := &msbtest.MockJob{
