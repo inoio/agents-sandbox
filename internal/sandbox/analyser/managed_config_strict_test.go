@@ -38,7 +38,7 @@ func strictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, 
 	return ManagedConfigFacts{
 		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "opencode2",
 		ReadBack: changedConfigBack(managedConfigTestPath), Logger: ui, StrictTransfer: true,
-		Baseline: strictBaseline(t, baseline),
+		Baseline: strictBaseline(t, baseline), BaselineMembers: []string{},
 	}, ui
 }
 
@@ -68,8 +68,8 @@ func writePerSlugConfig(t *testing.T, paths configpaths.ConfigPaths, content str
 func managedContent(t *testing.T, findings []Finding) string {
 	t.Helper()
 	require.Len(t, findings, 1)
-	require.Len(t, findings[0].Writes, 1)
-	managed := findings[0].Writes[0].ManagedConfig()
+	// The managed config is written last, after the secrets of its settings.
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
 	require.NotNil(t, managed)
 	require.Equal(t, "opencode.jsonc", managed.Name)
 	return string(managed.Content)
@@ -79,7 +79,7 @@ func TestStrictWriteBackPatchesTheChangedSettingsIntoThePerSlugConfig(t *testing
 	facts, ui := strictFacts(t,
 		`{"share":"manual","compaction":{"buffer":"1%"}}`,
 		`{"share":"manual","compaction":{"buffer":"2%"}}`)
-	writePerSlugConfig(t, facts.Paths, `{"lsp":false,"compaction":{"auto":true}}`)
+	writePerSlugConfig(t, facts.Paths, `{"lsp":false,"compaction":{"auto":true,"buffer":"1%"}}`)
 
 	findings := managedConfigFindings(t, facts)
 
@@ -136,7 +136,6 @@ func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
 func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	const secret = "sk-ant-abc123def456"
 	facts, ui := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}}}`)
-	facts.SecretEnvVars = []string{"ANTHROPIC_API_KEY"}
 
 	findings := managedConfigFindings(t, facts)
 
@@ -144,7 +143,8 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.NotContains(t, content, secret)
 	require.Contains(t, content, "${ANTHROPIC_API_KEY}")
 	require.True(t, findings[0].AlwaysAsk, "a new provider and key are never saved by Save all")
-	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
+	require.Equal(t, secret, findings[0].Writes[0].Secret().Value)
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[1].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
 	require.Empty(t, ui.WarnCalls)
 }
@@ -214,13 +214,14 @@ func TestStrictWriteBackReportsACompetingIntegrationWithoutItsValue(t *testing.T
 	require.Equal(t, []byte(existing), content)
 }
 
-func TestStrictWriteBackRefusesALiteralThatWillNotBeASecret(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+func TestStrictWriteBackStoresTheSecretsOnlyOfTheWrittenSettings(t *testing.T) {
+	const literal = `"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}`
+	facts, ui := strictFacts(t, `{`+literal+`}`, `{`+literal+`,"compaction":{"buffer":"2%"}}`)
 
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "ANTHROPIC_API_KEY")
-	require.NotContains(t, ui.WarnCalls[0], "sk-ant-abc123def456")
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "%v", ui.WarnCalls)
 }
 
 func TestStrictWriteBackLeavesOutASettingTheProjectSets(t *testing.T) {
@@ -301,29 +302,6 @@ func TestStrictWriteBackSavesAChangeBesideALiteralKeyForAnotherPort(t *testing.T
 	require.Empty(t, ui.WarnCalls)
 }
 
-// TestStrictWriteBackWritesTheWholeEffectWithoutASnippet pins the drop-in
-// case: the launcher provisioned the host's own file, which the written
-// snippet replaces on the next run, so it carries every checked setting.
-func TestStrictWriteBackWritesTheWholeEffectWithoutASnippet(t *testing.T) {
-	const dropIn = `{"share":"manual","compaction":{"buffer":"1%"}}`
-	facts, ui := strictFacts(t, dropIn, `{"share":"manual","compaction":{"buffer":"2%"}}`)
-
-	content := managedContent(t, managedConfigFindings(t, facts))
-
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, content)
-	require.Empty(t, ui.WarnCalls)
-}
-
-func TestStrictWriteBackWithoutASnippetNeedsASecretForEveryLiteral(t *testing.T) {
-	const config = `{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`
-	facts, ui := strictFacts(t, config,
-		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}},"compaction":{"buffer":"2%"}}`)
-
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "ANTHROPIC_API_KEY")
-}
-
 // otherMemberFacts is strictFacts for a unit that also holds opencode.json,
 // as a launcher home: entry or the agent writes it.
 func otherMemberFacts(t *testing.T, other, managed string) (ManagedConfigFacts, *termiotest.Mock) {
@@ -345,45 +323,11 @@ func TestStrictWriteBackSkipsAChangeInAnotherUnitFile(t *testing.T) {
 	require.NotContains(t, ui.WarnCalls[0], "true")
 }
 
-func TestStrictWriteBackWithoutASnippetLeavesOutAnotherUnitFile(t *testing.T) {
-	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":false}}`, `{"share":"manual","compaction":{"buffer":"2%"}}`)
-
-	content := managedContent(t, managedConfigFindings(t, facts))
-
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, content)
-	require.Empty(t, ui.WarnCalls)
-}
-
 func TestStrictWriteBackWritesNothingWhenOnlyAnotherUnitFileChanged(t *testing.T) {
 	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":true}}`, `{"share":"manual"}`)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
-}
-
-func TestWithoutMemberSettingsDropsAContainerLeftEmpty(t *testing.T) {
-	parse := func(content string) *configdecode.TransferDocument {
-		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
-		require.NoError(t, err)
-		return document
-	}
-	effect := parse(
-		`{"share":"manual","compaction":{"buffer":"2%"},"agent":{"build":{"model":"a"},"plan":{"model":"b"}},` +
-			`"instructions":["a.md"]}`,
-	)
-	member := memberDocument{
-		file:     "opencode.json",
-		document: parse(`{"compaction":{"buffer":"2%"},"agent":{"plan":{"model":"b"}},"lsp":false}`),
-	}
-
-	stripped := withoutMemberSettings(effect, []memberDocument{member})
-
-	encoded, err := configdecode.Encode(stripped)
-	require.NoError(t, err)
-	require.JSONEq(t, `{"share":"manual","agent":{"build":{"model":"a"}},"instructions":["a.md"]}`, string(encoded))
-	original, err := configdecode.Encode(effect)
-	require.NoError(t, err)
-	require.Contains(t, string(original), "compaction", "the effect itself is left as it was")
 }
 
 func TestStrictWriteBackRefusesWhileTheConfigIsInTheLegacyDir(t *testing.T) {
@@ -456,24 +400,6 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	}}, managed.References)
 }
 
-// TestStrictWriteBackWithoutASnippetCarriesEveryReference: without a snippet
-// the whole effect is written, so a reference under an unchanged setting is
-// written too and its binding is checked at commit.
-func TestStrictWriteBackWithoutASnippetCarriesEveryReference(t *testing.T) {
-	const anthropic = `"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}`
-	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%"},`+anthropic+`}`,
-		`{"compaction":{"buffer":"2%"},`+anthropic+`}`)
-	require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), "ANTHROPIC_API_KEY",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
-
-	findings := managedConfigFindings(t, facts)
-
-	require.Len(t, findings, 1, "%v", ui.WarnCalls)
-	references := findings[0].Writes[0].ManagedConfig().References
-	require.Len(t, references, 1)
-	require.Equal(t, "ANTHROPIC_API_KEY", references[0].EnvVar)
-}
-
 // TestStrictWriteBackCarriesOnlyTheReferencesItWrites: a reference under a
 // setting the session left unchanged is not written, so the commit does not
 // check its binding.
@@ -483,7 +409,7 @@ func TestStrictWriteBackCarriesOnlyTheReferencesItWrites(t *testing.T) {
 		`{"compaction":{"buffer":"2%"},`+anthropic+`}`)
 	require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), "ANTHROPIC_API_KEY",
 		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
-	writePerSlugConfig(t, facts.Paths, `{}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"buffer":"1%"}}`)
 
 	findings := managedConfigFindings(t, facts)
 
@@ -510,10 +436,10 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
 }
 
-func TestStrictWriteBackWithoutASnippetSavesARemovalOnly(t *testing.T) {
+func TestStrictWriteBackWritesNothingForARemovalAlone(t *testing.T) {
 	facts, ui := strictFacts(t, `{"share":"manual","compaction":{"auto":true}}`, `{"share":"manual"}`)
 
-	require.JSONEq(t, `{"share":"manual"}`, managedContent(t, managedConfigFindings(t, facts)))
+	require.Empty(t, managedConfigFindings(t, facts))
 	require.Empty(t, ui.WarnCalls)
 }
 
@@ -590,18 +516,6 @@ func TestStrictWriteBackReplacesAPerSlugValueTheChangeNestsUnder(t *testing.T) {
 	writePerSlugConfig(t, facts.Paths, `{"compaction":true}`)
 
 	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, managedContent(t, managedConfigFindings(t, facts)))
-}
-
-func TestStrictWriteBackWithoutASnippetNeedsNoSecretForAnotherUnitFilesLiteral(t *testing.T) {
-	facts, ui := otherMemberFacts(t,
-		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`,
-		`{"share":"manual","compaction":{"buffer":"2%"}}`)
-
-	content := managedContent(t, managedConfigFindings(t, facts))
-
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, content)
-	require.Len(t, ui.WarnCalls, 1, "only the other file's change is reported, no secret is asked for")
-	require.Contains(t, ui.WarnCalls[0], "in `.config/opencode/opencode.json`")
 }
 
 func TestEncodedConfigReportsAConfigItCannotEncode(t *testing.T) {
@@ -697,10 +611,14 @@ func TestStrictWriteBackBuildsTheObjectsAboveANewEmptyObject(t *testing.T) {
 }
 
 func TestStrictWriteBackPatchesAnEmptiedObjectTheFileHoldsEmpty(t *testing.T) {
-	facts, _ := strictFacts(t, `{"compaction":{"auto":true}}`, `{"compaction":{}}`)
+	facts, ui := strictFacts(t, `{"compaction":{"auto":true}}`, `{"compaction":{}}`)
 	writePerSlugConfig(t, facts.Paths, `{"compaction":{}}`)
 
-	require.JSONEq(t, `{"compaction":{}}`, managedContent(t, managedConfigFindings(t, facts)))
+	genericSnippet(t, facts, "opencode.jsonc", `{"compaction":{"auto":true}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "another config snippet of the agent overrides")
 }
 
 func TestStrictWriteBackPatchesTheChangesAfterAnEmptiedObjectItKeeps(t *testing.T) {
@@ -748,7 +666,7 @@ func TestStrictWriteBackChecksOnlyTheSpellingTheSessionReplaced(t *testing.T) {
 func TestStrictWriteBackLooksForAReplacedSpellingOnlyInSnippets(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"reserved":1000}}`, `{"compaction":{"buffer":"2%"}}`)
 	genericSnippet(t, facts, "aaa.txt", `{"compaction":{"reserved":1000}}`)
-	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"reserved":1000}}`)
 
 	require.Len(t, managedConfigFindings(t, facts), 1)
 	require.Empty(t, ui.WarnCalls)
@@ -839,22 +757,86 @@ func TestWrittenCredentialsKeepsTheLiteralsUnderAChange(t *testing.T) {
 	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"model"}}))
 }
 
-func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
-	//exhaustruct:ignore // only the proposed secrets matter here
-	facts := ManagedConfigFacts{SecretEnvVars: []string{"A", "B"}, Logger: &termiotest.Mock{}}
+func TestSecretWritesStoresEachNameOnceWithTheValueReadThere(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{}`)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	credential := readback.Credential{EnvVar: "B", Value: "sk-b", Hosts: []string{"b.example"}}
+	other := readback.Credential{EnvVar: "A", Value: "sk-a", Hosts: []string{"a.example"}}
 
-	names, ok := facts.requiredSecrets([]readback.Credential{{EnvVar: "B"}, {EnvVar: "A"}, {EnvVar: "B"}})
+	writes, ok := facts.secretWrites(policy, []readback.Credential{credential, other, credential})
 
 	require.True(t, ok)
-	require.Equal(t, []string{"A", "B"}, names)
+	require.Empty(t, ui.WarnCalls)
+	require.Len(t, writes, 2)
+	require.Equal(t, []string{"B", "A"}, []string{writes[0].Secret().EnvVar, writes[1].Secret().EnvVar})
+	require.Equal(t, []string{"sk-b", "sk-a"}, []string{writes[0].Secret().Value, writes[1].Secret().Value})
+	require.Equal(t, []string{"b.example"}, writes[0].Secret().Hosts)
+	require.Contains(t, writes[0].Text, "B becomes an env secret for b.example")
+}
+
+func TestSecretWritesRefusesANameItCannotStoreWithoutItsValue(t *testing.T) {
+	for name, credentials := range map[string][]readback.Credential{
+		"another value": {
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}},
+		},
+		"another host": {
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"b.example"}},
+		},
+		"no host": {{EnvVar: "A", Value: "sk-one"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{}`)
+			policy, ok := transfer.WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+
+			writes, ok := facts.secretWrites(policy, credentials)
+
+			require.False(t, ok)
+			require.Empty(t, writes)
+			require.Len(t, ui.WarnCalls, 1)
+			require.NotContains(t, ui.WarnCalls[0], "sk-")
+		})
+	}
+}
+
+func TestSecretWritesRefusesANameAnotherSourceHoldsDifferently(t *testing.T) {
+	credential := readback.Credential{
+		Source: ".config/opencode/opencode.jsonc", EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"},
+	}
+	for name, other := range map[string]readback.ReadBack{
+		"a dotenv entry": {Static: []readback.Credential{{
+			Source: ".config/opencode/.env", EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"},
+		}}},
+		"two config files": {Static: []readback.Credential{
+			{Source: ".config/opencode/opencode.json", EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{Source: ".config/opencode/opencode.jsonc", EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}},
+		}},
+		"a login key": {Exposed: []readback.ExposedKey{{EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{}`)
+			facts.ReadBack = other
+			policy, ok := transfer.WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+
+			_, ok = facts.secretWrites(policy, []readback.Credential{credential})
+
+			require.False(t, ok)
+			require.Len(t, ui.WarnCalls, 1)
+		})
+	}
 }
 
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
-	require.Equal(t,
-		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
+	require.Equal(
+		t,
+		"the provider custom reaching proxy.example, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
 			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
 		describeConsents([]transfer.Consent{
-			{Kind: transfer.ConsentProvider, Provider: "custom"},
+			{Kind: transfer.ConsentProvider, Provider: "custom", Host: "proxy.example"},
 			{
 				Kind:     transfer.ConsentAPIKey,
 				Provider: "anthropic",
@@ -862,67 +844,73 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 				EnvVar:   "ANTHROPIC_API_KEY",
 			},
 			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
-		}))
+		}),
+	)
 }
 
 func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 	facts, _ := strictFacts(t, `{"model":"openai/gpt-4o"}`, `{"model":"anthropic/claude-fable-5"}`)
+	writePerSlugConfig(t, facts.Paths, `{"model":"openai/gpt-4o"}`)
 
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic reaching "+
-		"api.anthropic.com", findings[0].Evidence.Summary)
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic",
+		findings[0].Evidence.Summary)
 }
 
-func TestStrictWriteBackWithoutASnippetRequiresTheSecretsOfUnchangedReferences(t *testing.T) {
-	const config = `{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`
-	facts, _ := strictFacts(t, config,
-		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}},"compaction":{"buffer":"2%"}}`)
-	require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), "OPENROUTER_API_KEY",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"openrouter.ai"}}))
+func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T) {
+	const model = "openrouter/anthropic/claude-fable-5"
+	facts, _ := strictFacts(t, `{"model":"openai/gpt-4o"}`, `{"model":"`+model+`"}`)
+	genericSnippet(t, facts, "opencode.jsonc",
+		`{"model":"openai/gpt-4o",`+
+			`"provider":{"openrouter":{"options":{"baseURL":"https://proxy.example/api/v1"}}}}`)
+
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+
+	layers := facts.snippetLayers("opencode.jsonc")
+	provisioned := facts.provisionedWith(layers, managedContent(t, findings))
+	endpoint := lookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
+	require.NotNil(t, endpoint)
+	require.Equal(t, "https://proxy.example/api/v1", endpoint.Scalar)
+	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
+	require.NotContains(t, findings[0].Evidence.Summary, "openrouter.ai")
+	require.NotContains(t, findings[0].Evidence.Summary, "proxy.example")
+}
+
+func TestStrictWriteBackProviderEntryConsentNamesItsEndpoint(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"custom":{"options":{"baseURL":"https://proxy.example/v1"}}}}`)
 
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"OPENROUTER_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
+	require.True(t, findings[0].AlwaysAsk)
+	require.Contains(t, findings[0].Evidence.Summary, "the provider custom reaching proxy.example")
 }
 
-func TestStrictWriteBackWithoutASnippetNeedsASecretForALiteralNoOtherFileHolds(t *testing.T) {
-	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":false}}`,
+func TestStrictWriteBackStoresTheSecretOfALiteralBesideAnotherUnitFile(t *testing.T) {
+	facts, _ := otherMemberFacts(t, `{"compaction":{"auto":false}}`,
 		`{"share":"manual","provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
 
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "ANTHROPIC_API_KEY")
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, "ANTHROPIC_API_KEY", findings[0].Writes[0].Secret().EnvVar)
 }
 
 func TestStrictWriteBackLeavesTheUncopiedMemberOutOfTheOtherFiles(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%","auto":false}}`, `{"compaction":{"buffer":"2%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/config.json", `{"compaction":{"buffer":"1%"}}`)
 	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":false}}`)
-	writePerSlugConfig(t, facts.Paths, `{}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"buffer":"1%"}}`)
 
 	findings := managedConfigFindings(t, facts)
 
 	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, managedContent(t, findings))
 	require.Empty(t, ui.WarnCalls)
-}
-
-func TestRemoveSettingsRemovesEveryLeafTheSourceHolds(t *testing.T) {
-	parse := func(content string) *configdecode.TransferValue {
-		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
-		require.NoError(t, err)
-		return document.Root
-	}
-	target := parse(`{"compaction":{"auto":true,"buffer":"2%"},"share":"manual"}`)
-
-	removeSettings(target, parse(`{"absent":1,"compaction":{"auto":true},"share":"manual"}`))
-
-	encoded, err := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: target})
-	require.NoError(t, err)
-	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(encoded))
 }
 
 func TestEncodedConfigWritesAConfigAtTheCap(t *testing.T) {
@@ -967,7 +955,7 @@ func TestStrictWriteBackRefusesAMalformedSnippet(t *testing.T) {
 
 func TestStrictWriteBackRefusesAPatchedConfigOverTheCap(t *testing.T) {
 	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
-	writePerSlugConfig(t, facts.Paths, `{"username":"`+strings.Repeat("x", readback.MaxHashedBytes-20)+`"}`)
+	writePerSlugConfig(t, facts.Paths, `{"username":"`+strings.Repeat("x", readback.MaxHashedBytes-30)+`"}`)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
@@ -1152,24 +1140,6 @@ func TestManagedConfigLayersDigestIsNotKnownForAnUnknownAgent(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestStrictWriteBackDoesNotRecreateAnIntegrationFromTheWholeEffect(t *testing.T) {
-	for _, initial := range []string{
-		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
-		`{"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`,
-		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`,
-		`{}`,
-	} {
-		candidate := strings.TrimSuffix(initial, "}") + `,"compaction":{"auto":true}}`
-		if initial == `{}` {
-			candidate = `{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"compaction":{"auto":true}}`
-		}
-		facts, ui := strictFacts(t, initial, candidate)
-		require.Empty(t, managedConfigFindings(t, facts))
-		require.Len(t, ui.WarnCalls, 1)
-		require.Contains(t, ui.WarnCalls[0], "would copy an MCP server or plugin from the session")
-	}
-}
-
 func TestStrictWriteBackIgnoresIntegrationConsentForAnOmittedSibling(t *testing.T) {
 	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true}}`)
 	writeManagedConfig(
@@ -1285,16 +1255,6 @@ func TestStrictWriteBackLeavesOutAProvisionedSettingWhoseMemberTheSessionDeleted
 	require.Contains(t, ui.WarnCalls[0], "`compaction.auto`")
 }
 
-func TestStrictWriteBackWritesNothingWithoutASnippetWhenAProvisionedMemberIsMissing(t *testing.T) {
-	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
-	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
-
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], ".config/opencode/opencode.json")
-	require.Contains(t, ui.WarnCalls[0], "start a new learning session")
-}
-
 func TestStrictWriteBackSavesNoRemovalAloneWhenAProvisionedMemberIsMissing(t *testing.T) {
 	facts, _ := strictFacts(t, `{"share":"manual","compaction":{"auto":false}}`, `{"compaction":{"auto":false}}`)
 	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
@@ -1368,17 +1328,6 @@ func TestStrictWriteBackSaysNothingAboutAMissingMemberWhenNoProvisionedSettingCh
 
 	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, content)
 	require.Empty(t, ui.WarnCalls)
-}
-
-func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{}`)
-	//exhaustruct:ignore // only the effect is read
-	result := transfer.WriteBackResult{
-		Effect: &configdecode.TransferDocument{Format: configdecode.Format(-1), Root: newTransferObject()},
-	}
-
-	require.Nil(t, facts.wholeEffectWrite(result, nil))
-	require.Len(t, ui.WarnCalls, 1)
 }
 
 func TestIsIntegrationConsentNamesOnlyMCPAndPlugins(t *testing.T) {
@@ -1575,6 +1524,7 @@ func claudeStrictFacts(t *testing.T, baseline, candidate string) (ManagedConfigF
 	return ManagedConfigFacts{
 		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "claude-code",
 		ReadBack: changedConfigBack(claudeSettingsRel), Logger: ui, StrictTransfer: true, Baseline: fingerprint,
+		BaselineMembers: []string{},
 	}, ui
 }
 
@@ -1590,15 +1540,12 @@ func claudeManagedContent(t *testing.T, findings []Finding) string {
 
 func TestStrictWriteBackCarriesAClaudeCodeSettingChange(t *testing.T) {
 	facts, ui := claudeStrictFacts(t, `{"model":"sonnet","theme":"dark"}`, `{"model":"opus","theme":"dark"}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"model":"sonnet","theme":"dark"}`)
 
 	findings := managedConfigFindings(t, facts)
 
-	require.JSONEq(
-		t,
-		`{"model":"opus","theme":"dark"}`,
-		claudeManagedContent(t, findings),
-		"no snippet: the whole effect",
-	)
+	require.JSONEq(t, `{"model":"opus","theme":"dark"}`, claudeManagedContent(t, findings))
 	require.False(t, findings[0].AlwaysAsk)
 	require.Empty(t, ui.WarnCalls)
 }
@@ -1610,7 +1557,8 @@ func TestStrictWriteBackPatchesAClaudeCodeSettingIntoTheSnippet(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: facts.Paths.UserSlugConfigDir(strictSlug)}
 	dir := scope.AgentConfigDir("claude")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"theme":"dark","model":"sonnet","permissions":{"allow":["Bash(ls)"]}}`), 0o600))
 
 	findings := managedConfigFindings(t, facts)
 
@@ -1626,6 +1574,8 @@ func TestStrictWriteBackNamesTheClaudeCodePermissionsASessionWidened(t *testing.
 	facts, ui := claudeStrictFacts(t,
 		`{"permissions":{"allow":["Bash(ls)"],"defaultMode":"default"}}`,
 		`{"permissions":{"allow":["Bash(ls)","Bash(curl:*)"],"defaultMode":"acceptEdits"}}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"permissions":{"allow":["Bash(ls)"],"defaultMode":"default"}}`)
 
 	findings := managedConfigFindings(t, facts)
 
@@ -1642,6 +1592,8 @@ func TestStrictWriteBackNamesTheClaudeCodePermissionsASessionWidened(t *testing.
 func TestStrictWriteBackSaysWhatClaudeCodesDontAskModeDoes(t *testing.T) {
 	facts, ui := claudeStrictFacts(t,
 		`{"permissions":{"defaultMode":"plan"}}`, `{"permissions":{"defaultMode":"dontAsk"}}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"permissions":{"defaultMode":"plan"}}`)
 
 	findings := managedConfigFindings(t, facts)
 
@@ -1662,6 +1614,138 @@ func TestStrictWriteBackRefusesAClaudeCodeSessionThatDroppedARestriction(t *test
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "(at `permissions.deny`)")
+}
+
+func writeClaudeSnippet(t *testing.T, kind configpaths.ScopeKind, dir, content string) {
+	t.Helper()
+	snippetDir := configpaths.ConfigScope{Kind: kind, Dir: dir}.AgentConfigDir("claude")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(snippetDir, "settings.json"), []byte(content), 0o600))
+}
+
+// TestStrictWriteBackKeepsAListChangedSinceTheSessionStarted pins that a list,
+// saved as one value, never drops a rule added to the snippets meanwhile.
+func TestStrictWriteBackKeepsAListChangedSinceTheSessionStarted(t *testing.T) {
+	const (
+		baseline  = `{"model":"sonnet","permissions":{"deny":["Read(.env)"]}}`
+		candidate = `{"model":"opus","permissions":{"deny":["Read(.env)","Read(session)"]}}`
+		added     = `{"model":"sonnet","permissions":{"deny":["Read(.env)","Read(host)"]}}`
+	)
+	for name, tc := range map[string]struct {
+		addRule func(t *testing.T, paths configpaths.ConfigPaths)
+		saved   string
+	}{
+		"in the per-slug file": {
+			addRule: func(t *testing.T, paths configpaths.ConfigPaths) {
+				t.Helper()
+				writeClaudeSnippet(t, configpaths.ScopePerSlugUser, paths.UserSlugConfigDir(strictSlug), added)
+			},
+			saved: `{"model":"opus","permissions":{"deny":["Read(.env)","Read(host)"]}}`,
+		},
+		"in another snippet": {
+			addRule: func(t *testing.T, paths configpaths.ConfigPaths) {
+				t.Helper()
+				writeClaudeSnippet(t, configpaths.ScopeGenericUser, paths.UserConfigDir(), added)
+			},
+			saved: `{"model":"opus"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := claudeStrictFacts(t, baseline, candidate)
+			tc.addRule(t, facts.Paths)
+
+			findings := managedConfigFindings(t, facts)
+
+			require.JSONEq(t, tc.saved, claudeManagedContent(t, findings))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "`permissions.deny`")
+			require.Contains(t, ui.WarnCalls[0], "Start a new learning session")
+			require.NotContains(t, ui.WarnCalls[0], "Read(")
+		})
+	}
+}
+
+// TestStrictWriteBackKeepsASettingAddedSinceTheSessionStarted pins that a
+// session's value never replaces one added to the snippets meanwhile.
+func TestStrictWriteBackKeepsASettingAddedSinceTheSessionStarted(t *testing.T) {
+	t.Run("claude-code permission mode", func(t *testing.T) {
+		facts, ui := claudeStrictFacts(t,
+			`{"model":"sonnet"}`, `{"model":"opus","permissions":{"defaultMode":"default"}}`)
+		writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+			`{"model":"sonnet","permissions":{"defaultMode":"plan"}}`)
+
+		findings := managedConfigFindings(t, facts)
+
+		require.JSONEq(t, `{"model":"opus","permissions":{"defaultMode":"plan"}}`,
+			claudeManagedContent(t, findings))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "`permissions.defaultMode`")
+	})
+	for name, tc := range map[string]struct{ candidate, added, path string }{
+		"opencode2 websearch provider": {
+			candidate: `{"websearch":{"provider":"exa"}}`,
+			added:     `{"websearch":{"provider":false}}`,
+			path:      "`websearch.provider`",
+		},
+		"a plain value above the setting": {
+			candidate: `{"compaction":{"buffer":"2%"}}`,
+			added:     `{"compaction":false}`,
+			path:      "`compaction.buffer`",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, tc.candidate)
+			genericSnippet(t, facts, "opencode.jsonc", tc.added)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], tc.path)
+		})
+	}
+}
+
+func TestStrictWriteBackDoesNotRestoreASettingRemovedSinceTheSessionStarted(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%"}}`, `{"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`compaction.buffer`")
+}
+
+// Writing one spelling of a pair removes the other, so that one must be as the
+// session started too.
+func TestStrictWriteBackKeepsASpellingChangedSinceTheSessionStarted(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"reserved":1000}}`, `{"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{"compaction":{"reserved":2000}}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`compaction.buffer`")
+}
+
+func TestStrictWriteBackSavesNothingWhenTheSnippetsCannotBeMerged(t *testing.T) {
+	facts, ui := claudeStrictFacts(t, `{}`, `{"permissions":{"deny":["Read(session)"]}}`)
+	writeClaudeSnippet(t, configpaths.ScopeGenericUser, facts.Paths.UserConfigDir(), `{"theme":"dark"}`)
+	substituteProvisionedMerge(t, configmerge.MergedConfig{}, errors.New("merge failed"))
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "cannot be read")
+}
+
+func TestStrictWriteBackSavesAListTheSnippetsStillHoldAsTheSessionStarted(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"permissions":{"deny":["Read(.env)"]}}`,
+		`{"permissions":{"deny":["Read(.env)","Read(session)"]}}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"permissions":{"deny":["Read(.env)"]}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"permissions":{"deny":["Read(.env)","Read(session)"]}}`,
+		claudeManagedContent(t, findings))
+	require.Empty(t, ui.WarnCalls)
 }
 
 func TestHeuristicWriteBackNeverCopiesClaudeCodeSettings(t *testing.T) {

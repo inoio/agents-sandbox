@@ -1079,12 +1079,12 @@ func assessReconfig(
 	if err := validateNetworkWithSecrets(paths, opts, home.env.Secrets); err != nil {
 		return reconfigAssessment{}, err
 	}
-	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
+	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, opts.ProvisionsHostConfig())
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
 	reprovision.WarnUnprovisionedDependencies(
-		session.agent, configFiles, mounts.MountTargets(opts.Mounts), provisionHostConfig(opts), ui,
+		session.agent, configFiles, mounts.MountTargets(opts.Mounts), opts.ProvisionsHostConfig(), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {
@@ -2066,15 +2066,4 @@ func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio
 		return err
 	}
 	return nil
-}
-
-// provisionHostConfig reports whether the agent's host config files should be
-// copied into the VM. A nil option enables it, kept as the internal contract;
-// the CLI always sets the option from the resolved config, whose default is
-// off (provisioning is opt-in).
-func provisionHostConfig(opts options.RunOptions) bool {
-	if opts.ProvisionHostConfig == nil {
-		return true
-	}
-	return *opts.ProvisionHostConfig
 }

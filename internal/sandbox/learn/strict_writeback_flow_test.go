@@ -2,6 +2,8 @@ package learn
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,11 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -39,6 +43,7 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	home := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
 	testutil.WriteFile(t, home, configPath, `{"share":"manual","compaction":{"buffer":"2%"}}`)
+	writeShareSnippet(t)
 	lockPath := filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName)
 	origRead, origApply := readBack, applyFindings
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
@@ -82,14 +87,22 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	writes, ui := analyseWrites()
 
 	require.Len(t, writes, 1)
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig().Content),
-		"without a snippet the write holds the whole checked effect")
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig().Content))
 	require.Empty(t, ui.WarnCalls)
 
 	require.NoError(t, ClearSession(key))
 	writes, ui = analyseWrites()
 	require.Empty(t, writes, "no baseline, no strict write-back")
 	require.Len(t, ui.WarnCalls, 1)
+}
+
+// writeShareSnippet writes the snippet the recorded baseline was provisioned
+// from.
+func writeShareSnippet(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.WriteFile(t, dir, "opencode.jsonc", `{"share":"manual"}`)
 }
 
 func managedConfigWrites(findings []analyser.Finding) []analyser.Write {
@@ -318,6 +331,7 @@ func strictSession(t *testing.T) (state.Key, string) {
 	home := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
 	testutil.WriteFile(t, home, configPath, `{"share":"manual","compaction":{"buffer":"2%"}}`)
+	writeShareSnippet(t)
 	origRead, origApply := readBack, applyFindings
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
 	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
@@ -565,4 +579,221 @@ func TestAnalyseStopsTheStrictAnalysisOnACancelledContext(t *testing.T) {
 	release, err := analysis.holdComparison(cancelled)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, release)
+}
+
+const (
+	savedKey      = "sk-ant-abc123def456ghi789"
+	otherKey      = "sk-ant-zzz999yyy888xxx777"
+	claudeConfig  = ".claude/settings.json"
+	openCodeJSONC = ".config/opencode/opencode.jsonc"
+	openCodeEnv   = ".config/opencode/.env"
+)
+
+// strictSave is one strict session of agentName whose home holds files and
+// whose baseline is empty apart from baseline.
+type strictSave struct {
+	analysis Analysis
+	ui       *termiotest.Mock
+	prompts  int
+	accept   bool
+}
+
+func newStrictSave(t *testing.T, agentName, baseline string, files map[string]string) *strictSave {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	for path, content := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(home, filepath.Dir(path)), 0o750))
+		testutil.WriteFile(t, home, path, content)
+	}
+	policy, ok := transfer.WriteBackPolicyFor(agentName)
+	require.True(t, ok)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(baseline), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
+	require.NoError(t, err)
+	readBackState, err := readback.Read(home, agentName, readback.Manifest{})
+	require.NoError(t, err)
+	save := &strictSave{
+		//exhaustruct:ignore // a strict session without an observation
+		analysis: Analysis{
+			Slug: "proj", Agent: agentName, Paths: configpaths.Get(), Home: home, StrictTransfer: true,
+			ReadBack: readBackState, ManagedBaseline: fingerprint, ManagedBaselineMembers: []string{},
+		},
+		ui:      &termiotest.Mock{IsInteractiveResult: true},
+		prompts: 0,
+		accept:  true,
+	}
+	save.ui.SelectFn = func(_ string, choices []termio.Choice, defaultKey string) (string, error) {
+		save.prompts++
+		if save.accept {
+			return choices[0].Key, nil
+		}
+		return defaultKey, nil
+	}
+	return save
+}
+
+// apply derives the findings and applies them, as the after-run does.
+func (save *strictSave) apply(t *testing.T, acceptAll bool) []learnapply.ApplyResult {
+	t.Helper()
+	findings, err := save.analysis.Findings(save.ui)
+	require.NoError(t, err)
+	//exhaustruct:ignore // a session proposal
+	return learnapply.Apply(findings, learnapply.ApplyOptions{
+		Paths: save.analysis.Paths, Slug: "proj", Agent: save.analysis.Agent, UI: save.ui, Mode: options.ModeRun,
+		SecretValue: save.analysis.SecretValue(), AcceptAll: acceptAll,
+	})
+}
+
+func (save *strictSave) secrets() map[string]envsecret.SecretSpec {
+	return envsecret.ParseSecretSpecYAML(filepath.Join(save.analysis.Paths.UserSlugConfigDir("proj"),
+		configpaths.EnvSecretFileName+".yaml"), termio.DiscardLogger())
+}
+
+func (save *strictSave) managedDir() string {
+	return configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser,
+		Dir:  save.analysis.Paths.UserSlugConfigDir("proj"),
+	}.
+		AgentConfigDir(
+			save.analysis.Agent,
+		)
+}
+
+func (save *strictSave) managed(t *testing.T) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(save.managedDir(), "opencode.jsonc"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	require.NoError(t, err)
+	return string(content)
+}
+
+func opencodeProvider(options string) map[string]string {
+	return map[string]string{openCodeJSONC: `{"provider":{"anthropic":{"options":{` + options + `}}}}`}
+}
+
+func newKeySession() map[string]string {
+	return opencodeProvider(`"apiKey":"` + savedKey + `","baseURL":"https://api.anthropic.com/v1"`)
+}
+
+func TestStrictSaveStoresNoSecretOfARefusedConfig(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{"share":"manual"}`, map[string]string{
+		openCodeJSONC: `{"share":"auto","provider":{"anthropic":{"options":{"apiKey":"` + savedKey +
+			`","baseURL":"https://api.anthropic.com/v1"}}}}`,
+	})
+
+	results := save.apply(t, false)
+
+	require.Empty(t, results)
+	require.Empty(t, save.secrets())
+	require.Empty(t, save.managed(t))
+}
+
+func TestStrictSaveStoresTheKeyOfACatalogueProviderWithoutABaseURL(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, opencodeProvider(`"apiKey":"`+savedKey+`"`))
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1)
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	require.Equal(t, savedKey, save.secrets()["ANTHROPIC_API_KEY"].Value)
+	require.Equal(t, []string{"api.anthropic.com"}, save.secrets()["ANTHROPIC_API_KEY"].Hosts)
+	require.Contains(t, save.managed(t), "${ANTHROPIC_API_KEY}")
+	require.NotContains(t, save.managed(t), savedKey)
+}
+
+func TestStrictSaveNeedsNoSecretForAnUnchangedLiteralKeyOfClaudeSettings(t *testing.T) {
+	const literal = `"env":{"ANTHROPIC_API_KEY":"` + savedKey + `"}`
+	save := newStrictSave(t, "claude-code", `{`+literal+`}`,
+		map[string]string{claudeConfig: `{` + literal + `,"effortLevel":"high"}`})
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	require.Empty(t, save.secrets())
+}
+
+func TestStrictSaveDeclinedWritesNeitherSecretNorConfigAlsoUnderSaveAll(t *testing.T) {
+	for name, acceptAll := range map[string]bool{"asked": false, "save all": true} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", `{}`, newKeySession())
+			save.accept = false
+
+			results := save.apply(t, acceptAll)
+
+			require.Equal(t, 1, save.prompts, "a new key is asked for")
+			require.Equal(t, learnapply.OutcomeDeclined, results[0].Outcome)
+			require.Empty(t, save.secrets())
+			require.Empty(t, save.managed(t))
+		})
+	}
+}
+
+func TestStrictSaveReusesADeclaredSecretOnlyWhenItIsTheSame(t *testing.T) {
+	for name, test := range map[string]struct {
+		declared string
+		outcome  learnapply.Outcome
+		config   bool
+	}{
+		"equal value":     {declared: savedKey, outcome: learnapply.OutcomeApplied, config: true},
+		"different value": {declared: otherKey, outcome: learnapply.OutcomeSkipped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			save := newStrictSave(t, "opencode2", `{}`, newKeySession())
+			require.NoError(t, envsecret.WriteSecretSpec(save.analysis.Paths.UserSlugConfigDir("proj"),
+				"ANTHROPIC_API_KEY", envsecret.SecretSpec{
+					Value: test.declared, Hosts: []string{"api.anthropic.com"},
+					Placeholder: envsecret.PlaceholderFor("ANTHROPIC_API_KEY"),
+				}))
+
+			results := save.apply(t, false)
+
+			require.Len(t, results, 1, "%v", save.ui.WarnCalls)
+			require.Equal(t, test.outcome, results[0].Outcome, "%+v", results[0].Note)
+			require.NotContains(t, results[0].Note, test.declared)
+			require.Equal(t, test.declared, save.secrets()["ANTHROPIC_API_KEY"].Value)
+			require.Equal(t, test.config, save.managed(t) != "")
+		})
+	}
+}
+
+func TestStrictSaveWritesNeitherForADotenvKeyOfTheSameNameAndAnotherValue(t *testing.T) {
+	files := newKeySession()
+	files[openCodeEnv] = "ANTHROPIC_API_KEY=" + otherKey + "\n"
+	save := newStrictSave(t, "opencode2", `{}`, files)
+
+	results := save.apply(t, false)
+
+	require.Len(t, results, 1, "only the conflict is reported")
+	require.Equal(t, learnapply.OutcomeNotApplicable, results[0].Outcome)
+	require.Empty(t, save.secrets())
+	require.Empty(t, save.managed(t))
+	for _, warning := range save.ui.WarnCalls {
+		require.NotContains(t, warning, savedKey)
+		require.NotContains(t, warning, otherKey)
+	}
+}
+
+func TestStrictSaveKeepsAndReportsTheSecretOfAFailedConfigWriteAndRetries(t *testing.T) {
+	save := newStrictSave(t, "opencode2", `{}`, newKeySession())
+	// A dangling link reads as an absent file and cannot be created into.
+	require.NoError(t, os.MkdirAll(filepath.Dir(save.managedDir()), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), save.managedDir()))
+
+	results := save.apply(t, false)
+
+	require.Equal(t, learnapply.OutcomeFailed, results[0].Outcome, "%+v", results[0].Note)
+	require.Contains(t, results[0].Note, "ANTHROPIC_API_KEY stays saved")
+	require.NotContains(t, results[0].Note, savedKey)
+	require.Equal(t, savedKey, save.secrets()["ANTHROPIC_API_KEY"].Value)
+
+	require.NoError(t, os.Remove(save.managedDir()))
+	results = save.apply(t, false)
+
+	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
+	require.Contains(t, save.managed(t), "${ANTHROPIC_API_KEY}")
 }

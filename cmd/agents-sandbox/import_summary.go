@@ -36,8 +36,12 @@ const (
 )
 
 // programWarning stands below a summary that lists a setting running a program.
-const programWarning = "A setting that runs a program runs in the sandbox without asking you, with access to " +
-	"/workspace and to the secrets the sandbox can use."
+const (
+	programWarning = "A setting that runs a program runs in the sandbox without asking you, with access to " +
+		"/workspace and to the secrets the sandbox can use."
+	importedCommandEnvironmentHint = "Imported commands see only the sandbox's environment; variables from your host " +
+		"are not copied. Define the ones they need in the launcher's env or secret files."
+)
 
 // settingState is where one setting of the summary currently stands.
 type settingState int
@@ -254,7 +258,7 @@ type summaryRow struct {
 func (s *importSummary) render(notes []string) string {
 	var take, leave, decide []summaryRow
 	var harmless []string
-	unreviewed, runsProgram := false, false
+	unreviewed := false
 	for position, index := range s.numbered {
 		setting := s.review.Settings[index]
 		row := summaryRow{
@@ -263,7 +267,6 @@ func (s *importSummary) render(notes []string) string {
 			value:  s.value(setting),
 			reason: s.reason(index, s.states[index]),
 		}
-		runsProgram = runsProgram || setting.Effect == transfer.EffectRunsProgram
 		unreviewed = unreviewed || len(setting.Consent) > 0
 		switch s.states[index] {
 		case stateTake:
@@ -308,10 +311,34 @@ func (s *importSummary) render(notes []string) string {
 		lines = append(lines, "", "Taking over a setting that is `not reviewed` also saves its name to "+
 			"learn.safe-key-patterns for this repository.")
 	}
-	if runsProgram {
-		lines = append(lines, "", programWarning)
-	}
+	lines = append(lines, s.programNotes()...)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+func (s *importSummary) programNotes() []string {
+	var notes []string
+	hasProgram, takesOverProgram := false, false
+	for _, index := range s.numbered {
+		if s.review.Settings[index].Effect != transfer.EffectRunsProgram {
+			continue
+		}
+		hasProgram = true
+		if s.states[index] == stateTake {
+			takesOverProgram = true
+		}
+	}
+	for index, setting := range s.review.Settings {
+		if s.offer.Hidden[index] && setting.Effect == transfer.EffectRunsProgram {
+			takesOverProgram = true
+		}
+	}
+	if hasProgram {
+		notes = append(notes, "", programWarning)
+	}
+	if takesOverProgram {
+		notes = append(notes, "", importedCommandEnvironmentHint)
+	}
+	return notes
 }
 
 func columnWidths(rows []summaryRow) (int, int) {

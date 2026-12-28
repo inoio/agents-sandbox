@@ -84,8 +84,8 @@ agents-sandbox
 On a first run, with the experimental learn gate on, agents-sandbox asks how to set the sandbox up — learn by using it,
 learn from your host setup (when your host has agent config), or configure it myself (see
 [Letting agents-sandbox learn your setup](https://inoio.github.io/agents-sandbox/learn-your-setup.html)).
-This first-run menu and learn mode are experimental and off by default; enable them with
-`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`.
+Learn mode is experimental. `agents-sandbox run --learn` turns it on for that run; the first-run menu and `--setup`
+are off by default, enabled with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`.
 Run `agents-sandbox run --setup` to reopen the menu or retry a host import after reviewing any pending learning session.
 If `agents-sandbox config learn` reports a missing or unresolved sandbox home, start a normal run for that agent before retrying the review.
 Learn mode can also move an API key saved by Codex or Claude Code's login into a host secret after you accept the proposal.

@@ -822,24 +822,30 @@ func apiKeyConsent(
 
 // modelConsent is the consent a model target needs: the provider its id names.
 func modelConsent(
-	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+	_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
 	if len(keyPath) != 1 || node.Kind != configdecode.TransferString {
 		return Consent{}, false
 	}
 	provider, _, _ := strings.Cut(node.Scalar, "/")
-	return providerConsentFor(p, ConsentProvider, provider, ctx), true
+	return providerTargetConsent(provider), true
 }
 
 // websearchConsent is the consent a web-search provider needs, unless it is
-// the random one.
+// the random one. Its endpoint may come from another config snippet.
 func websearchConsent(
-	p opencode2Policy, _ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+	_ opencode2Policy, _ []string, node *configdecode.TransferValue, _ *PolicyContext,
 ) (Consent, bool) {
 	if node.Kind != configdecode.TransferString || node.Scalar == websearchRandom {
 		return Consent{}, false
 	}
-	return providerConsentFor(p, ConsentProvider, node.Scalar, ctx), true
+	return providerTargetConsent(node.Scalar), true
+}
+
+// providerTargetConsent names a provider selected by model or web search,
+// without claiming an endpoint the final config merge may supply elsewhere.
+func providerTargetConsent(provider string) Consent {
+	return Consent{Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: ""}
 }
 
 func providerConsentFor(p opencode2Policy, kind ConsentKind, provider string, ctx *PolicyContext) Consent {

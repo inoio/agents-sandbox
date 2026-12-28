@@ -212,11 +212,14 @@
   - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
   - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.
 - `plans/2026-12-25-strict-default-readiness.md`
-  - Description: Preparing the strict config transfer to become the default: decisions and order of work.
-  - Read If: Working on #1227, #1447..#1459 or #1461; releasing or defaulting `strict-config-transfer`; harnesses without a policy.
+  - Description: Hub for making learn mode and the strict config transfer the default: criterion, save and import strands, issue order.
+  - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode` or `strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.
 - `plans/2026-12-26-per-setting-selection.md`
-  - Description: Design for choosing per setting what the strict import and the after-run save take over: dialogs, classification, security, steps.
-  - Read If: Working on #1458, #1459 or #1450; classifying a `policyRow`; replacing the omission or declare offer; a Dockerfile offer for an imported program; a codex write-back policy; saving agent-writable config.
+  - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
+  - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
+- `plans/2026-12-28-save-selection.md`
+  - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).
+  - Read If: Working on #1459; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
 
 ### `research/` - Findings on external tools and services
 

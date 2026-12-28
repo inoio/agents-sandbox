@@ -150,26 +150,6 @@ func (f EffectFingerprint) lacksFixed(present map[string]bool) bool {
 	return false
 }
 
-// lacksAny reports whether the baseline holds a node document lacks.
-func (f EffectFingerprint) lacksAny(document *configdecode.TransferDocument) bool {
-	held := map[string]bool{}
-	addPaths(held, nil, document.Root)
-	for path := range f {
-		if !held[path] {
-			return true
-		}
-	}
-	return false
-}
-
-// addPaths adds the path digest of node and of every node below it.
-func addPaths(held map[string]bool, keyPath []string, node *configdecode.TransferValue) {
-	held[pathDigest(keyPath)] = true
-	for _, member := range node.Members {
-		addPaths(held, append(slices.Clip(keyPath), member.Key), member.Value)
-	}
-}
-
 // Holds reports whether the baseline holds a node at keyPath.
 func (f EffectFingerprint) Holds(keyPath []string) bool {
 	_, held := f[pathDigest(keyPath)]

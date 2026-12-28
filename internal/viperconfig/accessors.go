@@ -35,7 +35,7 @@ func (c Config) DockerSources() []DockerSourceValue {
 	return slices.Clone(c.dockerSources)
 }
 
-// LearnModeEnabled reports whether the experimental learn mode is switched on.
+// LearnModeEnabled reports whether experimental.learn-mode is switched on.
 // A nil or zero config is off.
 func (c *Config) LearnModeEnabled() bool {
 	return c != nil && c.Experimental.LearnMode

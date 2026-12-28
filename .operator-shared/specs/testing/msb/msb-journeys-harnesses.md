@@ -134,6 +134,9 @@ at the provider. opencode2 imports a literal `provider.anthropic` key and claude
   tunnel to port 443 with the stub and refuses other ports, so the harness's own config keeps the real host name. The
   runtime intercepts the connection, substitutes the key, and verifies the stub against `SSL_CERT_FILE`, set in the
   launcher's environment to the stub's CA alone. The VM gets neither that CA nor the stub's address.
+- **The journey resolves the provider's name itself.** The runtime substitutes a key only while the DNS answer that
+  named the destination lives, which a client's address cache can outlast. `network.dns-servers` therefore
+  points at a loopback stub that answers for the provider's host alone, with a one-hour TTL and a TEST-NET address.
 - **Nothing reaches a provider.** A connection that missed the proxy fails the runtime's upstream handshake, before
   any request. The import's own session runs under `hostNetwork`, which the provider is outside of.
 - **The turn is sent by a later run.** The session after "Learn from my host setup" is a learning session, whose

@@ -67,8 +67,9 @@ func Prompt(ui PromptUI, f Facts) (Outcome, bool) {
 			question += "Raw host provisioning is already enabled. The learning choices keep it on. " +
 				"To turn it off for this run, choose Configure it myself and answer no to copying host config.\n"
 		}
-		if f.seedConflict != nil {
-			question += "Host import is unavailable: " + f.seedConflict.Error() + ".\n"
+		question += f.importConflictNotice()
+		if f.canCopyInstructions() {
+			question += "A copied instruction file replaces a file of the same name that exists only in the sandbox.\n"
 		}
 		question += "\n" + firstRunQuestion
 	}
@@ -137,10 +138,14 @@ func firstRunChoices(f Facts) []termio.Choice {
 		Description: "sign in and use the agent; save what it needed when you exit",
 	})
 	if f.canOfferHostSeed() {
+		description := "recommended: seed from your existing host config first"
+		if f.reopenSetup && !f.canImportConfig() {
+			description = "recommended: copy your host instruction files first"
+		}
 		choices = append(choices, termio.Choice{
 			Key:         string(ChoiceLearnFromHost),
 			Label:       "Learn from my host setup",
-			Description: "recommended: seed from your existing host config first",
+			Description: description,
 		})
 	}
 	choices = append(choices, termio.Choice{
@@ -162,9 +167,34 @@ func firstRunDefault(f Facts) string {
 
 func (f Facts) canOfferHostSeed() bool {
 	if f.reopenSetup {
-		return len(f.HostFiles) > 0 && f.seedConflict == nil
+		return f.canImportConfig() || f.canCopyInstructions()
 	}
 	return f.HasHostSetup()
+}
+
+// canImportConfig and canCopyInstructions say what a reopened setup can take
+// over from the host.
+func (f Facts) canImportConfig() bool {
+	return len(f.HostFiles) > 0 && f.seedConflict == nil
+}
+
+func (f Facts) canCopyInstructions() bool {
+	return len(f.InstructionFiles) > 0 && f.instructionConflict == nil
+}
+
+func (f Facts) importConflictNotice() string {
+	conflict := f.seedConflict
+	if len(f.HostFiles) == 0 {
+		conflict = f.instructionConflict
+	}
+	if conflict == nil {
+		return ""
+	}
+	notice := "Host import is unavailable: " + conflict.Error() + ".\n"
+	if f.canCopyInstructions() {
+		notice += "Learn from my host setup copies only your instruction files.\n"
+	}
+	return notice
 }
 
 // outcomeFor maps a selected menu key to its outcome, carrying the source hash

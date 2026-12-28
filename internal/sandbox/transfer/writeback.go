@@ -39,9 +39,6 @@ type WriteBackResult struct {
 	// Changes are the decoded paths of the values the session added or
 	// changed, in effect order; a new object is reported by its leaves.
 	Changes [][]string
-	// RemovesSettings reports that the session removed a setting the baseline
-	// held; a removal has no path left to list in Changes.
-	RemovesSettings bool
 	// Consents are the individual consents the changes need.
 	Consents    []Consent
 	Credentials []readback.Credential
@@ -67,11 +64,29 @@ type WriteBackResult struct {
 func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
 	var consents []Consent
 	for _, consentPath := range r.consentPaths {
-		if consentPath.appliesTo(changes) && !slices.Contains(consents, consentPath.consent) {
-			consents = append(consents, consentPath.consent)
+		if consentPath.appliesTo(changes) {
+			consents = appendUniqueConsent(consents, consentPath.consent)
 		}
 	}
 	return consents
+}
+
+// appendUniqueConsent keeps one provider consent per provider and prefers its
+// known host when both a provider entry and a target need consent.
+func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
+	for index, existing := range consents {
+		if existing == consent {
+			return consents
+		}
+		if existing.Kind == ConsentProvider && consent.Kind == ConsentProvider &&
+			existing.Provider == consent.Provider {
+			if existing.Host == "" {
+				consents[index].Host = consent.Host
+			}
+			return consents
+		}
+	}
+	return append(consents, consent)
 }
 
 func (addition consentAt) appliesTo(changes [][]string) bool {
@@ -127,14 +142,6 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 	return ""
 }
 
-// HasConfiguredIntegrations reports whether copying the document would carry
-// an MCP configuration or plugin list with an entry, even an unchanged one.
-func HasConfiguredIntegrations(document *configdecode.TransferDocument) bool {
-	mcp := lookupMember(document, keyMCP)
-	return mcp != nil && !EmptyMCP(mcp) ||
-		configuredPluginList(document, keyPlugin) || configuredPluginList(document, keyPlugins)
-}
-
 func configuredPluginList(document *configdecode.TransferDocument, key string) bool {
 	list := lookupMember(document, key)
 	return list != nil && (list.Kind != configdecode.TransferArray || len(list.Elements) > 0)
@@ -177,15 +184,13 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
 	result := WriteBackResult{
 		Effect: installed, Changes: changes,
-		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
+		Consents:    nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
 	}
 	for _, consent := range comparison.consents {
-		if !slices.Contains(result.Consents, consent.consent) {
-			result.Consents = append(result.Consents, consent.consent)
-		}
+		result.Consents = appendUniqueConsent(result.Consents, consent.consent)
 	}
 	return result
 }

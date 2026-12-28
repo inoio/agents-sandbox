@@ -223,9 +223,76 @@ func TestRenderBaselineOncePerAgent(t *testing.T) {
 	missing := RenderBaseline("opencode2", ReasonBaselineMissing)
 
 	require.Contains(t, missing, "launch baseline was not recorded")
-	require.Contains(t, missing, "with learn mode")
+	require.Contains(t, missing, "Resolve the problem shown in the launch or provisioning warning")
+	require.Contains(t, missing, "before starting opencode2 again with learn mode")
 	require.NotContains(t, missing, "(at ")
 	require.Empty(t, RenderBaseline("opencode2", ReasonUnsupportedPath))
+}
+
+func TestRenderUnitRefusalWithoutAnOverlapKeepsItsFileAndReason(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{File: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)}
+
+	require.Equal(t, unitJSON+": ambiguous-document", RenderUnitRefusal(refusal))
+}
+
+func TestRenderUnitRefusalForAnOverlapNamesTheReviewedPathPartAndBaselineRecovery(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{
+		File:            unitJSONC,
+		ConflictingFile: unitJSON,
+		Refusal: TransferRefusal{
+			Reason:   ReasonAmbiguousDocument,
+			Location: []string{"provider"},
+		},
+	}
+
+	text := RenderUnitRefusal(refusal)
+	require.Equal(t, "the setting under `provider` is set in more than one config file: `"+unitJSON+
+		"` and `"+unitJSONC+"`. Keep it (under either spelling) in only one of the config files, then start a new "+
+		"learning session to record a baseline.", text)
+	require.NotContains(t, text, "warning")
+}
+
+func TestRenderUnitRefusalFallsBackWhenOverlapMetadataIsIncomplete(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refusal UnitRefusal
+		want    string
+	}{
+		"missing conflicting file": {
+			refusal: UnitRefusal{File: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)},
+			want:    unitJSON + ": ambiguous-document",
+		},
+		"missing setting": {
+			refusal: UnitRefusal{File: unitJSONC, ConflictingFile: unitJSON, Refusal: FileRefusal(ReasonAmbiguousDocument)},
+			want: "the setting is set in more than one config file: `" + unitJSON + "` and `" + unitJSONC +
+				"`. Keep it (under either spelling) in only one of the config files, then start a new learning session to " +
+				"record a baseline.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, RenderUnitRefusal(tc.refusal))
+		})
+	}
+}
+
+func TestRenderUnitRefusalForSameFileSpellingsNamesTheFileAndBaselineRecovery(t *testing.T) {
+	t.Parallel()
+	refusal := UnitRefusal{
+		File:            unitJSONC,
+		ConflictingFile: unitJSONC,
+		Refusal: TransferRefusal{
+			Reason:   ReasonAmbiguousDocument,
+			Location: []string{"permissions"},
+			Offset:   -1,
+		},
+	}
+
+	require.Equal(t, "the setting under `permissions` has conflicting spellings in `"+unitJSONC+
+		"`. Keep it (under either spelling) in only one of the config files, then start a new learning session to "+
+		"record a baseline.", RenderUnitRefusal(refusal))
 }
 
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
@@ -368,8 +435,8 @@ func TestRenderEveryReasonNamesTheSettingAndANextStep(t *testing.T) {
 				"directory, or delete a removed setting from the agents-sandbox config that sets it",
 		},
 		ReasonBaselineMissing: {
-			"Start the agent with learn mode to record a baseline, then import again.",
-			"start the agent with learn mode to record a baseline",
+			"Resolve the problem shown in the launch or provisioning warning before starting the agent again with learn mode, then import again.",
+			"resolve the problem shown in the launch or provisioning warning before starting the agent again with learn mode",
 		},
 	}
 	require.Len(t, steps, len(refusalRank))

@@ -895,27 +895,35 @@ func enableStrictConfigTransfer(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER", "true")
 }
 
-// setupConfigLearnFixtures builds the root command for a `config learn` test with
-// the gate on. The command refuses while the gate is off (see
-// TestConfigLearnRefusedWhenGatedOff), so the replay-path tests enable it.
+// setupConfigLearnFixtures builds the root command for a `config learn` test
+// with an interactive terminal and experimental.learn-mode left unset.
 func setupConfigLearnFixtures(t *testing.T) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
-	enableLearnMode(t)
 	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdLearn)
 	ui.IsInteractiveResult = true
 	return cmd, ui
 }
 
-// TestConfigLearnRefusedWhenGatedOff pins that `config learn` refuses when the
-// experimental gate is off, naming the env var, before reading any session.
-func TestConfigLearnRefusedWhenGatedOff(t *testing.T) {
+// TestConfigLearnReviewsARecordedSessionWithoutTheSetting pins that a session
+// recorded by `run --learn` is reviewable while experimental.learn-mode is off,
+// through the strict transfer when the user set it.
+func TestConfigLearnReviewsARecordedSessionWithoutTheSetting(t *testing.T) {
 	initTestProjectDir(t)
-	cmd, _ := setupCommandFixtures(t, cmdConfig, cmdLearn)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "false")
+	t.Setenv("AGENTS_SANDBOX_AGENT", defaultAgentName)
+	enableStrictConfigTransfer(t)
+	cmd, _ := setupConfigLearnFixtures(t)
 	stubPrepareMSBRuntime(t)
+	stubLearnHomeVolume(t, "/home/vol")
+	captured := stubLearnAnalyse(t)
+	seedLearnState(t, learnTestKey(t), state.LearnSession{HomeVolume: "vol-1"})
 
-	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE") {
-		t.Fatalf("config learn with the gate off: err = %v, want a gate error naming the env var", err)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config learn: %v", err)
+	}
+	if !captured.called || !captured.analysis.StrictTransfer {
+		t.Errorf("analysis called = %v, StrictTransfer = %v; want a strict review",
+			captured.called, captured.analysis.StrictTransfer)
 	}
 }
 
@@ -1314,6 +1322,34 @@ func TestConfigLearnDefersMissingOrPendingHomeReferences(t *testing.T) {
 			persisted, err := state.ReadState(key)
 			require.NoError(t, err)
 			require.Equal(t, &home, persisted)
+		})
+	}
+}
+
+// TestConfigLearnCarriesTheHostConfigSwitch pins that the replay decides with
+// the configured provision-host-config whether a first snippet may be saved.
+func TestConfigLearnCarriesTheHostConfigSwitch(t *testing.T) {
+	for _, provision := range []bool{false, true} {
+		t.Run(strconv.FormatBool(provision), func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", strconv.FormatBool(provision))
+			cmd, _ := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			key := learnTestKey(t)
+			artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+			if err != nil {
+				t.Fatalf("save artefact: %v", err)
+			}
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+			stubLearnHomeVolume(t, "/home/vol")
+			captured := stubLearnAnalyse(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if captured.analysis.ProvisionHostConfig != provision {
+				t.Errorf("analysis.ProvisionHostConfig = %v, want %v", captured.analysis.ProvisionHostConfig, provision)
+			}
 		})
 	}
 }

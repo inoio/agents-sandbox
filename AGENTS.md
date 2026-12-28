@@ -104,9 +104,8 @@ Common development commands (run from the Go module root):
   only when the edit loop runs after it: skip it when `make check` follows closely (typically the
   finalize step), because it repeats most of the gate. Its one addition over `make check` is the
   changelog presence check
-  (`changelog-presence`, which `make check` does not run): in branch mode it also checks the fragment slug
-  against the branch's PR (auto-detected through `gh`, or `PR=<n>`) and rejects editing a fragment already on
-  the base. Use `make changelog-presence MODE=branch` as soon as the branch holds commits, since the bare form
+  (`changelog-presence`, which `make check` does not run): in branch mode it also checks the slug of each
+  added fragment against the branch's PR (auto-detected through `gh`, or `PR=<n>`). Use `make changelog-presence MODE=branch` as soon as the branch holds commits, since the bare form
   (`MODE=local`) inspects only the uncommitted tree against `HEAD` and passes with nothing uncommitted to look
   at.
 - `go run ./cmd/agents-sandbox --dry-run` — build and run locally without producing a binary or starting interactively

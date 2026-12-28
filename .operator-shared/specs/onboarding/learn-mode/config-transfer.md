@@ -19,8 +19,8 @@ refusals stay in the callers. Rejection of a candidate does not prevent independ
 The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
-Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
-gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
+Learn mode is default-off: it runs through the `experimental.learn-mode` setting
+(`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`) or `run --learn` ([activation](../learn-mode.md)). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
@@ -94,7 +94,8 @@ structural and secrecy checks.
   snippets, or the host drop-in without them) and any other member it wrote (a mirror file, or a `home:` file the
   running VM holds as the host has it; a unit's `home:` file that changed on the host since the VM started records no
   baseline, drops one a continued session retained, and asks for `agents-sandbox stop` before learning), never the agent-editable VM files, so an edit an earlier session left in the home volume is
-  still compared. The sidecar also names the members the launcher provisioned. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
+  still compared. The sidecar also names the members the launcher provisioned, as an empty list
+  when it provisioned none; a sidecar without the list records nothing. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
   canonical value, and the marker of a path the policy compares), never a key or a value; a guessed low-entropy
   value can still be confirmed against it, so it is owner-only (0600) like the state it sits in. It is a
   versioned sidecar beside the learn session record: a new session removes an earlier one once its own record
@@ -124,7 +125,15 @@ structural and secrecy checks.
   special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
   decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
-  heuristic fallback. The comparison runs on every strict analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
+  heuristic fallback. When baseline capture refuses because two unit members set the same setting, the refusal names only
+  the leading schema-known, reviewed path component, if one exists, and the member files it knows; it never prints a
+  provider, server, agent, or other candidate-controlled map key or config values. For a cross-file overlap, it says the
+  setting is set in more than one config file and names those files. It tells the user to keep it (under either spelling)
+  in only one config file, then start a new learning session to record a baseline, so the advice does not depend on a
+  launch warning having been shown. If after-run finds a changed unit member without a baseline, its separate
+  baseline-missing message tells the user to resolve the cause shown in the launch or provisioning warning before
+  starting another learning run. The comparison runs on every strict
+  analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
   generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
   the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run
   as in `config learn`, when a session record points to the capture, so the review can be retried. The analysis
@@ -164,24 +173,33 @@ structural and secrecy checks.
   A change that sets or targets a provider refuses the write when the session also edited or deleted another provisioned
   member: the next start writes that member again, and the digest baseline cannot tell what it holds. A plain value that
   would replace an object of a snippet is withheld, since the object can hold unreviewed settings.
-
-  Without a snippet the whole effect would replace the drop-in, so an unreviewed or withheld setting in the managed file
-  refuses the write and names the per-slug file to create.
+- **First snippet.** While no scope holds a snippet of the agent, the write creates the per-slug file from the
+  changes, and only when that displaces nothing: the baseline records its provisioned members and none of them is
+  the managed file or another copied member, and provisioning copies no host config file now
+  (`reprovision.UnchangedHostConfig`), and no `home:` entry targets a copied member, whether or not its source
+  exists, since it takes effect once the source appears; both asked again at the commit. Otherwise nothing is saved and the message names
+  the file to create, or, for a host file `provision-host-config` copies, the import (`run --setup`) and then
+  switching `provision-host-config` off.
 - **Result.** Before it is offered, the patched per-slug file is merged with the other snippets as provisioning does,
   and that config, beside the unit's other files, walks the boundary again with the proposed secrets counted as declared
   (`WriteBackResult.CheckSaved`). A reference that no longer resolves, both spellings of a pair, a setting in two files,
   or a written change that depends on an unreviewed setting there, for example one added to the host config since the
   launch, refuses the write. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
-  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
-   finding names them with their hosts in one question it asks even under `Save all`. It also names each
-   reviewed integration the write will add, as specified below.
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
+  small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
+  final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
+  Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
+  names its known, checked host. The
+  finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
+  will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
   managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
-  one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
-  checked effect instead, less the other members' settings: there a removed uncompared setting is removed too,
-  and a removal alone is a write while the managed file is the unit's only copied member (the baseline does not
-  say which member held a removed setting). A leaf patched in under one spelling of a pair (opencode2's
+  one leaf. A change is written only while the snippets, merged as provisioning merges them, still hold what the
+  baseline records at its path, absence included: no plain value above it that the baseline lacks, and the same for
+  the other spelling the write would remove. Otherwise it is reported by path and left out, so nothing set or removed
+  since the session started is discarded. The MCP group is exempt: it is added only to an empty slot
+  ([Reviewed OpenCode 2 MCP and plugin rows](#reviewed-opencode-2-mcp-and-plugin-rows)). A leaf patched in under one spelling of a pair (opencode2's
   `compaction.reserved`/`compaction.buffer`) removes the other spelling the effect no longer holds; a pair the
   patch writes neither spelling of stays as it is; the write is
   refused while another snippet still sets that spelling, judged on the other snippets merged as provisioning reads
@@ -196,20 +214,22 @@ structural and secrecy checks.
   provisioning order with the patched file in place, and a change whose value does not survive that merge (a later
   snippet replaces the object holding it, or sets it) is reported by path and left out. A provisioned member the
   session deleted leaves out each change at a setting the baseline holds, since the baseline does not say which
-  member held it and the member's next provisioning would set it again; a removal alone writes nothing then, and
-  without a snippet nothing is written at all, since the whole effect would set them again. The
+  member held it and the member's next provisioning would set it again. The
   finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
-  it. With a snippet, a removed uncompared setting is not written back: the digest baseline cannot
-  name it. A
-  literal credential in a written leaf is replaced by its placeholder and needs the secret the analysis
-  proposes; without it the write-back refuses. A literal under an unchanged setting is not written into a snippet patch; without a snippet
-  the whole checked effect is written, so an unchanged literal credential there needs its proposed secret too, or
-  the write-back refuses. Each secret a
+  it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
+  literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
+  before the config, with the value and scope read at that setting; the observation scan writes no secret for a
+  unit file under the strict switch, though its claim still counts for conflicts. No setting written, no secret
+  stored. A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
+  no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
+  binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
+  unchanged setting is not written. Each secret a
   written reference names is required again when the finding is applied, and its binding is checked again at
   commit under the per-slug lock: the effective declaration must still cover the provider host the analysis
   checked, be scoped by named hosts rather than any host or header fields, and keep the `${NAME}` placeholder a `${NAME}`
   reference needs; otherwise the save is refused with a note (a name the same batch proposes is checked the same
-  way: the dependency check admits it only when the declaration in place equals the proposal). Only the consents a written change needs
+  way: the dependency check admits it only when the declaration in place equals the proposal; a secret the same finding
+  writes is planned with it instead). Only the consents a written change needs
   are asked for. The written file must fit the cap the next session reads. The finding carries a digest of the
   per-slug file it was derived from (or its absence), and applying refuses a file changed since; an existing
   file keeps its mode, a new one is 0644.
@@ -237,8 +257,7 @@ leave intact any configuration saved since the baseline: the destination snippet
 configuration must still leave the slot empty. A plugin addition must not introduce both spellings of the list.
 Only changes eligible for the snippet patch are checked for a competing integration. A change in another unit member
 that the patch leaves out does not require consent or block the proposed patch because of a competing integration.
-Without snippets the whole-effect write refuses if it would copy a configured MCP or plugin group, including an
-unchanged one: a full copy can restore a group removed from the host after launch. A snippet write that adds an
+A snippet write that adds an
 integration is confined to the launcher's default global config. Merge the final patch in provisioning order and
 check the known sibling destinations for `home:` and eligible host sources, regardless of the run's drop-in setting.
 A `home:` declaration for a sibling refuses even if its source is missing: the saved snippet can create that source.
@@ -523,6 +542,10 @@ One summary per unit, on the strict host seed only, after the secret, hook and p
   file already at that path. Settings that need Node are asked about after the summary
   (`SeedOptions.ImportNodeSettings`), only where the launcher can create the project Dockerfile and the hook question
   has not asked already, whose answer then applies to them; "no" leaves them out with what cannot stay without them.
+  When the current choice takes over one or more settings that run a program, the summary shows this fixed hint once:
+  “Imported commands see only the sandbox's environment; variables from your host are not copied. Define the ones they
+  need in the launcher's env or secret files.” It does not inspect command text for variables or claim that any are
+  missing.
 - **Before writing.** Each taken setting that loosens, runs a program or is unreviewed, and each left-out one with a
   warning, is repeated in one warning line.
 - **Limits.** Above 200 lines or 16 KiB the import is refused and names the files. A question that fails imports nothing.

@@ -24,8 +24,8 @@ const (
 	maxSeedInstructionBytes = 2 << 20
 )
 
-// instructionFileExtension is the only file type the seed copies from an
-// instruction tree: free text the secret scan can judge, never a script.
+// instructionFileExtension is the only file type the seed copies without asking:
+// free text the secret scan can judge, never a script.
 const instructionFileExtension = ".md"
 
 // unreviewedFrontmatterKeys are the YAML frontmatter keys with which a skill,
@@ -73,12 +73,12 @@ func unreviewedKeys(content []byte) []string {
 	return keys
 }
 
-// prunedInstructionDirs are directories never descended into inside an
-// instruction tree: a checkout's history and installed dependencies.
-var prunedInstructionDirs = []string{".git", "node_modules"}
+// prunedInstructionEntries are passed over inside an instruction tree: a
+// checkout's history, installed dependencies, and what tools leave behind.
+var prunedInstructionEntries = []string{".git", "node_modules", "__pycache__", ".DS_Store"}
 
 // HostInstructionFiles returns the host paths of a's instruction files the seed
-// would copy, sorted (see planInstructions). They count for the first-run offer
+// would copy or ask about, sorted (see planInstructions). They count for the first-run offer
 // but stay out of the source hash, so editing one does not re-arm the decision.
 func HostInstructionFiles(a agent.Agent, hostHome string) []string {
 	var files []string
@@ -135,41 +135,65 @@ type instructionSeedOutcome struct {
 	// unscreened are the host files not copied beside unreadableConfigs.
 	unscreened        []string
 	unreadableConfigs []string
-	scriptedSkills    []string // root-relative skill dirs holding a non-Markdown file
+	scriptedSkills    []string // scripted skills the user was not asked about
+	unofferedSkills   []string // scripted skills holding a symlink or dotfile
+	changed           []string // units that are not what they were at the questions
+	declinedSkills    []string // scripted skills the user said no to
 	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
 	overCap           int      // files of the units past the seed's file-count or byte cap
 	admitted          []string // host paths of the files that were copied
+	kept              []string // managed copies left in place of a host unit
 	unreviewed        []UnreviewedInstruction
 }
 
-// seedInstructions copies a's planned instruction units (planInstructions) to
-// the same root-relative paths under targetDir, the managed config dir the
-// mirror copies into the VM's config dir. Each unit is admitted or refused
-// whole, in sorted order: it is refused when a file is unreadable, any line
-// looks like a literal credential (secretshape.TextLeaksSecret), or a file holds
-// a value of screen, and skipped when
-// it would take the copy past maxSeedInstructionFiles or
-// maxSeedInstructionBytes, while a later smaller unit may still fit.
-func seedInstructions(
-	a agent.Agent, hostHome, targetDir string, screen secretScreen, write func(string, []byte, os.FileMode) error,
+// seedInstructions copies the agent's planned instruction units
+// (planInstructions) to the same root-relative paths under targetDir, the managed
+// config dir the mirror copies into the VM's config dir. Each unit is admitted or
+// refused whole, in sorted order: it is refused when it changed since the
+// questions, a file is unreadable, a line or a name looks like a literal
+// credential (secretshape.TextLeaksSecret) or holds a value of the screen, and
+// skipped when it would take the copy past maxSeedInstructionFiles or
+// maxSeedInstructionBytes, while a later smaller unit may still fit. A unit with
+// a managed copy is kept, not copied. A scripted skill that passes all this is
+// copied, with its file modes, only when answerFor says the user accepted it.
+func (run seedRun) seedInstructions(
+	hostHome string, answerFor func(instructionUnit) skillAnswer, write func(string, []byte, os.FileMode) error,
 ) instructionSeedOutcome {
-	plan := planInstructions(a, hostHome)
+	plan := planInstructions(run.profile, hostHome)
+	screen := run.hookScripts.screen
 	outcome := instructionSeedOutcome{
 		copied:       0,
 		unseedable:   nil,
 		secretShaped: nil,
 		screened:     nil,
 		unscreened:   nil,
-		// seedRun refuses the copy before this where a config cannot be read.
+		// The caller refuses the copy before this where a config cannot be read.
 		unreadableConfigs: nil,
-		scriptedSkills:    plan.scriptedSkills,
+		scriptedSkills:    nil,
+		unofferedSkills:   plan.unofferedSkills,
+		changed:           nil,
+		declinedSkills:    nil,
 		escapingLinks:     plan.escapingLinks,
 		overCap:           0,
 		admitted:          nil,
+		kept:              nil,
 		unreviewed:        nil,
 	}
 	copiedBytes := 0
-	for _, unit := range plan.units {
+	units, kept := plan.withoutManaged(run.managedCopyOf)
+	outcome.kept = kept
+	for _, unit := range units {
+		if outcome.refusesNames(unit, screen) {
+			continue
+		}
+		if !slices.Equal(unit.sources, run.plannedSources[unit.name]) {
+			outcome.changed = append(outcome.changed, unit.name)
+			continue
+		}
+		if outcome.copied+len(unit.sources) > maxSeedInstructionFiles {
+			outcome.overCap += len(unit.sources)
+			continue
+		}
 		contents, unreadable, secretShaped := readInstructionUnit(unit)
 		outcome.unseedable = append(outcome.unseedable, unreadable...)
 		outcome.secretShaped = append(outcome.secretShaped, secretShaped...)
@@ -182,26 +206,87 @@ func seedInstructions(
 		for _, content := range contents {
 			unitBytes += len(content)
 		}
-		if outcome.copied+len(contents) > maxSeedInstructionFiles ||
-			copiedBytes+unitBytes > maxSeedInstructionBytes {
+		if copiedBytes+unitBytes > maxSeedInstructionBytes {
 			outcome.overCap += len(contents)
 			continue
 		}
-		for index, source := range unit.sources {
-			err := write(filepath.Join(targetDir, source.rel), contents[index], managedConfigMode)
-			if err != nil {
-				outcome.unseedable = append(outcome.unseedable, source.hostPath)
-				continue
-			}
-			outcome.copied++
-			outcome.admitted = append(outcome.admitted, source.hostPath)
-			copiedBytes += len(contents[index])
-			if keys := unreviewedKeys(contents[index]); len(keys) > 0 {
-				outcome.unreviewed = append(outcome.unreviewed, UnreviewedInstruction{Path: source.rel, Keys: keys})
-			}
+		if unit.scripted && !outcome.accepts(unit, answerFor(unit)) {
+			continue
 		}
+		outcome.write(unit, contents, run.targetDir, write)
+		copiedBytes += unitBytes
 	}
 	return outcome
+}
+
+// refusesNames refuses a unit when the name of a file or directory in it holds a
+// secret, and reports only the tree it is in.
+func (o *instructionSeedOutcome) refusesNames(unit instructionUnit, screen secretScreen) bool {
+	tree, _, _ := strings.Cut(unit.name, string(filepath.Separator))
+	const note = "in the name of a file or directory"
+	for _, source := range unit.sources {
+		// Each part is read on its own too, as a rule may expect a line to start.
+		names := []byte(source.rel + "\n" + strings.ReplaceAll(source.rel, string(filepath.Separator), "\n"))
+		if secretshape.TextLeaksSecret(names) {
+			o.secretShaped = append(o.secretShaped, tree+" ("+note+")")
+			return true
+		}
+		if variables := screen.variablesIn(names); len(variables) > 0 {
+			o.screened = append(o.screened, tree+" ("+strings.Join(variables, ", ")+", "+note+")")
+			return true
+		}
+	}
+	return false
+}
+
+// write copies the unit's files below targetDir.
+func (o *instructionSeedOutcome) write(
+	unit instructionUnit, contents [][]byte, targetDir string, write func(string, []byte, os.FileMode) error,
+) {
+	for index, source := range unit.sources {
+		mode := os.FileMode(managedConfigMode)
+		if unit.scripted {
+			mode = source.mode
+		}
+		if err := write(filepath.Join(targetDir, source.rel), contents[index], mode); err != nil {
+			o.unseedable = append(o.unseedable, source.hostPath)
+			continue
+		}
+		o.copied++
+		o.admitted = append(o.admitted, source.hostPath)
+		if keys := unreviewedKeys(contents[index]); len(keys) > 0 {
+			o.unreviewed = append(o.unreviewed, UnreviewedInstruction{Path: source.rel, Keys: keys})
+		}
+	}
+}
+
+// accepts reports whether the user accepted the scripted skill, and records it
+// as left out otherwise.
+func (o *instructionSeedOutcome) accepts(skill instructionUnit, answer skillAnswer) bool {
+	switch answer {
+	case skillAccepted:
+		return true
+	case skillDeclined:
+		o.declinedSkills = append(o.declinedSkills, skill.name)
+	case skillNotAsked:
+		o.scriptedSkills = append(o.scriptedSkills, skill.name)
+	}
+	return false
+}
+
+// withoutManaged splits the planned units into those to copy and the managed
+// copies that keep the others, as managedCopyOf finds them.
+func (p instructionPlan) withoutManaged(managedCopyOf func(string) string) ([]instructionUnit, []string) {
+	var units []instructionUnit
+	var kept []string
+	for _, unit := range p.units {
+		if managed := managedCopyOf(unit.name); managed != "" {
+			kept = append(kept, managed)
+			continue
+		}
+		units = append(units, unit)
+	}
+	return units, kept
 }
 
 // readInstructionUnit reads every file of unit from its resolved path under the
@@ -215,7 +300,9 @@ func readInstructionUnit(unit instructionUnit) ([][]byte, []string, []string) {
 		switch {
 		case !ok:
 			unreadable = append(unreadable, source.hostPath)
-		case secretshape.TextLeaksSecret(content):
+		case !isInstructionFileName(source.rel) && !isText(content):
+			unreadable = append(unreadable, source.hostPath+notTextNote)
+		case fileLeaksSecret(source.rel, content):
 			secretShaped = append(secretShaped, source.hostPath)
 		}
 		contents = append(contents, content)

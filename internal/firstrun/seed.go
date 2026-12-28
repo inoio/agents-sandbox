@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -49,8 +50,8 @@ const managedConfigMode = 0o644
 // It then plans the agent's instruction files from the host again and copies
 // them verbatim to the same relative path under the managed agent config dir,
 // which the config-dir mirror carries into the VM (see seedInstructions). An
-// instruction file with a secret-shaped line, a skill with a non-Markdown file,
-// a symlink leaving the home, and the files past the seed cap are skipped and
+// instruction file with a secret-shaped line, a skill with a non-Markdown file
+// the user did not accept, a symlink leaving the home, and the files past the seed cap are skipped and
 // reported. A nil error therefore means every candidate was seeded or silently
 // skipped.
 func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
@@ -80,19 +81,27 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		scopeDir:  scopeDir,
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
-		conflicted:    nil,
-		reopenSetup:   f.reopenSetup,
-		setupSnippets: nil,
-		leftOut:       nil,
-		hooks:         nil,
-		plugins:       nil,
-		hookScripts:   newHookScripts(hostHome, targetDir, scopes),
-		lookupEnv:     opts.LookupEnv,
+		conflicted:     nil,
+		reopenSetup:    f.reopenSetup,
+		managedCopyOf:  managedInstructionCopy(targetDir, dirNames, scopes),
+		plannedSources: nil,
+		skillAnswers:   nil,
+		setupSnippets:  nil,
+		leftOut:        nil,
+		hooks:          nil,
+		plugins:        nil,
+		hookScripts:    newHookScripts(hostHome, targetDir, scopes),
+		lookupEnv:      opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
-	codexHooks := run.screenAndChooseHooks(f, hostHome, scopes, opts)
+	// A setup that already found a config conflict asks nothing about the config.
+	importsConfig := f.seedConflict == nil
+	var codexHooks codexHookChoice
 	var decl declarations
-	if strict {
+	if importsConfig {
+		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
+	}
+	if importsConfig && strict {
 		// The saved pattern only lets the write-back hold what was imported.
 		opts.Patterns = slices.DeleteFunc(slices.Clone(opts.Patterns), func(pattern keypattern.Pattern) bool {
 			return transfer.ConsentedPerImport(pattern.Path())
@@ -102,15 +111,16 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 		decl = run.collectDeclarations(policy, members, opts)
 	}
+	run.askForSkills(hostHome, opts)
 	release, err := acquireSeedLock(f.Slug, secretbinding.LockName, opts.OnLockWait)
 	if err != nil {
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
 	defer release()
 	if f.reopenSetup {
-		run.setupSnippets, err = setupSeedSnippets(profile, scopes, policy)
-		if err != nil {
-			return SeedResult{}, err
+		conflict := run.joinSetupSnippets(f, scopes, policy)
+		if conflict != nil || len(f.HostFiles) == 0 {
+			return run.seedInstructionsOnly(hostHome, scopes, conflict)
 		}
 	}
 	// The names the seed adds to the per-slug scope are new bindings. A file
@@ -123,9 +133,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		// unit, so the members are discovered again under the lock.
 		f.HostFiles = refreshUnitMembers(f.HostFiles, profile, hostHome)
 		candidates, unmergeable = seedCandidates(f, hostHome)
-		result, skips, err = run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
+		result, skips, err = run.seedStrict(policy, hostHome, candidates, unmergeable, opts.Patterns, decl)
 		if err != nil {
-			return SeedResult{}, err
+			// Only a reopened setup's conflict with an existing snippet ends it.
+			return run.seedInstructionsOnly(hostHome, scopes, err)
 		}
 	} else {
 		result, skips = run.seedHeuristic(hostHome, candidates, unmergeable)
@@ -141,6 +152,41 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	return result, skips.err()
 }
 
+// joinSetupSnippets reads, for a reopened setup with a config to import, the
+// snippets it joins, and returns the conflict that keeps it from importing.
+func (run *seedRun) joinSetupSnippets(
+	f Facts, scopes []configpaths.ConfigScope, policy transfer.TransferPolicy,
+) error {
+	if !f.canImportConfig() {
+		return f.seedConflict
+	}
+	var err error
+	run.setupSnippets, err = setupSeedSnippets(run.profile, scopes, policy)
+	return err
+}
+
+// seedInstructionsOnly is a reopened setup that imports no config, because the
+// host has none or because of conflict: it copies the instruction files where
+// that is safe. Its error names the conflict and what it left uncopied.
+func (run seedRun) seedInstructionsOnly(
+	hostHome string, scopes []configpaths.ConfigScope, conflict error,
+) (SeedResult, error) {
+	if blocker := setupInstructionConflict(run.profile, scopes); blocker != nil {
+		return SeedResult{}, cmp.Or(conflict, blocker)
+	}
+	instructions := run.copyInstructions(hostHome)
+	var skips seedSkips
+	skips.addInstructions(instructions)
+	//exhaustruct:ignore // no config is imported
+	return SeedResult{
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
+		DeclinedSkills:         instructions.declinedSkills,
+	}, errors.Join(conflict, skips.err())
+}
+
 // screenAndChooseHooks sets what no copied file may carry, from the config
 // unit, and offers the hooks an agent keeps apart from its config.
 func (run *seedRun) screenAndChooseHooks(
@@ -150,7 +196,7 @@ func (run *seedRun) screenAndChooseHooks(
 	if separatesHooks {
 		run.hookScripts = newAgentHookScripts(hookcheck.Codex, hostHome, run.targetDir, scopes)
 	}
-	// The heuristic seed screens nothing.
+	// The heuristic seed imports no hooks to screen.
 	if policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer); strict {
 		run.rescreen(hostHome, policy)
 	}
@@ -183,7 +229,7 @@ func (run seedRun) seedHeuristic(
 	admitted, unbound := run.admit(prepared)
 	migrated, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
-	instructions := run.seedInstructions(run.profile, hostHome)
+	instructions := run.copyInstructions(hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{
 		unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing,
@@ -204,6 +250,8 @@ func (run seedRun) seedHeuristic(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
+		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
 	}
@@ -215,7 +263,7 @@ func (run seedRun) seedHeuristic(
 // is checked but not installed, and every other config file is reported as
 // not transferred.
 func (run seedRun) seedStrict(
-	policy transfer.TransferPolicy, profile agent.Agent, hostHome string,
+	policy transfer.TransferPolicy, hostHome string,
 	candidates []seedCandidate, unmergeable []string, loaded []keypattern.Pattern, decl declarations,
 ) (SeedResult, seedSkips, error) {
 	var skips seedSkips
@@ -298,7 +346,7 @@ func (run seedRun) seedStrict(
 	}
 	skips.unsavedPatterns = unit.unsaved
 	skips.unconfirmedPatterns = unit.unconfirmed
-	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
+	instructions := run.seedStrictInstructions(&skips, hostHome, installFailed, createsTargetDir)
 	result := SeedResult{
 		Secrets:                migrated,
 		HeaderSecrets:          headerSecrets,
@@ -314,6 +362,8 @@ func (run seedRun) seedStrict(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
+		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
 	}
@@ -324,16 +374,16 @@ func (run seedRun) seedStrict(
 // unless a failed install of a new agent directory must not leave one behind,
 // and removes that directory when it ended up empty.
 func (run seedRun) seedStrictInstructions(
-	skips *seedSkips, profile agent.Agent, hostHome string, installFailed, createsTargetDir bool,
+	skips *seedSkips, hostHome string, installFailed, createsTargetDir bool,
 ) instructionSeedOutcome {
 	var instructions instructionSeedOutcome
 	if installFailed && createsTargetDir {
 		// Copying them would create the directory the rollback is to remove.
-		withheld := run.withheldInstructions(profile, hostHome)
+		withheld := run.withheldInstructions(hostHome)
 		skips.addInstructions(withheld)
 		skips.withheld, skips.instructionDir = withheld.admitted, run.targetDir
 	} else {
-		instructions = run.seedInstructions(profile, hostHome)
+		instructions = run.copyInstructions(hostHome)
 		skips.addInstructions(instructions)
 	}
 	if createsTargetDir {
@@ -356,34 +406,34 @@ func installedDocuments(installs []transferredFile) []*configdecode.TransferDocu
 
 // withheldInstructions lists the host instruction files the seed would copy,
 // applying every refusal of a real copy without writing anything.
-func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
-	if run.reopenSetup {
-		return instructionSeedOutcome{}
-	}
-	return run.screenedInstructionSeed(profile, hostHome,
-		func(string, []byte, os.FileMode) error { return nil })
+func (run seedRun) withheldInstructions(hostHome string) instructionSeedOutcome {
+	return run.screenedInstructionSeed(hostHome, run.answerFor, writeNothing)
 }
 
-func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
-	if run.reopenSetup {
-		return instructionSeedOutcome{}
-	}
-	return run.screenedInstructionSeed(profile, hostHome, atomicwrite.WriteFileMode)
+// writeNothing stands for the copy where the seed only checks what it would do.
+func writeNothing(string, []byte, os.FileMode) error { return nil }
+
+func (run seedRun) copyInstructions(hostHome string) instructionSeedOutcome {
+	return run.screenedInstructionSeed(hostHome, run.answerFor, atomicwrite.WriteFileMode)
 }
 
 // screenedInstructionSeed copies the instruction files through write, or none
-// beside a config the screen could not read.
+// beside a config the screen could not read. An agent without a reviewed
+// transfer policy is not screened.
 func (run seedRun) screenedInstructionSeed(
-	profile agent.Agent, hostHome string, write func(string, []byte, os.FileMode) error,
+	hostHome string, answerFor func(instructionUnit) skillAnswer, write func(string, []byte, os.FileMode) error,
 ) instructionSeedOutcome {
+	if policy, reviewed := transfer.PolicyFor(run.agentName); reviewed {
+		run.rescreen(hostHome, policy)
+	}
 	if unreadable := run.hookScripts.unreadableConfigs; len(unreadable) > 0 {
 		//exhaustruct:ignore // nothing is read or copied
 		return instructionSeedOutcome{
-			unscreened:        HostInstructionFiles(profile, hostHome),
+			unscreened:        HostInstructionFiles(run.profile, hostHome),
 			unreadableConfigs: unreadable,
 		}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, write)
+	return run.seedInstructions(hostHome, answerFor, write)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -497,14 +547,22 @@ func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 // seedRun is what seeding one host file needs from the whole seed: where it
 // writes, and the bindings the other candidates and the user's state impose.
 type seedRun struct {
-	agentName     string
-	profile       agent.Agent
-	paths         configpaths.ConfigPaths
-	slug          string
-	scopeDir      string
-	targetDir     string
-	conflicted    map[string]bool
-	reopenSetup   bool
+	agentName   string
+	profile     agent.Agent
+	paths       configpaths.ConfigPaths
+	slug        string
+	scopeDir    string
+	targetDir   string
+	conflicted  map[string]bool
+	reopenSetup bool
+	// managedCopyOf finds the managed copy that keeps
+	// an instruction file or skill from being copied.
+	managedCopyOf func(unitName string) string
+	// plannedSources are the instruction units as they were at the questions, by
+	// name.
+	plannedSources map[string][]instructionSource
+	// skillAnswers are the answers to the scripted skills, by unit name.
+	skillAnswers  map[string]skillAnswer
 	setupSnippets []string
 	// leftOut are the settings this walk leaves out, per host file.
 	leftOut map[string][][]string
@@ -564,6 +622,11 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
+	// KeptInstructions are the managed instruction files and skills a reopened
+	// setup left in place of the host copy.
+	KeptInstructions []string
+	// DeclinedSkills are the skills with scripts the user chose not to copy.
+	DeclinedSkills []string
 	// ProjectReferenceWarnings name the project config files that already
 	// mention a secret the seed created, see secretbinding.ProjectWarning.
 	ProjectReferenceWarnings []string
@@ -614,6 +677,8 @@ type seedSkips struct {
 	unscreenedInstructions []string
 	unreadableConfigs      []string
 	scriptedSkills         []string
+	unofferedSkills        []string
+	changedInstructions    []string
 	escapingLinks          []string
 	overCapInstructions    int
 }
@@ -632,7 +697,7 @@ func (s *seedSkips) addInstall(outcome installOutcome) {
 // err names what the seed left uncopied: the host files it could not sanitize,
 // read, or write, the config files the agent's merge would never read, the
 // instruction files that look like they hold a secret, the skills with
-// non-Markdown files, the symlinks leaving the home, and the number of
+// non-Markdown files no one accepted, the symlinks leaving the home, and the number of
 // instruction files past the seed cap. It is the one reporting point, so the
 // caller's warning covers every reason; nil when nothing was skipped.
 // addInstructions records the instruction files the seed skipped.
@@ -643,6 +708,8 @@ func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unscreenedInstructions = instructions.unscreened
 	s.unreadableConfigs = instructions.unreadableConfigs
 	s.scriptedSkills = instructions.scriptedSkills
+	s.unofferedSkills = instructions.unofferedSkills
+	s.changedInstructions = instructions.changed
 	s.escapingLinks = instructions.escapingLinks
 	s.overCapInstructions = instructions.overCap
 }
@@ -701,8 +768,14 @@ func (s seedSkips) err() error {
 				"cannot be screened for: %s; files left uncopied: %s", len(s.unscreenedInstructions),
 			strings.Join(s.unreadableConfigs, ", "), truncatedList(s.unscreenedInstructions)))
 	}
-	addList("skipped %d skill(s) with non-Markdown files; use the drop-in or copy them yourself: %s",
-		s.scriptedSkills)
+	addList("skipped %d skill(s) with non-Markdown files, which are copied only after a yes; run the setup in a "+
+		"terminal or copy them yourself: %s", s.scriptedSkills)
+	addList(
+		"skipped %d skill(s) with non-Markdown files and a symlink or dotfile inside; copy them yourself: %s",
+		s.unofferedSkills,
+	)
+	addList("skipped %d instruction file(s) or skill(s) that changed while setup asked; run the setup again: %s",
+		s.changedInstructions)
 	addList("skipped %d symlink(s) that resolve outside your home: %s", s.escapingLinks)
 	if s.overCapInstructions > 0 {
 		clauses = append(clauses, fmt.Sprintf(

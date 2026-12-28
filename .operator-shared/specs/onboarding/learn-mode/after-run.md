@@ -32,8 +32,8 @@ session alone. Only a session that describes the resolved home is eligible for r
 
 **An unfinished session is offered at the next run.** A launcher that ended before its after-run lost the network
 observation (it lives only in that process) unless the run was cancelled cleanly, while the baseline in the record still
-covers the agent's home. Before the next full `run` of the same checkout and agent (learn mode enabled, not a preview or
-serve-only run), the launcher asks whether to continue learning (default), not now, or discard it; without a terminal it
+covers the agent's home. Before the next full `run` of the same checkout and agent (with or without the learn-mode setting, not a
+preview or serve-only run), the launcher asks whether to continue learning (default), not now, or discard it; without a terminal it
 prints the two pick-up commands instead (`agents-sandbox --agent <agent> --learn`, and
 `agents-sandbox config learn --agent <agent>`). Continuing turns the run into a learning run
 that keeps the session's start and baseline, so its after-run covers the home changes of both runs; an explicit

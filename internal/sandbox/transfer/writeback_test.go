@@ -43,6 +43,67 @@ func writeBackDeclaring(
 	})
 }
 
+func TestAppendUniqueConsent(t *testing.T) {
+	apiKey := Consent{Kind: ConsentAPIKey, Provider: "custom", Host: "proxy.example", Integration: "", EnvVar: "KEY"}
+	provider := Consent{Kind: ConsentProvider, Provider: "custom", Host: "proxy.example", Integration: "", EnvVar: ""}
+	target := Consent{Kind: ConsentProvider, Provider: "custom", Host: "", Integration: "", EnvVar: ""}
+	otherProvider := Consent{
+		Kind: ConsentProvider, Provider: "other", Host: "other.example", Integration: "", EnvVar: "",
+	}
+	otherEndpoint := Consent{
+		Kind: ConsentProvider, Provider: "custom", Host: "other.example", Integration: "", EnvVar: "",
+	}
+
+	for _, test := range []struct {
+		name     string
+		existing []Consent
+		consent  Consent
+		want     []Consent
+	}{
+		{
+			name:     "deduplicates an exact consent",
+			existing: []Consent{apiKey},
+			consent:  apiKey,
+			want:     []Consent{apiKey},
+		},
+		{
+			name:     "keeps different consent kinds",
+			existing: []Consent{apiKey},
+			consent:  provider,
+			want:     []Consent{apiKey, provider},
+		},
+		{
+			name:     "keeps different providers",
+			existing: []Consent{provider},
+			consent:  otherProvider,
+			want:     []Consent{provider, otherProvider},
+		},
+		{
+			name:     "fills a target host from its provider entry",
+			existing: []Consent{target},
+			consent:  provider,
+			want:     []Consent{provider},
+		},
+		{
+			name:     "preserves a provider host against a target",
+			existing: []Consent{provider},
+			consent:  target,
+			want:     []Consent{provider},
+		},
+		{
+			name:     "preserves the first known provider host",
+			existing: []Consent{provider},
+			consent:  otherEndpoint,
+			want:     []Consent{provider},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			consents := append([]Consent(nil), test.existing...)
+			require.Equal(t, test.want, appendUniqueConsent(consents, test.consent))
+		})
+	}
+}
+
 func refusalReasons(result WriteBackResult) []TransferReason {
 	reasons := make([]TransferReason, 0, len(result.Refusals))
 	for _, refusal := range result.Refusals {
@@ -92,7 +153,6 @@ func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	require.Empty(t, result.Refusals)
 	require.Empty(t, result.Changes)
 	require.Empty(t, result.Consents)
-	require.False(t, result.RemovesSettings)
 }
 
 func TestWriteBackReviewedIntegrations(t *testing.T) {
@@ -286,19 +346,7 @@ func TestReviewedAdditionsCheckTheCurrentIntegrationSlots(t *testing.T) {
 	}
 }
 
-func TestHasConfiguredIntegrations(t *testing.T) {
-	t.Parallel()
-	for _, content := range []string{`{}`, `{"plugins":[]}`, `{"mcp":{}}`, `{"mcp":{"servers":{}}}`} {
-		require.False(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
-	}
-	for _, content := range []string{
-		`{"mcp":{"servers":{"context7":{}}}}`, `{"plugin":["one@1"]}`, `{"plugins":["one@1"]}`,
-	} {
-		require.True(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
-	}
-}
-
-func TestWriteBackReportsARemovalOnly(t *testing.T) {
+func TestWriteBackAcceptsARemovalWithoutAChange(t *testing.T) {
 	t.Parallel()
 	for name, candidate := range map[string]string{
 		"a removed leaf":      `{"share":"manual","compaction":{"buffer":"1%"}}`,
@@ -310,7 +358,6 @@ func TestWriteBackReportsARemovalOnly(t *testing.T) {
 
 			require.Empty(t, result.Refusals)
 			require.Empty(t, result.Changes)
-			require.True(t, result.RemovesSettings)
 		})
 	}
 }
@@ -384,7 +431,7 @@ func TestWriteBackAsksConsentForAModelTargetingAProviderOutsideTheBaseline(t *te
 	result := writeBackOf(t, `{"model":"openai/gpt-4o"}`, `{"model":"anthropic/claude-fable-5"}`)
 
 	require.Empty(t, result.Refusals)
-	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"}},
+	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic"}},
 		result.Consents)
 	require.Equal(t, [][]string{{"model"}}, result.Changes)
 }
@@ -582,7 +629,7 @@ func TestConsentsForNamesTheConsentsOfTheGivenChangesOnce(t *testing.T) {
 	require.ElementsMatch(t, result.Consents,
 		result.ConsentsFor([][]string{{"provider", "anthropic", "options", "apiKey"}, {"model"}}))
 	require.ElementsMatch(t, result.Consents, result.ConsentsFor([][]string{{"provider"}, {"model"}, {"provider"}}))
-	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"}},
+	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic"}},
 		result.ConsentsFor([][]string{{"model"}}))
 }
 

@@ -600,6 +600,62 @@ func TestRunRecordsNoBaselineForAConfigItCannotCompare(t *testing.T) {
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }
 
+func TestRunExplainsAnOverlappingConfigSettingWithoutPrintingValues(t *testing.T) {
+	for name, tc := range map[string]struct {
+		firstFile   string
+		first       string
+		second      string
+		setting     string
+		configValue string
+	}{
+		"same setting": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"share":"manual"}`,
+			second:      `{"share":"auto"}`,
+			setting:     "`share`",
+			configValue: "manual",
+		},
+		"same provider setting": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+			second:      `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1"}}}}`,
+			setting:     "`provider`",
+			configValue: "https://api.openai.com/v1",
+		},
+		"secret value used as a provider map key": {
+			firstFile:   "/home/dev/.config/opencode/opencode.json",
+			first:       `{"provider":{"quiet-river-amber":{"name":"first"}}}`,
+			second:      `{"provider":{"quiet-river-amber":{"name":"second"}}}`,
+			setting:     "`provider`",
+			configValue: "quiet-river-amber",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			//exhaustruct:ignore // a run that has not continued a session
+			run := &Run{}
+
+			err := run.RecordManagedBaseline(k, map[string][]byte{
+				tc.firstFile:    []byte(tc.first),
+				provisionedPath: []byte(tc.second),
+			}, true, drawGeneration(t, k), opencode2WriteBack(t), nil)
+
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.setting)
+			require.Contains(t, err.Error(), ".config/opencode/opencode.json` and `.config/opencode/opencode.jsonc")
+			require.Contains(t, err.Error(), "set in more than one config file")
+			require.Contains(t, err.Error(), "Keep it (under either spelling) in only one of the config files")
+			require.Contains(t, err.Error(), "start a new learning session to record a baseline")
+			require.NotContains(t, err.Error(), "warning")
+			require.NotContains(t, err.Error(), "ambiguous-document")
+			require.NotContains(t, err.Error(), tc.configValue)
+			_, err = ReadManagedBaseline(k)
+			require.ErrorIs(t, err, ErrManagedBaselineMissing)
+		})
+	}
+}
+
 func opencode2WriteBack(t *testing.T) transfer.WriteBackPolicy {
 	t.Helper()
 	policy, ok := transfer.WriteBackPolicyFor("opencode2")
@@ -790,15 +846,24 @@ func TestRunRecordsTheProvisionedMembersWithTheBaseline(t *testing.T) {
 		[]string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, sidecar.Members)
 }
 
-func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
+// A recorded empty unit and a sidecar that records no members differ: only the
+// first says that the launcher provisioned none.
+func TestManagedBaselineSidecarTellsNoProvisionedMemberFromNoRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+	//exhaustruct:ignore // a run that has not continued a session
+	run := &Run{}
+	require.NoError(t, run.RecordManagedBaseline(k, nil, true, drawGeneration(t, k), opencode2WriteBack(t), nil))
 
 	sidecar, err := readManagedBaselineSidecar(k)
-
 	require.NoError(t, err)
+	require.NotNil(t, sidecar.Members)
 	require.Empty(t, sidecar.Members)
+
+	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+	sidecar, err = readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.Nil(t, sidecar.Members)
 }
 
 func TestManagedBaselineSidecarRefusesAMissingBaselineWithItsMembers(t *testing.T) {

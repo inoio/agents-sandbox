@@ -52,10 +52,13 @@ type Facts struct {
 	LearnEnabled bool
 	// StrictTransfer selects the strict config transfer for an agent with a
 	// reviewed transfer policy; off, every agent seeds through the heuristic.
-	StrictTransfer  bool
-	reopenSetup     bool
-	seedConflict    error
-	rawProvisioning bool
+	StrictTransfer bool
+	reopenSetup    bool
+	// seedConflict keeps a reopened setup from importing the config,
+	// instructionConflict from copying instruction files.
+	seedConflict        error
+	instructionConflict error
+	rawProvisioning     bool
 }
 
 // Gates are the experimental switches the first run honours.
@@ -116,18 +119,19 @@ func BuildFacts(agentName, slug, hostHome string, gates Gates, paths configpaths
 		return Facts{}, fmt.Errorf("firstrun: read prior decision: %w", err)
 	}
 	return Facts{
-		Agent:            agentName,
-		Slug:             slug,
-		ManagedConfig:    managedConfig,
-		HostFiles:        hostFiles,
-		HostSourceHash:   hostSourceHash,
-		InstructionFiles: HostInstructionFiles(a, hostHome),
-		Prior:            prior,
-		LearnEnabled:     gates.Learn,
-		StrictTransfer:   gates.StrictTransfer,
-		reopenSetup:      false,
-		seedConflict:     nil,
-		rawProvisioning:  false,
+		Agent:               agentName,
+		Slug:                slug,
+		ManagedConfig:       managedConfig,
+		HostFiles:           hostFiles,
+		HostSourceHash:      hostSourceHash,
+		InstructionFiles:    HostInstructionFiles(a, hostHome),
+		Prior:               prior,
+		LearnEnabled:        gates.Learn,
+		StrictTransfer:      gates.StrictTransfer,
+		reopenSetup:         false,
+		seedConflict:        nil,
+		instructionConflict: nil,
+		rawProvisioning:     false,
 	}, nil
 }
 

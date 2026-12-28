@@ -30,7 +30,7 @@ type ManagedConfigFacts struct {
 	ReadBack readback.ReadBack
 	// SecretEnvVars names the static secrets the analysis will propose as
 	// env.secret.yaml entries (the env-var names with a value and a host). The
-	// write-back substitutes a credential only when its name is here, so a
+	// heuristic write-back substitutes a credential only when its name is here, so a
 	// managed config never carries a ${ENVVAR} placeholder without a matching
 	// secret entry; a file holding a credential that will not become a secret is
 	// refused whole rather than copied with a raw sibling value.
@@ -50,6 +50,9 @@ type ManagedConfigFacts struct {
 	// BaselineHeld are the path digests the user patterns held in the
 	// provisioned config; the session may not remove one.
 	BaselineHeld []string
+	// ProvisionHostConfig is whether provisioning copies the agent's host
+	// config files into the VM.
+	ProvisionHostConfig bool
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent

@@ -171,12 +171,13 @@ type UpgradeConfig struct {
 // ExperimentalConfig holds opt-in, unstable feature switches. Every field is
 // off by default; a key here gates a feature, it does not change one.
 type ExperimentalConfig struct {
-	// LearnMode enables the experimental learn mode: the first-run learning
-	// menu, `run --learn`, and `config learn`.
+	// LearnMode enables the experimental first-run learning menu and `run
+	// --setup`. `run --learn` and `config learn` work without it.
 	LearnMode bool `mapstructure:"learn-mode"`
 	// StrictConfigTransfer seeds and writes back the config of an agent with a
 	// reviewed transfer policy through the strict config transfer instead of the
-	// heuristic one. It takes effect only with LearnMode on.
+	// heuristic one. It takes effect only in learn mode: with LearnMode on, or in
+	// a session started by `run --learn` and its review.
 	StrictConfigTransfer bool `mapstructure:"strict-config-transfer"`
 }
 

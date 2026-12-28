@@ -126,6 +126,9 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 // the binding the transfer proposed, not merely when the name is undeclared.
 type applyBatch struct {
 	proposedSecrets map[string]analyser.SecretWrite
+	// plannedHere names the secrets the finding being planned writes itself.
+	//exhaustruct:optional
+	plannedHere map[string]bool
 }
 
 // newApplyBatch indexes the bindings the findings propose, by env-var name. A
@@ -144,6 +147,19 @@ func newApplyBatch(findings []analyser.Finding) applyBatch {
 		}
 	}
 	return applyBatch{proposedSecrets: proposed}
+}
+
+// planning returns the batch as finding's managed-config write is planned
+// against it: a secret finding writes itself is planned exactly before the
+// config that needs it, so the config depends on no other declaration of it.
+func (batch applyBatch) planning(finding analyser.Finding) applyBatch {
+	batch.plannedHere = map[string]bool{}
+	for _, write := range finding.Writes {
+		if addsSecret(write) {
+			batch.plannedHere[write.Secret().EnvVar] = true
+		}
+	}
+	return batch
 }
 
 // allSkipped reports every finding as skipped with note, without asking or
@@ -328,7 +344,7 @@ func writeAcceptedFinding(
 		return stopped
 	}
 
-	for _, plan := range plans {
+	for index, plan := range plans {
 		dir, err := executeWrite(plan, opts)
 		if err != nil {
 			// planWrites refuses a target it cannot edit before any write runs,
@@ -336,6 +352,7 @@ func writeAcceptedFinding(
 			// finding rather than reading as a skip.
 			result.Outcome = OutcomeFailed
 			result.Err = err.Error()
+			result.Note = strings.TrimSpace(result.Note + " " + savedSecretsNote(plans[:index]))
 			return result
 		}
 		result.WroteDirs = append(result.WroteDirs, dir)
@@ -345,6 +362,21 @@ func writeAcceptedFinding(
 	}
 	result.Outcome = OutcomeApplied
 	return result
+}
+
+// savedSecretsNote says which secrets written before a failed write stay on
+// the host; they are not rolled back, and a retry reuses them.
+func savedSecretsNote(written []plannedWrite) string {
+	var names []string
+	for _, plan := range written {
+		if addsSecret(plan.write) {
+			names = append(names, plan.write.Secret().EnvVar)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Secret " + strings.Join(names, ", ") + " stays saved on the host; a retry reuses it."
 }
 
 // planChangedNote reports an accepted finding whose plan changed while the
@@ -496,7 +528,7 @@ func planWrite(
 		}
 		return singlePlan(write, dir, refusal, nil)
 	case *analyser.ManagedConfigWrite:
-		dir, refusal, err := planManagedConfigWrite(write.Scope, action, opts, batch)
+		dir, refusal, err := planManagedConfigWrite(write.Scope, action, opts, batch.planning(finding))
 		return singlePlan(write, dir, refusal, err)
 	case *analyser.HomeFileWrite:
 		dir, refusal := homeFileTarget(write.Scope, action, opts)
@@ -539,11 +571,19 @@ func planManagedConfigWrite(
 	if refusal := planManagedLayers(managed, opts); refusal != nil {
 		return "", refusal, nil
 	}
+	//exhaustruct:ignore // the checks below only need the host provisioning inputs
+	facts := analyser.ManagedConfigFacts{
+		Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent, Logger: opts.Logger,
+		ProvisionHostConfig: managed.ProvisionHostConfig,
+	}
+	if managed.CreatesFirstSnippet && analyser.FirstSnippetDisplacesHostConfig(facts) {
+		return "", &refusal{
+			note: fmt.Sprintf("managed agent config %s would replace a host config file the launcher copies, or "+
+				"that cannot be checked; it is not written. Start a new learning session to review it.", managed.Name),
+			err: "",
+		}, nil
+	}
 	if managed.IntegrationProvisioning != "" {
-		//exhaustruct:ignore // this check only needs the host provisioning inputs
-		facts := analyser.ManagedConfigFacts{
-			Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent, Logger: opts.Logger,
-		}
 		if analyser.CurrentIntegrationProvisioning(facts, managed) != managed.IntegrationProvisioning {
 			return "", &refusal{
 				note: "the next provisioned agent config changed since review; the managed config is not written. " +
@@ -553,7 +593,7 @@ func planManagedConfigWrite(
 			}, nil
 		}
 	}
-	return dir, planManagedConfig(managed, dir, opts, batch), nil
+	return dir, planManagedConfig(managed, opts, batch), nil
 }
 
 // planConfigKeyWrite resolves a launcher-config write's directory, refusing a
@@ -589,11 +629,12 @@ func planConfigKeyWrite(
 // installed without the secret it resolves to. It re-reads the declarations at
 // apply time: a secret finding the user declined, skipped, or that failed leaves
 // the entry an earlier proposal named but never wrote, and the dependent config
-// must not be installed on that. When the transfer itself proposes the binding,
+// must not be installed on that. A secret the same finding writes is planned
+// with it. When the transfer itself proposes the binding,
 // the declaration must be compatible with it, so an existing incompatible one
 // does not satisfy the dependency. The generic and per-slug user scopes are
 // consulted, the two a placeholder can be declared in.
-func planManagedConfig(managed *analyser.ManagedConfigWrite, _ string, opts ApplyOptions, batch applyBatch) *refusal {
+func planManagedConfig(managed *analyser.ManagedConfigWrite, opts ApplyOptions, batch applyBatch) *refusal {
 	if len(managed.RequiresEnvVars) == 0 {
 		return nil
 	}
@@ -609,6 +650,9 @@ func planManagedConfig(managed *analyser.ManagedConfigWrite, _ string, opts Appl
 		}
 	}
 	for _, envVar := range managed.RequiresEnvVars {
+		if batch.plannedHere[envVar] {
+			continue
+		}
 		if proposed, ok := batch.proposedSecrets[envVar]; ok {
 			if refusal := planSecretDependency(managed, proposed, opts); refusal != nil {
 				return refusal
@@ -1260,6 +1304,9 @@ func withCurrentPlaceholder(write analyser.Write, opts ApplyOptions) analyser.Wr
 // resolveSecretValue resolves a static secret's value through the caller's
 // in-memory source, and reports false when there is none.
 func resolveSecretValue(secret *analyser.SecretWrite, opts ApplyOptions) (string, bool) {
+	if secret.Value != "" {
+		return secret.Value, true
+	}
 	if opts.SecretValue == nil {
 		return "", false
 	}

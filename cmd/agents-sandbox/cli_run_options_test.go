@@ -726,6 +726,139 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 	}
 }
 
+func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "claude-code", "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	writeFirstRunHostConfig(t, "claude", "CLAUDE.md", "# rules\n")
+	writeFirstRunHostConfig(t, "claude/skills/deploy", "SKILL.md", "# deploy\n")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, managedDir, "CLAUDE.md", "# managed\n")
+	sessionErr := errors.New("test session finished")
+	originalRun := sessionRun
+	sessionRun = func(context.Context, options.RunOptions, options.Mode, session.UI) error { return sessionErr }
+	t.Cleanup(func() { sessionRun = originalRun })
+
+	if err := root.Execute(); !errors.Is(err, sessionErr) {
+		t.Fatalf("run error = %v, want the session result", err)
+	}
+
+	for _, want := range []string{
+		"first-run setup: copied 1 instruction file(s) into " + managedDir,
+		"first-run setup: kept your managed " + filepath.Join(managedDir, "CLAUDE.md") + " instead of the host copy",
+	} {
+		if !slices.Contains(ui.InfoCalls, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+}
+
+func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
+	for name, extraArgs := range map[string][]string{"first run": nil, "reopened setup": {"--setup"}} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			captureSessionRun(t)
+			args := append([]string{cmdRun, "--agent", "claude-code"}, extraArgs...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			ui.ConfirmFn = func(prompt string) bool { return strings.Contains(prompt, "skills/deploy") }
+			for _, skill := range []string{"deploy", "release"} {
+				writeFirstRunHostConfig(t, "claude/skills/"+skill, "SKILL.md", "# skill\n")
+				writeFirstRunHostConfig(t, "claude/skills/"+skill+"/scripts", "run.sh", "#!/bin/sh\n")
+			}
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+			skillsDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude", "skills")
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			want := "Copy the skill \"skills/deploy\" from your host? It holds more than Markdown:\n" +
+				"  \"SKILL.md\"\n  \"scripts/run.sh\"\n" +
+				"The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. " +
+				"No leaves the skill on your host."
+			if len(ui.ConfirmCalls) != 2 || ui.ConfirmCalls[0] != want {
+				t.Errorf("questions = %q, want one per skill, first %q", ui.ConfirmCalls, want)
+			}
+			if _, err := os.Stat(filepath.Join(skillsDir, "deploy", "scripts", "run.sh")); err != nil {
+				t.Errorf("the accepted skill was not copied: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(skillsDir, "release")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the declined skill was copied: %v", err)
+			}
+			leftOut := "first-run setup: left out the skill `skills/release`; it stays on your host"
+			if !slices.Contains(ui.InfoCalls, leftOut) {
+				t.Errorf("info messages = %q, want %q", ui.InfoCalls, leftOut)
+			}
+		})
+	}
+}
+
+func TestRunWithoutATerminalAsksAboutNoSkill(t *testing.T) {
+	for name, extraArgs := range map[string][]string{"attach": nil, "yes": {"--yes"}, "preview": {"--dry-run"}} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			captureSessionRun(t)
+			args := append([]string{cmdRun, "--agent", "claude-code"}, extraArgs...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.ConfirmResult = true
+			writeFirstRunHostConfig(t, "claude/skills/deploy", "run.sh", "#!/bin/sh\n")
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			managed := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+			if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a run without a terminal imported from the host: %v", err)
+			}
+		})
+	}
+}
+
+func TestSeedOptionsOffersSkillsOnlyInteractively(t *testing.T) {
+	initTestProjectDir(t)
+	setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+	paths := configpaths.Get()
+	if seedOptions(&termiotest.Mock{}, paths, "slug", "claude-code", newNodeAddition(paths)).ImportSkill != nil {
+		t.Error("a non-interactive seed must not offer skills")
+	}
+}
+
+func TestImportSkillNeedsAnAnswerAndEscapesNames(t *testing.T) {
+	offer := firstrun.SkillOffer{Name: "skills/a\n", Files: []string{"b\x1b[2J", "c\n", `c\n`}}
+	if importSkill(
+		&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("no answer")},
+		offer,
+	) {
+		t.Error("a failed question must not count as a yes")
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	if !importSkill(ui, offer) {
+		t.Error("a yes must import the skill")
+	}
+	for _, want := range []string{`"skills/a\n"`, "\n  \"b\\x1b[2J\"\n  \"c\\n\"\n  \"c\\\\n\"\n"} {
+		if prompt := ui.ConfirmCalls[0]; !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
 func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	initTestProjectDir(t)
 	enableLearnMode(t)
@@ -1392,7 +1525,6 @@ func TestRunSkipsTheUnfinishedLearnSessionOffer(t *testing.T) {
 		enable bool
 		args   []string
 	}{
-		{"gated off", false, nil},
 		{"preview", true, []string{"--dry-run"}},
 		{"serve-only", true, []string{"--serve-only"}},
 	} {
@@ -1419,6 +1551,55 @@ func TestRunSkipsTheUnfinishedLearnSessionOffer(t *testing.T) {
 	}
 }
 
+// TestRunOffersUnfinishedLearningWithoutTheSetting pins that a session recorded
+// by `run --learn` can be continued while experimental.learn-mode is off.
+func TestRunOffersUnfinishedLearningWithoutTheSetting(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "false")
+	stubFirstRunMenu(t)
+	asked := stubOfferUnfinishedLearn(t, true)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*asked) != 1 || !captured().Learn {
+		t.Errorf("asked = %v, Learn = %v; want the offer to turn the run into a learning run",
+			*asked, captured().Learn)
+	}
+}
+
+// TestRunLearnFlagActivatesLearnMode pins that --learn starts a learning run
+// whatever experimental.learn-mode says, keeps the strict transfer the user set,
+// and does not open the first-run menu.
+func TestRunLearnFlagActivatesLearnMode(t *testing.T) {
+	for _, setting := range []string{"", "false"} {
+		t.Run("setting="+setting, func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", setting)
+			enableStrictConfigTransfer(t)
+			captured := captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--learn")
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("a learning run must not open the first-run menu")
+				return "", nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run --learn: %v", err)
+			}
+
+			if !captured().Learn || !captured().StrictConfigTransferEnabled {
+				t.Errorf("Learn = %v, StrictConfigTransferEnabled = %v; want both",
+					captured().Learn, captured().StrictConfigTransferEnabled)
+			}
+		})
+	}
+}
+
 // TestContinueUnfinishedLearningWithoutAnIdentity pins that a run whose
 // identity cannot be resolved skips the offer: the run reports the real error
 // later.
@@ -1429,8 +1610,8 @@ func TestContinueUnfinishedLearningWithoutAnIdentity(t *testing.T) {
 		t.Fatalf("remove cwd: %v", err)
 	}
 	asked := stubOfferUnfinishedLearn(t, true)
-	//exhaustruct:ignore // only the gate and the agent matter to the offer
-	opts := options.RunOptions{LearnModeEnabled: true, Agent: "codex"}
+	//exhaustruct:ignore // only the agent matters to the offer
+	opts := options.RunOptions{Agent: "codex"}
 
 	continueUnfinishedLearning(context.Background(), &termiotest.Mock{}, &opts, options.ModeRun)
 
