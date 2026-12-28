@@ -1591,12 +1591,8 @@ func enqueuePrEdit(args []string) int {
 }
 
 func enqueuePrChecks(args []string) (string, string, int) {
-	if target := envOption("GH_CHECKS_FAIL_FOR"); target != "" {
-		for _, arg := range args[2:] {
-			if arg == target {
-				return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
-			}
-		}
+	if target := envOption("GH_CHECKS_FAIL_FOR"); target != "" && slices.Contains(args[2:], target) {
+		return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
 	}
 	if threshold := enqueuePrEnvInt("GH_CHECKS_NOREPORT"); threshold > 0 {
 		path := envOption("GH_CHECKS_NOREPORT_FILE")
