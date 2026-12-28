@@ -739,20 +739,33 @@ func assertWaitForReviewTicksStopped(t *testing.T, ticksPath string) {
 	}
 }
 
-func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) int {
+type commandWait struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+func watchCommand(cmd *exec.Cmd) *commandWait {
+	waited := &commandWait{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		waited.err = cmd.Wait()
+		close(waited.done)
+	}()
+	return waited
+}
+
+func (waited *commandWait) wait(t *testing.T, within time.Duration) int {
 	t.Helper()
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
 	select {
-	case err := <-exited:
-		return waitForReviewReportedStatus(t, err)
+	case <-waited.done:
+		return waitForReviewReportedStatus(t, waited.err)
 	case <-time.After(within):
 		//testenv:allow the case ends the group it started
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
-			_ = cmd.Process.Kill()
+		if err := syscall.Kill(-waited.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			_ = waited.cmd.Process.Kill()
 		}
 		select {
-		case <-exited:
+		case <-waited.done:
 		case <-time.After(within):
 			t.Fatal("the signaled waiter did not exit and could not be reaped")
 			return 0
@@ -760,6 +773,11 @@ func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) 
 		t.Fatal("the signaled waiter did not exit")
 		return 0
 	}
+}
+
+func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) int {
+	t.Helper()
+	return watchCommand(cmd).wait(t, within)
 }
 
 func waitForReviewReportedStatus(t *testing.T, err error) int {
