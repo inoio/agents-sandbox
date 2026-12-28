@@ -811,6 +811,27 @@ Scenario: home-hook
   When the user quits the harness and the launcher exits 0
 ```
 
+## host-copy-switch-off
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the host-copy switch-off journey drives opencode2; the question about the home volume is harness-independent
+
+```gherkin
+Scenario: host-copy-switch-off
+  Given the journey runs on a project of its own (switch-off)
+  And a fresh isolated home
+  And the host holds the harness's own config
+  And the launcher copies the host config into the sandbox
+  And the launcher is configured
+  When the user works in a sandbox that holds the copy
+  And the user stops the project VM
+  And the user sets `provision-host-config: false`
+  Then the user confirms a new home volume, and the old one is kept
+```
+
 ## agent-config-merge
 
 Runs on: opencode2

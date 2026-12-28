@@ -138,6 +138,14 @@ type HomeState struct {
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`
 
+	// HostCopySettledVolume names the home volume a run with
+	// provision-host-config off does not ask about: one created from the image
+	// that no run has copied host config into since, or one the user chose to
+	// keep. While a question is open, it holds a unique `asked:` token; the answer
+	// can settle only while that token remains current. Any other HomeVolume may
+	// hold host credentials.
+	HostCopySettledVolume string `yaml:"host_copy_settled_volume,omitempty"`
+
 	// RecoveredHomeVolume is the home volume a 0.6–0.8 VM-only identity adoption
 	// preserved by destroying a legacy VM whose state file was lost. That
 	// adoption recorded it before the destroy, because the legacy VM was then

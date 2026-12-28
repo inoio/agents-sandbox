@@ -26,6 +26,7 @@ var Journeys = []Journey{
 	loginKeyEnvRouteJourney,
 	secretSpikeJourney,
 	homeHookJourney,
+	hostCopySwitchOffJourney,
 	agentConfigMergeJourney,
 	serveOnlyJourney,
 	worktreeSessionJourney,
@@ -154,6 +155,11 @@ var Exemptions = map[string]map[string]string{
 	homeHookJourney.Name: exemptionsFor(
 		homeHookJourney,
 		"the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)",
+		nil,
+	),
+	hostCopySwitchOffJourney.Name: exemptionsFor(
+		hostCopySwitchOffJourney,
+		"the host-copy switch-off journey drives opencode2; the question about the home volume is harness-independent",
 		nil,
 	),
 	agentConfigMergeJourney.Name: exemptionsFor(

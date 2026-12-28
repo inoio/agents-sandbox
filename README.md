@@ -46,9 +46,11 @@ nono, smolvm, Docker Sandboxes, and others, and helps you pick the right tool.
 
 > **Credential warning:** Host agent configuration is not copied into the VM by default. Opt in with
 > `provision-host-config: true` to copy the active agent's host configuration; for
-> opencode2, that can include `~/.local/share/opencode/auth.json`. Because the default is off, previously drop-in-copied
-> host config and credentials are removed from existing sandboxes on the next run; opt in again to keep the drop-in
-> copy. If credentials must not be stored in the VM, leave
+> opencode2, that can include `~/.local/share/opencode/auth.json`. Switching it off does not wipe an existing home
+> volume: setup reconciles the agent's main config and removes its sibling config-family files except explicit `home:` targets,
+> while other copied files may remain; `run` and `shell` then
+> [warn and, while the agent's VM is not running, offer a new one](https://inoio.github.io/agents-sandbox/configuration/agent.html#switching-the-drop-in-copy-off-again).
+> If credentials must not be stored in the VM, leave
 > provisioning off and use the secret mechanism, and keep credentials out of `/workspace`, `home:`, `env`, and
 > writable mounts. See the [Secrets](https://inoio.github.io/agents-sandbox/configuration/secrets.html) and [Agent configuration](https://inoio.github.io/agents-sandbox/configuration/agent.html)
 > documentation.
