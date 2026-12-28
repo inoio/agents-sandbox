@@ -65,7 +65,7 @@ func TestExitPromptReviewAppliesPerFinding(t *testing.T) {
 	}
 	t.Cleanup(func() { applyFindings = orig })
 
-	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitReview), options.ModeRun, nil)
+	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitReview), options.ModeRun, nil, false)
 	if err != nil {
 		t.Fatalf("runExitPrompt: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestExitPromptSaveAllAppliesWithoutAsking(t *testing.T) {
 	}
 	t.Cleanup(func() { applyFindings = orig })
 
-	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitSaveAll), options.ModeRun, nil)
+	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitSaveAll), options.ModeRun, nil, false)
 	if err != nil {
 		t.Fatalf("runExitPrompt: %v", err)
 	}
@@ -118,6 +118,7 @@ func TestExitPromptLaterWritesNothing(t *testing.T) {
 		choosingUI(exitLater),
 		options.ModeRun,
 		nil,
+		true,
 	); err != nil {
 		t.Fatalf("runExitPrompt: %v", err)
 	}
@@ -131,7 +132,7 @@ func TestExitPromptNonInteractivePrintsOneLine(t *testing.T) {
 	stubReadBack(t)
 	ui := &termiotest.Mock{} // non-interactive
 
-	if _, _, err := runExitPrompt(context.Background(), Analysis{}, ui, options.ModeRun, nil); err != nil {
+	if _, _, err := runExitPrompt(context.Background(), Analysis{}, ui, options.ModeRun, nil, false); err != nil {
 		t.Fatalf("runExitPrompt: %v", err)
 	}
 	if len(ui.AcknowledgeCalls) != 1 {
@@ -430,7 +431,7 @@ func corruptCaptureState(t *testing.T, key state.Key) {
 // TestExitChoicesOrderAndExplanations pins the four exit choices, that each is
 // explained, and that Later names the command that reviews the session.
 func TestExitChoicesOrderAndExplanations(t *testing.T) {
-	choices := exitChoices("opencode2")
+	choices := exitChoices("opencode2", true)
 	var keys, labels []string
 	for _, choice := range choices {
 		keys = append(keys, choice.Key)
@@ -442,6 +443,16 @@ func TestExitChoicesOrderAndExplanations(t *testing.T) {
 	require.Contains(t, choices[2].Description, "agents-sandbox config learn --agent opencode2")
 }
 
+func TestExitChoicesOmitLaterWithoutRecordedSession(t *testing.T) {
+	choices := exitChoices("opencode2", false)
+	var keys []string
+	for _, choice := range choices {
+		keys = append(keys, choice.Key)
+	}
+
+	require.Equal(t, []string{exitReview, exitSaveAll, exitDiscard}, keys)
+}
+
 func TestChosenExitDefaultsToReview(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	var defaultKey string
@@ -450,7 +461,7 @@ func TestChosenExitDefaultsToReview(t *testing.T) {
 		return fallback, nil
 	}
 
-	_, err := chosenExit(ui, "opencode")
+	_, err := chosenExit(ui, "opencode", false)
 
 	require.NoError(t, err)
 	require.Equal(t, exitReview, defaultKey)
@@ -460,7 +471,7 @@ func TestChosenExitTakesEndOfInputAsLater(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", io.EOF }
 
-	choice, err := chosenExit(ui, "opencode")
+	choice, err := chosenExit(ui, "opencode", true)
 
 	require.NoError(t, err)
 	require.Equal(t, exitLater, choice)
@@ -469,7 +480,7 @@ func TestChosenExitTakesEndOfInputAsLater(t *testing.T) {
 // A nil or non-interactive UI asks nothing: the applier then prints its notice
 // and accepts nothing.
 func TestChosenExitWithoutATerminalIsAReview(t *testing.T) {
-	choice, err := chosenExit(nil, "opencode")
+	choice, err := chosenExit(nil, "opencode", false)
 
 	require.NoError(t, err)
 	require.Equal(t, exitReview, choice)
@@ -484,7 +495,7 @@ func TestRunExitPromptSelectError(t *testing.T) {
 		return "", failure
 	}
 
-	_, _, err := runExitPrompt(context.Background(), Analysis{}, ui, options.ModeRun, nil)
+	_, _, err := runExitPrompt(context.Background(), Analysis{}, ui, options.ModeRun, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "ask how to save the learned config") {
 		t.Fatalf("runExitPrompt error = %v, want the wrapped prompt failure", err)
 	}
@@ -497,7 +508,7 @@ func TestRunExitPromptCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := runExitPrompt(ctx, Analysis{}, choosingUI(exitReview), options.ModeRun, nil)
+	_, _, err := runExitPrompt(ctx, Analysis{}, choosingUI(exitReview), options.ModeRun, nil, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("runExitPrompt error = %v, want context.Canceled", err)
 	}
@@ -523,6 +534,7 @@ func TestExitPromptInteractiveLaterSummarizesObservation(t *testing.T) {
 		choosingUI(exitLater),
 		options.ModeRun,
 		nil,
+		true,
 	)
 	if err != nil {
 		t.Fatalf("runExitPrompt: %v", err)
@@ -1106,7 +1118,7 @@ func TestChosenExitDiscardsTypeAheadBeforeAsking(t *testing.T) {
 		return exitSaveAll, nil
 	}
 
-	choice, err := chosenExit(ui, "opencode")
+	choice, err := chosenExit(ui, "opencode", false)
 
 	if err != nil || choice != exitSaveAll {
 		t.Fatalf("chosenExit = %q, %v; want Save all", choice, err)
@@ -1175,16 +1187,13 @@ func TestPrintSummaryIsSilentWithoutUndeterminedSources(t *testing.T) {
 func TestFinishNamesTheUndeterminedSourcesAndFinishes(t *testing.T) {
 	for _, choice := range []string{exitSaveAll, exitLater} {
 		t.Run(choice, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
 			k := state.Key{Slug: "proj", Agent: "opencode"}
+			run := runWithRecordedBaseline(t, k, channel.Observation{})
+			t.Cleanup(run.Close)
 			stubFinishAnalysis(t)
 			//exhaustruct:ignore // only the undetermined sources matter
 			readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
 				return readback.ReadBack{Unreadable: []string{".config/opencode/*"}}, nil
-			}
-			run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-			if err != nil {
-				t.Fatalf("Begin: %v", err)
 			}
 			ui := &termiotest.Mock{IsInteractiveResult: true}
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return choice, nil }
@@ -1526,17 +1535,83 @@ func TestFinishLaterGivesAPassiveSessionACapture(t *testing.T) {
 	requireKeptSession(t, key, ui)
 }
 
-func TestFinishLaterWithoutARecordedSessionSaysNothingIsKept(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "proj", Agent: "opencode"}
-	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-	require.NoError(t, err)
-	t.Cleanup(run.Close)
+func TestFinishWithoutRecordedSessionCannotChooseLater(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		selectAnswer func(string) (string, error)
+	}{
+		{
+			name: "typed Later",
+			selectAnswer: func(string) (string, error) {
+				return exitLater, nil
+			},
+		},
+		{
+			name: "end of input",
+			selectAnswer: func(string) (string, error) {
+				return "", io.EOF
+			},
+		},
+		{
+			name: "default",
+			selectAnswer: func(defaultKey string) (string, error) {
+				return defaultKey, nil
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+			require.NoError(t, err)
+			t.Cleanup(run.Close)
+			_, baselineErr := run.CaptureBaseline(context.Background(), key, key.Agent)
+			require.Error(t, baselineErr)
+			require.False(t, run.sessionRecorded)
+			stubFinishAnalysis(t)
 
-	ui, capture := finishWithChoice(t, run, key, exitLater)
+			analysisRan := false
+			originalApplyFindings := applyFindings
+			applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
+				analysisRan = true
+				return nil
+			}
+			t.Cleanup(func() { applyFindings = originalApplyFindings })
 
-	require.True(t, warnContains(ui, "nothing to review later"), "warnings = %q", ui.WarnCalls)
-	require.NoFileExists(t, capture)
+			var savedCapture string
+			originalSaveArtefact := saveArtefact
+			saveArtefact = func(slug string, startedUnix int64, observation channel.Observation) (string, error) {
+				path, err := channel.Save(slug, startedUnix, observation)
+				savedCapture = path
+				return path, err
+			}
+			t.Cleanup(func() { saveArtefact = originalSaveArtefact })
+
+			var choices []termio.Choice
+			var defaultKey string
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(_ string, offered []termio.Choice, fallback string) (string, error) {
+				choices = offered
+				defaultKey = fallback
+				return test.selectAnswer(fallback)
+			}
+
+			require.NoError(t, run.Finish(context.Background(), FinishInput{
+				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), UI: ui,
+			}))
+
+			var keys []string
+			for _, choice := range choices {
+				keys = append(keys, choice.Key)
+			}
+			require.Equal(t, []string{exitReview, exitSaveAll, exitDiscard}, keys)
+			require.Equal(t, exitReview, defaultKey)
+			require.True(t, analysisRan, "the choice must not become Later and skip the review")
+			require.NotContains(t, strings.Join(ui.WarnCalls, "\n"), "nothing to review later")
+			require.NotEmpty(t, savedCapture)
+			require.NoFileExists(t, savedCapture)
+		})
+	}
 }
 
 // The live review defers its declines, so a kept session's config learn asks
@@ -1552,7 +1627,7 @@ func TestOnlyTheLiveReviewDefersItsDeclines(t *testing.T) {
 	}
 	t.Cleanup(func() { applyFindings = original })
 
-	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitReview), options.ModeRun, nil)
+	_, _, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(exitReview), options.ModeRun, nil, false)
 	require.NoError(t, err)
 	_, err = Analyse(context.Background(), Analysis{}, choosingUI(exitReview), options.ModeRun, nil)
 	require.NoError(t, err)
@@ -1610,7 +1685,9 @@ func TestRunExitPromptReturnsItsChoiceAndReadsNothingBackUnlessReviewing(t *test
 				return nil
 			}
 
-			_, chosen, err := runExitPrompt(context.Background(), Analysis{}, choosingUI(choice), options.ModeRun, nil)
+			_, chosen, err := runExitPrompt(
+				context.Background(), Analysis{}, choosingUI(choice), options.ModeRun, nil, choice == exitLater,
+			)
 
 			require.NoError(t, err)
 			require.Equal(t, choice, chosen)

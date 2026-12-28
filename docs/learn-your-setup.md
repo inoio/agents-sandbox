@@ -574,7 +574,8 @@ certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
-When you exit, agents-sandbox reports what it learned and offers four choices:
+When you exit at an interactive terminal, agents-sandbox reports what it learned. If it recorded a learning session, it
+offers four choices:
 
 | Choice | What it does |
 | --- | --- |
@@ -583,10 +584,11 @@ When you exit, agents-sandbox reports what it learned and offers four choices:
 | Later | Write nothing and keep the session for [`config learn`](#review-a-session-later) |
 | Discard | Write nothing and forget the session; the sandbox home stays as it is |
 
-Ending the input (`Ctrl-D`) at this question counts as **Later**. If you choose **Review and save** or **Save all** and
-accept nothing, a newly declined or otherwise unresolved proposal keeps the session for `config learn`. A finding skipped
-only because its unchanged decline was saved earlier does not keep the session by itself. A failed write keeps the
-session so you can retry it.
+If agents-sandbox could not record the starting point, it omits **Later** because there is no session from this run to
+keep. Ending the input (`Ctrl-D`) selects **Later** when a session was recorded; otherwise it selects **Review and save**.
+If you choose **Review and save** or **Save all** and accept nothing, a newly declined or otherwise unresolved proposal
+keeps the session for `config learn`. A finding skipped only because its unchanged decline was saved earlier does not
+keep the session by itself. A failed write keeps the session so you can retry it.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot

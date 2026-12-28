@@ -19,8 +19,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// The exit prompt's choices: review each proposal, save every proposal, write
-// nothing but keep the session, or write nothing and forget it.
+// The exit prompt's choices: review each proposal, save every proposal, keep a
+// recorded session for later, or write nothing and forget it.
 const (
 	exitReview  = "r"
 	exitSaveAll = "s"
@@ -35,23 +35,28 @@ var saveArtefact = channel.Save
 // exitPrompt is the question the launcher asks at teardown.
 const exitPrompt = "Save what agents-sandbox learned from this session?"
 
-// exitChoices lists the choices for agentName's session, the default first.
-func exitChoices(agentName string) []termio.Choice {
-	return []termio.Choice{
+// exitChoices lists the choices for agentName's session, omitting Later when
+// this run did not record a session; the default is first.
+func exitChoices(agentName string, sessionRecorded bool) []termio.Choice {
+	choices := []termio.Choice{
 		{Key: exitReview, Label: "Review and save", Description: "decide on each proposal"},
 		{
 			Key:         exitSaveAll,
 			Label:       "Save all",
 			Description: "save every proposal; changes that need explicit consent still ask",
 		},
-		{
+	}
+	if sessionRecorded {
+		choices = append(choices, termio.Choice{
 			Key:   exitLater,
 			Label: "Later",
 			Description: "write nothing; keep the session for `" + ReviewCommand(agentName) +
 				"` (a run before that resets the settings the launcher provisions)",
-		},
-		{Key: exitDiscard, Label: "Discard", Description: "write nothing and forget this session"},
+		})
 	}
+	return append(choices, termio.Choice{
+		Key: exitDiscard, Label: "Discard", Description: "write nothing and forget this session",
+	})
 }
 
 // PromptUI is the role set the live learn prompts need: level logging and
@@ -78,19 +83,26 @@ type exitPromptUI interface {
 // interactive reports whether ui can answer a prompt.
 func interactive(ui interactiveUI) bool { return ui != nil && ui.IsInteractive() }
 
-// chosenExit returns the user's choice. End of input counts as Later. A
-// non-interactive terminal is a review, in which the applier prints its
-// one-line notice and accepts nothing. The prompt follows the agent's
-// full-screen session, so input typed for it and not consumed — a surplus
-// Ctrl-D after the one that quit it, read as end of input — is dropped first.
-func chosenExit(ui exitPromptUI, agentName string) (string, error) {
+// chosenExit returns the user's choice. End of input counts as Later only when
+// this run recorded a session. A non-interactive terminal is a review, in which
+// the applier prints its one-line notice and accepts nothing. The prompt follows
+// the agent's full-screen session, so input typed for it and not consumed — a
+// surplus Ctrl-D after the one that quit it, read as end of input — is dropped
+// first.
+func chosenExit(ui exitPromptUI, agentName string, sessionRecorded bool) (string, error) {
 	if !interactive(ui) {
 		return exitReview, nil
 	}
 	ui.DiscardTypeAhead()
-	choice, err := ui.Select(exitPrompt, exitChoices(agentName), exitReview)
+	choice, err := ui.Select(exitPrompt, exitChoices(agentName, sessionRecorded), exitReview)
+	if !sessionRecorded && choice == exitLater {
+		choice = exitReview
+	}
 	if errors.Is(err, io.EOF) {
-		return exitLater, nil
+		if sessionRecorded {
+			return exitLater, nil
+		}
+		return exitReview, nil
 	}
 	return choice, err
 }
@@ -104,8 +116,9 @@ func runExitPrompt(
 	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
+	sessionRecorded bool,
 ) (Summary, string, error) {
-	choice, err := chosenExit(ui, a.Agent)
+	choice, err := chosenExit(ui, a.Agent, sessionRecorded)
 	if err != nil {
 		return Summary{}, "", fmt.Errorf("ask how to save the learned config: %w", err)
 	}
@@ -165,13 +178,13 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 }
 
 // Finish tears the channel down, saves the artefact, runs the analysis in this
-// process, prints the summary, and clears the session record. Later keeps the
-// record for config learn, as does a finding whose write failed or a review that
-// accepted none and left a proposal declined or unresolved. Findings skipped
-// only for unchanged, previously saved declines do not keep the record. A passive
-// Run saves an artefact only to keep its session. A run another launcher's
-// ownership refused the session reviews nothing and leaves the owner's record
-// alone.
+// process, prints the summary, and clears the session record. Later keeps a
+// recorded session for config learn, as does a finding whose write failed or a
+// review that accepted none and left a proposal declined or unresolved. Findings
+// skipped only for unchanged, previously saved declines do not keep the record.
+// A passive Run saves an artefact only to keep its session. A run another
+// launcher's ownership refused the session reviews nothing and leaves the owner's
+// record alone.
 func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	observation := r.Stop()
 	if r.ownedElsewhere {
@@ -229,7 +242,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	if in.BeforePrompt != nil {
 		in.BeforePrompt()
 	}
-	summary, choice, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag)
+	summary, choice, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag, r.sessionRecorded)
 	if err != nil {
 		return err
 	}
@@ -241,11 +254,8 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 
 	consumed := r.consumeSession(in, artefactPath)
 	printSummary(in.UI, summary)
-	switch {
-	case choice == exitDiscard && consumed:
+	if choice == exitDiscard && consumed {
 		in.UI.Infof("Discarded this learning session.")
-	case choice == exitLater:
-		in.UI.Warnf("learn mode: this run recorded no learning session, so there is nothing to review later.")
 	}
 	return nil
 }
