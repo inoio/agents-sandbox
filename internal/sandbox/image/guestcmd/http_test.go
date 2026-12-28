@@ -320,6 +320,7 @@ func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
 			wantText: "2\n",
 		},
 		{name: "empty array", body: `[]`, wantText: "0\n"},
+		{name: "json whitespace around array", body: "\n\t[ ]\r\n", wantText: "0\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -339,7 +340,7 @@ func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
 
 func TestHTTPJSONArrayCountRejectsNonArrayResponsesWithoutLeakingTheBody(t *testing.T) {
 	const secretBody = `{"Id":"secret-container"}`
-	for _, body := range []string{secretBody, `null`, `[{"Id":`, `not json`} {
+	for _, body := range []string{secretBody, `null`, `[{"Id":`, `not json`, "\v[{}]\v"} {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(body))

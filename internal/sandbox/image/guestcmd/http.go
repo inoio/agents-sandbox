@@ -132,7 +132,7 @@ func writeJSONArrayCount(destination io.Writer, source io.Reader) error {
 		return errInvalidJSONArray
 	}
 	var elements []json.RawMessage
-	if err := json.Unmarshal(trimmed, &elements); err != nil {
+	if err := json.Unmarshal(body, &elements); err != nil {
 		return errInvalidJSONArray
 	}
 	return writeResponseString(destination, strconv.Itoa(len(elements))+"\n")
