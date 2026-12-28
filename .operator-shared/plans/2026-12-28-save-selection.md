@@ -1,6 +1,6 @@
 ---
 description: 'Common save model for opencode2, claude-code and codex and its PR cut (#1459): row rules, one secret source, one selection.'
-read_if: 'Implementing #1459 or #1518; changing `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt''s config save; letting codex save; adding a harness policy.'
+read_if: 'Implementing #1459; changing `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt''s config save; letting codex save; adding a harness policy.'
 ---
 
 # Save a session's config the same way for every harness (#1459)
@@ -28,15 +28,8 @@ strand and names what the default needs. The import's selection, whose dialog th
 | Import | Shared: `WalkUnit`, `ReviewImport`, one summary dialog |
 | Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`), but JSON only, and codex has no `WriteBackPolicy` |
 | What may be saved | On the row (`compare`, `consent`), but a row that says nothing is saved |
-| Secrets | The strict walk binds them, yet a save writes the one the read-back's heuristic scan found |
+| Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
 | Consent on save | One yes/no question for the whole proposal |
-
-Defects, checked with throwaway tests against `Analysis.Findings`:
-
-- opencode2: a refused config still yields the finding that stores its key.
-- opencode2: a new key for a catalogue provider without a `baseURL` is refused, because the scan finds no host.
-- claude-code: an unchanged literal key without a snippet refuses every save, because `settings.json` is never scanned.
-  The case #1518 describes did not occur: a key typed into `settings.json` yields no secret finding.
 
 ## The model
 
@@ -107,14 +100,6 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## PRs
 
-3. **One secret source (M, risk high, settles #1518).** The managed-config finding writes the secrets of the settings that
-   survive in it (`strictWrite.credentials`), each with the value read at that setting, never looked up by name. The scan's
-   write for a config file goes; its claim still counts for conflicts. A dotenv or login key of the same name is reused only
-   if value, hosts, headers and reference form agree; otherwise neither secret nor config is written. The applier accepts a
-   dependency declared on disk or planned by the same finding, compared exactly. If the config write fails, the secret stays
-   and is reported; a retry reuses it.
-   Files: `analyser/{observation,managed_config_strict}.go`, `learn/analyse.go`, `learnapply/apply.go`. Tests: the defects
-   above, decline, "Save all", same name with equal and different values, failed write and retry.
 4. **Fixed by default (S, refactor, risk low).** A deciding row without a rule is fixed; what is saved today says so. The
    comparison modes stay. Files: `transfer/{policy_rows,transfer}.go`, the policies. Tests: a table test pins every row;
    fingerprints stay byte-identical; a sidecar from before still replays.
@@ -131,7 +116,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    `namedByHand`; a refused token keeps the `env_key` hint. Files: `transfer/{codex_policy,policy_rows,unit_effect}.go`,
    `learn/managed_baseline.go`, `analyser/`. Tests: every row; state on either side only; provider changed in session or on
    the host; a journey that saves and finds the value in a fresh home. Before coding: record what the reviewed release writes
-   itself. Needs 3, 4, 5.
+   itself. Needs 4, 5.
 7. **Save chosen parts (M, no new prompt, risk medium).** The save takes a set of chosen parts, patches only those and
    validates the final result, in the live exit and in `config learn`. Today's question passes all of them and now lists the
    changed settings with import's redaction. Consents and integration checks stay. Files: `transfer/{writeback,setting_part,
@@ -154,7 +139,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
     through patch and checks. Moving a model to another existing provider is asked for opencode2 too. Tests: secret and
     setting are planned and written as one finding, header limit, decline, existing provider refuses; journey. Needs 8.
 
-3, 4 and 5 can start now.
+4 and 5 can start now.
 
 ## Not verified
 

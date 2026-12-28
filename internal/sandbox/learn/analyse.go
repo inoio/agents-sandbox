@@ -287,21 +287,21 @@ func summarize(a Analysis, results []learnapply.ApplyResult) Summary {
 	}
 }
 
-// appliedSecretCount counts the static secret writes the applier actually made,
-// so the summary reports what was saved rather than what was proposed.
+// appliedSecretCount counts the secrets of the applied findings once each, so
+// the summary reports what was saved rather than what was proposed.
 func appliedSecretCount(results []learnapply.ApplyResult) int {
-	count := 0
+	saved := map[string]bool{}
 	for _, result := range results {
 		if result.Outcome != learnapply.OutcomeApplied {
 			continue
 		}
 		for _, write := range result.Finding.Writes {
 			if write.Secret() != nil && !write.Secret().Remove {
-				count++
+				saved[write.Secret().EnvVar] = true
 			}
 		}
 	}
-	return count
+	return len(saved)
 }
 
 // sortedKeys returns a set's keys sorted, or nil for an empty set.
