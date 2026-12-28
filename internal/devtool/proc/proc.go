@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -108,8 +109,10 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 		return Output{}, newError(err.Error(), 2, false)
 	}
 	pid := command.Process.Pid
-	waitErr, canceled := waitForCommand(ctx, command, pid, grace)
-	terminateGroup(pid, grace)
+	verify, release := pinProcess(command.Process)
+	defer release()
+	canceled, termination, waitErr := waitForCommand(ctx, command, pid, grace)
+	finishGroup(pid, grace, termination, verify)
 	return collectOutput(files, waitErr, canceled)
 }
 
@@ -188,27 +191,34 @@ func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cm
 	return command
 }
 
+type groupTermination struct {
+	termSent bool
+	deadline time.Time
+	killSent bool
+}
+
 func waitForCommand(
 	ctx context.Context,
 	command *exec.Cmd,
 	pid int,
 	grace time.Duration,
-) (error, bool) {
+) (bool, groupTermination, error) {
 	done := make(chan error)
 	go func() { done <- command.Wait() }()
 	select {
 	case waitErr := <-done:
-		return waitErr, false
+		return false, groupTermination{termSent: false, deadline: time.Time{}, killSent: false}, waitErr
 	case <-ctx.Done():
+		deadline := procClock.Now().Add(grace)
 		_ = kill(-pid, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
 		case waitErr := <-done:
 			stopTimer()
-			return waitErr, true
+			return true, groupTermination{termSent: true, deadline: deadline, killSent: false}, waitErr
 		case <-timeout:
 			_ = kill(-pid, syscall.SIGKILL)
-			return <-done, true
+			return true, groupTermination{termSent: true, deadline: deadline, killSent: true}, <-done
 		}
 	}
 }
@@ -245,6 +255,19 @@ func exitDetails(waitErr error) (int, bool) {
 	return exitCode, signaled
 }
 
+// parseProcStatStartTime returns field 22 of a Linux /proc/<pid>/stat line.
+func parseProcStatStartTime(data []byte) (string, bool) {
+	_, after, found := bytes.CutLast(data, []byte(")"))
+	if !found {
+		return "", false
+	}
+	fields := strings.Fields(string(after))
+	if len(fields) <= 19 {
+		return "", false
+	}
+	return fields[19], true
+}
+
 func readCaptured(file *os.File) ([]byte, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek %s: %w", file.Name(), err)
@@ -256,27 +279,58 @@ func readCaptured(file *os.File) ([]byte, error) {
 	return data, nil
 }
 
-func terminateGroup(pid int, grace time.Duration) {
-	if !groupAlive(pid) {
+func finishGroup(
+	pid int,
+	grace time.Duration,
+	termination groupTermination,
+	verify func(int) bool,
+) {
+	if termination.killSent {
+		if groupAlive(pid, verify) {
+			_ = waitForGroupGone(pid, grace, verify)
+		}
+		return
+	}
+	if termination.termSent {
+		if !groupAlive(pid, verify) {
+			return
+		}
+		if remaining := termination.deadline.Sub(procClock.Now()); remaining > 0 {
+			if waitForGroupGone(pid, remaining, verify) {
+				return
+			}
+		}
+		_ = kill(-pid, syscall.SIGKILL)
+		_ = waitForGroupGone(pid, grace, verify)
+		return
+	}
+	terminateGroup(pid, grace, verify)
+}
+
+func terminateGroup(pid int, grace time.Duration, verify func(int) bool) {
+	if !groupAlive(pid, verify) {
 		return
 	}
 	_ = kill(-pid, syscall.SIGTERM)
-	if waitForGroupGone(pid, grace) {
+	if waitForGroupGone(pid, grace, verify) {
 		return
 	}
 	_ = kill(-pid, syscall.SIGKILL)
-	_ = waitForGroupGone(pid, grace)
+	_ = waitForGroupGone(pid, grace, verify)
 }
 
-func groupAlive(pid int) bool {
+func groupAlive(pid int, verify func(int) bool) bool {
 	err := kill(-pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	return verify == nil || verify(pid)
 }
 
-func waitForGroupGone(pid int, timeout time.Duration) bool {
+func waitForGroupGone(pid int, timeout time.Duration, verify func(int) bool) bool {
 	deadline := procClock.Now().Add(timeout)
 	for {
-		if !groupAlive(pid) {
+		if !groupAlive(pid, verify) {
 			return true
 		}
 		remaining := deadline.Sub(procClock.Now())

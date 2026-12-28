@@ -466,7 +466,7 @@ func TestWaitForGroupGone(t *testing.T) {
 		clock := newFakeClock()
 		stubProcClock(t, clock)
 		pgid := syscall.Getpgrp()
-		if gone := waitForGroupGone(pgid, 25*time.Millisecond); gone {
+		if gone := waitForGroupGone(pgid, 25*time.Millisecond, nil); gone {
 			t.Fatal("waitForGroupGone reported the live test process group gone")
 		}
 		sleeps := clock.sleepsSnapshot()
@@ -489,7 +489,7 @@ func TestWaitForGroupGone(t *testing.T) {
 		clock := newFakeClock()
 		stubProcClock(t, clock)
 		pgid := syscall.Getpgrp()
-		if gone := waitForGroupGone(pgid, time.Nanosecond); gone {
+		if gone := waitForGroupGone(pgid, time.Nanosecond, nil); gone {
 			t.Fatal("waitForGroupGone reported the live test process group gone")
 		}
 		sleeps := clock.sleepsSnapshot()
@@ -501,7 +501,7 @@ func TestWaitForGroupGone(t *testing.T) {
 	t.Run("returns immediately for a vanished group", func(t *testing.T) {
 		clock := newFakeClock()
 		stubProcClock(t, clock)
-		if !waitForGroupGone(1<<30, time.Second) {
+		if !waitForGroupGone(1<<30, time.Second, nil) {
 			t.Fatal("waitForGroupGone returned false for a vanished group")
 		}
 		if sleeps := clock.sleepsSnapshot(); len(sleeps) != 0 {
@@ -512,18 +512,20 @@ func TestWaitForGroupGone(t *testing.T) {
 
 func TestGroupAlive(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name   string
+		err    error
+		verify func(int) bool
+		want   bool
 	}{
 		{name: "alive", err: nil, want: true},
 		{name: "eperm", err: syscall.EPERM, want: true},
 		{name: "esrch", err: syscall.ESRCH, want: false},
 		{name: "other", err: errors.New("boom"), want: false},
+		{name: "reused leader", err: nil, verify: func(int) bool { return false }, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubKill(t, func(int, syscall.Signal) error { return tc.err })
-			if got := groupAlive(4242); got != tc.want {
+			if got := groupAlive(4242, tc.verify); got != tc.want {
 				t.Fatalf("groupAlive = %t, want %t", got, tc.want)
 			}
 		})
@@ -544,7 +546,7 @@ func TestTerminateGroup(t *testing.T) {
 			calls = append(calls, killCall{pid: pid, signal: signal})
 			return syscall.ESRCH
 		})
-		terminateGroup(4242, 25*time.Millisecond)
+		terminateGroup(4242, 25*time.Millisecond, nil)
 		if len(calls) != 1 || calls[0].signal != 0 {
 			t.Fatalf("kill calls = %+v, want a single existence probe", calls)
 		}
@@ -565,7 +567,7 @@ func TestTerminateGroup(t *testing.T) {
 			}
 			return nil
 		})
-		terminateGroup(4242, 25*time.Millisecond)
+		terminateGroup(4242, 25*time.Millisecond, nil)
 		for _, call := range calls {
 			if call.signal == syscall.SIGKILL {
 				t.Fatalf("kill calls = %+v, want no SIGKILL after graceful exit", calls)
@@ -588,7 +590,7 @@ func TestTerminateGroup(t *testing.T) {
 			}
 			return nil
 		})
-		terminateGroup(4242, 25*time.Millisecond)
+		terminateGroup(4242, 25*time.Millisecond, nil)
 		found := false
 		for _, call := range calls {
 			if call.signal == syscall.SIGKILL {
@@ -602,6 +604,190 @@ func TestTerminateGroup(t *testing.T) {
 			t.Fatalf("kill calls = %+v, want a SIGKILL", calls)
 		}
 	})
+}
+
+func TestFinishGroupPreservesCancellationGrace(t *testing.T) {
+	type killCall struct {
+		pid    int
+		signal syscall.Signal
+	}
+
+	t.Run("waits remaining grace without a second SIGTERM", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		alive := true
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			if signal == 0 && !alive {
+				return syscall.ESRCH
+			}
+			if signal == syscall.SIGKILL {
+				alive = false
+			}
+			return nil
+		})
+		deadline := clock.Now().Add(50 * time.Millisecond)
+		finishGroup(
+			4242,
+			100*time.Millisecond,
+			groupTermination{termSent: true, deadline: deadline},
+			nil,
+		)
+		var slept time.Duration
+		for _, delay := range clock.sleepsSnapshot() {
+			slept += delay
+		}
+		if slept != 50*time.Millisecond {
+			t.Fatalf("slept %s, want the remaining 50ms grace", slept)
+		}
+		var signals []syscall.Signal
+		for _, call := range calls {
+			signals = append(signals, call.signal)
+			if call.signal == syscall.SIGTERM {
+				t.Fatalf("kill calls = %+v, want no second SIGTERM", calls)
+			}
+		}
+		if len(signals) < 2 || signals[len(signals)-2] != syscall.SIGKILL {
+			t.Fatalf("kill calls = %+v, want SIGKILL after the remaining grace", calls)
+		}
+	})
+
+	t.Run("already gone group sends no signal", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			return syscall.ESRCH
+		})
+		finishGroup(
+			4242,
+			time.Second,
+			groupTermination{termSent: true, deadline: clock.Now().Add(time.Second)},
+			nil,
+		)
+		if len(calls) != 1 || calls[0].signal != 0 {
+			t.Fatalf("kill calls = %+v, want only an existence probe", calls)
+		}
+	})
+
+	t.Run("group gone during remaining grace sends no SIGKILL", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		start := clock.Now()
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			if signal == 0 && clock.Now().After(start) {
+				return syscall.ESRCH
+			}
+			return nil
+		})
+		finishGroup(
+			4242,
+			time.Second,
+			groupTermination{termSent: true, deadline: start.Add(50 * time.Millisecond)},
+			nil,
+		)
+		for _, call := range calls {
+			if call.signal != 0 {
+				t.Fatalf("kill calls = %+v, want no signal after the group vanished", calls)
+			}
+		}
+	})
+
+	t.Run("already killed group is waited out without another signal", func(t *testing.T) {
+		clock := newFakeClock()
+		stubProcClock(t, clock)
+		start := clock.Now()
+		var calls []killCall
+		stubKill(t, func(pid int, signal syscall.Signal) error {
+			calls = append(calls, killCall{pid: pid, signal: signal})
+			if signal == 0 && clock.Now().After(start) {
+				return syscall.ESRCH
+			}
+			return nil
+		})
+		finishGroup(
+			4242,
+			time.Second,
+			groupTermination{
+				termSent: true,
+				deadline: start,
+				killSent: true,
+			},
+			nil,
+		)
+		if sleeps := clock.sleepsSnapshot(); len(sleeps) != 1 || sleeps[0] != 10*time.Millisecond {
+			t.Fatalf("sleeps = %v, want one 10ms poll", sleeps)
+		}
+		for _, call := range calls {
+			if call.signal != 0 {
+				t.Fatalf("kill calls = %+v, want only existence probes", calls)
+			}
+		}
+	})
+}
+
+func TestParseProcStatStartTime(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		line   string
+		token  string
+		wanted bool
+	}{
+		{
+			name:   "valid stat",
+			line:   "1234 (comm with ) paren) S 1 1234 1234 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 98765 0",
+			token:  "98765",
+			wanted: true,
+		},
+		{name: "missing closing paren", line: "1234 comm S 1", wanted: false},
+		{name: "too few fields", line: "1234 (comm) S 1 2", wanted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, ok := parseProcStatStartTime([]byte(tc.line))
+			if ok != tc.wanted || token != tc.token {
+				t.Fatalf("parseProcStatStartTime = (%q, %t), want (%q, %t)", token, ok, tc.token, tc.wanted)
+			}
+		})
+	}
+}
+
+func TestProcessToken(t *testing.T) {
+	if token, ok := processToken(os.Getpid()); !ok || token == "" {
+		t.Fatalf("processToken current = (%q, %t), want a start time", token, ok)
+	}
+	if token, ok := processToken(1 << 30); ok || token != "" {
+		t.Fatalf("processToken missing = (%q, %t), want absent", token, ok)
+	}
+}
+
+func TestPinProcess(t *testing.T) {
+	current, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatalf("FindProcess current: %v", err)
+	}
+	verify, release := pinProcess(current)
+	if !verify(os.Getpid()) {
+		t.Fatal("pinProcess rejected the live process")
+	}
+	defer release()
+
+	missingPID := 1 << 30
+	missing, err := os.FindProcess(missingPID)
+	if err != nil {
+		t.Fatalf("FindProcess missing: %v", err)
+	}
+	verifyMissing, releaseMissing := pinProcess(missing)
+	defer releaseMissing()
+	if !verifyMissing(missingPID) {
+		t.Fatal("pinProcess rejected a vanished process")
+	}
+	if !verify(missingPID) {
+		t.Fatal("recorded process identity rejected a missing pid")
+	}
 }
 
 func TestRunCleansUpProcessGroup(t *testing.T) {
