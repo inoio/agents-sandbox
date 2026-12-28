@@ -217,6 +217,9 @@
 - `plans/2026-12-26-per-setting-selection.md`
   - Description: Design for choosing per setting what the strict import and the after-run save take over: dialogs, classification, security, steps.
   - Read If: Working on #1458, #1459 or #1450; classifying a `policyRow`; replacing the omission or declare offer; a Dockerfile offer for an imported program; a codex write-back policy; saving agent-writable config.
+- `plans/2026-12-28-save-selection.md`
+  - Description: PR cut for saving a session's config with per-setting selection (#1459), codex included, with drops and open decisions.
+  - Read If: Working on #1459; `transfer.WriteBack`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
 
 ### `research/` - Findings on external tools and services
 
