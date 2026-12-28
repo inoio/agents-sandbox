@@ -709,6 +709,7 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 // holdsBaseline reports whether current holds keyPath, absence included, as the
 // baseline does, and no plain value above it that the baseline does not.
 func (f ManagedConfigFacts) holdsBaseline(current *configdecode.TransferDocument, keyPath []string) bool {
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="depth 0 is the root, always an object, which the loop passes over"
 	for depth := 1; depth <= len(keyPath); depth++ {
 		node := lookupTransferPath(current, keyPath[:depth])
 		// An object or a gap above the setting says nothing about its value.
