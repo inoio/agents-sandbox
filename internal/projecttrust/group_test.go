@@ -10,10 +10,12 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func writeGroupFile(t *testing.T, groupDir, name, content string) {
@@ -56,6 +58,24 @@ func TestComputeGroupProjectsOnlyConsumedInputs(t *testing.T) {
 	require.NotContains(t, rendered, "legacy-secret")
 }
 
+func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
+	cwd := t.TempDir()
+	writeGroupFile(t, cwd, configpaths.EnvFileName, "CWD_ENV=must-not-be-read\n")
+	t.Chdir(cwd)
+	projection, err := ComputeGroup("")
+	require.NoError(t, err)
+	require.Empty(t, projection.Inputs)
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(groupDir, 0o750))
+	file, err := os.Create(filepath.Join(groupDir, configpaths.EnvFileName))
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(configread.MaxBytes+1))
+	require.NoError(t, file.Close())
+	_, err = ComputeGroup(groupDir)
+	require.ErrorIs(t, err, configread.ErrTooLarge)
+}
+
 func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
@@ -88,6 +108,34 @@ func TestApproveGroupRecordsTheProjectionOnApproval(t *testing.T) {
 	require.False(t, changed.Approved)
 	require.Contains(t, RenderGroupChanges(changed, groupDir), "changed since you last approved")
 	require.Contains(t, IgnoredGroupWarning(changed, groupDir), "project group config changed and is not approved")
+}
+
+func TestApproveGroupIsNoOpWhenApprovedAndReportsPromptErrors(t *testing.T) {
+	require.NoError(t, ApproveGroup(&termiotest.Mock{}, "/tmp/group", Decision{Approved: true}))
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	promptErr := os.ErrPermission
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", promptErr }
+	err = ApproveGroup(ui, groupDir, decision)
+	require.ErrorIs(t, err, promptErr)
+}
+
+func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
+
+	_, _, err = LoadGroupApproval(groupDir)
+	require.ErrorIs(t, err, state.ErrStateUnparsable)
+	require.ErrorIs(t, RecordGroupApproval(groupDir, projection), state.ErrStateUnparsable)
 }
 
 func TestApproveGroupRefusesWithoutTerminalOrOnDecline(t *testing.T) {

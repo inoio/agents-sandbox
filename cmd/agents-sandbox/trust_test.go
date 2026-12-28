@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -490,6 +491,23 @@ func TestGateDryRunReportsUnapprovedGroupAndLeavesItOut(t *testing.T) {
 	warning := strings.Join(f.ui.WarnCalls, "\n")
 	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "preview leaves it out") {
 		t.Errorf("group preview warning %q does not report the group change", warning)
+	}
+}
+
+func TestGateSurfacesAGroupProjectionError(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	file, err := os.Create(filepath.Join(groupConfig, configpaths.EnvFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(configread.MaxBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.gate(t, cmdRun); !errors.Is(err, configread.ErrTooLarge) {
+		t.Errorf("gate = %v, want ErrTooLarge", err)
 	}
 }
 
