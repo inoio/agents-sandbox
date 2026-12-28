@@ -7,8 +7,8 @@ about codex's behaviour come from its source at `rust-v0.180.0`; **unverified** 
 ## Today
 
 The seed policy (steps 1 to 3) and the missing write-back (step 5) exist; their contract is in
-`specs/onboarding/learn-mode/config-transfer.md`. `auth.json` is handled: an API-key login becomes a secret, a ChatGPT
-login is never read.
+`specs/onboarding/learn-mode/config-transfer.md`. The host's `auth.json` is
+not imported. An API-key login made in the sandbox becomes a secret after a session; a ChatGPT login is never read.
 
 ## Decisions
 

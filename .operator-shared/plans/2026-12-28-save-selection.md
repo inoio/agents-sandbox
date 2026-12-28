@@ -63,7 +63,8 @@ Defects, checked with throwaway tests against `Analysis.Findings`:
 what the baseline recorded at that place.
 
 **One secret source.** The strict walk alone supplies a config file's secrets, on save as on import. The secret is written
-with its setting, before it. No setting saved, no secret stored.
+with its setting, before it. No setting chosen or authorized, no secret stored. Only a failed config write can leave the
+accepted secret behind, in the host's secret file; it is reported and a retry reuses it.
 
 **One format rule.** The managed file's name decides the format. `configdecode` already parses and encodes both.
 
@@ -163,7 +164,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
     New means absent from the baseline and from the current launch config. For claude-code, any of key, token or base URL
     there makes it existing, and a second credential refuses. codex carries the path of the token and of its `env_key`
     through patch and checks. Moving a model to another existing provider is asked for opencode2 too. Tests: secret and
-    setting land together, header limit, decline, existing provider refuses; journey. Needs 8.
+    setting are planned and written as one finding, header limit, decline, existing provider refuses; journey. Needs 8.
 
 1, 2, 4 and 5 can start now.
 

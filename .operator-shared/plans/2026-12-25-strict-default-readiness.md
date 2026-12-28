@@ -14,15 +14,16 @@ host credential is in the VM. Until the criterion below holds, the user activate
 For claude-code, codex and opencode2, with `provision-host-config` off and the strict transfer on:
 
 1. **Set up.** The import takes over the host's settings, instruction files and skills, or names what it leaves out
-   and how to add it. I1 to I5.
+   and how to add it. Logins are not imported: the user signs in inside the sandbox. I1 to I5.
 2. **Keep.** What a session sets up is there in a fresh home volume: models, preferences, unknown settings the user
    chose, a new provider with its key. Programs, codex's and claude-code's MCP servers, and a changed endpoint are named
    and added by hand. Save PRs 1 to 9 and 11, with a journey per harness.
-3. **Safe.** No journey finds a host credential in the VM, also after switching off a copy that was on. I4.
+3. **Safe.** No journey finds a host credential in the VM: in a new home volume, and after switching off a copy that I4
+   recorded. For an older volume this cannot be proven; the user is told so and how to start with a new one. I4, I5.
 4. **Current.** Policies are re-reviewed against the current releases (#1453), the docs match (#1456), and one release has
    shipped the strict transfer as opt-in, with the findings from it fixed.
 
-Then the strict transfer becomes the default (#1227), and learn mode after it or in the same release. pi (#1461) is the
+Then the strict transfer becomes the default (#1227), and learn mode (#1528) after it or in the same release. pi (#1461) is the
 first harness to follow, the others come later; until then they keep the heuristic transfer. Not needed: save PR 10,
 I6, I7.
 
@@ -48,13 +49,13 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
-| I1 `run --learn` activates learn mode | S | low | - |
-| I2 `--setup` copies instruction files | S | medium | - |
-| I3 Skills with scripts | M | high | I2 |
-| I4 Clean switch-off | M | high | - |
-| I5 Offer to switch the host copy off | M | high | I2, I3, I4 |
-| I6 Import again after host edits | L | high | save 5 and 7, I2 |
-| I7 Import for all repositories | M | high | I3; after I6 |
+| I1 (#1521) `run --learn` activates learn mode | S | low | - |
+| I2 (#1522) `--setup` copies instruction files | S | medium | - |
+| I3 (#1523) Skills with scripts | M | high | I2 |
+| I4 (#1524) Clean switch-off | M | high | - |
+| I5 (#1525) Offer to switch the host copy off | M | high | I2, I3, I4 |
+| I6 (#1526) Import again after host edits | L | high | save 5 and 7, I2 |
+| I7 (#1527) Import for all repositories | M | high | I3; after I6 |
 
 **I1.** `runoptions` refuses `--learn` without the setting today. The flag alone is enough for that run. `config learn` and
 the offer to continue an unfinished session then also work without the setting when a session is recorded, else an
@@ -63,18 +64,23 @@ point to it say so.
 
 **I2.** A reopened setup copies no instruction files today, and offers no import when the host has only those or the
 config conflicts. It then copies each file or skill that has no managed copy, names the ones it keeps, and does so also
-when the config cannot be imported.
+when the config conflicts with a managed one. A config that cannot be read still withholds them all, as on the first
+run, since they cannot be checked for its credentials.
 
 **I3.** A skill holding anything but Markdown is skipped whole today. It is offered with one yes or no per skill, default no,
 that lists its files and says that its scripts run in the sandbox. Copied whole with its file modes, under the same
 size limits and secret checks. A skill with a recognised secret or a link out of the home is still left out.
 
 **I4.** With the switch off, every start deletes from the VM the config-format files that exist on the host, even if the
-agent wrote them (pi's `keybindings.json`, opencode2's top-level files), while copied instructions and skills stay
-forever. Instead, the launcher records what the raw copy wrote. Switching off removes, once, the recorded config and
-credential files, and the recorded instruction and skill files that are unchanged; it names the changed ones it keeps. A
-home volume without a record gets today's removal once. The main config keeps its reconciliation, which already removes
-exactly the copied keys.
+agent wrote them (pi's `keybindings.json`, opencode2's top-level files). A copied file since deleted on the host, and copied
+instructions and skills, stay forever. Instead, the launcher records what the raw copy wrote, and switching off takes
+that back once:
+
+- Config and credential files get the main config's reconciliation (`configmerge.Reconcile`): every key the copy wrote
+  goes, also one the agent changed, and the agent's own keys stay. A file that no longer parses is kept and named as one
+  that may hold a host credential.
+- Instruction and skill files go if unchanged; changed ones are kept and named.
+- A volume without a record gets today's removal once. That misses files since deleted on the host.
 
 **I5.** After an import with the switch on, one question offers to write `provision-host-config: false` to the
 repository's config and applies it to this run.
@@ -82,8 +88,9 @@ repository's config and applies it to this run.
 - It lists what only the raw copy supplies, from `ConfigFiles.Provisioned` after precedence, also for the
   repository's other agents, since the setting is not per agent. The default is yes only when that list is empty.
 - A project config or the environment that sets `true` wins over that file, so it is named instead of written over.
-- It says that an existing home volume may keep host credentials the agent stored elsewhere, and that only a new volume
-  is certain to hold none.
+- It promises only that the copy stops and that the recorded files are taken back. It says that this home volume may still
+  hold host credentials, from a copy before I4 or stored elsewhere by the agent, and names the command for a new volume.
+  Nothing resets the volume by itself. **To be confirmed:** telling the user is enough for older volumes.
 - `config harden` offers the same switch-off today without checking for an import; it shows the same list.
 
 **I6.** A managed copy blocks a second import today, so a user who saves a session first cannot import afterwards. The
@@ -94,7 +101,9 @@ preselected. A start whose host config differs from the recorded import says so 
 **I7.** The summary offers "for all repositories" beside the default, this repository. Config, secrets, patterns and
 instruction files then go to the user-wide directory, under a lock of its own. Existing files there are not replaced. The
 question says that every repository gets them, secrets included, and that a repository's own config wins. Saves stay per
-repository.
+repository. For opencode2, a new user-wide `opencode2/` makes every scope stop reading the legacy `opencode/` directory, so
+the choice is refused while the user config, any repository's directory in it, or this checkout still uses one. The question
+says that other checkouts were not checked.
 
 ## Order
 
