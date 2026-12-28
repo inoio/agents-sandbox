@@ -799,11 +799,12 @@ func offerRunLearning(
 // continueUnfinishedLearning handles this checkout's and agent's unfinished
 // learning session before the first-run menu, and turns the run into a learning
 // run when the user continues it, so the first-run menu then stays quiet. It
-// runs under the first-run menu's conditions (see offerFirstRunMenu) and only
-// with learn mode enabled. An unresolvable identity skips it: the run then fails
+// runs on the runs that can show the first-run menu (see offerFirstRunMenu),
+// with or without experimental.learn-mode, since --learn records sessions while
+// it is off. An unresolvable identity skips it: the run then fails
 // later with the real error.
 func continueUnfinishedLearning(ctx context.Context, ui learn.PromptUI, opts *options.RunOptions, mode options.Mode) {
-	if !opts.LearnModeEnabled || mode.SkipsVM() || opts.ServeOnly {
+	if mode.SkipsVM() || opts.ServeOnly {
 		return
 	}
 	identity, err := git.ResolveIdentity(".")

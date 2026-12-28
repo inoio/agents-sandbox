@@ -19,8 +19,8 @@ refusals stay in the callers. Rejection of a candidate does not prevent independ
 The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
-Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
-gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
+Learn mode is default-off: it runs through the `experimental.learn-mode` setting
+(`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`) or `run --learn` ([activation](../learn-mode.md)). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host

@@ -207,8 +207,8 @@ Hermes and several more inside.
   `run --learn` observes what the agent reached and proposes config — secrets,
   network hosts, agent snippets — for you to accept or reject, and
   `config harden` audits config you already have and proposes tightening it
-  (learn mode is off by default; enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
-  `experimental.learn-mode: true`, which `config harden` does not need).
+  (the first-run menu is off by default; enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+  `experimental.learn-mode: true`, which neither `run --learn` nor `config harden` needs).
   None of this protects values in plain `env`, `home:`, mounts or project
   files.
 - **Egress:** the public internet is allowed by default (the `public` profile);

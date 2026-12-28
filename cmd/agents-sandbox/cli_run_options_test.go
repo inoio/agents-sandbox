@@ -1392,7 +1392,6 @@ func TestRunSkipsTheUnfinishedLearnSessionOffer(t *testing.T) {
 		enable bool
 		args   []string
 	}{
-		{"gated off", false, nil},
 		{"preview", true, []string{"--dry-run"}},
 		{"serve-only", true, []string{"--serve-only"}},
 	} {
@@ -1419,6 +1418,55 @@ func TestRunSkipsTheUnfinishedLearnSessionOffer(t *testing.T) {
 	}
 }
 
+// TestRunOffersUnfinishedLearningWithoutTheSetting pins that a session recorded
+// by `run --learn` can be continued while experimental.learn-mode is off.
+func TestRunOffersUnfinishedLearningWithoutTheSetting(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "false")
+	stubFirstRunMenu(t)
+	asked := stubOfferUnfinishedLearn(t, true)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(*asked) != 1 || !captured().Learn {
+		t.Errorf("asked = %v, Learn = %v; want the offer to turn the run into a learning run",
+			*asked, captured().Learn)
+	}
+}
+
+// TestRunLearnFlagActivatesLearnMode pins that --learn starts a learning run
+// whatever experimental.learn-mode says, keeps the strict transfer the user set,
+// and does not open the first-run menu.
+func TestRunLearnFlagActivatesLearnMode(t *testing.T) {
+	for _, setting := range []string{"", "false"} {
+		t.Run("setting="+setting, func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", setting)
+			enableStrictConfigTransfer(t)
+			captured := captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--learn")
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("a learning run must not open the first-run menu")
+				return "", nil
+			}
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run --learn: %v", err)
+			}
+
+			if !captured().Learn || !captured().StrictConfigTransferEnabled {
+				t.Errorf("Learn = %v, StrictConfigTransferEnabled = %v; want both",
+					captured().Learn, captured().StrictConfigTransferEnabled)
+			}
+		})
+	}
+}
+
 // TestContinueUnfinishedLearningWithoutAnIdentity pins that a run whose
 // identity cannot be resolved skips the offer: the run reports the real error
 // later.
@@ -1429,8 +1477,8 @@ func TestContinueUnfinishedLearningWithoutAnIdentity(t *testing.T) {
 		t.Fatalf("remove cwd: %v", err)
 	}
 	asked := stubOfferUnfinishedLearn(t, true)
-	//exhaustruct:ignore // only the gate and the agent matter to the offer
-	opts := options.RunOptions{LearnModeEnabled: true, Agent: "codex"}
+	//exhaustruct:ignore // only the agent matters to the offer
+	opts := options.RunOptions{Agent: "codex"}
 
 	continueUnfinishedLearning(context.Background(), &termiotest.Mock{}, &opts, options.ModeRun)
 
