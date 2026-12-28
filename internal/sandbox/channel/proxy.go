@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +24,8 @@ import (
 	"time"
 
 	"github.com/elazarl/goproxy"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 )
 
 // Crypto and CA-file IO seams. Generating an EC key fails when the entropy
@@ -37,6 +40,14 @@ var (
 	writeCATempFile   = (*os.File).WriteString
 	closeCATempFile   = (*os.File).Close
 )
+
+var errRawTunnelUnsupported = errors.New("observation proxy does not forward raw CONNECT tunnels")
+
+var errConfiguredProxyRequest = errors.New("observation proxy upstream request failed")
+
+const proxyAuthenticationFailureBody = "observation proxy: configured proxy authentication failed\n"
+
+const httpScheme = "http"
 
 // credentialHeaderNames are the request headers that can carry a credential, by
 // lower-case name. Only their names are ever recorded; their values never leave
@@ -96,13 +107,14 @@ type proxyState struct {
 	recorder *recorder
 	caFile   string
 
-	log            *proxyLog
-	connections    *proxyConnections
-	requestContext context.Context
-	cancelRequests context.CancelFunc
-	transport      *http.Transport
-	stopOnce       sync.Once
-	observation    Observation
+	log                        *proxyLog
+	connections                *proxyConnections
+	requestContext             context.Context
+	cancelRequests             context.CancelFunc
+	transport                  *http.Transport
+	httpConnectProxyConfigured bool
+	stopOnce                   sync.Once
+	observation                Observation
 
 	mu          sync.Mutex
 	credentials []CredentialIdentity
@@ -113,30 +125,72 @@ type proxyState struct {
 }
 
 type proxyRequest struct {
-	destination   *Destination
-	upgrade       bool
-	sessionID     uint16
-	remoteAddress string
+	destination               *Destination
+	proxyAuthenticationFailed bool
+	upgrade                   bool
+	sessionID                 uint16
+	remoteAddress             string
 }
 
-// Start binds an observation proxy on a host-loopback port with a freshly
-// generated CA and returns a handle. The proxy terminates TLS for every CONNECT
-// and records each request's destination and credential-bearing header names.
-// Stop tears the proxy down and returns the scrubbed artefact.
-//
-// An empty bindHost means loopback (127.0.0.1): the channel is never bound to
-// every interface, so an unset or blank value cannot expose the proxy on the
-// network.
-//
-// skipUpstreamVerify disables TLS certificate verification on the proxy's dial
-// to the real upstream. It is false in the normal case, so a credential the
-// proxy forwards cannot reach an impostor; it is the
-// network.observe.skip-upstream-verify escape hatch for a host whose egress is
-// transparently intercepted with a private CA the system roots do not include.
-//
-// openLog opens the session's proxy log; it is called on the first warning
-// only, so a clean session creates no file. A nil openLog only counts.
-func Start(bindHost string, skipUpstreamVerify bool, openLog func() (*os.File, error)) (Handle, error) {
+// ValidateObservationProxy rejects outbound proxy protocols the observation
+// channel cannot carry for a learning session.
+func ValidateObservationProxy(outboundProxy network.Proxy) error {
+	protocol := network.ProxyProtocol(strings.TrimSpace(string(outboundProxy.Protocol)))
+	if protocol != network.ProxySOCKS4 {
+		return nil
+	}
+	return unsupportedObservationProxyError(protocol)
+}
+
+func unsupportedObservationProxyError(protocol network.ProxyProtocol) error {
+	return fmt.Errorf("learn mode does not support network.proxy protocol %q; use http-connect or socks5", protocol)
+}
+
+// configureOutboundProxy configures net/http to use the requested proxy. Ambient
+// proxy environment variables are ignored, and the raw CONNECT path always fails
+// closed rather than dialing directly.
+func configureOutboundProxy(proxy *goproxy.ProxyHttpServer, outboundProxy network.Proxy, password string) error {
+	proxy.Tr.Proxy = nil
+	proxy.Tr.DialContext = nil
+	proxy.ConnectDial = func(string, string) (net.Conn, error) {
+		return nil, errRawTunnelUnsupported
+	}
+	if outboundProxy.Empty() {
+		return nil
+	}
+	protocol := network.ProxyProtocol(strings.TrimSpace(string(outboundProxy.Protocol)))
+	if err := ValidateObservationProxy(outboundProxy); err != nil {
+		return err
+	}
+	if err := (network.Policy{Proxy: outboundProxy}).Validate(); err != nil { //nolint:exhaustruct_v5 // only the proxy is validated here
+		return err
+	}
+
+	proxyScheme := httpScheme
+	if protocol == network.ProxySOCKS5 {
+		proxyScheme = "socks5"
+	}
+	proxyURL, err := url.Parse((&url.URL{
+		Scheme: proxyScheme,
+		Host:   strings.TrimSpace(outboundProxy.Address),
+	}).String())
+	if err != nil {
+		return fmt.Errorf("invalid network.proxy address for %s", protocol)
+	}
+	if outboundProxy.Username != "" {
+		proxyURL.User = url.UserPassword(outboundProxy.Username, password)
+	}
+	proxy.Tr.Proxy = http.ProxyURL(proxyURL)
+	return nil
+}
+
+func start(
+	bindHost string,
+	skipUpstreamVerify bool,
+	outboundProxy network.Proxy,
+	proxyPassword string,
+	openLog func() (*os.File, error),
+) (Handle, error) {
 	if bindHost == "" {
 		bindHost = "127.0.0.1"
 	}
@@ -149,25 +203,28 @@ func Start(bindHost string, skipUpstreamVerify bool, openLog func() (*os.File, e
 		return Handle{}, err
 	}
 
-	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort(bindHost, "0"))
-	if err != nil {
-		_ = os.Remove(caFile)
-		return Handle{}, err
-	}
-
 	state := new(proxyState)
 	state.recorder = new(recorder)
 	state.caFile = caFile
 	state.requestContext, state.cancelRequests = context.WithCancel(context.Background())
-	//exhaustruct:ignore // accepted connections are registered lazily
-	state.connections = &proxyConnections{Listener: listener}
 	//exhaustruct:ignore // zero-valued counters and status flags are the initial logger state
 	state.log = &proxyLog{
 		openLog:            openLog,
 		onHandshakeFailure: state.failTunnel,
 	}
+	observerProxy, err := terminateProxy(ca, state, skipUpstreamVerify, outboundProxy, proxyPassword)
+	if err != nil {
+		_ = os.Remove(caFile)
+		return Handle{}, err
+	}
+	listener, err := new(net.ListenConfig).Listen(context.Background(), "tcp", net.JoinHostPort(bindHost, "0"))
+	if err != nil {
+		_ = os.Remove(caFile)
+		return Handle{}, err
+	}
+	//exhaustruct:ignore // accepted connections are registered lazily
+	state.connections = &proxyConnections{Listener: listener}
 	state.server = &http.Server{
-		Handler: proxyHandler{Handler: terminateProxy(ca, state, skipUpstreamVerify)},
 		ConnState: func(connection net.Conn, connState http.ConnState) {
 			if tracked, ok := connection.(*proxyConnection); ok {
 				tracked.trackHandOver(connState)
@@ -178,6 +235,7 @@ func Start(bindHost string, skipUpstreamVerify bool, openLog func() (*os.File, e
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="a defensive ReadHeaderTimeout cannot be observed by a local test server and the value is not a contract"
 		ReadHeaderTimeout: 30 * time.Second,
 	}
+	state.server.Handler = proxyHandler{Handler: observerProxy}
 	go func() {
 		_ = state.server.Serve(state.connections)
 	}()
@@ -197,16 +255,26 @@ func Start(bindHost string, skipUpstreamVerify bool, openLog func() (*os.File, e
 // before our proxy is consulted, so a policy-denied destination never reaches
 // the request hook at all; the denial this records is our proxy's dial error,
 // not a sandbox-policy denial.
-func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bool) *goproxy.ProxyHttpServer {
+func terminateProxy(
+	ca tls.Certificate,
+	state *proxyState,
+	skipUpstreamVerify bool,
+	outboundProxy network.Proxy,
+	proxyPassword string,
+) (*goproxy.ProxyHttpServer, error) {
 	proxy := goproxy.NewProxyHttpServer()
 	// goproxy's own logger warns unconditionally; route it to the session log
 	// so it cannot interleave with the agent's TUI during a learning session.
 	proxy.Logger = state.logger()
 	proxy.TLSHandshakeErrorHandler = state.logger().handshakeFailed
-	// The observation proxy is the sandbox's egress, so it dials upstream
-	// directly instead of honouring a host proxy environment variable.
-	proxy.Tr.Proxy = nil
-	proxy.ConnectDial = nil
+	// Ignore ambient proxy environment variables; only the configured network
+	// proxy is an upstream hop for the observation channel. The transport handles
+	// HTTP requests, while raw CONNECT tunnels always fail closed.
+	if err := configureOutboundProxy(proxy, outboundProxy, proxyPassword); err != nil {
+		return nil, err
+	}
+	configuredProxyProtocol := network.ProxyProtocol(strings.TrimSpace(string(outboundProxy.Protocol)))
+	state.httpConnectProxyConfigured = configuredProxyProtocol == network.ProxyHTTPConnect
 	state.transport = proxy.Tr
 	// goproxy's origin transport verifies upstream certificates by default;
 	// keep that unless the operator opted out for a host whose egress is
@@ -230,7 +298,7 @@ func terminateProxy(ca tls.Certificate, state *proxyState, skipUpstreamVerify bo
 	))
 	proxy.OnRequest().DoFunc(state.onRequest)
 	proxy.OnResponse().DoFunc(state.onResponse)
-	return proxy
+	return proxy, nil
 }
 
 // observeConnect records a CONNECT target as a value-free "connect" destination
@@ -299,7 +367,7 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 	path := req.URL.Path
 	protocol := req.URL.Scheme
 	if protocol == "" {
-		protocol = "http"
+		protocol = httpScheme
 	}
 	ip := ""
 	if parsed := net.ParseIP(host); parsed != nil {
@@ -313,12 +381,14 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 	destination := s.recorder.observe(host, ip, path, protocol, port)
 	s.mu.Unlock()
 
-	ctx.UserData = &proxyRequest{
-		destination:   destination,
-		upgrade:       isProtocolUpgrade(req.Header),
-		sessionID:     proxySessionID(ctx.Session),
-		remoteAddress: req.RemoteAddr,
+	requestData := &proxyRequest{
+		destination:               destination,
+		proxyAuthenticationFailed: false,
+		upgrade:                   isProtocolUpgrade(req.Header),
+		sessionID:                 proxySessionID(ctx.Session),
+		remoteAddress:             req.RemoteAddr,
 	}
+	ctx.UserData = requestData
 	ctx.RoundTripper = goproxy.RoundTripperFunc(
 		func(roundTripReq *http.Request, roundTripCtx *goproxy.ProxyCtx) (*http.Response, error) {
 			if s.requestContext != nil {
@@ -331,18 +401,46 @@ func (s *proxyState) onRequest(req *http.Request, ctx *goproxy.ProxyCtx) (*http.
 			// the headers the destination receives.
 			carried := resolveCredentials(roundTripReq.Header, credentials, homeKeys)
 			response, err := roundTripCtx.Proxy.Tr.RoundTrip(roundTripReq)
+			configuredProxy := roundTripCtx.Proxy.Tr.Proxy != nil
+			proxyAuthenticationFailed := s.httpConnectProxyConfigured &&
+				roundTripReq.URL.Scheme == httpScheme && response != nil &&
+				response.StatusCode == http.StatusProxyAuthRequired
+			if proxyAuthenticationFailed {
+				replaceProxyAuthenticationResponse(response)
+				requestData.proxyAuthenticationFailed = true
+			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			switch {
+			case proxyAuthenticationFailed:
+				s.recorder.deny(host, ip, path, protocol, port)
 			case err == nil:
 				s.recorder.attribute(host, path, carried)
 			case !s.cancelledRequest(err):
 				s.recorder.deny(host, ip, path, protocol, port)
 			}
+			if err != nil && configuredProxy {
+				return nil, errConfiguredProxyRequest
+			}
 			return response, err
 		},
 	)
 	return req, nil
+}
+
+func replaceProxyAuthenticationResponse(response *http.Response) *http.Response {
+	if response.Body != nil {
+		_ = response.Body.Close()
+	}
+	response.Status = "407 Proxy Authentication Required"
+	response.Header = make(http.Header)
+	response.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	response.Body = io.NopCloser(strings.NewReader(proxyAuthenticationFailureBody))
+	response.ContentLength = int64(len(proxyAuthenticationFailureBody))
+	response.TransferEncoding = nil
+	response.Trailer = nil
+	response.Close = true
+	return response
 }
 
 func (s *proxyState) cancelledRequest(err error) bool {
@@ -360,7 +458,7 @@ func (s *proxyState) onResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *htt
 	if !ok {
 		return resp
 	}
-	if destination := requestData.destination; destination != nil {
+	if destination := requestData.destination; destination != nil && !requestData.proxyAuthenticationFailed {
 		s.mu.Lock()
 		destination.Success = true
 		s.mu.Unlock()
@@ -532,8 +630,8 @@ func (s *proxyState) finish() {
 	s.observation = observation
 }
 
-// logger returns the state's session log, or a counting-only one for a state
-// built without Start.
+// logger returns the state's session log, or a counting-only one when no log
+// was installed at startup.
 func (s *proxyState) logger() *proxyLog {
 	if s.log == nil {
 		//exhaustruct:ignore // counting-only logger starts with zero counters and no file

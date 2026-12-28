@@ -232,17 +232,19 @@ func upstreamAuthFor(c *Context) (upstreamAuth, error) {
 }
 
 // The host variables that confine the runtime: the roots it verifies upstream
-// TLS against, and its outbound proxy.
+// TLS against, its outbound proxy, and its resolver.
 const (
 	upstreamCAEnv            = "SSL_CERT_FILE"
 	upstreamCADirEnv         = "SSL_CERT_DIR"
 	upstreamProxyProtocolEnv = "AGENTS_SANDBOX_NETWORK_PROXY_PROTOCOL"
 	upstreamProxyAddressEnv  = "AGENTS_SANDBOX_NETWORK_PROXY_ADDRESS"
+	upstreamDNSServersEnv    = "AGENTS_SANDBOX_NETWORK_DNS_SERVERS"
 )
 
-// StepSeedProviderStandIn starts a TLS stub under the provider's host name and
-// a proxy that leads there, and points the launcher's runtime at both. The VM
-// gets neither the stub's CA nor its address: it dials the provider.
+// StepSeedProviderStandIn starts a TLS stub under the provider's host name, a
+// proxy that leads there and a resolver that knows the name, and points the
+// launcher's runtime at them. The VM gets neither the stub's CA nor its address:
+// it dials the provider.
 func StepSeedProviderStandIn() Step {
 	return Step{
 		Name: "a stub stands in for the provider, and the sandbox reaches nothing else",
@@ -262,6 +264,11 @@ func StepSeedProviderStandIn() Step {
 			if err != nil {
 				return err
 			}
+			resolver, err := startDNSStub(c.TB, facts.host)
+			// gomutants:disable-next-line BRANCH_IF reason="a refused loopback port cannot be provoked"
+			if err != nil {
+				return err
+			}
 			if err = (driver.Seeds{HomeManifest: c.Spec.Seeds.HomeManifest}).Apply(c.Home, ""); err != nil {
 				return fmt.Errorf("seed the home: %w", err)
 			}
@@ -273,6 +280,7 @@ func StepSeedProviderStandIn() Step {
 			c.setHostEnv(upstreamCADirEnv, trust.directory)
 			c.setHostEnv(upstreamProxyProtocolEnv, "http-connect")
 			c.setHostEnv(upstreamProxyAddressEnv, proxy)
+			c.setHostEnv(upstreamDNSServersEnv, resolver)
 			return nil
 		},
 	}

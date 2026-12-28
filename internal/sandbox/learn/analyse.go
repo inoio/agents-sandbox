@@ -59,6 +59,9 @@ type Analysis struct {
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
+	// ProvisionHostConfig is whether provisioning copies the agent's host
+	// config files into the VM, which limits what the strict write-back saves.
+	ProvisionHostConfig bool
 }
 
 // Findings derives every finding the analysis supports (network, secrets, and
@@ -89,6 +92,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		StrictTransfer:  a.StrictTransfer,
 		Baseline:        a.ManagedBaseline,
 		BaselineMembers: a.ManagedBaselineMembers, BaselineHeld: a.ManagedBaselineHeld,
+		ProvisionHostConfig: a.ProvisionHostConfig,
 	})
 	if err != nil {
 		return nil, err
@@ -283,21 +287,21 @@ func summarize(a Analysis, results []learnapply.ApplyResult) Summary {
 	}
 }
 
-// appliedSecretCount counts the static secret writes the applier actually made,
-// so the summary reports what was saved rather than what was proposed.
+// appliedSecretCount counts the secrets of the applied findings once each, so
+// the summary reports what was saved rather than what was proposed.
 func appliedSecretCount(results []learnapply.ApplyResult) int {
-	count := 0
+	saved := map[string]bool{}
 	for _, result := range results {
 		if result.Outcome != learnapply.OutcomeApplied {
 			continue
 		}
 		for _, write := range result.Finding.Writes {
 			if write.Secret() != nil && !write.Secret().Remove {
-				count++
+				saved[write.Secret().EnvVar] = true
 			}
 		}
 	}
-	return count
+	return len(saved)
 }
 
 // sortedKeys returns a set's keys sorted, or nil for an empty set.

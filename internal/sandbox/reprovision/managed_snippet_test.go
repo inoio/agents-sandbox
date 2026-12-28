@@ -316,3 +316,30 @@ func TestPotentialDropInReportsPathsItCannotInspect(t *testing.T) {
 		require.False(t, present)
 	})
 }
+
+func TestDeclaresHomeFile(t *testing.T) {
+	for name, test := range map[string]struct {
+		config string
+		want   bool
+		fails  bool
+	}{
+		"no home entry":            {config: ""},
+		"a listed file, no source": {config: "home:\n  .config/opencode/opencode.json:\n    source: absent.json\n", want: true},
+		"another file":             {config: "home:\n  .config/opencode/tui.json:\n    source: absent.json\n"},
+		"a config that fails":      {config: "home: [broken", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dir := configpathstest.CreateDir(configpaths.Get().UserConfigDir())
+			testutil.WriteFile(t, dir, "config.yaml", test.config)
+			profile, _ := agent.Lookup("opencode2")
+
+			got, err := DeclaresHomeFile(agent.Resolve(profile), configpaths.ConfigScopes(configpaths.Get(), ""),
+				[]string{".config/opencode/opencode.json"})
+
+			if got != test.want || (err != nil) != test.fails {
+				t.Errorf("DeclaresHomeFile = %v, %v; want %v, error %v", got, err, test.want, test.fails)
+			}
+		})
+	}
+}

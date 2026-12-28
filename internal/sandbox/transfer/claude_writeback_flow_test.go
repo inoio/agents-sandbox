@@ -35,7 +35,6 @@ func TestClaudeWriteBackOfAnUnchangedSettingsFileChangesNothing(t *testing.T) {
 	require.Empty(t, result.Refusals)
 	require.Empty(t, result.Changes)
 	require.Empty(t, result.Consents)
-	require.False(t, result.RemovesSettings)
 }
 
 func TestClaudeWriteBackCarriesAPlainSettingChangeWithoutConsent(t *testing.T) {

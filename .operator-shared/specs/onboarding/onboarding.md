@@ -23,8 +23,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
 3. **Learning in the sandbox is the documented story.** A new user is offered three first-run choices: learn by using
    it, learn from the host config when one exists, or configure it myself ([learn mode](learn-mode.md)). The host-first
    route seeds a learning session from the host config; it derives managed config rather than declaring it, and it never
-   silently does nothing when config is missing or unclassifiable. The whole flow sits behind the `experimental.learn-mode`
-   gate (off by default): with it off no menu is shown and no learn surface is offered.
+   silently does nothing when config is missing or unclassifiable. The first-run flow sits behind the `experimental.learn-mode`
+   gate (off by default): with it off no menu is shown. `run --learn` needs no gate ([learn mode](learn-mode.md)).
 4. **Public egress by default, least privilege as an informed choice.** The default network profile is `public` (first
    run just works). Learn mode treats least privilege (`none` plus the hosts a real session reached) as the recommended
    posture, and agents-sandbox never silently broadens or narrows a user's chosen policy.
@@ -66,11 +66,16 @@ quiet.
 **Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
 regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
 does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
-configuration is used and omits the host-import choice if the seed would overlap an existing agent config, including
+configuration is used and imports no config if the seed would overlap an existing agent config, including
 one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
-The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
-instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
+The seed rechecks its actual output against the snippets under the per-slug lock.
+A retry copies [instruction files](#first-run-flow) like the first run, also when the config import conflicts or the
+host has nothing else, but keeps every file or skill that has a managed copy in any scope or lies below a symlinked subdirectory of the
+destination, and names it. It copies none
+where creating the agent directory would displace the active legacy one or the directory is a symlink. The host-import
+choice is offered when either the config or the instruction files can be taken over. A copy without a managed
+predecessor still replaces a file of the same path created in the sandbox, through the mirror; the menu says so. Other launcher settings, and a previously refused import of unchanged source
 files, do not disable the explicit menu. If a pending session's home is unresolved, an ordinary run resolves the home
 first. Review any session the run preserved before reopening setup, which can import or provision config.
 Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
@@ -126,21 +131,31 @@ the kept file is named. The refusal reason (binding and path, never a value) is 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an
 explicit per-agent allowlist (`agent.InstructionSeeder`), independent of the provision rules, so it never snapshots a
-whole config tree. Within it only Markdown files are copied (no scripts, no lockfiles), and `.git/` and `node_modules/`
-are never descended into. Every copied path must resolve inside the host home (not to the home itself): a symlink into
+whole config tree. Outside a skill only Markdown files are copied (no scripts, no lockfiles), and `.git/`,
+`node_modules/`, `__pycache__/`, and `.DS_Store` are passed over everywhere. Every copied path must resolve inside the host home (not to the home itself): a symlink into
 a dotfiles checkout in the home is followed, one leaving it or dangling is skipped and reported, and a file keeps its
 path under the allowlist entry while it is read from its resolved path.
-Each top-level directory of a skills tree is one unit, copied whole or not at all: a skill holding a non-Markdown file
-is skipped and reported (the drop-in is the path for it). The copy admits whole units in sorted order up to 200 files
+Each top-level directory of a skills tree is one unit, copied whole or not at all. The copy admits whole units in sorted order up to 200 files
 and 2 MiB. Free text is outside the structured credential walk, so a file is refused, never copied, when any line looks
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
 (`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
-skipped file, which names at most 10 paths per reason. A harness with a transfer policy also refuses a file holding a
+skipped file, which names at most 10 paths per reason. A harness with a transfer policy, strict transfer on or off, also refuses a file holding a
 [screened value](learn-mode/config-transfer.md#screened-values) and names the variable beside it.
+A skill holding a non-Markdown file is copied, with its file modes, only after a yes to that skill (default no) in a
+question that lists all its files and says its scripts were not reviewed. Only a skill that passes every check is
+offered, and none with a symlink inside, whose target the list would not show; the skill directory itself may be a link.
+Nor is one with a dotfile or dot-directory below the skill directory (the ignored ones aside): a `.netrc` or `.npmrc`
+holds credentials in a format no check reads.
+The answers are taken before the lock, and the copy checks again: a file or skill whose files, link targets, or modes
+changed since is skipped whole and reported, whatever the answer was. A run that cannot ask copies none. A non-Markdown file must be text, else nothing can check it for
+secrets, and passes the rules for [hook scripts](learn-mode/config-transfer.md): those for code by extension (python,
+JavaScript, TypeScript), and for every other file those for shell and for code.
+File and directory names are checked for secrets like contents; the report then names only the tree.
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 
-The seed is a one-time copy: later host edits do not follow. The managed copy is mirrored and so takes precedence over a
+The seed is a one-time copy: later host edits do not follow, and a file or skill with a managed copy is kept and named, on
+the first run too. The managed copy is mirrored and so takes precedence over a
 drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed
 dir, or deletes it to fall back to the drop-in.
 

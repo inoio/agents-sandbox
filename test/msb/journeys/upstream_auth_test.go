@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -63,6 +65,10 @@ func TestProviderStandInAnswersForTheProviderThroughTheProxy(t *testing.T) {
 		t.Fatalf("requests = %+v, want one for %s", requests, claudeSeedKeyHost)
 	}
 	assertOnlyTheTrustFileHoldsTheCA(t, c.Home, c.HostEnv[upstreamCAEnv], c.Stub.CAPEM())
+	resolved := askDNS(t, c.HostEnv[upstreamDNSServersEnv], claudeSeedKeyHost+".", dnsmessage.TypeA)
+	if len(resolved.Answers) != 1 {
+		t.Errorf("the journey's resolver answers %+v for %s, want its address", resolved, claudeSeedKeyHost)
+	}
 }
 
 // assertOnlyTheTrustFileHoldsTheCA fails for any other file under home that

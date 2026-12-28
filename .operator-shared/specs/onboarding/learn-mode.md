@@ -26,6 +26,10 @@ This page is the hub. The contracts it points at:
 
 ## Intent
 
+Learn mode exists so that `provision-host-config: false`, the default, is enough: a user gets a working setup, and keeps
+it, without the raw host copy. That holds with the heuristic and the strict transfer alike. Whatever still needs the raw
+copy is a gap to close or to state, never a reason to tell users to turn it on.
+
 The launcher asks a user to declare up front what their agent will need: providers, hosts, secrets. That declaration
 rests on curated knowledge — known-provider host tables, per-agent credential shapes, custom/enterprise endpoint
 special cases — and it is incomplete by construction. Custom gateways, enterprise deployments, and newly released
@@ -38,8 +42,13 @@ observed and asked to accept it. Evidence replaces the table.
 ## User-facing vocabulary
 
 The user sees three first-run choices, a flag, and a command — never the word "mode", never "observation", never
-"discovery", "capture", or "telemetry". All of it sits behind the experimental `experimental.learn-mode` gate (off by
-default): with it off no menu is shown and the flag and command refuse.
+"discovery", "capture", or "telemetry".
+
+**Activation.** The experimental `experimental.learn-mode` setting (off by default) governs what agents-sandbox offers
+on its own: the first-run menu, and `run --setup` which reopens it. The `--learn` flag is the user asking, so it turns
+learn mode on for that run whatever the setting says, an explicit `false` included. `config learn` and the offer to
+continue an unfinished session act on a recorded session and need no setting. `experimental.strict-config-transfer`
+applies to all of these.
 
 **Voice: active, with the tool as the subject for what happens; causative ("let agents-sandbox …") only for the one
 moment the user grants permission; never passive.** The object of "learn" is always the setup, never the user: never

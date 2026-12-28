@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -217,6 +218,12 @@ func seedSetupFromHost(
 			seeded.InstructionDir,
 		)
 	}
+	for _, kept := range seeded.KeptInstructions {
+		ui.Infof("first-run setup: kept your managed %s instead of the host copy", termio.EscapeControl(kept))
+	}
+	for _, skill := range seeded.DeclinedSkills {
+		ui.Infof("first-run setup: left out the skill `%s`; it stays on your host", termio.EscapeControl(skill))
+	}
 	for _, file := range seeded.UnreviewedInstructions {
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
@@ -270,6 +277,7 @@ func seedOptions(
 		ImportNodeSettings: nil,
 		CreateSecrets:      nil,
 		SelectPlugin:       nil,
+		ImportSkill:        nil,
 		LookupEnv:          nil,
 		OnLockWait:         func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
@@ -289,11 +297,28 @@ func seedOptions(
 		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
 			return choosePlugin(ui, offer)
 		}
+		options.ImportSkill = func(offer firstrun.SkillOffer) bool {
+			return importSkill(ui, offer)
+		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
 			return createReferencedSecrets(ui, offer)
 		}
 	}
 	return options
+}
+
+// importSkill asks whether to copy a skill that holds more than Markdown. It
+// names every file, so consent covers the files shown and nothing else, and
+// quotes the names, so that no two look the same.
+func importSkill(ui termio.Confirmer, offer firstrun.SkillOffer) bool {
+	lines := []string{fmt.Sprintf("Copy the skill %q from your host? It holds more than Markdown:", offer.Name)}
+	for _, file := range offer.Files {
+		lines = append(lines, "  "+strconv.Quote(file))
+	}
+	lines = append(lines, "The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. "+
+		"No leaves the skill on your host.")
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	return err == nil && accepted
 }
 
 // choosePlugin asks about one plugin of a host file: whether to import it
@@ -799,11 +824,12 @@ func offerRunLearning(
 // continueUnfinishedLearning handles this checkout's and agent's unfinished
 // learning session before the first-run menu, and turns the run into a learning
 // run when the user continues it, so the first-run menu then stays quiet. It
-// runs under the first-run menu's conditions (see offerFirstRunMenu) and only
-// with learn mode enabled. An unresolvable identity skips it: the run then fails
+// runs on the runs that can show the first-run menu (see offerFirstRunMenu),
+// with or without experimental.learn-mode, since --learn records sessions while
+// it is off. An unresolvable identity skips it: the run then fails
 // later with the real error.
 func continueUnfinishedLearning(ctx context.Context, ui learn.PromptUI, opts *options.RunOptions, mode options.Mode) {
-	if !opts.LearnModeEnabled || mode.SkipsVM() || opts.ServeOnly {
+	if mode.SkipsVM() || opts.ServeOnly {
 		return
 	}
 	identity, err := git.ResolveIdentity(".")

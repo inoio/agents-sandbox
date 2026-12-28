@@ -650,6 +650,9 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 	if !fakeLearn.finishInput.StrictTransfer {
 		t.Error("the after-run did not get the strict transfer switch")
 	}
+	if !fakeLearn.finishInput.ProvisionHostConfig {
+		t.Error("the after-run did not get the provision-host-config switch")
+	}
 }
 
 func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T) {
@@ -798,6 +801,109 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 	if !warnContains(ui, "observation channel is unavailable") {
 		t.Errorf("WarnCalls = %v, want the passive-fallback warning", ui.WarnCalls)
 	}
+}
+
+func TestRunLearnRejectsSOCKS4BeforeStartingOrPreparing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	var beginCalled, prepareCalled bool
+
+	originalBegin, originalPrepare := learnBegin, prepareSandbox
+	learnBegin = func(network.Policy) (learnSession, error) {
+		beginCalled = true
+		return nil, errors.New("unexpected observation start")
+	}
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		prepareCalled = true
+		return nil, errors.New("unexpected VM preparation")
+	}
+	t.Cleanup(func() { learnBegin, prepareSandbox = originalBegin, originalPrepare })
+
+	err := Run(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{
+			Learn: true,
+			Agent: "opencode2",
+			Network: network.Policy{
+				Profiles: []network.Profile{network.ProfileNone},
+				Proxy: network.Proxy{
+					Protocol: network.ProxySOCKS4,
+					Address:  "127.0.0.1:1080",
+				},
+			},
+		}),
+		options.ModeRun,
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "socks4") {
+		t.Fatalf("Run error = %v, want the unsupported SOCKS4 message", err)
+	}
+	if beginCalled || prepareCalled {
+		t.Errorf("learnBegin called = %v, prepareSandbox called = %v; want both false", beginCalled, prepareCalled)
+	}
+}
+
+func TestRunOnlyPreflightsProxyForActiveLearning(t *testing.T) {
+	t.Run("regular run keeps runtime SOCKS4 support", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		prepareErr := errors.New("stop after verifying preflight")
+		prepareCalled := false
+		originalPrepare := prepareSandbox
+		prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+			prepareCalled = true
+			return nil, prepareErr
+		}
+		t.Cleanup(func() { prepareSandbox = originalPrepare })
+
+		err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+			Agent: "opencode2",
+			Network: network.Policy{
+				Profiles: []network.Profile{network.ProfileNone},
+				Proxy: network.Proxy{
+					Protocol: network.ProxySOCKS4,
+					Address:  "127.0.0.1:1080",
+				},
+			},
+		}), options.ModeRun, &termiotest.Mock{})
+		if !errors.Is(err, prepareErr) {
+			t.Fatalf("Run error = %v, want prepare failure", err)
+		}
+		if !prepareCalled {
+			t.Error("ordinary run was refused by the learn-only proxy preflight")
+		}
+	})
+
+	t.Run("learning preview does not start a channel", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		previewCalled := false
+		originalPreview, originalPrepare := previewSandbox, prepareSandbox
+		previewSandbox = func(context.Context, options.RunOptions, termio.Logger) (prepare.Preview, error) {
+			previewCalled = true
+			return prepare.Preview{}, nil
+		}
+		prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+			t.Error("preview prepared a VM")
+			return nil, errors.New("unexpected VM preparation")
+		}
+		t.Cleanup(func() { previewSandbox, prepareSandbox = originalPreview, originalPrepare })
+
+		err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+			Learn: true,
+			Agent: "opencode2",
+			Network: network.Policy{
+				Profiles: []network.Profile{network.ProfileNone},
+				Proxy: network.Proxy{
+					Protocol: network.ProxySOCKS4,
+					Address:  "127.0.0.1:1080",
+				},
+			},
+		}), options.ModePreview, &termiotest.Mock{})
+		if err != nil {
+			t.Fatalf("Run preview: %v", err)
+		}
+		if !previewCalled {
+			t.Error("Run did not render the learning preview")
+		}
+	})
 }
 
 // TestRunLearnBaselineFailureWarns pins that a failed baseline capture is a

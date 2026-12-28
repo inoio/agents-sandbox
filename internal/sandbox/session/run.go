@@ -343,6 +343,11 @@ func runServeOnly(
 //
 // Note: Run is called from cli.go after all flags are resolved.
 func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI) error {
+	if opts.Learn && !mode.Previews() {
+		if err := channel.ValidateObservationProxy(opts.Network.Proxy); err != nil {
+			return err
+		}
+	}
 	// The never-widen diff compares against the pre-overlay policy, so capture it
 	// before learn.Begin injects the proxy address and upstream CA.
 	var base network.Policy
@@ -432,6 +437,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI)
 
 			BeforePrompt:   guard.release,
 			StrictTransfer: opts.StrictConfigTransferEnabled,
+
+			ProvisionHostConfig: opts.ProvisionsHostConfig(),
 		})
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)

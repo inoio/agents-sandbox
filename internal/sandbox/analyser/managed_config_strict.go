@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,7 +27,10 @@ import (
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
 // the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was. An
+// per-slug managed config, leaving every other setting there as it was.
+// Without any config snippet that file is created only if it displaces no
+// config the sandbox gets now. The finding stores the secrets of the literal
+// credentials it writes, before the config. An
 // unreviewed setting is never written, and named when the session changed it. A
 // refused unit, a missing baseline, or a credential that will not become a
 // secret is reported, by file and location and never by value, and yields no
@@ -73,30 +77,14 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	changes := withoutLayerOwned(f, layers.project, result.Changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
 	missing := missingMembers(f.BaselineMembers, files)
-	if f.refusesMissingMembers(missing, layers) {
-		return nil, nil
-	}
 	changes = withoutMissingMemberSettings(f, missing, changes)
-	// Without a snippet the whole effect is written, so a removal alone is a
-	// write too; a snippet is patched leaf by leaf and keeps what it holds. The
-	// baseline does not tell which member held a removed setting, so with
-	// another member a removal alone writes nothing: it may not be the managed
-	// file's.
-	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0) {
+	if len(changes) == 0 || !layers.snippets && f.refusesFirstSnippet(policy, layers.perSlugFile) ||
+		f.refusesRestoredProvider(policy, result, missing, changes) {
 		return nil, nil
 	}
-	if f.refusesRestoredProvider(policy, result, missing, changes) || f.refusesWholeEffect(result, layers, others) {
-		return nil, nil
-	}
-	var write *strictWrite
-	var err error
-	if layers.snippets {
-		write, err = f.snippetWrite(layers, result, changes, policy.SpellingPairs())
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		write = f.wholeEffectWrite(result, others)
+	write, err := f.snippetWrite(layers, result, changes, policy.SpellingPairs())
+	if err != nil {
+		return nil, err
 	}
 	write, provisioning, err := f.provisionIntegrations(layers, result, write, policy.SpellingPairs())
 	if err != nil {
@@ -105,19 +93,22 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if write == nil {
 		return nil, nil
 	}
-	return f.strictConfigFinding(policy.ManagedFile(), layers, write, result, provisioning), nil
+	return f.strictConfigFinding(policy, layers, write, result, provisioning), nil
 }
 
 func (f ManagedConfigFacts) strictConfigFinding(
-	managedFile string, layers *snippetLayers, write *strictWrite, result transfer.WriteBackResult, provisioning string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, write *strictWrite, result transfer.WriteBackResult,
+	provisioning string,
 ) []Finding {
-	requires, ok := f.requiredSecrets(write.credentials)
+	secrets, ok := f.secretWrites(policy, write.credentials)
 	if !ok {
 		return nil
 	}
-	requires = sortedUnique(append(requires, referencedNames(write.written)...))
-	finding := newManagedConfigFinding(managedFile, write.content, requires)
+	requires := sortedUnique(referencedNames(write.written))
+	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = write.replaces
+	finding.Writes[0].ManagedConfig().CreatesFirstSnippet = !layers.snippets
+	finding.Writes[0].ManagedConfig().ProvisionHostConfig = f.ProvisionHostConfig
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
@@ -130,6 +121,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
+	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
 }
 
@@ -189,6 +181,7 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
+	changes = f.withoutSettingsChangedSinceBaseline(layers, existing, changes, spellingPairs)
 	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
@@ -208,7 +201,6 @@ func (f ManagedConfigFacts) snippetWrite(
 // provisionIntegrations returns write with the digest of the launch its
 // integration additions were verified for. When that launch cannot be verified,
 // it returns the write without them, or nil when nothing else is left.
-// Integrations are written to a snippet only.
 func (f ManagedConfigFacts) provisionIntegrations(
 	layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite, spellingPairs [][2]string,
 ) (*strictWrite, string, error) {
@@ -225,36 +217,6 @@ func (f ManagedConfigFacts) provisionIntegrations(
 	}
 	remaining, err := f.snippetWrite(layers, result, rest, spellingPairs)
 	return remaining, "", err
-}
-
-// wholeEffectWrite writes the whole checked effect: without a snippet the
-// launcher provisioned the drop-in copy, which the written snippet replaces on
-// the next run. It leaves out the settings the unit's other files hold.
-func (f ManagedConfigFacts) wholeEffectWrite(
-	result transfer.WriteBackResult, others []memberDocument,
-) *strictWrite {
-	effect := withoutMemberSettings(result.Effect, others)
-	if transfer.HasConfiguredIntegrations(effect) {
-		f.warnf("Did not update the managed config: without a launcher config snippet, saving these settings would " +
-			"copy an MCP server or plugin from the session into the managed config. Configure it in a launcher snippet, " +
-			"then start a new learning session.")
-		return nil
-	}
-	content, ok := encodedConfig(f, effect)
-	if !ok {
-		return nil
-	}
-	// Consent follows the changes actually serialized, including any paths the
-	// full-effect write retains despite earlier filtering of proposed changes.
-	changes := slices.DeleteFunc(slices.Clone(result.Changes), func(change []string) bool {
-		return lookupTransferPath(effect, change) == nil
-	})
-	return &strictWrite{
-		content: content, replaces: ManagedConfigAbsent, changes: changes,
-		written:     []*configdecode.TransferValue{effect.Root},
-		credentials: outsideMembers(result.Credentials, credentialPath, others),
-		references:  outsideMembers(result.References, referencePath, others),
-	}
 }
 
 // effectAt returns the effect's value at each changed path.
@@ -322,21 +284,44 @@ func pathWritten(keyPath []string, changes [][]string) bool {
 	})
 }
 
-// requiredSecrets returns the secrets the replaced literals need, and false
-// after reporting when one will not be proposed: its placeholder would reach
-// the managed config with no declaration behind it.
-func (f ManagedConfigFacts) requiredSecrets(credentials []readback.Credential) ([]string, bool) {
-	proposed := stringSet(f.SecretEnvVars)
-	var names []string
+// secretWrites returns one secret write per env-var name of the credentials,
+// each holding the value read at its setting. False after reporting when a name
+// cannot be stored: its sources disagree on value, host, or header scope, or it
+// has no host.
+func (f ManagedConfigFacts) secretWrites(
+	policy transfer.WriteBackPolicy, credentials []readback.Credential,
+) ([]Write, bool) {
+	claims := f.ReadBack
+	claims.Static = append(outsideUnit(policy, f.ReadBack.Static), credentials...)
+	scanned, claimed := conflictedEnvVars(f.ReadBack), conflictedEnvVars(claims)
+	//exhaustruct:ignore // the credentials alone, without an observation or attribution
+	walked := SessionFacts{ReadBack: readback.ReadBack{Static: credentials}}
+	values := map[string]string{}
 	for _, credential := range credentials {
-		if !proposed[credential.EnvVar] {
-			f.warnf("Did not update the managed config: it holds a credential for %s that is not proposed as a "+
-				"secret. It stays as it was.", credential.EnvVar)
+		values[credential.EnvVar] = credential.Value
+	}
+	var writes []Write
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if scanned[name] || claimed[name] {
+			f.warnf("Did not update the managed config: the credential for %s differs in value, host, or header "+
+				"scope between its sources. It stays as it was.", name)
 			return nil, false
 		}
-		names = append(names, credential.EnvVar)
 	}
-	return sortedUnique(names), true
+	for _, finding := range walked.secretFindings(nil) {
+		write := finding.Writes[0]
+		secret := write.Secret()
+		secret.Value = values[secret.EnvVar]
+		write.Text = secret.EnvVar + " becomes an env secret for " + strings.Join(secret.Hosts, ", ") +
+			", in the per-slug user config (every clone of the remote)."
+		writes = append(writes, write)
+	}
+	if len(writes) != len(values) {
+		f.warnf("Did not update the managed config: it holds a credential without a host to limit it to. " +
+			"It stays as it was.")
+		return nil, false
+	}
+	return writes, true
 }
 
 // withoutLayerOwned drops, after reporting it, each change at a path the
@@ -421,19 +406,6 @@ func missingMembers(provisioned []string, files []transfer.UnitFile) []string {
 	})
 }
 
-// refusesMissingMembers reports, after saying why, that the write-back must not
-// write whole: without a snippet the config written here replaces the drop-in
-// and would set again what a deleted provisioned member holds.
-func (f ManagedConfigFacts) refusesMissingMembers(missing []string, layers *snippetLayers) bool {
-	if len(missing) == 0 || layers.snippets {
-		return false
-	}
-	f.warnf("Did not update the managed config: the session deleted %s, which the launcher provisions and "+
-		"which may set settings the whole config written here would set again. Restore it, then start a new "+
-		"learning session.", strings.Join(missing, ", "))
-	return true
-}
-
 // withoutMissingMemberSettings drops, after reporting it, each change at a
 // setting the launcher provisioned. A provisioned member the session deleted
 // holds its settings no more, and the baseline does not tell which of them it
@@ -493,43 +465,6 @@ func withoutOtherMembers(
 	return kept
 }
 
-// withoutMemberSettings returns a copy of the effect without the settings the
-// members hold, dropping a container left empty by their removal. The members
-// are disjoint from the rest of the effect, which the unit merge checked.
-func withoutMemberSettings(
-	effect *configdecode.TransferDocument, members []memberDocument,
-) *configdecode.TransferDocument {
-	root := cloneTransferValue(effect.Root)
-	for _, member := range members {
-		removeSettings(root, member.document.Root)
-	}
-	return &configdecode.TransferDocument{Format: effect.Format, Root: root}
-}
-
-// removeSettings removes from target every leaf the source object holds,
-// descending into objects both hold.
-func removeSettings(target, source *configdecode.TransferValue) {
-	for _, sourceMember := range source.Members {
-		index := slices.IndexFunc(target.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == sourceMember.Key
-		})
-		if index < 0 {
-			continue
-		}
-		child := target.Members[index].Value
-		// The unit merge refused any other overlap, so a source object's
-		// counterpart is an object too.
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a source scalar's counterpart is a scalar, which has no members to remove and is deleted either way"
-		if sourceMember.Value.Kind == configdecode.TransferObject {
-			removeSettings(child, sourceMember.Value)
-			if len(child.Members) > 0 {
-				continue
-			}
-		}
-		target.Members = slices.Delete(target.Members, index, index+1)
-	}
-}
-
 // cloneTransferValue deep-copies a transfer tree.
 func cloneTransferValue(value *configdecode.TransferValue) *configdecode.TransferValue {
 	clone := *value
@@ -544,19 +479,6 @@ func cloneTransferValue(value *configdecode.TransferValue) *configdecode.Transfe
 		clone.Elements = append(clone.Elements, cloneTransferValue(element))
 	}
 	return &clone
-}
-
-// outsideMembers keeps the credentials or references no other member holds.
-func outsideMembers[T any](items []T, pathOf func(T) []string, members []memberDocument) []T {
-	var kept []T
-	for _, item := range items {
-		if !slices.ContainsFunc(members, func(member memberDocument) bool {
-			return lookupTransferPath(member.document, pathOf(item)) != nil
-		}) {
-			kept = append(kept, item)
-		}
-	}
-	return kept
 }
 
 // snippetLayers is what the host's snippet directories hold for the agent,
@@ -673,6 +595,70 @@ func snippetAfter(perSlugDir, managedName, pattern string) (string, bool) {
 // per-slug config in place. A seam: the snippets were read once already, so a
 // test substitutes a merge that fails now.
 var mergeProvisioned = configmerge.BuildMergedOverriding
+
+// withoutSettingsChangedSinceBaseline drops, after reporting it, each change at
+// a setting the snippets, existing being the per-slug one, no longer hold as the
+// baseline does: writing it would discard what was set, or removed, since the
+// session started. None after reporting when the merge cannot be read.
+func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
+	layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string, spellingPairs [][2]string,
+) [][]string {
+	// A document the merge parsed always encodes.
+	encoded, _ := configdecode.Encode(existing)
+	current := f.provisionedWith(layers, string(encoded))
+	if current == nil {
+		return nil
+	}
+	var kept, outdated [][]string
+	for _, change := range changes {
+		// The MCP group is added only to an empty slot, which the integration
+		// conflicts check, and another unit file may hold the empty one.
+		if slices.Equal(change, []string{"mcp"}) ||
+			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) {
+			kept = append(kept, change)
+		} else {
+			outdated = append(outdated, change)
+		}
+	}
+	if len(outdated) > 0 {
+		f.warnf("Did not save %d changed setting(s) your agents-sandbox config no longer holds as when the session "+
+			"started: %s. Start a new learning session to change them.", len(outdated), joinedPaths(outdated))
+	}
+	return kept
+}
+
+// holdsBaseline reports whether current holds keyPath, absence included, as the
+// baseline does, and no plain value above it that the baseline does not.
+func (f ManagedConfigFacts) holdsBaseline(current *configdecode.TransferDocument, keyPath []string) bool {
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="depth 0 is the root, always an object, which the loop passes over"
+	for depth := 1; depth <= len(keyPath); depth++ {
+		node := lookupTransferPath(current, keyPath[:depth])
+		// An object or a gap above the setting says nothing about its value.
+		if depth < len(keyPath) && (node == nil || node.Kind == configdecode.TransferObject) {
+			continue
+		}
+		if comparison, _ := f.Baseline.Compare(keyPath[:depth], node); comparison != transfer.NodeEqual {
+			return false
+		}
+	}
+	return true
+}
+
+// holdsBaselineSpelling is holdsBaseline for the other spelling of keyPath,
+// which writing keyPath removes.
+func (f ManagedConfigFacts) holdsBaselineSpelling(
+	current *configdecode.TransferDocument, keyPath []string, spellingPairs [][2]string,
+) bool {
+	name := strings.Join(keyPath, ".")
+	for _, pair := range spellingPairs {
+		for index, spelling := range pair {
+			if spelling == name && !f.holdsBaseline(current, strings.Split(pair[1-index], ".")) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // survivingChanges returns the changes whose value the next provisioning keeps:
 // the snippets of every scope merge in order with the patched per-slug config

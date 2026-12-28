@@ -15,11 +15,11 @@ session needed.
 > **Note:** A learning session observes your traffic to work out which services you reached and which keys carried the
 > requests. It runs only when you ask for it, and it saves nothing without your acceptance.
 
-> **Experimental:** Learn mode is experimental and off by default. Enable it with
-> `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true` in your config file. While it is off,
-> `agents-sandbox run --learn` and `agents-sandbox config learn` refuse, naming the toggle, and the first-run menu
-> described in [Your first run](#your-first-run) is not shown. `agents-sandbox config harden` stays available without the
-> toggle.
+> **Experimental:** Learn mode is experimental. `agents-sandbox run --learn` turns it on for that run, even with
+> `experimental.learn-mode: false` in your config, and `agents-sandbox config learn` and the offer to continue an
+> unfinished session work without any setting. The first-run menu described in [Your first run](#your-first-run) and
+> `agents-sandbox run --setup` are off by default. Enable them with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+> `experimental.learn-mode: true` in your config file.
 
 ## Quick reference
 
@@ -494,13 +494,23 @@ agent reads itself, such as `opencode.json`, `.mcp.json`, `.claude/settings.json
 searched.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
-`prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
-whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
-and so is a file with a line such as `export OPENAI_API_KEY=...`. For opencode2, Claude Code, and Codex, a file or
+`prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied without asking. For a skill that also holds scripts
+or other files, agents-sandbox lists its files and asks whether to copy it; the default is no. After a yes it copies the
+whole skill with its file permissions, and the agent can run the scripts in the sandbox. It does not review them. A skill
+with scripts is skipped when it holds a symlink or a dotfile such as `.env` or `.netrc`, and so is anything that changes
+while setup asks.
+`.git`, `node_modules`, `__pycache__`, and `.DS_Store` are never copied, so a script that needs installed packages needs
+them installed again in the sandbox.
+
+A file with a line such as `export OPENAI_API_KEY=...` is skipped, and a skill holding one is skipped whole. So is a
+skill with a file other than Markdown that is not text, such as an image, because it cannot be checked for secrets. To
+use a skipped skill, copy it yourself or use
+[drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
+that already has a managed copy is kept. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
 reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
@@ -519,11 +529,20 @@ To revisit setup or retry a refused host import after a launcher update, run `ag
 interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
-Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config
+Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
 (including config supplied by `home:`) or displace a legacy agent config directory, the menu names the conflict and
-leaves out the host-import choice. A conflict detected later also prevents the import. A retry imports config files
-only, so it leaves instruction files in
-the sandbox alone. It uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
+imports no config. A conflict detected later also prevents it.
+
+The host import then still copies your instruction files and skills, also when your host has nothing else, and asks
+again about each skill with scripts. It copies a
+file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
+keeps. A file inside a symlinked subdirectory of your agent config dir is not written and is named as kept too. A copy is
+mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created
+there. Nothing is copied where that would displace a legacy agent config directory or go through a
+symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of
+yours on the host cannot be read, because it could not be checked for your secrets.
+
+The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
 review after the session. Both learning choices keep your existing
 `provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
 for this run; answering no disables raw provisioning for this run even if you enabled it in your config.
@@ -546,8 +565,12 @@ agents-sandbox run --learn
 
 During the session, agents-sandbox routes the sandbox's network traffic through a proxy it owns and reads the sandbox
 home back afterwards. The proxy sees which destinations the session reached and which credential each request carried.
-The read-back finds the config files the session changed and the secrets in the sandbox home. The proxy verifies the
-upstream TLS certificate; if a private CA intercepts your host's egress, see the
+The observation proxy uses `http.Transport.Proxy` for a configured `http-connect` or `socks5` proxy, including its
+credentials; without one, it dials HTTP(S) upstream directly. Plain `http://` requests go to an `http-connect` proxy in
+absolute form, so a CONNECT-only proxy refuses them; they are never dialled directly. Raw non-HTTP CONNECT tunnels are
+refused rather than dialled directly. Learning refuses to start with `socks4`. The read-back
+finds the config files the session changed and the secrets in the sandbox home. The proxy verifies the upstream TLS
+certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
@@ -609,8 +632,7 @@ so every clone of it shares the same settings. It proposes:
   when the session started, and only the settings the session added or changed in opencode2's `opencode.jsonc` are
   saved, into the per-slug `opencode.jsonc`. A setting an earlier session left in the sandbox home and that was not
   saved then counts as a change too. The file's other settings stay, but it is rewritten: comments and
-  formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
-  config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
+  formatting are not kept.
 
   Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
   or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
@@ -621,20 +643,18 @@ so every clone of it shares the same settings. It proposes:
   because another snippet can supply its endpoint in the final merged config. API-key consent still names its checked
   host. Adding a reviewed MCP server (Context7 or GitHub) or Fro Bot plugin to a group that was absent or empty at the
   start and still is in your managed config and its snippets also requires consent.
-  These additions require a launcher snippet and no config sibling such as an `opencode.json` supplied by `home:`
+  These additions require that there is no config sibling such as an `opencode.json` supplied by `home:`
   or eligible for direct host provisioning, even when direct host provisioning is off. Write-back also skips these
   additions, and still offers the session's other settings, if a launcher `env` or secret file sets `HOME`,
   `XDG_CONFIG_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, or `OPENCODE_CONFIG_CONTENT`. In those cases, configure
   the integration manually in the config you use, or remove the override and start a fresh learning session. This
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
-  deciding, it saves nothing from the proposal. Without any launcher snippet, the
-  launcher would save a full copy of the session config, so it refuses that write if the copy contains an MCP server
-  or plugin, even if the session left it unchanged. An empty native `mcp.servers` map counts as empty.
+  deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
   One question names the additions even under **Save all** and defaults
   to **Skip**. The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
-  config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. Otherwise a
+  config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
@@ -650,13 +670,28 @@ so every clone of it shares the same settings. It proposes:
   of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
   session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
 
+  A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
+  started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or
+  `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
+  session to change it.
+
+  For both agents, a key written in the agent's config is stored as a secret only with the setting that holds it: one
+  question covers both, and a refused config, a setting that is left out or a declined question stores no key. If an
+  `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
+  the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
+  it stays on your host and a retry reuses it.
+
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
   one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
-  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
-  you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
-  and the warning names the file to create.
+  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself.
+
+  If you have no agents-sandbox config for the agent yet, the changes go into a new file, unless it would replace
+  config the sandbox gets without it, such as a file from a `home:` mapping. Then nothing is saved and the warning
+  names the file to create yourself. With `provision-host-config: true` and a host config that is copied into the
+  sandbox, nothing is saved either: import your host config with `agents-sandbox run --agent <agent> --setup`, then
+  set `provision-host-config: false`.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a
