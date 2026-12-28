@@ -310,6 +310,45 @@ func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestImportedCredentialAbsenceCheckDoesNotWriteCredentialToShellHistory(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash is not installed: %v", err)
+	}
+
+	root := t.TempDir()
+	homeBase := t.TempDir()
+	vmHome := driver.HomeDir(homeBase)
+	if err := os.MkdirAll(vmHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "launcher")
+	launcherScript := "#!/bin/sh\n" +
+		"export PS1='dev@journey$ '\n" +
+		"export HISTFILE=\"$HOME/.bash_history\"\n" +
+		"exec " + shellQuote(bashPath) + " --noprofile --norc -i\n"
+	if err := os.WriteFile(launcher, []byte(launcherScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	context := &Context{
+		TB: t, Root: root, Binary: launcher, Agent: claudeCodeAgentName,
+		Spec: driver.Specs[claudeCodeAgentName], Home: homeBase, Project: root,
+	}
+	if err := StepAssertImportedCredentialAbsentFromVM().Run(context); err != nil {
+		t.Fatalf("credential absence check: %v", err)
+	}
+
+	history, err := os.ReadFile(filepath.Join(vmHome, ".bash_history"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read shell history: %v", err)
+	}
+	credential := upstreamAuths[claudeCodeAgentName].value
+	if strings.Contains(string(history), credential) {
+		t.Errorf("the credential absence command was written to .bash_history")
+	}
+}
+
 func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
 	command, err := hostCredentialAbsenceCommand([]string{"host-key-value"})
 	if err != nil {
