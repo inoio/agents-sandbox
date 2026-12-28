@@ -664,3 +664,35 @@ func TestRunShellCommandWithoutHistoryRequiresMarkerSupport(t *testing.T) {
 		t.Errorf("runShellCommandWithoutHistory = %d, %v; want the marker-support error", code, err)
 	}
 }
+
+func TestRequireShellSuccessReportsTheShellFailure(t *testing.T) {
+	failure := errors.New("no shell")
+	err := requireShellSuccess(&Context{TB: t}, func(*Context, string) (int, *driver.Session, error) {
+		return 0, nil, failure
+	}, "true", "checking")
+	if !errors.Is(err, failure) {
+		t.Errorf("error = %v, want %v", err, failure)
+	}
+}
+
+func TestRequireShellSuccessReportsTheExitCodeAndOutput(t *testing.T) {
+	session := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf guest-output")
+	if _, err := session.WaitExit(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	session.DrainOutput(time.Minute)
+	var command string
+	runShell := func(_ *Context, got string) (int, *driver.Session, error) {
+		command = got
+		return 3, session, nil
+	}
+
+	err := requireShellSuccess(&Context{TB: t}, runShell, "false", "checking")
+
+	if want := `checking exited 3: "guest-output"`; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %s", err, want)
+	}
+	if command != "false" {
+		t.Errorf("command = %q, want %q", command, "false")
+	}
+}

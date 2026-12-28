@@ -42,6 +42,13 @@ var strictClaudeSaveJourney = Journey{
 		And(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
 		Then(StepAssertClaudeSettingsSaved()),
+		And(StepPlantOldHomeSentinel()),
+		When(StepStopVM()),
+		And(StepResetHomeVolume()),
+		And(StepLaunch("run")),
+		Then(StepWaitReady()),
+		And(StepAssertClaudeSettingsInNewHome()),
+		When(StepQuitToExit()),
 	},
 }
 
@@ -84,6 +91,27 @@ func StepAssertClaudeSettingsSaved() Step {
 				return err
 			}
 			return claudeSavedSettingsProblem(files)
+		},
+	})
+}
+
+// StepAssertClaudeSettingsInNewHome checks the restarted VM has no old-home
+// sentinel and holds the saved settings.
+func StepAssertClaudeSettingsInNewHome() Step {
+	return stepAssertClaudeSettingsInNewHomeWithRunner(runInShellAside)
+}
+
+func stepAssertClaudeSettingsInNewHomeWithRunner(runShell worktreeShellRunner) Step {
+	return AsCheck(Step{
+		Name: "the VM's new home has no old-home sentinel and holds the saved model and effort level",
+		Run: func(c *Context) error {
+			settingsPath := shellQuote(claudeGuestSettings)
+			command := "test ! -e " + shellQuote(oldHomeSentinelPath) +
+				" && test -f " + settingsPath +
+				" && grep -qF " + shellQuote(`"model": "`+claudeSaveModel+`"`) + " " + settingsPath +
+				" && grep -qF " + shellQuote(`"effortLevel": "`+claudeSaveEffort+`"`) + " " + settingsPath
+			return requireShellSuccess(c, runShell, command,
+				"checking the new home for no old-home sentinel and the saved model and effort level")
 		},
 	})
 }

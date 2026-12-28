@@ -215,6 +215,14 @@ Scenario: strict-config-write-back
   And the user answers the exit prompt with Save all
   # check
   Then the per-slug managed config holds only the changed setting
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved compaction setting
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## strict-config-seed
@@ -412,6 +420,14 @@ Scenario: strict-claude-save
   And the user answers the exit prompt with Save all
   # check
   Then the per-slug managed settings hold the model and its effort level
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved model and effort level
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## strict-codex-seed
