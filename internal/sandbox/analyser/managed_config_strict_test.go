@@ -1790,6 +1790,15 @@ func TestStrictWriteBackKeepsASettingAddedSinceTheSessionStarted(t *testing.T) {
 	}
 }
 
+func TestStrictWriteBackDoesNotRestoreASettingRemovedSinceTheSessionStarted(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%"}}`, `{"compaction":{"buffer":"2%"}}`)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "`compaction.buffer`")
+}
+
 // Writing one spelling of a pair removes the other, so that one must be as the
 // session started too.
 func TestStrictWriteBackKeepsASpellingChangedSinceTheSessionStarted(t *testing.T) {
