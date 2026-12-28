@@ -329,6 +329,61 @@ func TestProvisionRemovesStalePaths(t *testing.T) {
 	}
 }
 
+func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
+	const bindMount = "/home/dev/.config/opencode"
+	sibling := bindMount + "/config.json"
+	retired := bindMount + "/service.json"
+	nearby := "/home/dev/.config/opencode-old/stale.json"
+	fs := msbtest.NewTestFS(map[string][]byte{
+		sibling: []byte(`{"host":"sibling"}`),
+		retired: []byte(`{"host":"retired"}`),
+		nearby:  []byte(`{"host":"nearby"}`),
+	})
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+	cf := &ConfigFiles{
+		BindMountTargets: []string{bindMount},
+		Remove:           []string{sibling, nearby},
+		Retired:          []string{retired},
+	}
+
+	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	if !slices.Equal(fs.Removed, []string{nearby}) {
+		t.Errorf("removed = %v, want only the path outside the bind mount", fs.Removed)
+	}
+	for path, want := range map[string]string{
+		sibling: `{"host":"sibling"}`,
+		retired: `{"host":"retired"}`,
+	} {
+		if got := string(fs.Contents[path]); got != want {
+			t.Errorf("%s = %q, want mounted file %q unchanged", path, got, want)
+		}
+	}
+}
+
+func TestIsMountedPath(t *testing.T) {
+	const bindMount = "/home/dev/.config/opencode"
+	for _, test := range []struct {
+		name string
+		path string
+		want bool
+	}{
+		{name: "empty", path: "", want: false},
+		{name: "target", path: bindMount, want: true},
+		{name: "descendant", path: bindMount + "/opencode.json", want: true},
+		{name: "prefix sibling", path: bindMount + "-old/opencode.json", want: false},
+		{name: "parent", path: filepath.Dir(bindMount), want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isMountedPath(test.path, []string{bindMount}); got != test.want {
+				t.Errorf("isMountedPath(%q) = %t, want %t", test.path, got, test.want)
+			}
+		})
+	}
+}
+
 // TestProvisionWritesProvisioned verifies that Provision writes the default
 // drop-in copy just like home files.
 func TestProvisionWritesProvisioned(t *testing.T) {
