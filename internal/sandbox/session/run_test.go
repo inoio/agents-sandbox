@@ -650,6 +650,9 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 	if !fakeLearn.finishInput.StrictTransfer {
 		t.Error("the after-run did not get the strict transfer switch")
 	}
+	if !fakeLearn.finishInput.ProvisionHostConfig {
+		t.Error("the after-run did not get the provision-host-config switch")
+	}
 }
 
 func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T) {

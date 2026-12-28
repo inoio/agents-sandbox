@@ -494,8 +494,9 @@ func reviewLearnedSession(
 
 	//exhaustruct:ignore // the zero policy resolves to the default (public) profile
 	current := network.Policy{}
-	strictTransfer := false
+	strictTransfer, provisionHostConfig := false, false
 	if r != nil {
+		provisionHostConfig = r.ProvisionHostConfig()
 		current = r.Config().NetworkFor(agentName).Effective()
 		strictTransfer = r.Config().Experimental.StrictConfigTransfer
 	}
@@ -513,6 +514,8 @@ func reviewLearnedSession(
 		Current:      current,
 
 		StrictTransfer: strictTransfer,
+
+		ProvisionHostConfig: provisionHostConfig,
 	}
 	summary, err := learnAnalyse(cmd.Context(), analysis, ui, options.ModeRun, nil)
 	if err != nil {

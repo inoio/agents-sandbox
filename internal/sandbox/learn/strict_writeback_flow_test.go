@@ -39,6 +39,7 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	home := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
 	testutil.WriteFile(t, home, configPath, `{"share":"manual","compaction":{"buffer":"2%"}}`)
+	writeShareSnippet(t)
 	lockPath := filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName)
 	origRead, origApply := readBack, applyFindings
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
@@ -82,14 +83,22 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	writes, ui := analyseWrites()
 
 	require.Len(t, writes, 1)
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig().Content),
-		"without a snippet the write holds the whole checked effect")
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig().Content))
 	require.Empty(t, ui.WarnCalls)
 
 	require.NoError(t, ClearSession(key))
 	writes, ui = analyseWrites()
 	require.Empty(t, writes, "no baseline, no strict write-back")
 	require.Len(t, ui.WarnCalls, 1)
+}
+
+// writeShareSnippet writes the snippet the recorded baseline was provisioned
+// from.
+func writeShareSnippet(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	testutil.WriteFile(t, dir, "opencode.jsonc", `{"share":"manual"}`)
 }
 
 func managedConfigWrites(findings []analyser.Finding) []analyser.Write {
@@ -318,6 +327,7 @@ func strictSession(t *testing.T) (state.Key, string) {
 	home := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o750))
 	testutil.WriteFile(t, home, configPath, `{"share":"manual","compaction":{"buffer":"2%"}}`)
+	writeShareSnippet(t)
 	origRead, origApply := readBack, applyFindings
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
 	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {

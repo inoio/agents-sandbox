@@ -50,6 +50,9 @@ type ManagedConfigFacts struct {
 	// BaselineHeld are the path digests the user patterns held in the
 	// provisioned config; the session may not remove one.
 	BaselineHeld []string
+	// ProvisionHostConfig is whether provisioning copies the agent's host
+	// config files into the VM.
+	ProvisionHostConfig bool
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent

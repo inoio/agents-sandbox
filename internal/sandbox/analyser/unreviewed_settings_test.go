@@ -71,51 +71,11 @@ func TestStrictWriteBackNamesAWithheldChange(t *testing.T) {
 	require.Contains(t, ui.WarnCalls[0], "`provider.openai.name`: it depends on a setting")
 }
 
-// Without a snippet the whole effect replaces the drop-in, so a setting left out
-// of it would be lost.
-func TestStrictWriteBackWithoutASnippetRefusesBesideAnUnreviewedSetting(t *testing.T) {
-	facts, ui := strictFacts(t, `{`+managedAgents+`}`, `{`+managedAgents+`,"model":"openai/gpt-4o"}`)
-
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "Create `"+filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc")+"`")
-}
-
-func TestStrictWriteBackWithoutASnippetSaysNothingWhenOnlyUnreviewedSettingsAreThere(t *testing.T) {
+func TestStrictWriteBackSaysNothingWhenOnlyUnchangedUnreviewedSettingsAreThere(t *testing.T) {
 	facts, ui := strictFacts(t, `{`+managedAgents+`}`, `{`+managedAgents+`}`)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Empty(t, ui.WarnCalls)
-}
-
-func TestStrictWriteBackWithoutASnippetIgnoresAnotherFilesUnreviewedSetting(t *testing.T) {
-	facts, ui := strictFacts(t, `{`+managedAgents+`}`, `{"model":"openai/gpt-4o"}`)
-	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{`+managedAgents+`}`)
-
-	findings := managedConfigFindings(t, facts)
-
-	require.JSONEq(t, `{"model":"openai/gpt-4o"}`, managedContent(t, findings))
-	require.Empty(t, ui.WarnCalls)
-}
-
-func TestStrictWriteBackWithoutASnippetRefusesAnUnreviewedSettingBesideAnotherFile(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{`+managedAgents+`,"model":"openai/gpt-4o"}`)
-	facts.Baseline = strictBaseline(t, `{`+managedAgents+`,"compaction":{"auto":true}}`)
-	writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", `{"compaction":{"auto":true}}`)
-
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "without a launcher config snippet")
-}
-
-func TestRefusesWholeEffectForAWithheldChange(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{}`)
-	//exhaustruct:ignore // only the withheld change is read
-	withheld := transfer.WriteBackResult{Dependent: []string{"model"}}
-
-	require.True(t, facts.refusesWholeEffect(withheld, &snippetLayers{}, nil))
-	require.False(t, facts.refusesWholeEffect(withheld, &snippetLayers{snippets: true}, nil))
-	require.Len(t, ui.WarnCalls, 1)
 }
 
 // The host config can change after the launch, so the reviewed change is judged
@@ -165,7 +125,6 @@ func TestStrictWriteBackRefusesAProviderChangeBesideAnEditedProvisionedFile(t *t
 		saved       bool
 	}{
 		"edited":                       {candidate: model, edited: true, provisioned: []string{sibling}, snippet: true},
-		"edited without a snippet":     {candidate: model, edited: true, provisioned: []string{sibling}},
 		"deleted":                      {candidate: model, deleted: true, provisioned: []string{sibling}, snippet: true},
 		"unchanged":                    {candidate: model, provisioned: []string{sibling}, snippet: true, saved: true},
 		"edited but not provisioned":   {candidate: model, edited: true, snippet: true, saved: true},

@@ -123,6 +123,8 @@ type FinishInput struct {
 	BeforePrompt func()
 	// StrictTransfer selects the strict write-back of the agent's config.
 	StrictTransfer bool
+	// ProvisionHostConfig is Analysis.ProvisionHostConfig.
+	ProvisionHostConfig bool
 }
 
 // PreserveForReplay stops an active channel and saves its observation for
@@ -203,6 +205,8 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 		ConfiguredSecrets: r.secrets,
 		HomeKeys:          r.resolvedHomeKeys(),
 		StrictTransfer:    in.StrictTransfer,
+
+		ProvisionHostConfig: in.ProvisionHostConfig,
 	}
 
 	if in.BeforePrompt != nil {

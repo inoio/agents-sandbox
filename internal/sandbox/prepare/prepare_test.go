@@ -1940,27 +1940,6 @@ func TestPersistConfigHashesWarnsOnError(t *testing.T) {
 	}
 }
 
-func TestProvisionHostConfig(t *testing.T) {
-	truePtr := true
-	falsePtr := false
-	cases := []struct {
-		name string
-		opts options.RunOptions
-		want bool
-	}{
-		{name: "nil enables by default", opts: options.RunOptions{Agent: "opencode2"}, want: true},
-		{name: "explicit true", opts: options.RunOptions{ProvisionHostConfig: &truePtr}, want: true},
-		{name: "explicit false", opts: options.RunOptions{ProvisionHostConfig: &falsePtr}, want: false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := provisionHostConfig(tc.opts); got != tc.want {
-				t.Errorf("provisionHostConfig(%+v) = %v, want %v", tc.opts, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	client := &msbtest.MockMsbClient{}

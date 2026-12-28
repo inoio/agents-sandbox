@@ -539,11 +539,19 @@ func planManagedConfigWrite(
 	if refusal := planManagedLayers(managed, opts); refusal != nil {
 		return "", refusal, nil
 	}
+	//exhaustruct:ignore // the checks below only need the host provisioning inputs
+	facts := analyser.ManagedConfigFacts{
+		Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent, Logger: opts.Logger,
+		ProvisionHostConfig: managed.ProvisionHostConfig,
+	}
+	if managed.CreatesFirstSnippet && analyser.FirstSnippetDisplacesHostConfig(facts) {
+		return "", &refusal{
+			note: fmt.Sprintf("managed agent config %s would replace a host config file the launcher copies, or "+
+				"that cannot be checked; it is not written. Start a new learning session to review it.", managed.Name),
+			err: "",
+		}, nil
+	}
 	if managed.IntegrationProvisioning != "" {
-		//exhaustruct:ignore // this check only needs the host provisioning inputs
-		facts := analyser.ManagedConfigFacts{
-			Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent, Logger: opts.Logger,
-		}
 		if analyser.CurrentIntegrationProvisioning(facts, managed) != managed.IntegrationProvisioning {
 			return "", &refusal{
 				note: "the next provisioned agent config changed since review; the managed config is not written. " +

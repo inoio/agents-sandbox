@@ -221,6 +221,10 @@ type ManagedConfigWrite struct {
 	// IntegrationProvisioning is the exact launcher merge for a reviewed
 	// integration write, which must provision no sibling config files.
 	IntegrationProvisioning string
+	// CreatesFirstSnippet marks a write derived while the agent had no config
+	// snippet, and ProvisionHostConfig the switch it was derived under. The
+	// applier refuses it once it would replace a copied host config file.
+	CreatesFirstSnippet, ProvisionHostConfig bool
 }
 
 // ManagedConfigAbsent is ManagedConfigWrite.Replaces for a destination that
