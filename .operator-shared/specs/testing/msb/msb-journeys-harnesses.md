@@ -146,10 +146,11 @@ at the provider. opencode2 imports a literal `provider.anthropic` key and claude
   for every client that attaches. Before the later run the journey drops them: otherwise a `shell` beside claude-code
   overwrites `~/.claude.json`, and with it the approval of the key, and the turn answers `Not logged in`.
 - **Evidence.** The VM's variable does not hold the key; the managed config the harness reads names it by reference
-  (the placeholder, for codex the variable's name), and no file in the VM's home or system config holds it, the shell
-  history aside, which the journey's own checks write. Every turn the stub received came over TLS with the
-  provider's name as SNI and `Host` and carried the key in the provider's header; `env.secret.yaml` limits the secret
-  to that host and its key headers.
+  (the placeholder, for codex the variable's name), and the post-turn closing check finds no raw host key in the VM's
+  home volume or environment. The earlier config check also covers the VM's system config. Credential-bearing shell
+  checks disable history and terminal echo before typing the synthetic key, so `.bash_history` remains part of the
+  home-volume scan. Every turn the stub received came over TLS with the provider's name as SNI and `Host` and carried
+  the key in the provider's header; `env.secret.yaml` limits the secret to that host and its key headers.
 
 ## The login journeys (#875)
 
