@@ -165,11 +165,13 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 }
 
 // Finish tears the channel down, saves the artefact, runs the analysis in this
-// process, prints the summary, and clears the session record. Later, a finding
-// whose write failed, and a review that accepted none of its proposals keep the
-// record for config learn. A passive Run saves an artefact only to keep its
-// session. A run another launcher's ownership refused the session
-// reviews nothing and leaves the owner's record alone.
+// process, prints the summary, and clears the session record. Later keeps the
+// record for config learn, as does a finding whose write failed or a review that
+// accepted none and left a proposal declined or unresolved. Findings skipped
+// only for unchanged, previously saved declines do not keep the record. A passive
+// Run saves an artefact only to keep its session. A run another launcher's
+// ownership refused the session reviews nothing and leaves the owner's record
+// alone.
 func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	observation := r.Stop()
 	if r.ownedElsewhere {
@@ -249,8 +251,8 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 }
 
 // consumeSession clears this run's session record and deletes its capture, and
-// reports whether the record is gone. A record it could not clear keeps its
-// capture.
+// reports whether the record cleared and any capture was deleted. A record it
+// could not clear keeps its capture.
 func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 	if err := r.clearOwnSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
@@ -259,6 +261,7 @@ func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 	if artefactPath != "" {
 		if err := channel.Delete(artefactPath); err != nil {
 			in.UI.Warnf("learn mode: deleting the capture failed: %v", err)
+			return false
 		}
 	}
 	return true

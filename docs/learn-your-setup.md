@@ -583,8 +583,10 @@ When you exit, agents-sandbox reports what it learned and offers four choices:
 | Later | Write nothing and keep the session for [`config learn`](#review-a-session-later) |
 | Discard | Write nothing and forget the session; the sandbox home stays as it is |
 
-Ending the input (`Ctrl-D`) at this question counts as **Later**. If you review, or choose **Save all**, and none of the
-proposed changes is accepted, the session is kept for `config learn` as well.
+Ending the input (`Ctrl-D`) at this question counts as **Later**. If you choose **Review and save** or **Save all** and
+accept nothing, a newly declined or otherwise unresolved proposal keeps the session for `config learn`. A finding skipped
+only because its unchanged decline was saved earlier does not keep the session by itself. A failed write keeps the
+session so you can retry it.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
@@ -773,8 +775,10 @@ learn mode reports the key but doesn't move it when:
 
 ## Review a session later
 
-A session stays recorded when you choose **Later**, when nothing was accepted, when a change could not be written, or
-when the process that started it is gone — you closed the terminal, or the launcher was killed. Review it with:
+A session stays recorded when you choose **Later**, when **Review and save** or **Save all** accepts nothing and leaves a
+proposal newly declined or otherwise unresolved, when a change could not be written, or when the process that started it
+is gone — you closed the terminal, or the launcher was killed. A finding skipped only because its unchanged decline was
+saved earlier does not keep the session by itself. Review it with:
 
 ```console
 agents-sandbox config learn

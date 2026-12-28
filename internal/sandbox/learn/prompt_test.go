@@ -1001,13 +1001,12 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 	}
 }
 
-// TestFinishWarnsWhenDeletingTheCaptureFails pins that a failed capture delete is
-// a warning, not a failed after-run. The save seam returns a non-empty directory,
-// so the delete fails with ENOTEMPTY.
-func TestFinishWarnsWhenDeletingTheCaptureFails(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
+// TestFinishDiscardDoesNotReportSuccessWhenDeletingTheCaptureFails pins that
+// clearing the record does not claim a capture was discarded when deletion fails.
+func TestFinishDiscardDoesNotReportSuccessWhenDeletingTheCaptureFails(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode"}
-	stubFinishAnalysis(t)
+	run := runWithRecordedBaseline(t, k, channel.Observation{})
+	t.Cleanup(run.Close)
 
 	captureDir := filepath.Join(t.TempDir(), "capture.json")
 	if err := os.MkdirAll(captureDir, 0o700); err != nil {
@@ -1019,20 +1018,21 @@ func TestFinishWarnsWhenDeletingTheCaptureFails(t *testing.T) {
 	saveArtefact = func(string, int64, channel.Observation) (string, error) { return captureDir, nil }
 	t.Cleanup(func() { saveArtefact = orig })
 
-	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-	if err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
-	ui := &termiotest.Mock{}
+	ui := choosingUI(exitDiscard)
 
 	if err := run.Finish(context.Background(), FinishInput{
-		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), UI: ui,
+		Key: k, Slug: k.Slug, Agent: k.Agent, Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
 	}); err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
 	if !warnContains(ui, "deleting the capture failed") {
 		t.Errorf("WarnCalls = %v, want the delete-failure warning", ui.WarnCalls)
 	}
+	_, ok, err := ReadSession(k)
+	require.NoError(t, err)
+	require.False(t, ok, "the session record should be cleared")
+	require.FileExists(t, filepath.Join(captureDir, "keep"))
+	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Discarded this learning session.")
 }
 
 // TestFinishWarnsWhenClearingTheSessionFails pins that a failed clear is a
