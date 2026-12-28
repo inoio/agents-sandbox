@@ -1265,6 +1265,38 @@ func TestProbeDockerdReadyForReuseDeadlineExpiryDuringProbeIsInconclusive(t *tes
 	}
 }
 
+// TestProbeDockerdReadyForReuseCancellationBeatsUsageGuidance pins that a
+// caller canceled while the helper returns exit 2 gets the context error
+// rather than recreation guidance from the helper-usage branch.
+func TestProbeDockerdReadyForReuseCancellationBeatsUsageGuidance(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+		onExec: func(context.Context) { cancel() },
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, guesthelper.ErrUsage) {
+		t.Errorf("probeDockerdReadyForReuse() error = %v, must not carry helper-usage guidance", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on caller cancellation")
+	}
+	if !strings.Contains(detail, "flag provided but not defined") {
+		t.Errorf("detail = %q, want the helper usage detail preserved", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe before cancellation", sb.calls)
+	}
+}
+
 // TestProbeDockerdReadyForReuseCallerCancellationDuringProbeReturnsContextError
 // pins that caller cancellation during the probe surfaces the context error
 // rather than classifying the engine unhealthy.
@@ -1752,6 +1784,7 @@ type scriptedReadySandbox struct {
 	readyArgs [][]string
 	calls     int
 	execCalls int
+	onExec    func(context.Context)
 }
 
 func (s *scriptedReadySandbox) Exec(
@@ -1763,6 +1796,9 @@ func (s *scriptedReadySandbox) Exec(
 	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
 		s.calls++
 		s.readyArgs = append(s.readyArgs, slices.Clone(args))
+		if s.onExec != nil {
+			s.onExec(ctx)
+		}
 		index := s.calls - 1
 		if index < len(s.errs) && s.errs[index] != nil {
 			return nil, s.errs[index]

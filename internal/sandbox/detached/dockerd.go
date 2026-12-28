@@ -337,6 +337,10 @@ func probeDockerdReadyForReuse(
 	readyCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(timeout))
+	if ctx.Err() != nil {
+		_, detail := classifyDockerdProbe(err)
+		return false, detail, ctx.Err()
+	}
 	if err == nil {
 		return true, "", nil
 	}
@@ -347,9 +351,6 @@ func probeDockerdReadyForReuse(
 		)
 	}
 	_, detail := classifyDockerdProbe(err)
-	if ctx.Err() != nil {
-		return false, detail, ctx.Err()
-	}
 	if errors.Is(err, guesthelper.ErrConnect) || errors.Is(err, guesthelper.ErrHTTPStatus) {
 		return false, detail, nil
 	}
