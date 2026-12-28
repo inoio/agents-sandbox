@@ -89,3 +89,10 @@ func TestOfferableSecretsLeavesOutANameTwoReferencesScopeDifferently(t *testing.
 	require.Empty(t, offer(otherHost))
 	require.Empty(t, offer(otherHeaders))
 }
+
+func TestOwnershipRefusalNamesAProjectGroupDeclaration(t *testing.T) {
+	declared := envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}}
+
+	require.Contains(t, ownershipRefusal(declared, "SHARED"), "declared by a project group")
+	require.Empty(t, ownershipRefusal(declared, "OTHER"))
+}

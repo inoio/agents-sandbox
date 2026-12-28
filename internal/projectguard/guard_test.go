@@ -592,3 +592,12 @@ func TestReadFileReadsAnUnapprovedPathOutsideTheRootsThroughASymlink(t *testing.
 		t.Errorf("ReadFile(outside through symlink) = %q, %v, want the file read through", data, err)
 	}
 }
+
+// TestGuardedTreatsTheEmptyPathAsOutsideEveryRoot pins that a path that could
+// not be made absolute never counts as inside a root.
+func TestGuardedTreatsTheEmptyPathAsOutsideEveryRoot(t *testing.T) {
+	g := &guard{roots: []string{t.TempDir()}, reads: map[string]Approval{}, violation: nil}
+	if g.guarded("") {
+		t.Error("guarded(\"\") = true, want false")
+	}
+}
