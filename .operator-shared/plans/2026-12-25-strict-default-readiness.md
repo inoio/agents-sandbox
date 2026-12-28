@@ -77,8 +77,8 @@ instructions and skills, stay forever. Instead, the launcher records what the ra
 that back once:
 
 - Config and credential files get the main config's reconciliation (`configmerge.Reconcile`): every key the copy wrote
-  goes, also one the agent changed, and the agent's own keys stay. A file that no longer parses is kept and named as one
-  that may hold a host credential.
+  goes, also one the agent changed, and the agent's own keys stay. A file that no longer parses cannot be reconciled and
+  may hold a host credential, so it is removed and named.
 - Instruction and skill files go if unchanged; changed ones are kept and named.
 - A volume without a record gets today's removal once. That misses files since deleted on the host.
 
