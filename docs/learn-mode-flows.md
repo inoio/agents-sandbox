@@ -86,6 +86,22 @@ Not built yet:
 A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
 The old home volume may still hold host credentials, which is why a new one is offered.
 
+### What the host import takes over
+
+For opencode2, Claude Code, and Codex, the strict config transfer decides for each setting.
+
+```mermaid
+flowchart TD
+    A["A setting"] --> B{"What kind?"}
+    B -- "harmless or restricting" --> T["Preselected"]
+    B -- "loosens the agent<br/>or runs a program" --> W["Not preselected,<br/>you can switch it on"]
+    B -- "not reviewed" --> F["You are asked"]
+    B -- "cannot be taken over" --> R["Left out, with the reason"]
+```
+
+One kind of loosening is preselected, because you wrote it for that purpose: Claude Code's `permissions.allow` rules and
+its `acceptEdits` mode.
+
 ## Way B: learn by using it
 
 This way applies when you set the agent up inside the sandbox. When you exit, agents-sandbox offers to save what the
@@ -121,13 +137,38 @@ sequenceDiagram
 Not built yet:
 
 - "Review and save" as the default, "Later", and "Discard" (in progress): [#1542](https://github.com/inoio/agents-sandbox/issues/1542)
-- Choosing setting by setting when you save (planned): [#1459](https://github.com/inoio/agents-sandbox/issues/1459)
 
 Today the choices are "Review and save", "Save all" and "Not now". "Not now" is preselected and forgets the session.
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
 For Codex, only secrets and network rules are saved today.
+
+### What a session saves
+
+This is for opencode2, Claude Code, and Codex. Today one question covers all config changes, and
+Codex settings are not saved.
+
+```mermaid
+flowchart TD
+    A["A change from the session"] --> B{"What kind?"}
+    B -- "model, display and<br/>other harmless settings" --> S["Preselected (plan, issue 1459)"]
+    B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
+    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
+    B -- "runs a program" --> P["Add it by hand"]
+    B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
+```
+
+Not built yet, all planned in [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
+
+- A numbered list in which you choose setting by setting, with harmless settings preselected
+- Settings that are not reviewed, offered one by one
+- Saving Codex settings
+- Saving a new provider with its key for Claude Code and Codex
+
+opencode2's reviewed MCP
+servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in
+[What it proposes]({% link learn-your-setup.md %}#what-it-proposes).
 
 ## Way C: configure it yourself
 
@@ -178,45 +219,3 @@ Not built yet:
   progress): [#1524](https://github.com/inoio/agents-sandbox/issues/1524)
 
 `agents-sandbox run --learn` starts a new learning session at any time. It follows way B.
-
-## What the host import takes over
-
-This applies to way A, for opencode2, Claude Code, and Codex. The strict config transfer decides for each setting.
-
-```mermaid
-flowchart TD
-    A["A setting"] --> B{"What kind?"}
-    B -- "harmless or restricting" --> T["Preselected"]
-    B -- "loosens the agent<br/>or runs a program" --> W["Not preselected,<br/>you can switch it on"]
-    B -- "not reviewed" --> F["You are asked"]
-    B -- "cannot be taken over" --> R["Left out, with the reason"]
-```
-
-One kind of loosening is preselected, because you wrote it for that purpose: Claude Code's `permissions.allow` rules and
-its `acceptEdits` mode.
-
-## What a session saves
-
-This applies to way B, for opencode2, Claude Code, and Codex. Today one question covers all config changes, and
-Codex settings are not saved.
-
-```mermaid
-flowchart TD
-    A["A change from the session"] --> B{"What kind?"}
-    B -- "model, display and<br/>other harmless settings" --> S["Preselected (plan, issue 1459)"]
-    B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
-    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
-    B -- "runs a program" --> P["Add it by hand"]
-    B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
-```
-
-Not built yet, all planned in [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
-
-- A numbered list in which you choose setting by setting, with harmless settings preselected
-- Settings that are not reviewed, offered one by one
-- Saving Codex settings
-- Saving a new provider with its key for Claude Code and Codex
-
-opencode2's reviewed MCP
-servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in
-[What it proposes]({% link learn-your-setup.md %}#what-it-proposes).
