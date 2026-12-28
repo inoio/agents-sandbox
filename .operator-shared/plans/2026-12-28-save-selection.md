@@ -41,7 +41,7 @@ Defects, checked with throwaway tests against `Analysis.Findings`:
 
 - The rule is stated, not derived from the effect: import rightly calls codex's `danger-full-access` harmless.
 - How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block.
-- Unreviewed settings and values stay left out and named, as since #1450.
+- Unreviewed settings and values stay left out and named, as since #1450, until PR 9 offers them as asked lines.
 - Whole-save refusal stays for changed or removed security settings, user-declared paths, ordered blocks, and an existing
   provider's endpoint or key. `CheckSaved` proves that a result is authorized, not that it still restricts.
 
@@ -79,7 +79,8 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 | Permission, sandbox, approval, search | refuses | added `ask`/`deny` saved; new `allow` rules and reviewed modes asked | reviewed values asked |
 | New provider or endpoint with its key | asked | asked | asked |
 | Changed endpoint or key, removed restriction | refuses | refuses | refuses |
-| Unknown settings, programs | by hand | by hand | by hand |
+| Unknown settings | asked | asked | asked |
+| Programs | by hand, except the next row | by hand | by hand |
 | Reviewed MCP servers and plugins | asked | by hand | by hand |
 
 ## Rules for every PR
@@ -97,7 +98,8 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 2. **One way to write (M, removes code, risk medium).** Drop `wholeEffectWrite` and its special cases. Without a snippet, the
    save creates the per-slug file from the changes only if nothing is displaced: the baseline names no managed file or copied
    sibling, and `reprovision.UnchangedHostConfig` lists none now, asked again before the write. Otherwise, also when the
-   member record is missing, it saves nothing and names the file to create.
+   member record is missing, it saves nothing and names the file to create; for a host config copied by
+   `provision-host-config` it says to edit the host file or import it into agents-sandbox, with no offer to copy it all.
    Files: `analyser/{managed_config_strict,unreviewed_settings}.go`, `transfer/writeback.go`, `learnapply/apply.go`.
    Tests: empty start; raw main file; raw opencode2 sibling, also one appearing after the launch; the next start keeps all.
 3. **One secret source (M, risk high, settles #1518).** The managed-config finding writes the secrets of the settings that
@@ -134,10 +136,14 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    decline is keyed on the full proposal with each secret's name, hosts and headers. Files: in
    `cmd/agents-sandbox/` `{import_summary,commands_cli,commands_config}.go`, `learn/{analyse,prompt}.go`, `learnapply/apply.go`. Tests: dialog,
    `cli_*_test.go` for replay and no-write gates, one journey per harness. Needs 6, 7.
-9. **codex security settings (S, risk high).** Asked: `sandbox_mode` with its three values, `approval_policy = "on-request"`,
+9. **Unknown settings as chosen lines (S, risk high).** Each unreviewed setting is its own line with name and value, off by
+   default, never taken by "Save all". A literal credential is never saved: such a setting cannot be chosen, nor can a
+   credential helper or a known program. Files: `transfer/writeback.go`, the dialog's files. Tests: each harness, secrets
+   inside unknown tables, "Save all". Needs 8 and #1494.
+10. **codex security settings (S, risk high).** Asked: `sandbox_mode` with its three values, `approval_policy = "on-request"`,
    the reviewed `web_search` values, as one part, since they change each other's meaning. `never` and `granular` stay
    unreviewed, `untrusted` refuses. A removal still refuses. Tests: every value; the part whole or not at all. Needs 8.
-10. **New providers for codex and claude-code (M, risk high).** Asked as one part: endpoint, key and the model that uses it.
+11. **New providers for codex and claude-code (M, risk high).** Asked as one part: endpoint, key and the model that uses it.
     New means absent from the baseline and from the current launch config. For claude-code, any of key, token or base URL
     there makes it existing, and a second credential refuses. codex carries the path of the token and of its `env_key`
     through patch and checks. Moving a model to another existing provider is asked for opencode2 too. Tests: secret and
@@ -149,19 +155,20 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 1. Programs (hooks, `notify`, status line, MCP commands) are not saved. Recommended: yes; #1459 asks for them.
 2. All three harnesses save a new provider with its key; a changed endpoint or key is edited by hand. Recommended: yes; #1459
-   asks for the endpoint change. Without PR 10 only opencode2 saves a new provider.
-3. Settings agents-sandbox does not know are not saved, only named. Recommended: yes; #1459 asks for them.
+   asks for the endpoint change. Without PR 11 only opencode2 saves a new provider.
+3. **Decided:** unknown settings are offered one by one in the selection (PR 9).
 4. A changed or removed security setting still blocks the whole save, as today. Only a few independent settings are skipped
    alone. Recommended: yes. It costs convenience: such a session saves nothing until the user undoes the change.
-5. With `provision-host-config` and no snippet, nothing is saved; today the whole checked config is. Recommended: yes.
+5. **Decided:** with `provision-host-config` and no agents-sandbox file for the agent, the config is not saved; the message
+   names the two ways (PR 2).
 6. MCP servers and plugins are saved for opencode2 only. Recommended: yes, until a second harness has a reviewed list.
 
-Once decided, record 1 to 3 on #1459 and in the [readiness plan](2026-12-25-strict-default-readiness.md), which still names
-unknown settings and programs as part of it.
+Once decided, record 1 and 2 on #1459 and in the [readiness plan](2026-12-25-strict-default-readiness.md), which still names
+programs as part of it.
 
 ## Not verified
 
 - What the harnesses write into their config by themselves, above all whether codex stores approval or sandbox changes, which
-  would then block its saves until PR 9.
+  would then block its saves until PR 10.
 - That the TOML codec round-trips everything codex writes; dates and non-finite numbers already refuse.
 - No VM was run; PR sizes are estimates from reading.
