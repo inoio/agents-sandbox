@@ -525,8 +525,9 @@ imports no config. A conflict detected later also prevents it.
 
 The host import then still copies your instruction files and skills, also when your host has nothing else. It copies a
 file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
-keeps. A copy is mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the
-agent created there. Nothing is copied where that would displace a legacy agent config directory or go through a
+keeps. A file inside a symlinked subdirectory of your agent config dir is not written and is named as kept too. A copy is
+mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created
+there. Nothing is copied where that would displace a legacy agent config directory or go through a
 symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 

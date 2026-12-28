@@ -77,9 +77,16 @@ func displacedLegacyDirectory(dir string) error {
 }
 
 // managedInstructionCopy returns the lookup of the managed copy of an
-// instruction file or skill in any scope, or "" when there is none.
-func managedInstructionCopy(dirNames []string, scopes []configpaths.ConfigScope) func(string) string {
+// instruction file or skill in any scope, or "" when there is none. A
+// destination below a symlinked directory of targetDir counts as managed, as
+// writing it would leave that directory.
+func managedInstructionCopy(
+	targetDir string, dirNames []string, scopes []configpaths.ConfigScope,
+) func(string) string {
 	return func(unitName string) string {
+		if hasSymlinkedParent(targetDir, unitName) {
+			return filepath.Join(targetDir, unitName)
+		}
 		for _, scope := range scopes {
 			for _, dirName := range dirNames {
 				path := filepath.Join(scope.AgentConfigDir(dirName), unitName)
@@ -90,6 +97,17 @@ func managedInstructionCopy(dirNames []string, scopes []configpaths.ConfigScope)
 		}
 		return ""
 	}
+}
+
+// hasSymlinkedParent reports whether a directory between root and root/name is
+// a symlink.
+func hasSymlinkedParent(root, name string) bool {
+	for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
+		if info, err := os.Lstat(filepath.Join(root, parent)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) error {

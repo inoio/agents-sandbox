@@ -125,6 +125,35 @@ func TestReopenSetupCopiesInstructionsWithoutAManagedCopy(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(slugDir, "claude/skills/deploy/SKILL.md"))
 }
 
+func TestReopenSetupKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/commands/team/review.md", "Host review\n")
+	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "Host deploy\n")
+	writeHostFile(t, hostHome, ".claude/agents/plan.md", "Host plan\n")
+	const slug = "widget-abc"
+	managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+	outsideCommands, outsideSkills := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(managedDir, "commands"), 0o755))
+	require.NoError(t, os.Symlink(outsideCommands, filepath.Join(managedDir, "commands", "team")))
+	require.NoError(t, os.Symlink(outsideSkills, filepath.Join(managedDir, "skills")))
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true}, paths)
+	require.NoError(t, err)
+	facts.ReopenSetup(paths, hostHome, false)
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.InstructionFiles)
+	require.ElementsMatch(t, []string{
+		filepath.Join(managedDir, "commands/team/review.md"),
+		filepath.Join(managedDir, "skills/deploy"),
+	}, result.KeptInstructions)
+	require.NoFileExists(t, filepath.Join(outsideCommands, "review.md"))
+	require.NoDirExists(t, filepath.Join(outsideSkills, "deploy"))
+}
+
 func TestReopenSetupCopiesOnlyInstructionsBesideAConfigConflict(t *testing.T) {
 	for _, strict := range []bool{true, false} {
 		t.Run(fmt.Sprintf("strict=%t", strict), func(t *testing.T) {
@@ -252,6 +281,7 @@ func TestReopenSetupMenuSaysWhatTheHostImportTakes(t *testing.T) {
 		seeds    = "recommended: seed from your existing host config first"
 		copies   = "recommended: copy your host instruction files first"
 		only     = "Learn from my host setup copies only your instruction files."
+		replaces = "A copied instruction file replaces a file of the same name that exists only in the sandbox."
 		conflict = "Host import is unavailable: "
 	)
 	configConflict, blocked := errors.New("config conflict"), errors.New("instructions blocked")
@@ -262,29 +292,29 @@ func TestReopenSetupMenuSaysWhatTheHostImportTakes(t *testing.T) {
 		notices, absent []string
 	}{
 		"first run with instructions only": {
-			facts: Facts{InstructionFiles: instructions}, description: seeds, absent: []string{conflict, only},
+			facts: Facts{InstructionFiles: instructions}, description: seeds, absent: []string{conflict, only, replaces},
 		},
 		"importable config": {
 			facts:       Facts{reopenSetup: true, HostFiles: config, InstructionFiles: instructions},
-			description: seeds, absent: []string{conflict, only},
+			description: seeds, notices: []string{replaces}, absent: []string{conflict, only},
 		},
 		"instructions only": {
 			facts:       Facts{reopenSetup: true, InstructionFiles: instructions},
-			description: copies, absent: []string{conflict, only},
+			description: copies, notices: []string{replaces}, absent: []string{conflict, only},
 		},
 		"conflicting config": {
 			facts: Facts{
 				reopenSetup: true, HostFiles: config, InstructionFiles: instructions, seedConflict: configConflict,
 			},
-			description: copies, notices: []string{conflict + "config conflict.", only},
+			description: copies, notices: []string{conflict + "config conflict.", only, replaces},
 		},
 		"conflicting config without instructions": {
 			facts:   Facts{reopenSetup: true, HostFiles: config, seedConflict: configConflict},
-			notices: []string{conflict + "config conflict."}, absent: []string{only},
+			notices: []string{conflict + "config conflict."}, absent: []string{only, replaces},
 		},
 		"blocked instructions only": {
 			facts:   Facts{reopenSetup: true, InstructionFiles: instructions, instructionConflict: blocked},
-			notices: []string{conflict + "instructions blocked."}, absent: []string{only},
+			notices: []string{conflict + "instructions blocked."}, absent: []string{only, replaces},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

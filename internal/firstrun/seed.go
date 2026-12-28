@@ -93,7 +93,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	if f.reopenSetup {
-		run.managedCopyOf = managedInstructionCopy(dirNames, scopes)
+		run.managedCopyOf = managedInstructionCopy(targetDir, dirNames, scopes)
 	}
 	// A setup that already found a config conflict asks nothing about the config.
 	importsConfig := f.seedConflict == nil

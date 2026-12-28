@@ -68,6 +68,9 @@ func Prompt(ui PromptUI, f Facts) (Outcome, bool) {
 				"To turn it off for this run, choose Configure it myself and answer no to copying host config.\n"
 		}
 		question += f.importConflictNotice()
+		if f.canCopyInstructions() {
+			question += "A copied instruction file replaces a file of the same name that exists only in the sandbox.\n"
+		}
 		question += "\n" + firstRunQuestion
 	}
 	key, err := ui.Select(question, firstRunChoices(f), firstRunDefault(f))
