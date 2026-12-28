@@ -219,7 +219,7 @@
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
 - `plans/2026-12-28-save-selection.md`
   - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).
-  - Read If: Working on #1459 or #1518; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
+  - Read If: Working on #1459; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
 
 ### `research/` - Findings on external tools and services
 

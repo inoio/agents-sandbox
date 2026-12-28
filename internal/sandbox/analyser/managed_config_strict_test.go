@@ -68,8 +68,8 @@ func writePerSlugConfig(t *testing.T, paths configpaths.ConfigPaths, content str
 func managedContent(t *testing.T, findings []Finding) string {
 	t.Helper()
 	require.Len(t, findings, 1)
-	require.Len(t, findings[0].Writes, 1)
-	managed := findings[0].Writes[0].ManagedConfig()
+	// The managed config is written last, after the secrets of its settings.
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
 	require.NotNil(t, managed)
 	require.Equal(t, "opencode.jsonc", managed.Name)
 	return string(managed.Content)
@@ -136,7 +136,6 @@ func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
 func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	const secret = "sk-ant-abc123def456"
 	facts, ui := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}}}`)
-	facts.SecretEnvVars = []string{"ANTHROPIC_API_KEY"}
 
 	findings := managedConfigFindings(t, facts)
 
@@ -144,7 +143,8 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.NotContains(t, content, secret)
 	require.Contains(t, content, "${ANTHROPIC_API_KEY}")
 	require.True(t, findings[0].AlwaysAsk, "a new provider and key are never saved by Save all")
-	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
+	require.Equal(t, secret, findings[0].Writes[0].Secret().Value)
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[1].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
 	require.Empty(t, ui.WarnCalls)
 }
@@ -214,13 +214,14 @@ func TestStrictWriteBackReportsACompetingIntegrationWithoutItsValue(t *testing.T
 	require.Equal(t, []byte(existing), content)
 }
 
-func TestStrictWriteBackRefusesALiteralThatWillNotBeASecret(t *testing.T) {
-	facts, ui := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+func TestStrictWriteBackStoresTheSecretsOnlyOfTheWrittenSettings(t *testing.T) {
+	const literal = `"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}`
+	facts, ui := strictFacts(t, `{`+literal+`}`, `{`+literal+`,"compaction":{"buffer":"2%"}}`)
 
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "ANTHROPIC_API_KEY")
-	require.NotContains(t, ui.WarnCalls[0], "sk-ant-abc123def456")
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "%v", ui.WarnCalls)
 }
 
 func TestStrictWriteBackLeavesOutASettingTheProjectSets(t *testing.T) {
@@ -756,14 +757,77 @@ func TestWrittenCredentialsKeepsTheLiteralsUnderAChange(t *testing.T) {
 	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"model"}}))
 }
 
-func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
-	//exhaustruct:ignore // only the proposed secrets matter here
-	facts := ManagedConfigFacts{SecretEnvVars: []string{"A", "B"}, Logger: &termiotest.Mock{}}
+func TestSecretWritesStoresEachNameOnceWithTheValueReadThere(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{}`)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	credential := readback.Credential{EnvVar: "B", Value: "sk-b", Hosts: []string{"b.example"}}
+	other := readback.Credential{EnvVar: "A", Value: "sk-a", Hosts: []string{"a.example"}}
 
-	names, ok := facts.requiredSecrets([]readback.Credential{{EnvVar: "B"}, {EnvVar: "A"}, {EnvVar: "B"}})
+	writes, ok := facts.secretWrites(policy, []readback.Credential{credential, other, credential})
 
 	require.True(t, ok)
-	require.Equal(t, []string{"A", "B"}, names)
+	require.Empty(t, ui.WarnCalls)
+	require.Len(t, writes, 2)
+	require.Equal(t, []string{"B", "A"}, []string{writes[0].Secret().EnvVar, writes[1].Secret().EnvVar})
+	require.Equal(t, []string{"sk-b", "sk-a"}, []string{writes[0].Secret().Value, writes[1].Secret().Value})
+	require.Equal(t, []string{"b.example"}, writes[0].Secret().Hosts)
+	require.Contains(t, writes[0].Text, "B becomes an env secret for b.example")
+}
+
+func TestSecretWritesRefusesANameItCannotStoreWithoutItsValue(t *testing.T) {
+	for name, credentials := range map[string][]readback.Credential{
+		"another value": {
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}},
+		},
+		"another host": {
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{EnvVar: "A", Value: "sk-one", Hosts: []string{"b.example"}},
+		},
+		"no host": {{EnvVar: "A", Value: "sk-one"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{}`)
+			policy, ok := transfer.WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+
+			writes, ok := facts.secretWrites(policy, credentials)
+
+			require.False(t, ok)
+			require.Empty(t, writes)
+			require.Len(t, ui.WarnCalls, 1)
+			require.NotContains(t, ui.WarnCalls[0], "sk-")
+		})
+	}
+}
+
+func TestSecretWritesRefusesANameAnotherSourceHoldsDifferently(t *testing.T) {
+	credential := readback.Credential{
+		Source: ".config/opencode/opencode.jsonc", EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"},
+	}
+	for name, other := range map[string]readback.ReadBack{
+		"a dotenv entry": {Static: []readback.Credential{{
+			Source: ".config/opencode/.env", EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"},
+		}}},
+		"two config files": {Static: []readback.Credential{
+			{Source: ".config/opencode/opencode.json", EnvVar: "A", Value: "sk-one", Hosts: []string{"a.example"}},
+			{Source: ".config/opencode/opencode.jsonc", EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}},
+		}},
+		"a login key": {Exposed: []readback.ExposedKey{{EnvVar: "A", Value: "sk-two", Hosts: []string{"a.example"}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{}`)
+			facts.ReadBack = other
+			policy, ok := transfer.WriteBackPolicyFor("opencode2")
+			require.True(t, ok)
+
+			_, ok = facts.secretWrites(policy, []readback.Credential{credential})
+
+			require.False(t, ok)
+			require.Len(t, ui.WarnCalls, 1)
+		})
+	}
 }
 
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
@@ -827,13 +891,14 @@ func TestStrictWriteBackProviderEntryConsentNamesItsEndpoint(t *testing.T) {
 	require.Contains(t, findings[0].Evidence.Summary, "the provider custom reaching proxy.example")
 }
 
-func TestStrictWriteBackNeedsASecretForALiteralBesideAnotherUnitFile(t *testing.T) {
-	facts, ui := otherMemberFacts(t, `{"compaction":{"auto":false}}`,
+func TestStrictWriteBackStoresTheSecretOfALiteralBesideAnotherUnitFile(t *testing.T) {
+	facts, _ := otherMemberFacts(t, `{"compaction":{"auto":false}}`,
 		`{"share":"manual","provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
 
-	require.Empty(t, managedConfigFindings(t, facts))
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "ANTHROPIC_API_KEY")
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Equal(t, "ANTHROPIC_API_KEY", findings[0].Writes[0].Secret().EnvVar)
 }
 
 func TestStrictWriteBackLeavesTheUncopiedMemberOutOfTheOtherFiles(t *testing.T) {

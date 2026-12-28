@@ -217,13 +217,19 @@ structural and secrecy checks.
   member held it and the member's next provisioning would set it again. The
   finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
   it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
-  literal credential in a written leaf is replaced by its placeholder and needs the secret the analysis
-  proposes; without it the write-back refuses. A literal under an unchanged setting is not written. Each secret a
+  literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
+  before the config, with the value and scope read at that setting; the observation scan writes no secret for a
+  unit file under the strict switch, though its claim still counts for conflicts. No setting written, no secret
+  stored. A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
+  no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
+  binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
+  unchanged setting is not written. Each secret a
   written reference names is required again when the finding is applied, and its binding is checked again at
   commit under the per-slug lock: the effective declaration must still cover the provider host the analysis
   checked, be scoped by named hosts rather than any host or header fields, and keep the `${NAME}` placeholder a `${NAME}`
   reference needs; otherwise the save is refused with a note (a name the same batch proposes is checked the same
-  way: the dependency check admits it only when the declaration in place equals the proposal). Only the consents a written change needs
+  way: the dependency check admits it only when the declaration in place equals the proposal; a secret the same finding
+  writes is planned with it instead). Only the consents a written change needs
   are asked for. The written file must fit the cap the next session reads. The finding carries a digest of the
   per-slug file it was derived from (or its absence), and applying refuses a file changed since; an existing
   file keeps its mode, a new one is 0644.

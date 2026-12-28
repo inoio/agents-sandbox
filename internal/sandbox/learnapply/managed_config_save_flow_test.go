@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -98,4 +99,68 @@ func TestManagedConfigSaveChecksTheHostOnlyForAFirstSnippet(t *testing.T) {
 	})
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+}
+
+// A key is written with its setting: its value is the one read there, a failed
+// config write reports the stored secret, and a retry reuses it.
+func TestManagedConfigSaveWritesItsSecretFirstAndARetryReusesIt(t *testing.T) {
+	const key = "sk-ant-abc123def456"
+	facts, logger := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+key+`"}}}}`)
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1, "%v", logger.WarnCalls)
+	// A dangling link reads as an absent file and cannot be created into.
+	managedDir := perSlugAgentDir(facts.Paths)
+	require.NoError(t, os.MkdirAll(filepath.Dir(managedDir), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), managedDir))
+	ui, _ := interactiveUI()
+	opts := ApplyOptions{Paths: facts.Paths, Slug: strictSlug, Agent: "opencode2", UI: ui, Mode: options.ModeRun}
+
+	results := Apply(findings, opts)
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "Secret ANTHROPIC_API_KEY stays saved")
+	require.NotContains(t, results[0].Note, key)
+	specs := envsecret.ParseSecretSpecYAML(filepath.Join(facts.Paths.UserSlugConfigDir(strictSlug),
+		configpaths.EnvSecretFileName+".yaml"), termio.DiscardLogger())
+	require.Equal(t, key, specs["ANTHROPIC_API_KEY"].Value)
+
+	require.NoError(t, os.Remove(managedDir))
+	results = Apply(findings, opts)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.FileExists(t, filepath.Join(managedDir, "opencode.jsonc"))
+}
+
+func TestManagedConfigSaveStillRequiresASecretItDoesNotWriteItself(t *testing.T) {
+	facts, logger := strictFacts(t, `{}`,
+		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1, "%v", logger.WarnCalls)
+	managed := findings[0].Writes[len(findings[0].Writes)-1].ManagedConfig()
+	managed.RequiresEnvVars = append(managed.RequiresEnvVars, "UNDECLARED_KEY")
+	ui, _ := interactiveUI()
+
+	results := Apply(findings, ApplyOptions{
+		Paths: facts.Paths, Slug: strictSlug, Agent: "opencode2", UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "UNDECLARED_KEY")
+	require.NoDirExists(t, perSlugAgentDir(facts.Paths))
+}
+
+func TestManagedConfigSaveNamesNoSecretWhenAFailedWriteStoredNone(t *testing.T) {
+	facts, _ := strictFacts(t, `{"share":"manual"}`, `{"share":"manual","compaction":{"buffer":"2%"}}`)
+	findings := managedConfigFindings(t, facts)
+	managedDir := perSlugAgentDir(facts.Paths)
+	require.NoError(t, os.MkdirAll(filepath.Dir(managedDir), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), managedDir))
+	ui, _ := interactiveUI()
+
+	results := Apply(findings, ApplyOptions{
+		Paths: facts.Paths, Slug: strictSlug, Agent: "opencode2", UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
+	require.Empty(t, results[0].Note)
 }

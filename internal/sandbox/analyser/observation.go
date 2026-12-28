@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
@@ -71,7 +72,7 @@ func ObservationFindings(s SessionFacts) []Finding {
 	conflicted := conflictedEnvVars(s.ReadBack)
 	findings := append(
 		s.secretFindings(conflicted),
-		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.ReadBack.Static), s.learnedScope)...,
+		exposedKeyFindings(s.ReadBack.Exposed, conflicted, staticEnvVars(s.scannedSecrets()), s.learnedScope)...,
 	)
 	findings = append(s.networkFindings(), findings...)
 	for i := range findings {
@@ -554,7 +555,7 @@ func usedRequestCount(destinations []channel.Destination) int {
 func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	var names []string
 	merged := map[string]mergedSecret{}
-	for _, credential := range s.ReadBack.Static {
+	for _, credential := range s.scannedSecrets() {
 		if credential.EnvVar == "" || credential.Value == "" {
 			continue
 		}
@@ -601,6 +602,24 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 		findings = append(findings, finding)
 	}
 	return findings
+}
+
+// scannedSecrets returns the static credentials the scan stores itself: under
+// the strict write-back a config unit file's secrets are written with their
+// settings instead. Their claims still count for conflicts.
+func (s SessionFacts) scannedSecrets() []readback.Credential {
+	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
+	if !s.StrictTransfer || !writesBack {
+		return s.ReadBack.Static
+	}
+	return outsideUnit(policy, s.ReadBack.Static)
+}
+
+// outsideUnit returns the credentials that come from no file of the config unit.
+func outsideUnit(policy transfer.WriteBackPolicy, credentials []readback.Credential) []readback.Credential {
+	return slices.DeleteFunc(slices.Clone(credentials), func(credential readback.Credential) bool {
+		return slices.Contains(policy.UnitFiles(), credential.Source)
+	})
 }
 
 // namedByHand reports whether the secret replaces a literal token in a config
