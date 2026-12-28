@@ -14,6 +14,8 @@ const (
 	ScopePerSlugUser
 	// ScopeProject is the project-local config dir.
 	ScopeProject
+	// ScopeGroup is an ancestor project-group config dir inside the user's home.
+	ScopeGroup
 )
 
 // ConfigScope is one config authority in the ordered scope chain. It holds only
@@ -29,14 +31,47 @@ type ConfigScope struct {
 // entries the caller must not place anywhere), then the project scope (omitted
 // when paths has no project config dir, see WithoutProjectLayer). The
 // order is the merge precedence every config reader follows: later scopes
-// override earlier ones.
+// override earlier ones. It never includes group scopes; readers opt in through
+// ConfigScopesWithGroups until every reader switches.
 func ConfigScopes(paths ConfigPaths, slug string) []ConfigScope {
+	return buildConfigScopes(paths, slug, false)
+}
+
+// ConfigScopesWithGroups is the staging switch that also includes the ancestor
+// project-group scopes, ordered outer to inner between the generic user and
+// per-slug user scopes. Group scopes are trusted user-layer config and survive
+// WithoutProjectLayer.
+func ConfigScopesWithGroups(paths ConfigPaths, slug string) []ConfigScope {
+	return buildConfigScopes(paths, slug, true)
+}
+
+func buildConfigScopes(paths ConfigPaths, slug string, includeGroups bool) []ConfigScope {
 	scopes := []ConfigScope{{Kind: ScopeGenericUser, Dir: paths.UserConfigDir()}}
+	if includeGroups {
+		scopes = append(scopes, groupConfigScopes(paths)...)
+	}
 	if slug != "" {
 		scopes = append(scopes, ConfigScope{Kind: ScopePerSlugUser, Dir: paths.UserSlugConfigDir(slug)})
 	}
 	if projectDir := paths.ProjectConfigDir(); projectDir != "" {
 		scopes = append(scopes, ConfigScope{Kind: ScopeProject, Dir: projectDir})
+	}
+	return scopes
+}
+
+func groupConfigScopes(paths ConfigPaths) []ConfigScope {
+	workspaceRoot := paths.WorkspaceRoot()
+	if workspaceRoot == "" {
+		return nil
+	}
+	home, err := paths.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	dirs := discoverGroupConfigDirs(workspaceRoot, home)
+	scopes := make([]ConfigScope, 0, len(dirs))
+	for _, dir := range dirs {
+		scopes = append(scopes, ConfigScope{Kind: ScopeGroup, Dir: dir})
 	}
 	return scopes
 }
