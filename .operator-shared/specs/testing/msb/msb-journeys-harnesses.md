@@ -1,6 +1,6 @@
 ---
 description: 'Per-harness adapter facts and per-journey contracts for the msb-tagged harness journeys: each harness''s stub route, readiness, write tool and resume, and every journey area.'
-read_if: 'Adding or changing a harness adapter, a per-journey section (`core-session`, `harness-login`, `mcp-oauth-login`, `home-hook`, `agent-config-merge`, `serve-only`, `worktree-session`, `docker-in-sandbox`, `notify`), or the production-closure test.'
+read_if: 'Adding or changing a harness adapter, a per-journey section (`core-session`, `harness-login`, `mcp-oauth-login`, `home-hook`, `agent-config-merge`, `host-copy-switch-off`, `serve-only`, `worktree-session`, `docker-in-sandbox`, `notify`), or the production-closure test.'
 ---
 
 # Harness journeys (msb) — harnesses and journey areas
@@ -258,6 +258,14 @@ The journey needs its own project because the VM must boot under its own provisi
 opencode2 as the suite's harness driver; the merge contract is harness-independent. Every provisioned
 value carries a token unique to the suite run, so a previous run's files in the reused home volume
 cannot satisfy an assertion for a run whose provisioning did nothing.
+
+## Switching the host copy off
+
+`host-copy-switch-off` (pi) copies a host setup that holds a synthetic credential, changes the copied files from a shell in
+the VM, and sets `provision-host-config: false`. A second shell then finds what was written in the sandbox, no unchanged
+copy, an empty record, and the credential nowhere in the home. pi is the driver because its copy holds a config file
+beside the main config. The contract is in
+[drop-in provisioning](../../configuration/drop-in-provisioning.md#switching-the-copy-off).
 
 ## Serve-only (#791)
 

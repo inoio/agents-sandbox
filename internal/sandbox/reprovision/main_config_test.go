@@ -390,7 +390,13 @@ func TestMaterializeKeepsTheBasePrivateAndTheMainConfigDefault(t *testing.T) {
 }
 
 func TestReconcileMainConfigWithoutAMainConfigDoesNothing(t *testing.T) {
-	if reconciled, err := reconcileMainConfig(hostConfigStore{}, &ConfigFiles{}); err != nil || !reconciled {
+	if reconciled, err := reconcileMainConfig(
+		hostConfigStore{},
+		&ConfigFiles{},
+		nil,
+		testLogger(t),
+	); err != nil ||
+		!reconciled {
 		t.Errorf("reconcileMainConfig = %v, %v; want nothing to reconcile, done", reconciled, err)
 	}
 }
@@ -449,7 +455,7 @@ func TestReconcileMainConfigKeylessLauncherIsAFixedPoint(t *testing.T) {
 			}
 
 			for run := range 4 {
-				if _, err := reconcileMainConfig(store, cf); err != nil {
+				if _, err := reconcileMainConfig(store, cf, nil, testLogger(t)); err != nil {
 					t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 				}
 				if got, _ := store.read(opencodeMergedPath); string(got) != live {
@@ -477,7 +483,7 @@ func TestReconcileMainConfigKeylessDropInIsAFixedPoint(t *testing.T) {
 	}
 
 	for run := range 4 {
-		if _, err := reconcileMainConfig(store, cf); err != nil {
+		if _, err := reconcileMainConfig(store, cf, nil, testLogger(t)); err != nil {
 			t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 		}
 		if got, _ := store.read(opencodeMergedPath); string(got) != `{"theme":"dark"}` {

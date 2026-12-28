@@ -424,7 +424,8 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 
 // TestLoadConfigFilesProvisioningDisabled verifies that with host config
 // provisioning disabled the drop-in copy is skipped entirely, the config-file
-// family and auth.json are marked for removal, and snippet merging still works.
+// family is marked for removal, auth.json for the removal of an unrecorded copy,
+// and snippet merging still works.
 func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -473,8 +474,8 @@ func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 		}
 	}
 	authPath := filepath.Join(vmHome, ".local", "share", "opencode", "auth.json")
-	if !slices.Contains(cf.Remove, authPath) {
-		t.Errorf("expected auth.json in Remove when provisioning disabled, got %v", cf.Remove)
+	if unrecorded := cf.unrecordedHostConfig(); !slices.Contains(unrecorded, authPath) {
+		t.Errorf("expected auth.json among the unrecorded host config, got %v", unrecorded)
 	}
 	if !cf.HasSnippets || len(cf.Merged) == 0 {
 		t.Error("expected merged config to be built despite disabled provisioning")
@@ -580,14 +581,15 @@ func TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths(
 			if err != nil {
 				t.Fatalf("LoadConfigFilesForHost: %v", err)
 			}
+			removed := slices.Concat(cf.Remove, cf.unrecordedHostConfig())
 			for _, path := range tc.removed {
-				if !slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, want to include config file %s", cf.Remove, path)
+				if !slices.Contains(removed, path) {
+					t.Errorf("removed = %v, want to include config file %s", removed, path)
 				}
 			}
 			for _, path := range tc.kept {
-				if slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, must not include in-VM instruction/content path %s", cf.Remove, path)
+				if slices.Contains(removed, path) {
+					t.Errorf("removed = %v, must not include in-VM instruction/content path %s", removed, path)
 				}
 			}
 		})
@@ -2518,7 +2520,7 @@ func TestLoadConfigFilesKeepsTheMainConfigWhenProvisioningIsDisabled(t *testing.
 		t.Fatalf("LoadConfigFilesForHost: %v", err)
 	}
 
-	if slices.Contains(cf.Remove, cf.MergedPath) {
-		t.Errorf("Remove = %v, want the main config %s reconciled, not removed", cf.Remove, cf.MergedPath)
+	if removed := slices.Concat(cf.Remove, cf.unrecordedHostConfig()); slices.Contains(removed, cf.MergedPath) {
+		t.Errorf("removed = %v, want the main config %s reconciled, not removed", removed, cf.MergedPath)
 	}
 }

@@ -198,12 +198,13 @@ func TestLoadConfigFilesDoesNotRemoveHomeTargets(t *testing.T) {
 	if len(cf.HomeFiles) != 2 {
 		t.Fatalf("HomeFiles = %v, want both targets", cf.HomeFiles)
 	}
-	if slices.Contains(cf.Remove, "") {
-		t.Errorf("Remove = %q, want no empty path", cf.Remove)
+	removed := slices.Concat(cf.Remove, cf.unrecordedHostConfig())
+	if slices.Contains(removed, "") {
+		t.Errorf("removed = %q, want no empty path", removed)
 	}
 	for target := range cf.HomeFiles {
-		if slices.Contains(cf.Remove, target) {
-			t.Errorf("Remove = %v, must not contain the home target %s", cf.Remove, target)
+		if slices.Contains(removed, target) {
+			t.Errorf("removed = %v, must not contain the home target %s", removed, target)
 		}
 	}
 }

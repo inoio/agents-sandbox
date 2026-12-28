@@ -1090,6 +1090,7 @@ func assessReconfig(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
+	configFiles.MountTargets = guestMountTargets(opts.Mounts, live)
 	// A hit left by a previous session is offered before the decision, so a
 	// raise the user accepts applies to the VM this run creates or reconciles
 	// (specs/resources/resource-limit-proposal.md). A skipVM (--dry-run-vm)

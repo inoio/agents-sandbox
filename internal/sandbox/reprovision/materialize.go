@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // chmodPath is the file-permission seam. A real filesystem makes Chmod's failure
@@ -31,13 +34,13 @@ func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 	// files written below. Best-effort, as Provision's removal is: the merged
 	// config is written to the last-loaded filename, so a failed removal is
 	// non-fatal.
-	for _, vmPath := range cf.Remove {
+	for _, vmPath := range slices.Concat(cf.Remove, cf.unrecordedHostConfig()) {
 		if _, err := targetPath(vmPath, vmHome, targetDir); err != nil {
 			return err
 		}
 		_ = store.remove(vmPath)
 	}
-	if _, err := reconcileMainConfig(store, cf); err != nil {
+	if _, err := reconcileMainConfig(store, cf, nil, termio.DiscardLogger()); err != nil {
 		return fmt.Errorf("materialize the agent's main config: %w", err)
 	}
 	groups := []struct {

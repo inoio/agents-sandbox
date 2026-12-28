@@ -14,12 +14,13 @@ host credential is in the VM. Until the criterion below holds, the user activate
 For claude-code, codex and opencode2, with `provision-host-config` off and the strict transfer on:
 
 1. **Set up.** The import takes over the host's settings, instruction files and skills, or names what it leaves out
-   and how to add it. Logins are not imported: the user signs in inside the sandbox. I4, I5.
+   and how to add it. Logins are not imported: the user signs in inside the sandbox. I5.
 2. **Keep.** What a session sets up is there in a fresh home volume: models, preferences, unknown settings the user
    chose, a new provider with its key. Programs, codex's and claude-code's MCP servers, and a changed endpoint are named
    and added by hand. Save PRs 1 to 9 and 11, with a journey per harness.
-3. **Safe.** No journey finds a host credential in the VM: in a new home volume, and after switching off a copy that I4
-   recorded. For an older volume this cannot be proven; the user is told so and how to start with a new one. I4, I5.
+3. **Safe.** No journey finds a host credential in the VM: in a new home volume, and after switching off a copy that
+   the launcher [recorded](../specs/configuration/drop-in-provisioning.md#switching-the-copy-off). For an older volume
+   this cannot be proven; the user is told so and how to start with a new one. I5.
 4. **Current.** Policies are re-reviewed against the current releases (#1453), the docs match (#1456), and one release has
    shipped the strict transfer as opt-in, with the findings from it fixed.
 
@@ -49,21 +50,9 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
-| I4 (#1524) Clean switch-off | M | high | - |
-| I5 (#1525) Offer to switch the host copy off | M | high | I4 |
+| I5 (#1525) Offer to switch the host copy off | M | high | - |
 | I6 (#1526) Import again after host edits | L | high | save 5 and 7 |
 | I7 (#1527) Import for all repositories | M | high | after I6 |
-
-**I4.** With the switch off, every start deletes from the VM the config-format files that exist on the host, even if the
-agent wrote them (pi's `keybindings.json`, opencode2's top-level files). A copied file since deleted on the host, and copied
-instructions and skills, stay forever. Instead, the launcher records what the raw copy wrote, and switching off takes
-that back once:
-
-- Config and credential files get the main config's reconciliation (`configmerge.Reconcile`): every key the copy wrote
-  goes, also one the agent changed, and the agent's own keys stay. A file that no longer parses cannot be reconciled and
-  may hold a host credential, so it is removed and named.
-- Instruction and skill files go if unchanged; changed ones are kept and named.
-- A volume without a record gets today's removal once. That misses files since deleted on the host.
 
 **I5.** After an import with the switch on, one question offers to write `provision-host-config: false` to the
 repository's config and applies it to this run.
@@ -72,7 +61,7 @@ repository's config and applies it to this run.
   repository's other agents, since the setting is not per agent. The default is yes only when that list is empty.
 - A project config or the environment that sets `true` wins over that file, so it is named instead of written over.
 - It promises only that the copy stops and that the recorded files are taken back. It says that this home volume may still
-  hold host credentials, from a copy before I4 or stored elsewhere by the agent, and names the command for a new volume.
+  hold host credentials, from an unrecorded copy or stored elsewhere by the agent, and names the command for a new volume.
   Nothing resets the volume by itself. **To be confirmed:** telling the user is enough for older volumes.
 - `config harden` offers the same switch-off today without checking for an import; it shows the same list.
 
@@ -93,11 +82,11 @@ says that other checkouts were not checked.
 - **Import before switching off.** Switching off first removes the copied settings from the VM's config at the next start.
   Until I5, messages name both steps in this order.
 - **Import before the first save**, until I6.
-- Save 1, 2, 4, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
-  dialog's files.
+- Save 1, 2, 4 and 5 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import dialog's
+  files.
 - The opt-in release needs save PR 1. Everything else can follow it.
 
-Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I4 to I7 need a safety review.
+Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I5 to I7 need a safety review.
 
 ## Changing the defaults
 

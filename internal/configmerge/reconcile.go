@@ -94,6 +94,18 @@ func Reconcile(configPath string, base, live, launcher []byte) (Reconciliation, 
 	return Reconciliation{Action: ReconcileWrite, Content: content}, err
 }
 
+// TakeBack is Reconcile for a file that a former source wrote whole and no
+// longer supplies: written is what it wrote. Unlike Reconcile, it fails also when
+// written does not decode, because then no key of live can be told from it.
+func TakeBack(configPath string, written, live, launcher []byte) (Reconciliation, error) {
+	if !isEmptyDocument(live) {
+		if _, err := decodeOrEmpty(configPath, written); err != nil {
+			return Reconciliation{}, fmt.Errorf("decode what was written to %s: %w", configPath, err)
+		}
+	}
+	return Reconcile(configPath, written, live, launcher)
+}
+
 func isEmptyDocument(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 }
 
 // decodeOrEmpty decodes data in configPath's format; an empty document, and a

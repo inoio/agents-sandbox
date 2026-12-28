@@ -311,8 +311,22 @@ provision-host-config: true
 
 With it on, the whole host-config copy runs (for opencode2: `~/.config/opencode/**` and `auth.json`), while the snippet
 merge and `home:` mappings keep working. Leaving it off — the default — skips that copy entirely, so only the snippet
-merge and `home:` mappings apply. On the next run after turning provisioning off, previously drop-in-copied config and
-credential files are removed from existing home volumes so they cannot linger.
+merge and `home:` mappings apply.
+
+When you turn the copy off again, the next run takes back what it wrote and keeps what was written in the sandbox:
+
+- In config and credential files, every setting that came from the host is removed, even if you changed its value in the
+  sandbox. Settings that were added there stay.
+- A copied config file that can no longer be read as config is removed as a whole, and the run names it.
+- Copied instructions, skills, and other files are removed if they are unchanged. A changed file stays, and the run names
+  it, so you can check it for host content and delete it.
+- Files under one of your [mounts]({% link configuration/mounts.md %}) are your host's own files and stay as they are.
+
+This covers what the launcher recorded while copying. A sandbox home created by an older version has no such record: the
+first run removes the config and credential files that still exist on your host, except the agent's main config, where
+only the copied settings go. It cannot find copies of files you have since deleted, or copies the agent stored elsewhere.
+To be certain that no host credential is left, start with a new home volume
+(see [`volume remove`]({% link commands.md %}#volume)).
 
 ### Authentication: file copy vs. env-secret
 

@@ -4795,3 +4795,25 @@ func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testin
 		t.Error("VerboseCalls empty, want Using image log")
 	}
 }
+
+func TestPlanReconfigStageHandsTheMountsToProvisioning(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+	home := preparedHome{
+		client: client, volumes: volume.NewManager(docker.Get()),
+		homeVolume: "vol", homeState: state.HomeState{HomeVolume: "vol"},
+	}
+	const target = "/home/dev/.config/opencode"
+
+	plan, err := planReconfigForTest(t, context.Background(), configpaths.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}, image.ImageInfo{}, home, false,
+		options.RunOptions{Agent: "opencode2", Mounts: mounts.Mounts{target: {Source: t.TempDir()}}}, &ui)
+	if err != nil {
+		t.Fatalf("planReconfig: %v", err)
+	}
+	if got := plan.configFiles.MountTargets; !reflect.DeepEqual(got, []string{target}) {
+		t.Errorf("MountTargets = %v, want %s", got, target)
+	}
+}

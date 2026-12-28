@@ -314,6 +314,25 @@ func EnableStrictConfigTransfer(homeBase string) error {
 // enableExperimental sets experimental.<name> in the launcher config the
 // isolated home already holds.
 func enableExperimental(homeBase, name string) error {
+	return changeLauncherConfig(homeBase, func(config map[string]any) {
+		experimental, _ := config["experimental"].(map[string]any)
+		if experimental == nil {
+			experimental = map[string]any{}
+		}
+		experimental[name] = true
+		config["experimental"] = experimental
+	})
+}
+
+// SwitchHostConfigOff sets provision-host-config: false in the launcher config
+// SeedLauncherConfig wrote.
+func SwitchHostConfigOff(homeBase string) error {
+	return changeLauncherConfig(homeBase, func(config map[string]any) { config["provision-host-config"] = false })
+}
+
+// changeLauncherConfig applies change to the launcher config the isolated home
+// already holds.
+func changeLauncherConfig(homeBase string, change func(config map[string]any)) error {
 	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
 	config, found, err := readLauncherConfig(path)
 	if err != nil {
@@ -322,12 +341,7 @@ func enableExperimental(homeBase, name string) error {
 	if !found {
 		return fmt.Errorf("read launcher config: %w", os.ErrNotExist)
 	}
-	experimental, _ := config["experimental"].(map[string]any)
-	if experimental == nil {
-		experimental = map[string]any{}
-	}
-	experimental[name] = true
-	config["experimental"] = experimental
+	change(config)
 	merged, err := json.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("marshal launcher config: %w", err)

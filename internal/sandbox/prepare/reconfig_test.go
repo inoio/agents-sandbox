@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -3070,4 +3071,26 @@ func TestResolveReconfigDecisionPendingRecordHonorsKeep(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGuestMountTargetsNamesConfiguredAndCreatedBindMounts(t *testing.T) {
+	const configured, created = "/home/dev/.codex/skills", "/home/dev/.config/opencode"
+	for name, tc := range map[string]struct {
+		mountsErr error
+		want      []string
+	}{
+		"readable VM config":   {nil, []string{configured, created}},
+		"unreadable VM config": {errors.New("boom"), []string{configured}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handle := &msbtest.MockSandboxHandle{MountsErr: tc.mountsErr, Mounts: map[string]msb.MountConfig{
+				created:     {Kind: msb.MountKindBind, Bind: "/host/opencode"},
+				"/home/dev": {Kind: msb.MountKindNamed, Named: "home"},
+			}}
+			got := guestMountTargets(mounts.Mounts{configured: {Source: "/host/skills"}}, liveProjectVM{handle: handle})
+			require.Equal(t, tc.want, got)
+		})
+	}
+	require.Equal(t, []string{configured},
+		guestMountTargets(mounts.Mounts{configured: {Source: "/host/skills"}}, liveProjectVM{}))
 }

@@ -1,10 +1,56 @@
 package configmerge
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 )
+
+func TestTakeBack(t *testing.T) {
+	cases := map[string]struct {
+		written, live, launcher string
+		want                    ReconcileAction
+		wantContent             string
+		wantErr                 bool
+	}{
+		"written keys go, others stay": {
+			written: `{"a":1,"b":{"c":1}}`, live: `{"a":2,"b":{"c":1,"d":1},"e":1}`,
+			want: ReconcileWrite, wantContent: `{"b":{"d":1},"e":1}`,
+		},
+		"nothing else in the file":       {written: `{"a":1}`, live: `{"a":1}`, want: ReconcileRemove},
+		"no file left":                   {written: `{"a":`, live: "", want: ReconcileKeep},
+		"what was written is not known":  {written: `{"a":`, live: `{"a":1}`, wantErr: true},
+		"the file cannot be read as one": {written: `{"a":1}`, live: `{"a":`, wantErr: true},
+		"another source supplies it now": {
+			written: `{"a":1}`, live: `{"a":1}`, launcher: `{"b":1}`, want: ReconcileWrite, wantContent: `{"b":1}`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := TakeBack("settings.json", []byte(tc.written), []byte(tc.live), []byte(tc.launcher))
+			if (err != nil) != tc.wantErr || got.Action != tc.want {
+				t.Fatalf("TakeBack = %v, %v; want action %v, error %v", got.Action, err, tc.want, tc.wantErr)
+			}
+			if err != nil && errors.Unwrap(err) == nil {
+				t.Errorf("error %v does not wrap its cause", err)
+			}
+			if tc.wantContent != "" && compactJSON(t, got.Content) != tc.wantContent {
+				t.Errorf("content = %s, want %s", got.Content, tc.wantContent)
+			}
+		})
+	}
+}
+
+func compactJSON(t *testing.T, data []byte) string {
+	t.Helper()
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, data); err != nil {
+		t.Fatalf("compact %q: %v", data, err)
+	}
+	return compacted.String()
+}
 
 func TestReconcile(t *testing.T) {
 	cases := map[string]struct {

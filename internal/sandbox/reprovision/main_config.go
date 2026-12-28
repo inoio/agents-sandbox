@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	config "github.com/inoio/agents-sandbox/internal/configmerge"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // mainConfigBaseDir is where, under the VM home, the launcher records the
@@ -106,10 +107,19 @@ func (cf *ConfigFiles) filesBesideMainConfig(files map[string][]byte) map[string
 // nothing, so it is neither merged nor recorded as a base, and the outcome stays
 // the same on every run. A file that cannot be read is left alone with its base,
 // and the bool reports false; one that does not decode is replaced by the
-// launcher's content.
-func reconcileMainConfig(store mainConfigStore, cf *ConfigFiles) (bool, error) {
+// launcher's content. formerCopy is what the drop-in copy wrote to the file when
+// it no longer supplies it (nil otherwise): then a file that cannot be
+// reconciled may hold a host credential, so it does not survive. Without
+// launcher content, a file in a mount is the host's own and is left alone.
+func reconcileMainConfig(
+	store mainConfigStore, cf *ConfigFiles, formerCopy []byte, ui termio.Logger,
+) (bool, error) {
 	// gomutants:disable-next-line BRANCH_IF reason="without a merger there is no launcher content and no base path, so the reconciliation would keep and record nothing; the guard only spares the store a read of an empty path"
 	if cf.MergedPath == "" {
+		return true, nil
+	}
+	launcher := cf.launcherMainConfigContent()
+	if len(launcher) == 0 && cf.isMounted(cf.MergedPath) {
 		return true, nil
 	}
 	live, readable := store.read(cf.MergedPath)
@@ -118,39 +128,58 @@ func reconcileMainConfig(store mainConfigStore, cf *ConfigFiles) (bool, error) {
 		// next run.
 		return false, nil
 	}
-	launcher := cf.launcherMainConfigContent()
-	outcome := decideMainConfig(store, cf, live, launcher)
-	switch outcome.Action {
-	case config.ReconcileWrite:
-		if err := store.write(cf.MergedPath, outcome.Content, cf.Modes[cf.MergedPath]); err != nil {
-			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
-		}
-	case config.ReconcileRemove:
-		if err := store.remove(cf.MergedPath); err != nil {
-			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
-		}
-	case config.ReconcileKeep:
+	outcome := decideMainConfig(store, cf, live, launcher, formerCopy, ui)
+	if err := applyReconciliation(store, cf.MergedPath, outcome, cf.Modes[cf.MergedPath]); err != nil {
+		return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
 	}
 	return true, recordMainConfigBase(store, cf.MergedBasePath, launcher)
 }
 
-// decideMainConfig reads the live file and the base and returns what to do with
-// the main config.
-func decideMainConfig(store mainConfigStore, cf *ConfigFiles, live, launcher []byte) config.Reconciliation {
+func applyReconciliation(
+	store mainConfigStore, path string, outcome config.Reconciliation, mode os.FileMode,
+) error {
+	switch outcome.Action {
+	case config.ReconcileWrite:
+		return store.write(path, outcome.Content, mode)
+	case config.ReconcileRemove:
+		return store.remove(path)
+	case config.ReconcileKeep:
+	}
+	return nil
+}
+
+// decideMainConfig reads the base and returns what to do with the main config.
+func decideMainConfig(
+	store mainConfigStore, cf *ConfigFiles, live, launcher, formerCopy []byte, ui termio.Logger,
+) config.Reconciliation {
 	var base []byte
 	if cf.MergedBasePath != "" {
 		// An unreadable base counts as none.
 		base, _ = store.read(cf.MergedBasePath)
 	}
-	outcome, err := config.Reconcile(cf.MergedPath, base, live, launcher)
-	if err != nil {
-		if len(launcher) == 0 {
-			// gomutants:disable-next-line RETURN_ZERO reason="the keep outcome is the zero Reconciliation"
-			return config.Reconciliation{Action: config.ReconcileKeep, Content: nil}
+	reconcile := config.Reconcile
+	if formerCopy != nil {
+		reconcile = config.TakeBack
+		// A run interrupted before it recorded the base still recorded the copy.
+		if base == nil {
+			base = formerCopy
 		}
+	}
+	outcome, err := reconcile(cf.MergedPath, base, live, launcher)
+	if err == nil {
+		return outcome
+	}
+	if formerCopy != nil {
+		warnUnreconcilableCopy(ui, cf.MergedPath)
+	}
+	if len(launcher) > 0 {
 		return config.Reconciliation{Action: config.ReconcileWrite, Content: launcher}
 	}
-	return outcome
+	if formerCopy != nil {
+		return config.Reconciliation{Action: config.ReconcileRemove, Content: nil}
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="the keep outcome is the zero Reconciliation"
+	return config.Reconciliation{Action: config.ReconcileKeep, Content: nil}
 }
 
 // recordMainConfigBase records the launcher's content as the base of the next

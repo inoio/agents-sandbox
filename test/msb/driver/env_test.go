@@ -174,6 +174,27 @@ func TestEnableLearnModeMergesIntoTheLauncherConfig(t *testing.T) {
 	}
 }
 
+func TestSwitchHostConfigOffKeepsTheRestOfTheLauncherConfig(t *testing.T) {
+	homeBase := t.TempDir()
+	if err := SeedLauncherConfig(homeBase, nil); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	if err := EnableLearnMode(homeBase); err != nil {
+		t.Fatalf("EnableLearnMode: %v", err)
+	}
+	if err := SwitchHostConfigOff(homeBase); err != nil {
+		t.Fatalf("SwitchHostConfigOff: %v", err)
+	}
+	config, _, err := readLauncherConfig(
+		filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName))
+	if err != nil {
+		t.Fatalf("readLauncherConfig: %v", err)
+	}
+	if config["provision-host-config"] != false || config["experimental"] == nil {
+		t.Errorf("config = %v, want the copy off and the learn gate kept", config)
+	}
+}
+
 // TestEnableLearnModeRequiresAnExistingConfig pins that EnableLearnMode fails
 // when no launcher config exists: it merges into the file SeedLauncherConfig
 // wrote, so silently creating a learn-only config would drop the provisioning

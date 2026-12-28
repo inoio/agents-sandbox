@@ -27,6 +27,7 @@ var Journeys = []Journey{
 	secretSpikeJourney,
 	homeHookJourney,
 	agentConfigMergeJourney,
+	hostCopySwitchOffJourney,
 	serveOnlyJourney,
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
@@ -159,6 +160,11 @@ var Exemptions = map[string]map[string]string{
 	agentConfigMergeJourney.Name: exemptionsFor(
 		agentConfigMergeJourney,
 		"the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)",
+		nil,
+	),
+	hostCopySwitchOffJourney.Name: exemptionsFor(
+		hostCopySwitchOffJourney,
+		"the switch-off journey drives pi, whose copy holds a config file beside the main config; the record is harness-independent",
 		nil,
 	),
 	serveOnlyJourney.Name: exemptionsFor(

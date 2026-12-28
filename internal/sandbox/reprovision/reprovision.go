@@ -67,10 +67,10 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	// failed removal is non-fatal.
 	removeStalePaths(ctx, fs, slices.Concat(cf.Remove, cf.Retired), ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
-	var reconcileErr error
-	reconciled, reconcileErr = reconcileMainConfig(store, cf)
-	if reconcileErr != nil {
-		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
+	var mainConfigErr error
+	reconciled, mainConfigErr = provisionMainConfig(store, cf, ui)
+	if mainConfigErr != nil {
+		return mainConfigErr
 	}
 	homeFiles, record := homeFilesForThisRun(store.read, cf, ui)
 	homeFileRecord = record
@@ -94,11 +94,37 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	return err
 }
 
+// provisionMainConfig reconciles the main config, between recording what the
+// drop-in copy is about to write, or taking back what it wrote before, and
+// storing that record.
+func provisionMainConfig(store mainConfigStore, cf *ConfigFiles, ui termio.Logger) (bool, error) {
+	var ledger *hostCopyLedger
+	var formerCopy []byte
+	if cf.HostCopy != nil {
+		var err error
+		if ledger, err = openHostCopyLedger(store, cf, ui); err != nil {
+			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
+		}
+		if err = ledger.begin(); err != nil {
+			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
+		}
+		formerCopy = ledger.formerMainConfig()
+	}
+	reconciled, err := reconcileMainConfig(store, cf, formerCopy, ui)
+	if err != nil {
+		err = fmt.Errorf("write the agent's main config: %w", err)
+	} else if ledger != nil {
+		err = ledger.finish(reconciled)
+	}
+	return reconciled, err
+}
+
 // requiresProvisioningHelper reports whether cf has any home-provisioning work
 // that reaches the filesystem, so an empty provisioning pass never pays the
 // helper capability probe.
 func requiresProvisioningHelper(cf *ConfigFiles) bool {
-	return len(cf.Remove) > 0 ||
+	return cf.HostCopy != nil ||
+		len(cf.Remove) > 0 ||
 		len(cf.Retired) > 0 ||
 		cf.MergedPath != "" ||
 		len(cf.HomeFiles) > 0 ||

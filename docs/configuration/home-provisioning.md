@@ -54,7 +54,7 @@ the next run, an attach included:
   cannot shadow the merged config;
 - a path covered by the config mirror or the [drop-in copy]({% link configuration/agent.md %}#drop-in-provisioning-opt-in)
   gets that content;
-- with `provision-host-config` off, a config or credential file the drop-in copy would take from the host is deleted.
+- the first run after `provision-host-config` is switched off takes back what the drop-in copy wrote to that path earlier.
 
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 

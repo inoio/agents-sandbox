@@ -835,6 +835,27 @@ Scenario: agent-config-merge
   And the agent's merged config in the VM holds the snippet's values
 ```
 
+## host-copy-switch-off
+
+Runs on: pi
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, qwen-code: the switch-off journey drives pi, whose copy holds a config file beside the main config; the record is harness-independent
+
+```gherkin
+Scenario: host-copy-switch-off
+  Given the journey runs on a project of its own (hostcopy)
+  And a fresh isolated home
+  And the host holds the harness's own config
+  And the launcher copies the host's config into the VM
+  And the launcher is configured
+  When the agent changes the copied files in the VM
+  And the user switches the host copy off
+  # check
+  Then the VM holds only what the agent wrote
+```
+
 ## serve-only
 
 Runs on: opencode2

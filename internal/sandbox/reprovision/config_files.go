@@ -251,6 +251,11 @@ type ConfigFiles struct {
 	// machine where the agent itself may write them.
 	Retired []string
 	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
+	// HostCopy describes the drop-in copy, nil for an agent without one.
+	HostCopy *HostCopy
+	// MountTargets are the VM paths of the bind mounts. What the drop-in copy
+	// wrote is never taken back from one, because the files there are the host's.
+	MountTargets []string
 	// HostHome is the host home the drop-in copies from. Materialize never
 	// deletes a file in it.
 	HostHome string
@@ -380,15 +385,8 @@ func LoadConfigFilesForHost(
 	ensureHookExecutable(modes, hooks)
 	// Remove the main config's siblings so a stale one cannot shadow it. The
 	// main config itself is reconciled, not removed: the launcher owns only the
-	// keys it writes, so the agent's own settings survive. When host config
-	// provisioning is disabled no copied host config file may remain; only the
-	// single launcher-managed files are removed, and a content tree the drop-in
-	// would have copied (skills, commands, agents, …) is left alone, because its
-	// files can also be written inside the sandbox.
+	// keys it writes, so the agent's own settings survive.
 	remove := configFileFamilyPaths(merged.path, subject.familyNames)
-	if !provisionHostConfig {
-		remove = append(remove, subject.provisionDestinations(hostHome)...)
-	}
 	// A home target is never removed: an attach does not write it again, and its
 	// keep-login check reads the current content.
 	remove = slices.DeleteFunc(withoutPath(remove, merged.path), func(path string) bool {
@@ -425,6 +423,8 @@ func LoadConfigFilesForHost(
 		Remove:              remove,
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
+		HostCopy:            subject.hostCopy(hostHome, provisionHostConfig),
+		MountTargets:        nil,
 		HostHome:            hostHome,
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
@@ -687,19 +687,27 @@ func mirrorMaps(entries map[string]config.MirrorEntry) (map[string][]byte, map[s
 	return mirror, modes
 }
 
+// hostCopy describes the drop-in copy for the given host, nil without
+// provision rules.
+func (s configSubject) hostCopy(hostHome string, enabled bool) *HostCopy {
+	if s.provisioner == nil {
+		return nil
+	}
+	return &HostCopy{Enabled: enabled, ConfigPaths: s.provisionDestinations(hostHome)}
+}
+
 // provisionDestinations returns the VM paths of the config and credential files
 // the subject's provision rules would copy for the given host, without copying
-// anything. It mirrors the drop-in copy's destinations so they can be removed
-// when host provisioning is disabled. Only files the launcher manages are
-// included: a single file with a config-format extension (a config or credential
+// anything. They are the copied files whose keys are taken back when host
+// provisioning is disabled. Only files the launcher manages are included: a single file with a config-format extension (a config or credential
 // file such as settings.json, config.toml, or auth.json). The user-authored
 // instruction and content files — CLAUDE.md, AGENTS.md, and everything under the
 // skills, commands, agents, prompts, extensions, themes, and workflows trees —
-// are excluded, because the agent may also write those inside the sandbox and
-// deleting them would discard in-VM content the launcher never wrote. A
+// are excluded, because the agent may also write those inside the sandbox, and
+// their content cannot be told apart by key. A
 // broad-glob rule (opencode's "**") is narrowed to its dir's top level, so a
 // config-shaped file the glob also selects inside a skill, theme, or plugin
-// directory is never removed.
+// directory is not one of them.
 func (s configSubject) provisionDestinations(hostHome string) []string {
 	if s.provisioner == nil {
 		return nil
