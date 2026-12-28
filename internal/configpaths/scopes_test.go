@@ -157,9 +157,18 @@ func TestConfigScopesWithGroupsOmitsGroupsWhenRootOrHomeUnavailable(t *testing.T
 	})
 
 	t.Run("user home error", func(t *testing.T) {
+		home := t.TempDir()
+		workspace := filepath.Join(home, "group", "proj")
+		if err := os.MkdirAll(filepath.Join(home, "group", configpaths.ProjectConfigDir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(workspace, 0o750); err != nil {
+			t.Fatal(err)
+		}
 		paths := failingHomePaths{
 			ConfigPaths: inner,
-			root:        t.TempDir(),
+			home:        home,
+			root:        workspace,
 			err:         errors.New("no home"),
 		}
 		want := []configpaths.ConfigScope{
@@ -176,12 +185,54 @@ func TestConfigScopesWithGroupsOmitsGroupsWhenRootOrHomeUnavailable(t *testing.T
 type failingHomePaths struct {
 	configpaths.ConfigPaths
 
+	home string
 	root string
 	err  error
 }
 
 func (p failingHomePaths) WorkspaceRoot() string        { return p.root }
-func (p failingHomePaths) UserHomeDir() (string, error) { return "", p.err }
+func (p failingHomePaths) UserHomeDir() (string, error) { return p.home, p.err }
+
+// TestConfigScopesWithGroupsHonorsApprovedGroupDirs pins that the approval
+// filter drops unapproved groups while keeping the rest of the chain, and
+// survives WithoutProjectLayer.
+func TestConfigScopesWithGroupsHonorsApprovedGroupDirs(t *testing.T) {
+	outerGroup, innerGroup := groupScopeFixture(t)
+	paths := configpaths.Get()
+	filtered := configpaths.WithApprovedGroupDirs(paths, func(dir string) bool { return dir == innerGroup })
+	want := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: paths.UserConfigDir()},
+		{Kind: configpaths.ScopeGroup, Dir: innerGroup},
+		{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir("widget-bbb")},
+		{Kind: configpaths.ScopeProject, Dir: paths.ProjectConfigDir()},
+	}
+	if got := configpaths.ConfigScopesWithGroups(filtered, "widget-bbb"); !reflect.DeepEqual(got, want) {
+		t.Errorf("ConfigScopesWithGroups(filtered) = %+v, want %+v", got, want)
+	}
+	if outerGroup == innerGroup {
+		t.Fatal("fixture groups should differ")
+	}
+	withoutProject := configpaths.WithoutProjectLayer(filtered)
+	wantNoProject := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: paths.UserConfigDir()},
+		{Kind: configpaths.ScopeGroup, Dir: innerGroup},
+		{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir("widget-bbb")},
+	}
+	if got := configpaths.ConfigScopesWithGroups(withoutProject, "widget-bbb"); !reflect.DeepEqual(got, wantNoProject) {
+		t.Errorf("ConfigScopesWithGroups(without project, filtered) = %+v, want %+v", got, wantNoProject)
+	}
+	fresh := configpaths.WithProjectLayer(filtered)
+	wantAllGroups := []configpaths.ConfigScope{
+		{Kind: configpaths.ScopeGenericUser, Dir: paths.UserConfigDir()},
+		{Kind: configpaths.ScopeGroup, Dir: outerGroup},
+		{Kind: configpaths.ScopeGroup, Dir: innerGroup},
+		{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir("widget-bbb")},
+		{Kind: configpaths.ScopeProject, Dir: paths.ProjectConfigDir()},
+	}
+	if got := configpaths.ConfigScopesWithGroups(fresh, "widget-bbb"); !reflect.DeepEqual(got, wantAllGroups) {
+		t.Errorf("WithProjectLayer did not clear the group filter: %+v", got)
+	}
+}
 
 // TestConfigScopeFileJoins pins the four joins a scope knows: the three env/secret
 // file names via the shared constants and the agent config dir by name.

@@ -738,8 +738,8 @@ func (f ManagedConfigFacts) integrationProvisioning(
 		f.warnf("Did not add the integration to the managed config: the host config directory could not be resolved.")
 		return nil, ""
 	}
-	scopes := configpaths.ConfigScopes(f.Paths, f.Slug)
-	environment, err := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), scopes, nil)
+	environmentScopes := configpaths.ConfigScopesWithGroups(f.Paths, f.Slug)
+	environment, err := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), environmentScopes, nil)
 	if err != nil || projectguard.Violation() != nil {
 		f.warnf("Did not add the integration to the managed config: the next agent environment could not be verified.")
 		return nil, ""
@@ -749,6 +749,7 @@ func (f ManagedConfigFacts) integrationProvisioning(
 			"Configure the integration in the OpenCode config you use, or remove the override and start a new learning session.", name)
 		return nil, ""
 	}
+	scopes := configpaths.ConfigScopes(f.Paths, f.Slug)
 	planned, err := reprovision.PreviewManagedSnippet(resolved, scopes, hostHome, layers.perSlugFile, content)
 	if err != nil || projectguard.Violation() != nil || len(planned.Skipped) > 0 ||
 		!slices.Contains(planned.Sources, layers.perSlugFile) {

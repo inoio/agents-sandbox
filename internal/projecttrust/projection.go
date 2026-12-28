@@ -411,7 +411,27 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 // caller cannot restore it around its own work. The reset is owned by execute
 // in cmd/agents-sandbox/cli.go.
 func Guard(projection Projection, projectConfigDir string) {
-	projectguard.Install(withResolved(projectConfigDir), projection.reads)
+	GuardLayers(GuardLayer{Projection: projection, Root: projectConfigDir})
+}
+
+// GuardLayer is one approved config layer whose reads must be verified.
+type GuardLayer struct {
+	Projection Projection
+	Root       string
+}
+
+// GuardLayers installs one guard covering every approved layer: each layer's
+// root is guarded and every read it recorded must return the approved bytes.
+func GuardLayers(layers ...GuardLayer) {
+	var roots []string
+	reads := map[string]projectguard.Approval{}
+	for _, layer := range layers {
+		if layer.Root != "" {
+			roots = append(roots, withResolved(layer.Root)...)
+		}
+		maps.Copy(reads, layer.Projection.reads)
+	}
+	projectguard.Install(roots, reads)
 }
 
 // guestWritable reports whether path lies inside one of the guest-writable

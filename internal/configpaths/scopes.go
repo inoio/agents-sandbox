@@ -39,8 +39,8 @@ func ConfigScopes(paths ConfigPaths, slug string) []ConfigScope {
 
 // ConfigScopesWithGroups is the staging switch that also includes the ancestor
 // project-group scopes, ordered outer to inner between the generic user and
-// per-slug user scopes. Group scopes are trusted user-layer config and survive
-// WithoutProjectLayer.
+// per-slug user scopes. Group scopes survive WithoutProjectLayer and honor
+// WithApprovedGroupDirs when paths carries an approval filter.
 func ConfigScopesWithGroups(paths ConfigPaths, slug string) []ConfigScope {
 	return buildConfigScopes(paths, slug, true)
 }
@@ -60,20 +60,49 @@ func buildConfigScopes(paths ConfigPaths, slug string, includeGroups bool) []Con
 }
 
 func groupConfigScopes(paths ConfigPaths) []ConfigScope {
-	workspaceRoot := paths.WorkspaceRoot()
-	if workspaceRoot == "" {
-		return nil
-	}
 	home, err := paths.UserHomeDir()
-	if err != nil || home == "" {
+	if err != nil {
 		return nil
 	}
-	dirs := discoverGroupConfigDirs(workspaceRoot, home)
+	dirs := discoverGroupConfigDirs(paths.WorkspaceRoot(), home)
 	scopes := make([]ConfigScope, 0, len(dirs))
 	for _, dir := range dirs {
+		if !groupApprovedBy(paths, dir) {
+			continue
+		}
 		scopes = append(scopes, ConfigScope{Kind: ScopeGroup, Dir: dir})
 	}
 	return scopes
+}
+
+type groupApproval interface {
+	approvedGroup(dir string) bool
+}
+
+func groupApprovedBy(paths ConfigPaths, dir string) bool {
+	if filter, ok := paths.(groupApproval); ok {
+		return filter.approvedGroup(dir)
+	}
+	return true
+}
+
+// WithApprovedGroupDirs returns paths whose ConfigScopesWithGroups emits only
+// the group config dirs for which approved reports true. It is how a command's
+// group approval keeps unapproved group config out of every reader.
+func WithApprovedGroupDirs(paths ConfigPaths, approved func(dir string) bool) ConfigPaths {
+	return groupApprovedPaths{ConfigPaths: paths, approved: approved}
+}
+
+type groupApprovedPaths struct {
+	ConfigPaths
+
+	approved func(dir string) bool
+}
+
+func (p groupApprovedPaths) approvedGroup(dir string) bool { return p.approved(dir) }
+
+func (p withoutProjectLayer) approvedGroup(dir string) bool {
+	return groupApprovedBy(p.ConfigPaths, dir)
 }
 
 // ScopeDirs maps scopes to their directories, preserving order.

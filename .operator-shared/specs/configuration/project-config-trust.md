@@ -34,13 +34,17 @@ host-side gate on the project layer.
 ## Trust model
 
 - Two layers, two trust levels. The **user layer** (the user's own config and secret files, authored on
-  the host) is trusted and is never gated. The **project layer** (anything under the project-config
-  directory, inside the guest-writable checkout) is untrusted in its entirety.
+  the host) is trusted and is never gated; project-group `.agents-sandbox` scopes have their own per-group
+  content approval below. The **project layer** (anything under the project-config directory, inside the
+  guest-writable checkout) is untrusted in its entirety.
 - Approval is **by content, per checkout**. The user approves an exact projection of the layer once; every
   later run whose projection matches is silent. When the projection changes, it is gated again.
 - The gate is authority, not reconfiguration. It decides whether the project layer may contribute at all;
   it does **not** decide whether the VM must be recreated or restarted (`specs/vm/reconfig-decision.md`). The two
   are separate decisions and separate prompts.
+- Project-group scopes have a separate per-group content approval using the same projection/evaluation engine,
+  recorded in `RootState.group_trust` keyed by canonical group config dir. They are never part of the project
+  layer's projection; see `specs/configuration/config-scopes.md`.
 
 ## What is gated
 

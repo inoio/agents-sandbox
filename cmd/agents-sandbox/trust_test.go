@@ -374,3 +374,163 @@ func TestGateGuardsTheReadsOfAnApprovedLayer(t *testing.T) {
 		})
 	}
 }
+
+// newGroupGateFixture builds a real-path workspace under a project group and
+// returns the gate fixture plus the group's config dir.
+func newGroupGateFixture(t *testing.T) (gateFixture, string) {
+	t.Helper()
+	for name := range map[string]string{
+		"HOME": "", "XDG_CONFIG_HOME": "", "XDG_CACHE_HOME": "",
+		"XDG_STATE_HOME": "", "XDG_DATA_HOME": "",
+	} {
+		t.Setenv(name, t.TempDir())
+	}
+	home, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	configpathstest.WithRealConfigPaths(t)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	if err := os.MkdirAll(groupConfig, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(groupConfig, configpaths.EnvFileName),
+		[]byte("GROUP=1\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+	ui := &termiotest.Mock{}
+	return gateFixture{root: buildRootCmd(ui), ui: ui}, groupConfig
+}
+
+func groupDirsInEffect() []string {
+	var dirs []string
+	for _, scope := range configpaths.ConfigScopesWithGroups(configpaths.Get(), "") {
+		if scope.Kind == configpaths.ScopeGroup {
+			dirs = append(dirs, scope.Dir)
+		}
+	}
+	return dirs
+}
+
+func groupApprovalRecorded(t *testing.T, groupDir string) bool {
+	t.Helper()
+	_, found, err := projecttrust.LoadGroupApproval(groupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestGateApprovesGroupInteractivelyAndUsesItSilentlyAfter(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	f.ui.IsInteractiveResult = true
+	var prompt string
+	f.ui.SelectFn = func(message string, _ []termio.Choice, _ string) (string, error) {
+		prompt = message
+		return "a", nil
+	}
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	for _, want := range []string{groupConfig, "project group config", "GROUP=1"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("group approval prompt %q missing %q", prompt, want)
+		}
+	}
+	if !groupApprovalRecorded(t, groupConfig) || !slices.Equal(groupDirsInEffect(), []string{groupConfig}) {
+		t.Errorf("approved group not recorded or in effect: recorded %v, dirs %v",
+			groupApprovalRecorded(t, groupConfig), groupDirsInEffect())
+	}
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("prompted for an approved group")
+		return "", nil
+	}
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("second gate: %v", err)
+	}
+}
+
+func TestGateRefusesUnapprovedGroupWithoutTerminal(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+
+	err := f.gate(t, cmdRun)
+	if !errors.Is(err, projecttrust.ErrGroupApprovalRequired) {
+		t.Fatalf("gate = %v, want ErrGroupApprovalRequired", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) {
+		t.Error("a refused group was recorded")
+	}
+}
+
+func TestGateDryRunReportsUnapprovedGroupAndLeavesItOut(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	f.ui.IsInteractiveResult = true
+	f.ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("a dry run prompted for a group")
+		return "", nil
+	}
+
+	if err := f.gate(t, cmdRun, "--dry-run"); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if groupApprovalRecorded(t, groupConfig) || len(groupDirsInEffect()) != 0 {
+		t.Error("a dry run recorded or used an unapproved group")
+	}
+	warning := strings.Join(f.ui.WarnCalls, "\n")
+	if !strings.Contains(warning, groupConfig) || !strings.Contains(warning, "preview leaves it out") {
+		t.Errorf("group preview warning %q does not report the group change", warning)
+	}
+}
+
+func TestGateWarnsOtherCommandsAndGuardsApprovedGroupReads(t *testing.T) {
+	f, _ := newGroupGateFixture(t)
+	if err := f.gate(t, cmdConfig, cmdPaths); err != nil {
+		t.Fatalf("gate other command: %v", err)
+	}
+	if len(groupDirsInEffect()) != 0 || len(f.ui.WarnCalls) != 1 {
+		t.Fatalf("other command group: dirs %v, warnings %q; want excluded with one warning",
+			groupDirsInEffect(), f.ui.WarnCalls)
+	}
+
+	f2, groupConfig2 := newGroupGateFixture(t)
+	approveProjectConfig(t)
+	if err := projecttrust.RecordGroupApproval(groupConfig2, mustGroupProjection(t, groupConfig2)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(projectguard.Install(nil, nil))
+	if err := f2.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate approved group: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(groupConfig2, configpaths.EnvFileName),
+		[]byte("GROUP=2\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, err := projectguard.ReadFile(filepath.Join(groupConfig2, configpaths.EnvFileName), os.ReadFile)
+	if !errors.Is(err, projectguard.ErrNotApproved) {
+		t.Errorf("group read after change = %v, want ErrNotApproved", err)
+	}
+}
+
+func mustGroupProjection(t *testing.T, groupConfig string) projecttrust.Projection {
+	t.Helper()
+	projection, err := projecttrust.ComputeGroup(groupConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return projection
+}

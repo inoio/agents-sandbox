@@ -33,9 +33,10 @@ type HeaderScope struct {
 	Fields []string
 }
 
-// DeclaredForTransfer maps each secret the user scopes declare to its host
-// scopes, resolved the way the runtime resolves it: every scope's legacy
-// env.secret loads before every scope's env.secret.yaml, and a later one wins.
+// DeclaredForTransfer maps each secret the user scopes declare (including
+// project-group scopes) to its host scopes, resolved the way the runtime
+// resolves it: every scope's legacy env.secret loads before every scope's
+// env.secret.yaml, and a later one wins.
 // A winner from the project scope or one that allows any host authorizes no
 // reference, so its name is left out. One limited to named header fields is
 // reported apart: which header a provider sends its key in is not known to the
@@ -47,7 +48,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 		legacy  bool
 	}
 	effective := map[string]declaration{}
-	scopes := configpaths.ConfigScopes(paths, slug)
+	scopes := configpaths.ConfigScopesWithGroups(paths, slug)
 	for _, legacy := range []bool{true, false} {
 		for _, scope := range scopes {
 			for name, spec := range scopeSecretSpecs(scope, legacy) {

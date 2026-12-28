@@ -37,12 +37,13 @@ func (run seedRun) hookNeeds(
 }
 
 // providedVariables are the names the sandbox gets from the env and secret
-// files of every scope and from the env table of the imported settings.
+// files of every scope (including project groups) and from the env table of
+// the imported settings.
 func (run seedRun) providedVariables(document *configdecode.TransferDocument) map[string]bool {
 	provided := map[string]bool{}
 	// A file that does not load provides nothing, and the seed reports it.
 	loaded, _ := envsecret.LoadEnvAndSecrets(
-		termio.DiscardLogger(), configpaths.ConfigScopes(run.paths, run.slug), nil)
+		termio.DiscardLogger(), configpaths.ConfigScopesWithGroups(run.paths, run.slug), nil)
 	for name := range loaded.Vars {
 		provided[name] = true
 	}

@@ -21,7 +21,7 @@ import (
 // for every feature marker.
 const (
 	HomeStateSchema = 9
-	RootStateSchema = 4
+	RootStateSchema = 5
 )
 
 // ErrStateSchemaUnsupported classifies a state document written by a newer

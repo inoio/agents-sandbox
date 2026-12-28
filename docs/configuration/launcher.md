@@ -410,8 +410,11 @@ config in precedence; see [Precedence](#precedence) for the full order.
 
 The directory carries the same file-based inputs as the generic user directory, at the same paths relative to it: the
 config file (including its `home:` key), the `env`, `env.secret`, and `env.secret.yaml` environment and secret files, and
-the per-agent config dirs (`<agent>/`). Each is merged in the same precedence order as the config file — generic user,
-then per-slug user, then project, with later scopes overriding earlier ones per key, target, or file.
+the per-agent config dirs (`<agent>/`). Launcher config, `home:` entries, and agent config dirs merge as generic user,
+then per-slug user, then project; `env` and secret files also include project-group scopes between generic user and
+per-slug user (see [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups)). Within each
+input's order, later scopes override earlier ones per key, target, or file. Project groups are not read for launcher
+config or agent config yet.
 
 The config file supports the same formats/filenames as the generic user config (`config.yaml`, `config.yml`,
 `config.json`, `config.jsonc`, `config.json5`).

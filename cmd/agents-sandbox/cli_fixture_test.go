@@ -156,6 +156,24 @@ func newOriginClone(t *testing.T) string {
 
 // approveProjectConfig records the current project config layer as approved for
 // the test checkout, as a user's earlier interactive approval would.
+// approveGroupConfigs records every discovered project-group config layer as
+// approved, as a user's earlier interactive approval would.
+func approveGroupConfigs(t *testing.T) {
+	t.Helper()
+	for _, scope := range configpaths.ConfigScopesWithGroups(configpaths.Get(), "") {
+		if scope.Kind != configpaths.ScopeGroup {
+			continue
+		}
+		projection, err := projecttrust.ComputeGroup(scope.Dir)
+		if err != nil {
+			t.Fatalf("compute group config %s: %v", scope.Dir, err)
+		}
+		if err := projecttrust.RecordGroupApproval(scope.Dir, projection); err != nil {
+			t.Fatalf("record group approval %s: %v", scope.Dir, err)
+		}
+	}
+}
+
 func approveProjectConfig(t *testing.T) {
 	t.Helper()
 	identity, err := resolveIdentity(".")

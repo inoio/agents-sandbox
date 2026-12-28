@@ -15,11 +15,8 @@ import (
 // workspaceRoot, so a project cannot redirect its group's config into its own
 // checkout or out of home.
 func discoverGroupConfigDirs(workspaceRoot, home string) []string {
-	canonicalRoot, rootOK := canonicalGroupPath(workspaceRoot)
-	canonicalHome, homeOK := canonicalGroupPath(home)
-	if !rootOK || !homeOK {
-		return nil
-	}
+	canonicalRoot, _ := canonicalGroupPath(workspaceRoot)
+	canonicalHome, _ := canonicalGroupPath(home)
 	key := groupDiscoveryKey{workspaceRoot: canonicalRoot, home: canonicalHome}
 	workspaceRootMutex.Lock()
 	if cached, ok := groupConfigDirCache[key]; ok {
@@ -36,17 +33,9 @@ func discoverGroupConfigDirs(workspaceRoot, home string) []string {
 }
 
 func computeGroupConfigDirs(workspaceRoot, home string) []string {
-	if workspaceRoot == home || !pathWithin(home, workspaceRoot) {
-		return nil
-	}
-
 	var innerToOuter []string
-	for candidate := filepath.Dir(workspaceRoot); candidate != home; candidate = filepath.Dir(candidate) {
-		if !pathWithin(home, candidate) {
-			break
-		}
-		configDir, ok := groupConfigDir(candidate, workspaceRoot, home)
-		if ok {
+	for candidate := filepath.Dir(workspaceRoot); candidate != home && pathWithin(home, candidate); candidate = filepath.Dir(candidate) {
+		if configDir, ok := groupConfigDir(candidate, workspaceRoot, home); ok {
 			innerToOuter = append(innerToOuter, configDir)
 		}
 	}
@@ -62,12 +51,9 @@ func groupConfigDir(candidate, workspaceRoot, home string) (string, bool) {
 		return "", false
 	}
 	configPath := filepath.Join(candidate, ProjectConfigDir)
-	info, err := os.Stat(configPath)
+	resolved, _ := filepath.EvalSymlinks(configPath)
+	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
-		return "", false
-	}
-	resolved, err := filepath.EvalSymlinks(configPath)
-	if err != nil {
 		return "", false
 	}
 	if resolved == home || !pathWithin(home, resolved) {
@@ -80,19 +66,13 @@ func groupConfigDir(candidate, workspaceRoot, home string) (string, bool) {
 }
 
 func hasGitCheckoutAtOrAbove(dir, home string) bool {
-	for {
+	for dir != home {
 		if hasGitMarker(dir) {
 			return true
 		}
-		if dir == home {
-			return false
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
-		}
-		dir = parent
+		dir = filepath.Dir(dir)
 	}
+	return hasGitMarker(home)
 }
 
 func hasGitMarker(dir string) bool {
@@ -132,6 +112,9 @@ func canonicalGroupPath(path string) (string, bool) {
 }
 
 func pathWithin(parent, child string) bool {
+	if parent == "" {
+		return false
+	}
 	if child == parent {
 		return true
 	}

@@ -157,59 +157,6 @@ func TestDiscoverGroupConfigDirsReturnsCanonicalConfigDir(t *testing.T) {
 	}
 }
 
-func TestWorkspaceRootUsesInstalledLocator(t *testing.T) {
-	previous := GetWorkspaceRootLocator()
-	t.Cleanup(func() { UseWorkspaceRootLocator(previous) })
-
-	cwd := canonicalTestDir(t, t.TempDir())
-	want := canonicalTestDir(t, t.TempDir())
-	var gotCwd string
-	UseWorkspaceRootLocator(func(got string) (string, bool) {
-		gotCwd = got
-		return want, true
-	})
-	t.Chdir(cwd)
-
-	if got := NewRealConfigPaths().WorkspaceRoot(); got != want {
-		t.Errorf("WorkspaceRoot() = %q, want %q", got, want)
-	}
-	if gotCwd != cwd {
-		t.Errorf("locator cwd = %q, want %q", gotCwd, cwd)
-	}
-}
-
-func TestWorkspaceRootDefaultLocatorReturnsCanonicalCWD(t *testing.T) {
-	previous := GetWorkspaceRootLocator()
-	t.Cleanup(func() { UseWorkspaceRootLocator(previous) })
-	UseWorkspaceRootLocator(nil)
-
-	physical := canonicalTestDir(t, t.TempDir())
-	link := filepath.Join(canonicalTestDir(t, t.TempDir()), "link")
-	if err := os.Symlink(physical, link); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
-
-	t.Chdir(physical)
-	if got := NewRealConfigPaths().WorkspaceRoot(); got != physical {
-		t.Errorf("WorkspaceRoot() = %q, want canonical %q", got, physical)
-	}
-	got, ok := GetWorkspaceRootLocator()(link)
-	if !ok || got != physical {
-		t.Errorf("default locator(%q) = (%q, %v), want (%q, true)", link, got, ok, physical)
-	}
-}
-
-func TestWorkspaceRootFailedLocatorReturnsEmpty(t *testing.T) {
-	previous := GetWorkspaceRootLocator()
-	t.Cleanup(func() { UseWorkspaceRootLocator(previous) })
-	UseWorkspaceRootLocator(func(string) (string, bool) { return "/ignored", false })
-	t.Chdir(canonicalTestDir(t, t.TempDir()))
-
-	if got := NewRealConfigPaths().WorkspaceRoot(); got != "" {
-		t.Errorf("WorkspaceRoot() = %q, want empty when the locator reports failure", got)
-	}
-}
-
 func canonicalTestDir(t *testing.T, dir string) string {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)
@@ -232,5 +179,184 @@ func mustWriteBareGitDir(t *testing.T, dir string) {
 	mustMkdirAll(t, filepath.Join(dir, "refs"))
 	if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 		t.Fatalf("write HEAD: %v", err)
+	}
+}
+
+func TestDiscoverGroupConfigDirsRejectsMissingOrNonDirectoryConfig(t *testing.T) {
+	t.Run("missing config dir", func(t *testing.T) {
+		home := canonicalTestDir(t, t.TempDir())
+		root := filepath.Join(home, "group", "proj")
+		mustMkdirAll(t, root)
+
+		if got := discoverGroupConfigDirs(root, home); len(got) != 0 {
+			t.Errorf("discoverGroupConfigDirs() = %v, want none without .agents-sandbox", got)
+		}
+	})
+
+	t.Run("regular file .agents-sandbox", func(t *testing.T) {
+		home := canonicalTestDir(t, t.TempDir())
+		group := filepath.Join(home, "group")
+		root := filepath.Join(group, "proj")
+		mustMkdirAll(t, group)
+		mustMkdirAll(t, root)
+		if err := os.WriteFile(filepath.Join(group, ProjectConfigDir), []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write .agents-sandbox: %v", err)
+		}
+
+		if got := discoverGroupConfigDirs(root, home); len(got) != 0 {
+			t.Errorf("discoverGroupConfigDirs() = %v, want none for a regular file", got)
+		}
+	})
+
+	t.Run("symlink resolving to home itself", func(t *testing.T) {
+		home := canonicalTestDir(t, t.TempDir())
+		group := filepath.Join(home, "group")
+		root := filepath.Join(group, "proj")
+		mustMkdirAll(t, group)
+		mustMkdirAll(t, root)
+		if err := os.Symlink(home, filepath.Join(group, ProjectConfigDir)); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		if got := discoverGroupConfigDirs(root, home); len(got) != 0 {
+			t.Errorf("discoverGroupConfigDirs() = %v, want none for a symlink to home", got)
+		}
+	})
+
+	t.Run("symlink resolving to workspace root itself", func(t *testing.T) {
+		home := canonicalTestDir(t, t.TempDir())
+		group := filepath.Join(home, "group")
+		root := filepath.Join(group, "proj")
+		mustMkdirAll(t, group)
+		mustMkdirAll(t, root)
+		if err := os.Symlink(root, filepath.Join(group, ProjectConfigDir)); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		if got := discoverGroupConfigDirs(root, home); len(got) != 0 {
+			t.Errorf("discoverGroupConfigDirs() = %v, want none for a symlink to the workspace root", got)
+		}
+	})
+
+	t.Run("git marker at home itself", func(t *testing.T) {
+		home := canonicalTestDir(t, t.TempDir())
+		group := filepath.Join(home, "group")
+		root := filepath.Join(group, "proj")
+		mustMkdirAll(t, filepath.Join(group, ProjectConfigDir))
+		mustMkdirAll(t, root)
+		mustMkdirAll(t, filepath.Join(home, ".git"))
+
+		if got := discoverGroupConfigDirs(root, home); len(got) != 0 {
+			t.Errorf("discoverGroupConfigDirs() = %v, want none under a home git marker", got)
+		}
+	})
+}
+
+func TestDiscoverGroupConfigDirsAcceptsCanonicalPathsAndCaches(t *testing.T) {
+	if got, ok := canonicalGroupPath(""); ok || got != "" {
+		t.Errorf("canonicalGroupPath(\"\") = (%q, %v), want empty failure", got, ok)
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if got, ok := canonicalGroupPath(missing); ok || got != "" {
+		t.Errorf("canonicalGroupPath(missing) = (%q, %v), want empty failure", got, ok)
+	}
+
+	home := canonicalTestDir(t, t.TempDir())
+	group := filepath.Join(home, "group")
+	root := filepath.Join(group, "proj")
+	configDir := filepath.Join(group, ProjectConfigDir)
+	mustMkdirAll(t, configDir)
+	mustMkdirAll(t, root)
+	if got := discoverGroupConfigDirs("", home); len(got) != 0 {
+		t.Errorf("discoverGroupConfigDirs(\"\", home) = %v, want none", got)
+	}
+	if got := discoverGroupConfigDirs(root, ""); len(got) != 0 {
+		t.Errorf("discoverGroupConfigDirs(root, \"\") = %v, want none", got)
+	}
+
+	want := []string{configDir}
+	if got := discoverGroupConfigDirs(root, home); !reflect.DeepEqual(got, want) {
+		t.Fatalf("discoverGroupConfigDirs() = %v, want %v", got, want)
+	}
+	if err := os.RemoveAll(configDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if got := discoverGroupConfigDirs(root, home); !reflect.DeepEqual(got, want) {
+		t.Errorf("cached discoverGroupConfigDirs() = %v, want previous result %v", got, want)
+	}
+}
+
+func TestPathWithinEdgeCases(t *testing.T) {
+	for _, test := range []struct {
+		parent, child string
+		want          bool
+	}{
+		{"/home/user", "/home/user", true},
+		{"/home/user", "/home/user/proj", true},
+		{"/home/user/", "/home/user/proj", true},
+		{"/home/user", "/home/user2", false},
+		{"", "", false},
+		{"", "/home/user", false},
+	} {
+		if got := pathWithin(test.parent, test.child); got != test.want {
+			t.Errorf("pathWithin(%q, %q) = %v, want %v", test.parent, test.child, got, test.want)
+		}
+	}
+}
+
+func TestIsBareGitDirMarkerEdges(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		build func(*testing.T, string)
+		want  bool
+	}{
+		{"valid bare git dir", func(t *testing.T, dir string) { mustWriteBareGitDir(t, dir) }, true},
+		{"missing head", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "objects"))
+			mustMkdirAll(t, filepath.Join(dir, "refs"))
+		}, false},
+		{"head is directory", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "objects"))
+			mustMkdirAll(t, filepath.Join(dir, "refs"))
+			mustMkdirAll(t, filepath.Join(dir, "HEAD"))
+		}, false},
+		{"missing objects", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "refs"))
+			if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+				t.Fatalf("write HEAD: %v", err)
+			}
+		}, false},
+		{"objects is file", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "refs"))
+			if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+				t.Fatalf("write HEAD: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "objects"), []byte("x"), 0o600); err != nil {
+				t.Fatalf("write objects: %v", err)
+			}
+		}, false},
+		{"missing refs", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "objects"))
+			if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+				t.Fatalf("write HEAD: %v", err)
+			}
+		}, false},
+		{"refs is file", func(t *testing.T, dir string) {
+			mustMkdirAll(t, filepath.Join(dir, "objects"))
+			if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+				t.Fatalf("write HEAD: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "refs"), []byte("x"), 0o600); err != nil {
+				t.Fatalf("write refs: %v", err)
+			}
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			test.build(t, dir)
+			if got := isBareGitDirMarker(dir); got != test.want {
+				t.Errorf("isBareGitDirMarker() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }

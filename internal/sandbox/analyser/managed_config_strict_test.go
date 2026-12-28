@@ -27,6 +27,16 @@ import (
 
 const strictSlug = "widget-abc"
 
+// groupWorkspacePaths reports a workspace root so group discovery finds an
+// ancestor project-group config while every other path stays mocked.
+type groupWorkspacePaths struct {
+	configpaths.ConfigPaths
+
+	root string
+}
+
+func (p groupWorkspacePaths) WorkspaceRoot() string { return p.root }
+
 // strictFacts builds the facts of an opencode2 session whose home holds
 // candidate as opencode.jsonc, started from baseline.
 func strictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, *termiotest.Mock) {
@@ -1204,6 +1214,23 @@ func TestStrictWriteBackRequiresVerifiableIntegrationProvisioning(t *testing.T) 
 		require.Empty(t, managedConfigFindings(t, facts))
 		require.Len(t, ui.WarnCalls, 1)
 		require.Contains(t, ui.WarnCalls[0], "next agent environment could not be verified")
+	})
+	t.Run("group environment override", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		writePerSlugConfig(t, facts.Paths, `{}`)
+		home, err := facts.Paths.UserHomeDir()
+		require.NoError(t, err)
+		groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+		projectRoot := filepath.Join(home, "group", "proj")
+		require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+		require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(groupConfig, configpaths.EnvFileName),
+			[]byte("OPENCODE_CONFIG_DIR=/home/dev/alternate\n"), 0o600))
+		facts.Paths = groupWorkspacePaths{ConfigPaths: facts.Paths, root: projectRoot}
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "config override `OPENCODE_CONFIG_DIR`")
 	})
 	t.Run("host home unknown", func(t *testing.T) {
 		facts, ui := strictFacts(t, `{}`, candidate)

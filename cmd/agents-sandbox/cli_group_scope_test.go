@@ -84,6 +84,7 @@ func TestRunDryRunLoadsGroupSecretAboveBareRootWithoutSideEffects(t *testing.T) 
 	cmd, _ := setupRunMocks(t, mock, &msbtest.MockSandbox{}, cmdRun, "--"+flagDryRun)
 	setupAbsentImagePreviewMocks(t, mock)
 	pinGroupCommandPaths(t, home, filepath.Join(bareRoot, "main"))
+	approveGroupConfigs(t)
 
 	err = cmd.Execute()
 	require.ErrorIs(t, err, network.ErrInterceptOffWithSecrets)

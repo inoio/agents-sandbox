@@ -73,7 +73,7 @@ func BuildSecretsFromSpecs(
 				"Secret '%s' sets allow_any_host_dangerous, which is deprecated and eligible for removal in 0.10.0; "+
 					"list its host or hosts explicitly and remove the field "+
 					"('agents-sandbox config harden' rewrites a per-slug or project secret, and reports a "+
-					"generic-user-scope, group-scope, or hostless one).",
+					"generic-user-scope or hostless one).",
 				envVar,
 			)
 		}

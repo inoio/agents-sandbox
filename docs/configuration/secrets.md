@@ -82,9 +82,10 @@ not read, so it cannot stop a run.
 > `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
 > are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
 > the project scope to the per-slug user scope without it, keeping a custom `placeholder` either way; a secret in the
-> generic user scope (the top-level `env.secret.yaml`), a project-group secret, and a secret that declares no hosts,
-> are reported rather than rewritten. Harden also leaves a secret with an empty `value` untouched and reports it, so
-> remove the field from that secret by hand.
+> generic user scope (the top-level `env.secret.yaml`) and a secret that declares no hosts are reported rather than
+> rewritten. Group secrets are not audited by `config harden` yet: inspect and edit a group's secret files by hand until
+> group auditing is implemented. Harden also leaves a secret with an empty `value` untouched and reports it, so remove
+> the field from that secret by hand.
 
 ## Shared project groups
 
@@ -110,10 +111,14 @@ Group rules:
 - Discovery walks the ancestors of the directory bound at `/workspace`: a checkout uses its root, a bare checkout uses
   its bare root from any worktree (so a group enclosing the bare root applies, while the bare root's own
   `.agents-sandbox` stays project config), and a worktree outside its checkout uses its own location.
-- Nested groups apply outer to inner, with the inner group winning. Per-slug user and project scopes still override
-  group values.
-- Group scopes are trusted user-level config: they are never part of project-config approval, and an unapproved project
-  config layer is left out while group scopes stay.
+- Nested groups apply outer to inner, with the inner group winning. Within each format tier later scopes win, so
+  per-slug user and project values override group values, while a group `env.secret.yaml` entry still outranks a
+  project or per-slug `env.secret` entry (see [Precedence](#precedence)).
+- Group scopes are approved by content per group directory, separately from project-config approval. The first run or
+  shell under a group lists its shared inputs and asks you to approve them; any later change to a group file asks again,
+  and the approved inputs are read only as approved. Without a terminal an applying command refuses, `--dry-run` reports
+  the change and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is left
+  out while an approved group scope stays.
 - Project groups are currently read for `env`, `env.secret`, and `env.secret.yaml` only; other config files in a group
   directory are not read yet.
 

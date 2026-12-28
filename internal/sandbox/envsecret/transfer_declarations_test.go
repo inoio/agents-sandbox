@@ -131,3 +131,43 @@ func TestDeclaredForTransferRecordsAnAnyHostSecretApartFromTheAuthorizedOnes(t *
 	require.NotContains(t, declared.Hosts, "ANYHOST")
 	require.Contains(t, declared.Hosts, "PINNED")
 }
+
+// TestDeclaredForTransferUsesGroupScopes pins that strict write-back validates
+// references against the launch-equivalent declaration view: a project group
+// declaration wins over a generic user declaration of the same name, and a
+// group-only name is visible to the transfer.
+func TestDeclaredForTransferUsesGroupScopes(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+	home, err := configpaths.Get().UserHomeDir()
+	require.NoError(t, err)
+	home, err = filepath.EvalSymlinks(home)
+	require.NoError(t, err)
+	groupRoot := filepath.Join(home, "group")
+	groupConfig := filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "SHARED",
+		SecretSpec{Value: "v", Hosts: []string{"generic.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "SHARED",
+		SecretSpec{Value: "v", Hosts: []string{"group.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "GROUP_ONLY",
+		SecretSpec{Value: "v", Hosts: []string{"only.example"}}))
+	writeLegacySecrets(t, paths.UserSlugConfigDir("widget-abc"), "SHARED=v@legacy.example\n")
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string][]string{
+		"SHARED":     {"group.example"},
+		"GROUP_ONLY": {"only.example"},
+	}, declared.Hosts)
+}
