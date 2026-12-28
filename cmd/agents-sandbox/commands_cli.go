@@ -119,7 +119,10 @@ func runSetupMenu(
 	if err != nil {
 		return learn.SetupReservation{}, fmt.Errorf("resolve the host home for the first-run menu: %w", err)
 	}
-	gates := firstrun.Gates{Learn: opts.LearnModeEnabled, StrictTransfer: opts.StrictConfigTransferEnabled}
+	gates := firstrun.Gates{
+		Learn:          opts.LearnModeEnabled || opts.Setup,
+		StrictTransfer: opts.StrictConfigTransferEnabled,
+	}
 	facts, err := firstrun.BuildFacts(key.Agent, slug, hostHome, gates, paths)
 	if err != nil {
 		return learn.SetupReservation{}, err
@@ -770,8 +773,6 @@ func validateExplicitSetup(cmd *cobra.Command, ui interactiveUI, checkoutSlug st
 		return errors.New("--setup opens the setup menu and cannot be combined with --learn")
 	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
 		return errors.New("--setup requires a run that attaches to the agent")
-	case !resolverFromContext(cmd.Context()).Config().LearnModeEnabled():
-		return errors.New(runoptions.LearnGateMessage)
 	case !ui.IsInteractive():
 		return errors.New("--setup requires an interactive terminal")
 	}
