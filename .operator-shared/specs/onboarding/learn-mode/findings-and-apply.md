@@ -367,17 +367,19 @@ plain text in the home volume is the weaker outcome.
 
 ## Applying
 
-- A learning session presents its whole proposal behind one prompt: **Review and save**, **Save all**, or **Not now**.
-  Review and save asks about each finding. Save all is an explicit top-level accept-all, separate from `--yes`;
+- A learning session presents its whole proposal behind one prompt: **Review and save** (the default), **Save all**,
+  **Later**, or **Discard**. Review and save asks about each finding. Save all is an explicit top-level accept-all, separate from `--yes`;
   it still asks about a [home key's learned scope](#a-home-key-learns-its-host) and
-  [strict config changes that require consent](config-transfer.md#write-back-comparison). Not now writes nothing
-  and records nothing. The prompt first drops terminal input
+  [strict config changes that require consent](config-transfer.md#write-back-comparison). Later and Discard write
+  nothing; which of them, and which reviews, keep the session is in [after-run](after-run.md#kept-sessions). End of
+  input counts as Later. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
 - Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together
   before any of them runs: a refusal writes none and leaves every file untouched, while an unexpected failure during
   execution can stop after an earlier write (see below). A decline is remembered, keyed on a hash of the evidence,
-  and re-armed when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs
+  and re-armed when the evidence changes; the live after-run remembers its declines only when it accepted something,
+  so a session [kept](after-run.md#kept-sessions) for `config learn` does not skip them as declined. The hash is canonical — list fields are sorted — so it is stable across runs
   for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
   repo slug, so it survives a config-dir reset and is shared by clones.
 - A per-slug finding is planned once, asked about, and written under the repo slug's mutation lock

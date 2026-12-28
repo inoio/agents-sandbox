@@ -31,11 +31,12 @@ const learnExitPromptMarker = "Save what agents-sandbox learned from this sessio
 // learn, whose exit keys are unexported.
 const exitSaveAllKey = "s"
 
-// exitNotNowKey answers the learn exit prompt with "n" (Not now): the
-// preliminary `config learn` journey run reaches the TUI, quits, and writes
-// nothing, leaving the home volume and VM-derived state it created for the
-// replay. The key is named here for the same reason as exitSaveAllKey.
-const exitNotNowKey = "n"
+// exitDiscardKey answers the learn exit prompt with "d" (Discard): the
+// preliminary `config learn` journey run reaches the TUI, quits, writes nothing
+// and forgets its session, leaving the home volume and VM-derived state it
+// created for the replay. The key is named here for the same reason as
+// exitSaveAllKey.
+const exitDiscardKey = "d"
 
 // The applier's per-finding prompt belongs to analyser's unexported
 // applyFindingKey, so it is named here like the exit keys: applyFindingKey
@@ -71,14 +72,14 @@ func exitChoiceLabel(key string) string {
 	switch key {
 	case exitSaveAllKey:
 		return "Save all"
-	case exitNotNowKey:
-		return "Not now"
+	case exitDiscardKey:
+		return "Discard"
 	}
 	return strconv.Quote(key)
 }
 
 // StepChooseExit answers the learn exit prompt with key (the launcher's
-// r/s/n choice) and waits for the launcher to exit 0. Answering "Save all" runs
+// r/s/l/d choice) and waits for the launcher to exit 0. Answering "Save all" runs
 // the analysis/save path before the process exits, so the post-answer wait uses
 // the larger ExitSaveTimeout rather than the quit budget.
 func StepChooseExit(key string) Step {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -18,12 +19,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// The exit prompt's three choices: review each proposal, save every proposal,
-// or write nothing.
+// The exit prompt's choices: review each proposal, save every proposal, keep a
+// recorded session for later, or write nothing and forget it.
 const (
 	exitReview  = "r"
 	exitSaveAll = "s"
-	exitNotNow  = "n"
+	exitLater   = "l"
+	exitDiscard = "d"
 )
 
 // saveArtefact persists a scrubbed observation. It is a seam so a test can drive
@@ -33,17 +35,28 @@ var saveArtefact = channel.Save
 // exitPrompt is the question the launcher asks at teardown.
 const exitPrompt = "Save what agents-sandbox learned from this session?"
 
-// exitChoices lists the choices, Not now default and last.
-func exitChoices() []termio.Choice {
-	return []termio.Choice{
-		{Key: exitReview, Label: "Review and save", Description: "review each proposal"},
+// exitChoices lists the choices for agentName's session, omitting Later when
+// this run did not record a session; the default is first.
+func exitChoices(agentName string, sessionRecorded bool) []termio.Choice {
+	choices := []termio.Choice{
+		{Key: exitReview, Label: "Review and save", Description: "decide on each proposal"},
 		{
 			Key:         exitSaveAll,
 			Label:       "Save all",
-			Description: "save proposals; changes that need explicit consent still ask",
+			Description: "save every proposal; changes that need explicit consent still ask",
 		},
-		{Key: exitNotNow, Label: "Not now", Description: "write nothing"},
 	}
+	if sessionRecorded {
+		choices = append(choices, termio.Choice{
+			Key:   exitLater,
+			Label: "Later",
+			Description: "write nothing; keep the session for `" + ReviewCommand(agentName) +
+				"` (a run before that resets the settings the launcher provisions)",
+		})
+	}
+	return append(choices, termio.Choice{
+		Key: exitDiscard, Label: "Discard", Description: "write nothing and forget this session",
+	})
 }
 
 // PromptUI is the role set the live learn prompts need: level logging and
@@ -70,41 +83,54 @@ type exitPromptUI interface {
 // interactive reports whether ui can answer a prompt.
 func interactive(ui interactiveUI) bool { return ui != nil && ui.IsInteractive() }
 
-// chosenExit returns the user's choice, or Not now on a non-interactive terminal
-// (which then lets the applier print its one-line notice). The prompt follows
+// chosenExit returns the user's choice. End of input counts as Later only when
+// this run recorded a session. A non-interactive terminal is a review, in which
+// the applier prints its one-line notice and accepts nothing. The prompt follows
 // the agent's full-screen session, so input typed for it and not consumed — a
 // surplus Ctrl-D after the one that quit it, read as end of input — is dropped
 // first.
-func chosenExit(ui exitPromptUI) (string, error) {
+func chosenExit(ui exitPromptUI, agentName string, sessionRecorded bool) (string, error) {
 	if !interactive(ui) {
-		return exitNotNow, nil
+		return exitReview, nil
 	}
 	ui.DiscardTypeAhead()
-	return ui.Select(exitPrompt, exitChoices(), exitNotNow)
+	choice, err := ui.Select(exitPrompt, exitChoices(agentName, sessionRecorded), exitReview)
+	if !sessionRecorded && choice == exitLater {
+		choice = exitReview
+	}
+	if errors.Is(err, io.EOF) {
+		if sessionRecorded {
+			return exitLater, nil
+		}
+		return exitReview, nil
+	}
+	return choice, err
 }
 
-// runExitPrompt resolves the exit choice and drives the analysis. Not now on an
-// interactive terminal writes nothing and records nothing; a non-interactive
-// terminal falls through to the applier, which prints its one-line notice. Every
-// other choice runs the analysis, with AcceptAll set for Save all.
+// runExitPrompt resolves the exit choice and drives the analysis, and returns
+// that choice. Later and Discard read nothing back; Save all accepts every
+// proposal that needs no explicit consent.
 func runExitPrompt(
 	ctx context.Context,
 	a Analysis,
 	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
-) (Summary, error) {
-	choice, err := chosenExit(ui)
+	sessionRecorded bool,
+) (Summary, string, error) {
+	choice, err := chosenExit(ui, a.Agent, sessionRecorded)
 	if err != nil {
-		return Summary{}, fmt.Errorf("ask how to save the learned config: %w", err)
+		return Summary{}, "", fmt.Errorf("ask how to save the learned config: %w", err)
 	}
-	if choice == exitNotNow && interactive(ui) {
-		return summarize(a, nil), nil
+	if choice == exitLater || choice == exitDiscard {
+		return summarize(a, nil), choice, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return Summary{}, err
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Summary{}, "", ctxErr
 	}
-	return analyse(ctx, a, ui, mode, setByFlag, choice == exitSaveAll)
+	summary, err := analyse(ctx, a, ui, mode, setByFlag,
+		reviewScope{acceptAll: choice == exitSaveAll, repeatable: true})
+	return summary, choice, err
 }
 
 // FinishInput is what the live after-run needs beyond the Run itself.
@@ -152,9 +178,13 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 }
 
 // Finish tears the channel down, saves the artefact, runs the analysis in this
-// process, prints the summary, and clears the session record. A passive Run
-// saves no artefact. A run another launcher's ownership refused the session
-// reviews nothing and leaves the owner's record alone.
+// process, prints the summary, and clears the session record. Later keeps a
+// recorded session for config learn, as does a finding whose write failed or a
+// review that accepted none and left a proposal declined or unresolved. Findings
+// skipped only for unchanged, previously saved declines do not keep the record.
+// A passive Run saves an artefact only to keep its session. A run another
+// launcher's ownership refused the session reviews nothing and leaves the owner's
+// record alone.
 func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	observation := r.Stop()
 	if r.ownedElsewhere {
@@ -212,26 +242,78 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	if in.BeforePrompt != nil {
 		in.BeforePrompt()
 	}
-	summary, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag)
+	summary, choice, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag, r.sessionRecorded)
 	if err != nil {
 		return err
 	}
-	if r.sessionRecorded && artefactPath != "" && ApplyFailed(summary.Results) {
+	if r.sessionRecorded && (choice == exitLater || ApplyFailed(summary.Results) ||
+		learnapply.LeftUnaccepted(summary.Results)) {
 		printSummary(in.UI, summary)
-		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
-			"`agents-sandbox config learn` can retry the review.")
-		return nil
+		return r.keepForLater(in, artefactPath, summary.Results)
 	}
 
+	consumed := r.consumeSession(in, artefactPath)
+	printSummary(in.UI, summary)
+	if choice == exitDiscard && consumed {
+		in.UI.Infof("Discarded this learning session.")
+	}
+	return nil
+}
+
+// consumeSession clears this run's session record and deletes its capture, and
+// reports whether the record cleared and any capture was deleted. A record it
+// could not clear keeps its capture.
+func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 	if err := r.clearOwnSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
+		return false
 	}
 	if artefactPath != "" {
 		if err := channel.Delete(artefactPath); err != nil {
 			in.UI.Warnf("learn mode: deleting the capture failed: %v", err)
+			return false
 		}
 	}
-	printSummary(in.UI, summary)
+	return true
+}
+
+// keepForLater confirms this run's record still exists before naming its
+// config learn command. A session without a capture would be offered at the
+// next run as one that did not finish, so a passive run saves its empty observation.
+func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learnapply.ApplyResult) error {
+	if artefactPath == "" {
+		//exhaustruct:ignore // a passive run observed nothing
+		path, err := saveArtefact(in.Key.Slug, r.startedAt.Unix(), channel.Observation{})
+		if err != nil {
+			return fmt.Errorf("save the learn capture: %w", err)
+		}
+		kept, err := r.recordOwnCapture(in.Key, path)
+		if err != nil {
+			return fmt.Errorf("record the learn capture path: %w", err)
+		}
+		if !kept {
+			in.UI.Warnf("%s", sessionDiscarded)
+			return nil
+		}
+	}
+	recordedSession, pending, err := ReadSession(in.Key)
+	if err != nil {
+		return fmt.Errorf("check the learning session before keeping it: %w", err)
+	}
+	if !pending || !sameSession(&recordedSession, r.record) {
+		in.UI.Warnf("%s", sessionDiscarded)
+		return nil
+	}
+	if ApplyFailed(results) {
+		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
+			"`agents-sandbox config learn` can retry the review.")
+		return nil
+	}
+	reason := "Kept this learning session."
+	if learnapply.LeftUnaccepted(results) {
+		reason = "Nothing was saved, so this learning session is kept."
+	}
+	in.UI.Infof("%s Review it with:\n  %s", reason, ReviewCommand(in.Agent))
 	return nil
 }
 
