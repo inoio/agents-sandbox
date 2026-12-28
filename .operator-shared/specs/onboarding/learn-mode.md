@@ -26,6 +26,10 @@ This page is the hub. The contracts it points at:
 
 ## Intent
 
+Learn mode exists so that `provision-host-config: false`, the default, is enough: a user gets a working setup, and keeps
+it, without the raw host copy. That holds with the heuristic and the strict transfer alike. Whatever still needs the raw
+copy is a gap to close or to state, never a reason to tell users to turn it on.
+
 The launcher asks a user to declare up front what their agent will need: providers, hosts, secrets. That declaration
 rests on curated knowledge — known-provider host tables, per-agent credential shapes, custom/enterprise endpoint
 special cases — and it is incomplete by construction. Custom gateways, enterprise deployments, and newly released

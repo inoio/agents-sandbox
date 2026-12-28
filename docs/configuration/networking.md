@@ -267,9 +267,13 @@ Like the rest of the `network:` block, the proxy is part of the network fingerpr
 
 A learning session ([`--learn`]({% link commands.md %})) runs a launcher-owned terminating proxy as the VM's egress: the
 runtime re-originates the guest's requests to it, and it records which destinations the session reached and which
-credential-bearing header names they carried. The proxy then dials the real upstream and forwards the real credential,
-so it verifies the upstream's TLS certificate against the system roots by default — a forwarded credential must not
-reach an impostor.
+credential-bearing header names they carried. If `network.proxy` is configured, the observation proxy uses
+`http.Transport.Proxy` for its upstream connections, including the configured credentials; otherwise it dials HTTP(S)
+upstream directly. The configured proxy credential stays on the host and is not included in the VM overlay. The
+observation proxy verifies the upstream's TLS certificate against the system roots by default — a forwarded credential
+must not reach an impostor. It supports `http-connect` and `socks5`; learning refuses to start with `socks4`. Plain
+`http://` requests go to an `http-connect` proxy in absolute form, so a CONNECT-only proxy refuses them; they are never
+dialled directly. Raw non-HTTP CONNECT tunnels are refused rather than dialled directly.
 
 The `observe:` block tunes that proxy:
 

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"errors"
 	"os"
 	"time"
 
@@ -57,11 +58,30 @@ func (o observer) SetHomeKeys(lookup func() []CredentialIdentity) {
 // <UserStateDir>/learn/proxy-logs/, prefixed by startedAt and opened on the first
 // warning only.
 func StartObservation(bindHost string, base network.Policy, startedAt time.Time) (Observer, error) {
-	handle, err := Start(bindHost, base.Observe.SkipUpstreamVerify, func() (*os.File, error) {
-		return openSessionLog(startedAt)
-	})
-	if err != nil {
+	if err := ValidateObservationProxy(base.Proxy); err != nil {
 		return nil, err
+	}
+	proxyPassword := ""
+	if base.Proxy.PasswordEnv != "" {
+		var ok bool
+		proxyPassword, ok = os.LookupEnv(base.Proxy.PasswordEnv)
+		if !ok {
+			return nil, errors.New("network.proxy password environment variable is not set")
+		}
+	}
+	handle, err := start(
+		bindHost,
+		base.Observe.SkipUpstreamVerify,
+		base.Proxy,
+		proxyPassword,
+		func() (*os.File, error) {
+			return openSessionLog(startedAt)
+		},
+	)
+	if err != nil {
+		// The run logs this error, so never pass through an error from a path that
+		// handled the configured proxy password.
+		return nil, errors.New("learn mode observation proxy failed to start")
 	}
 
 	overlay := base.WithUpstreamCACerts(handle.CAFile())
