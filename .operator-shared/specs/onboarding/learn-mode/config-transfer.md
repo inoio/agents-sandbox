@@ -176,7 +176,8 @@ structural and secrecy checks.
 - **First snippet.** While no scope holds a snippet of the agent, the write creates the per-slug file from the
   changes, and only when that displaces nothing: the baseline records its provisioned members and none of them is
   the managed file or another copied member, and provisioning copies no host config file now
-  (`reprovision.UnchangedHostConfig`), asked again at the commit. Otherwise nothing is saved and the message names
+  (`reprovision.UnchangedHostConfig`), and no `home:` entry targets a copied member, whether or not its source
+  exists, since it takes effect once the source appears; both asked again at the commit. Otherwise nothing is saved and the message names
   the file to create, or, for a host file `provision-host-config` copies, the import (`run --setup`) and then
   switching `provision-host-config` off.
 - **Result.** Before it is offered, the patched per-slug file is merged with the other snippets as provisioning does,

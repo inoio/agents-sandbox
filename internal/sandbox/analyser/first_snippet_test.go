@@ -205,3 +205,43 @@ func TestStrictWriteBackSaysNothingBesideAProvisionedFileWithoutAChangeToSave(t 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Empty(t, ui.WarnCalls)
 }
+
+// A home: entry for a sibling config file takes effect as soon as its source
+// appears, so it displaces also while there is no source.
+func TestStrictWriteBackCreatesNoSnippetBesideAHomeEntryForASiblingConfig(t *testing.T) {
+	for name, sourceExists := range map[string]bool{"without its source": false, "with its source": true} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+			configDir := configpathstest.CreateDir(facts.Paths.UserConfigDir())
+			testutil.WriteFile(t, configDir, "config.yaml",
+				"home:\n  "+rawSiblingMember+":\n    source: sibling.json\n")
+			if sourceExists {
+				testutil.WriteFile(t, configDir, "sibling.json", `{"share":"manual"}`)
+			}
+
+			require.Empty(t, managedConfigFindings(t, facts))
+
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "Create `")
+			require.NotContains(t, ui.WarnCalls[0], "--setup")
+			require.True(t, FirstSnippetDisplacesHostConfig(facts))
+		})
+	}
+}
+
+func TestStrictWriteBackCreatesASnippetBesideAHomeEntryForAnotherFile(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+	testutil.WriteFile(t, configpathstest.CreateDir(facts.Paths.UserConfigDir()), "config.yaml",
+		"home:\n  .config/opencode/config.json:\n    source: other.json\n")
+
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, managedContent(t, managedConfigFindings(t, facts)))
+	require.Empty(t, ui.WarnCalls)
+	require.False(t, FirstSnippetDisplacesHostConfig(facts))
+}
+
+func TestFirstSnippetDisplacesHostConfigWithoutAWriteBackPolicy(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{}`)
+	facts.Agent = "no-such-agent"
+
+	require.True(t, FirstSnippetDisplacesHostConfig(facts))
+}

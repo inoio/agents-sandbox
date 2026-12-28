@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configmerge"
@@ -50,19 +51,37 @@ func PreviewManagedSnippet(
 	}, nil
 }
 
+// DeclaresHomeFile reports whether a home: entry targets one of the
+// home-relative files, whether or not its source exists.
+func DeclaresHomeFile(a agent.Resolved, scopes []configpaths.ConfigScope, files []string) (bool, error) {
+	targets, err := resolveConfigSubject(a, VMHomeDir).declaredHomeTargets(configpaths.ScopeDirs(scopes))
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(targets, func(target [2]string) bool {
+		return slices.ContainsFunc(files, func(file string) bool { return target[0] == filepath.Join(VMHomeDir, file) })
+	}), nil
+}
+
+// declaredHomeTargets returns the (VM target, host source) pairs of the home:
+// entries, independent of whether the sources exist.
+func (s configSubject) declaredHomeTargets(scopeDirs []string) ([][2]string, error) {
+	reserved, err := reservedHomeTargets(s.vmConfigPath, s.vmHome)
+	if err != nil {
+		return nil, err
+	}
+	layers, _, err := homeconfig.LoadLayers(scopeDirs)
+	if err != nil {
+		return nil, err
+	}
+	return homeconfig.DescribeLayers(layers, s.vmHome, reserved)
+}
+
 // potentialConfigSibling checks home definitions and drop-in rules, the two
 // sources that can supply a sibling. The mirror excludes top-level config-family
 // names, and a hook's contents do not affect its file's provisioning target.
 func (s configSubject) potentialConfigSibling(scopeDirs []string, hostHome string) (string, error) {
-	reserved, err := reservedHomeTargets(s.vmConfigPath, s.vmHome)
-	if err != nil {
-		return "", err
-	}
-	layers, _, err := homeconfig.LoadLayers(scopeDirs)
-	if err != nil {
-		return "", err
-	}
-	homeTargets, err := homeconfig.DescribeLayers(layers, s.vmHome, reserved)
+	homeTargets, err := s.declaredHomeTargets(scopeDirs)
 	if err != nil {
 		return "", err
 	}
