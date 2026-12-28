@@ -32,6 +32,25 @@ func TestAdmitTransferredRefusesAnUndeclaredDependency(t *testing.T) {
 	require.Equal(t, "/h/opencode.json (MISSING is referenced but not declared)", refused)
 }
 
+func TestAdmitTransferredRefusesACredentialAProjectGroupOwns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	run := seedRun{agentName: "opencode2", paths: configpaths.Get(), slug: "widget-abc"}
+	var file transferredFile
+	file.hostPath, file.path, file.copied = "/h/opencode.json", "opencode.json", true
+	file.result.Credentials = []readback.Credential{{
+		Kind: readback.CredentialStatic, EnvVar: "SHARED", Value: "v", Hosts: []string{"generic.example"},
+	}}
+
+	admitted, refused := run.admitTransferred(
+		[]transferredFile{file},
+		envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}},
+	)
+
+	require.Nil(t, admitted)
+	require.Equal(t,
+		"/h/opencode.json (SHARED is declared by a project group, which overrides the seed's secret)", refused)
+}
+
 func TestSnapshotFileRefusesAFileOverTheConfigReadBound(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "env.secret.yaml")
@@ -447,4 +466,44 @@ func TestInstallPreconditionsRefuseWhatTheInstallWouldRefuse(t *testing.T) {
 			require.Equal(t, test.holds, run.installPreconditionsHold(policy, test.admitted))
 		})
 	}
+}
+
+// groupHookPaths overrides the workspace root so hook-need checks discover an
+// ancestor project-group config while every other path stays mocked.
+type groupHookPaths struct {
+	configpaths.ConfigPaths
+
+	root string
+}
+
+func (p groupHookPaths) WorkspaceRoot() string { return p.root }
+
+// groupWorkspaceFixture returns mock paths wrapped with a workspace root in a
+// home-directory group whose config dir holds a malformed secret file.
+func groupWorkspaceFixture(t *testing.T) configpaths.ConfigPaths {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	writeHostFile(t, groupConfig, "env.secret.yaml", "a: [\n")
+	return groupHookPaths{ConfigPaths: paths, root: projectRoot}
+}
+
+func TestInstallPreconditionsRefuseAnInvalidGroupSecretFile(t *testing.T) {
+	paths := groupWorkspaceFixture(t)
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	run := seedRun{
+		agentName: "opencode2", paths: paths, slug: "widget-abc", scopeDir: scopeDir,
+		targetDir: filepath.Join(scopeDir, "opencode2"),
+	}
+
+	require.False(t, run.installPreconditionsHold(policy, nil))
 }

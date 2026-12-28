@@ -474,3 +474,121 @@ func TestReadFileRefusesAFileWhoseGuardedDirectoryWasReplaced(t *testing.T) {
 		t.Errorf("Missing(replaced directory) = %v, want ErrNotApproved", err)
 	}
 }
+
+// TestReadFileLeavesASymlinkTargetUnrelatedToTheRootReadable pins the
+// rootForms fix: a group env file symlinked to a separate file must not guard
+// that target as a root of its own, so the generic user file stays readable.
+func TestReadFileLeavesASymlinkTargetUnrelatedToTheRootReadable(t *testing.T) {
+	base := t.TempDir()
+	groupEnv := filepath.Join(base, "group", ".agents-sandbox", "env")
+	genericEnv := filepath.Join(base, "generic", "env")
+	write(t, genericEnv, "A=1\n")
+	write(t, groupEnv, "A=1\n")
+	if err := os.Remove(groupEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(genericEnv, groupEnv); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Install([]string{groupEnv}, map[string]Approval{groupEnv: ApprovalOf([]byte("A=1\n"))}))
+
+	data, err := ReadFile(genericEnv, os.ReadFile)
+	if err != nil || string(data) != "A=1\n" {
+		t.Errorf("ReadFile(symlink target) = %q, %v, want the generic file readable", data, err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}
+
+// TestReadFileReadsAnApprovedSourceUnderASymlinkedSubdirectory pins that an
+// approved file reached through a symlinked subdirectory is verified by its
+// digest, not refused because its resolved location leaves the guarded root.
+func TestReadFileReadsAnApprovedSourceUnderASymlinkedSubdirectory(t *testing.T) {
+	base := t.TempDir()
+	projectDir := filepath.Join(base, ".agents-sandbox")
+	realDir := filepath.Join(base, "real")
+	write(t, filepath.Join(realDir, "hook.sh"), "echo approved\n")
+	if err := os.MkdirAll(projectDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Join(projectDir, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(projectDir, "shared", "hook.sh")
+	t.Cleanup(Install([]string{projectDir}, map[string]Approval{hook: ApprovalOf([]byte("echo approved\n"))}))
+
+	data, err := ReadFile(hook, os.ReadFile)
+	if err != nil || string(data) != "echo approved\n" {
+		t.Errorf("ReadFile(approved symlink subdir) = %q, %v, want the approved bytes", data, err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}
+
+// TestRootFormsKeepsAParentResolvedFileRoot pins that a file root whose parent
+// is a symlink adds the parent-resolved form so a read through the real parent
+// is still guarded, while an unrelated symlink target stays unguarded.
+func TestRootFormsKeepsAParentResolvedFileRoot(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(physical, "real")
+	write(t, filepath.Join(realDir, "env"), "A=1\n")
+	linkDir := filepath.Join(physical, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(linkDir, "env")
+
+	forms := rootForms(root)
+	if len(forms) != 2 || forms[0] != root || forms[1] != filepath.Join(realDir, "env") {
+		t.Errorf("rootForms(file under symlinked parent) = %q, want spelled and parent-resolved", forms)
+	}
+}
+
+// TestReadFileRefusesAnUnapprovedFileUnderARootReadThroughASymlink pins that an
+// existing file the approval does not hold is refused when its resolved path
+// lies under a guarded root, even though its symlinked spelling does not.
+func TestReadFileRefusesAnUnapprovedFileUnderARootReadThroughASymlink(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(physical, "root")
+	write(t, filepath.Join(root, "env"), "A=1\n")
+	link := filepath.Join(physical, "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Install([]string{root}, nil))
+
+	if _, err := ReadFile(filepath.Join(link, "env"), os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile(unapproved under symlinked spelling) = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestReadFileReadsAnUnapprovedPathOutsideTheRootsThroughASymlink pins that a
+// file resolved outside every guarded root still reads through.
+func TestReadFileReadsAnUnapprovedPathOutsideTheRootsThroughASymlink(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(physical, "root")
+	write(t, filepath.Join(root, "env"), "A=1\n")
+	outside := filepath.Join(physical, "outside")
+	write(t, filepath.Join(outside, "env"), "B=2\n")
+	link := filepath.Join(physical, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Install([]string{root}, nil))
+
+	data, err := ReadFile(filepath.Join(link, "env"), os.ReadFile)
+	if err != nil || string(data) != "B=2\n" {
+		t.Errorf("ReadFile(outside through symlink) = %q, %v, want the file read through", data, err)
+	}
+}

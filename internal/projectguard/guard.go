@@ -85,22 +85,27 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	defer mutex.Unlock()
 	lexicalPath := lexical(path)
 	absolutePath := absolute(path)
-	if current.escaped(lexicalPath, absolutePath) {
-		return nil, current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
-	}
-	approval, approved := current.approvalFor(lexicalPath, absolutePath)
-	switch {
-	case approval.Absent:
-		return nil, fmt.Errorf("read %s: %w", path, fs.ErrNotExist)
-	case !approved && !current.guarded(lexicalPath) && !current.guarded(absolutePath):
-		return read(path)
-	case !approved:
+	approval, approved := current.approvalFor(absolutePath)
+	if !approved {
+		if current.escaped(lexicalPath, absolutePath) {
+			return nil, current.record(
+				fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
+			)
+		}
+		// A guarded spelled path that resolved outside (escaped above) was
+		// refused; a path whose resolved location is unguarded reads through.
+		if !current.guarded(absolutePath) {
+			return read(path)
+		}
 		if _, statErr := os.Lstat(absolutePath); statErr != nil {
 			return nil, statErr
 		}
 		return nil, current.record(
 			fmt.Errorf("%w: %s is not part of the approved project config", ErrNotApproved, path),
 		)
+	}
+	if approval.Absent {
+		return nil, fmt.Errorf("read %s: %w", path, fs.ErrNotExist)
 	}
 	data, err := read(path)
 	if err != nil {
@@ -142,6 +147,9 @@ func (g *guard) record(err error) error {
 }
 
 func (g *guard) guarded(path string) bool {
+	if path == "" {
+		return false
+	}
 	for _, root := range g.roots {
 		// Both paths are absolute, so Rel cannot fail.
 		rel, _ := filepath.Rel(root, path)
@@ -152,17 +160,19 @@ func (g *guard) guarded(path string) bool {
 	return false
 }
 
-// escaped reports a path whose spelled location is guarded but whose
-// symlink-resolved location leaves every guarded root: the directory holding
-// it changed identity after the approval was installed.
+// escaped reports an unapproved path whose spelled location is guarded but
+// whose symlink-resolved location leaves every guarded root: the directory
+// holding it changed identity after the approval was installed. A path the
+// approval holds is verified by its digest, so an approved home source under a
+// symlinked subdirectory passes.
 func (g *guard) escaped(lexicalPath, absolutePath string) bool {
-	return lexicalPath != "" && g.guarded(lexicalPath) && !g.guarded(absolutePath)
+	return g.guarded(lexicalPath) && !g.guarded(absolutePath)
 }
 
-func (g *guard) approvalFor(lexicalPath, absolutePath string) (Approval, bool) {
-	if approval, ok := g.reads[lexicalPath]; ok {
-		return approval, true
-	}
+// approvalFor returns the approval recorded for path. Approvals are keyed and
+// looked up by the parent-resolved absolute path, so both sides normalize the
+// same way.
+func (g *guard) approvalFor(absolutePath string) (Approval, bool) {
 	approval, ok := g.reads[absolutePath]
 	return approval, ok
 }
@@ -197,14 +207,24 @@ func lexical(path string) string {
 	return filepath.Clean(absolutePath)
 }
 
-// rootForms returns a guarded root as spelled and symlink-resolved, so a root
-// that does not exist yet still covers the directory created later.
+// rootForms returns a guarded root as spelled and, when the root is a
+// directory or does not exist yet, symlink-resolved, so a root that does not
+// exist yet still covers the directory created later. A root that is an
+// existing file (an exact group input) keeps only the parent-resolved form:
+// guarding its symlink target would refuse an unrelated file that target names.
 func rootForms(root string) []string {
 	spelled := lexical(root)
 	if spelled == "" {
 		return nil
 	}
 	forms := []string{spelled}
+	info, statErr := os.Stat(spelled)
+	if statErr == nil && !info.IsDir() {
+		if parentResolved := absolute(spelled); parentResolved != spelled {
+			forms = append(forms, parentResolved)
+		}
+		return forms
+	}
 	resolved, err := filepath.EvalSymlinks(spelled)
 	if errors.Is(err, fs.ErrNotExist) {
 		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(spelled))
@@ -242,11 +262,14 @@ func Missing(paths ...string) error {
 	for _, path := range paths {
 		lexicalPath := lexical(path)
 		absolutePath := absolute(path)
-		if current.escaped(lexicalPath, absolutePath) {
-			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
+		approval, approved := current.approvalFor(absolutePath)
+		if !approved {
+			if current.escaped(lexicalPath, absolutePath) {
+				return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
+			}
+			continue
 		}
-		approval, approved := current.approvalFor(lexicalPath, absolutePath)
-		if !approved || approval.Absent {
+		if approval.Absent {
 			continue
 		}
 		if _, err := os.Stat(absolutePath); err != nil {

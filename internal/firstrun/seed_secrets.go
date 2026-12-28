@@ -118,7 +118,8 @@ func (run seedRun) offerableSecrets(
 		// be dead; a name declared header-bound refuses a differently scoped reference.
 		_, headerBound := declared.HeaderBound[secret.EnvVar]
 		_, projectOwned := declared.ProjectOwned[secret.EnvVar]
-		if headerBound || projectOwned || declared.AnyHost[secret.EnvVar] {
+		_, groupOwned := declared.GroupOwned[secret.EnvVar]
+		if headerBound || projectOwned || groupOwned || declared.AnyHost[secret.EnvVar] {
 			continue
 		}
 		value := run.hostVariable(secret.EnvVar)
@@ -186,10 +187,8 @@ func (run seedRun) addCreatedSecrets(
 		if !referenced {
 			continue
 		}
-		if _, projectOwned := declared.ProjectOwned[secret.EnvVar]; projectOwned {
-			return nil, "Did not copy the transfer unit: " + secret.EnvVar +
-				" is declared in the project's env.secret.yaml, which overrides a created secret; declare it for" +
-				" this host there or remove it from the project file."
+		if refusal := ownershipRefusal(declared, secret.EnvVar); refusal != "" {
+			return nil, refusal
 		}
 		value := run.hostVariable(secret.EnvVar)
 		if !usableSecretValue(value) {
@@ -224,6 +223,24 @@ func (run seedRun) addCreatedSecrets(
 		claimedNames = append(claimedNames, binding.EnvVar)
 	}
 	return claimedNames, ""
+}
+
+// ownershipRefusal refuses a created secret whose name the project or a
+// project group declares: either scope overrides the per-slug secret the seed
+// would write, so the created binding would be dead or load a different value.
+func ownershipRefusal(declared envsecret.TransferDeclarations, name string) string {
+	switch {
+	case declared.ProjectOwned[name]:
+		return "Did not copy the transfer unit: " + name +
+			" is declared in the project's env.secret.yaml, which overrides a created secret; declare it for" +
+			" this host there or remove it from the project file."
+	case declared.GroupOwned[name]:
+		return "Did not copy the transfer unit: " + name +
+			" is declared by a project group, which overrides a created secret; declare it for" +
+			" this host there or remove it from the group file."
+	default:
+		return ""
+	}
 }
 
 // admittedResidue refuses a created secret whose value an admitted member's

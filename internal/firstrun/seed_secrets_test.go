@@ -16,7 +16,7 @@ func TestWithCreatedSecretsScopesEachSecretAsOfferedAndLeavesTheInputUntouched(t
 	declared := envsecret.TransferDeclarations{
 		Hosts:               map[string][]string{"OLD": {"old.example.com"}},
 		HeaderBound:         map[string]envsecret.HeaderScope{},
-		LiteralPlaceholders: nil, ProjectOwned: nil, AnyHost: nil,
+		LiteralPlaceholders: nil, ProjectOwned: nil, GroupOwned: nil, AnyHost: nil,
 	}
 
 	result := withCreatedSecrets(declared, []transfer.MissingSecret{

@@ -68,6 +68,9 @@ func (run seedRun) admitTransferred(
 			if declared.ProjectOwned[credential.EnvVar] {
 				return nil, file.hostPath + " (" + credential.EnvVar + " is declared in the project's env.secret.yaml, which overrides the seed's secret)"
 			}
+			if declared.GroupOwned[credential.EnvVar] {
+				return nil, file.hostPath + " (" + credential.EnvVar + " is declared by a project group, which overrides the seed's secret)"
+			}
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {

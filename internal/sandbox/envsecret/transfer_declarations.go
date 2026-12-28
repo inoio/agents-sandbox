@@ -22,6 +22,10 @@ type TransferDeclarations struct {
 	// ProjectOwned names the secrets the project's env.secret.yaml declares:
 	// it overrides any user-scope secret the seed writes.
 	ProjectOwned map[string]bool
+	// GroupOwned names the secrets a project-group scope wins: the seed may
+	// not reuse a broader declaration or write a per-slug secret under the
+	// name, because a descendant clone would launch with the group's value.
+	GroupOwned map[string]bool
 	// AnyHost names the user-scope secrets that allow any host: they authorize
 	// no reference, and no secret may be created under their name.
 	AnyHost map[string]bool
@@ -39,9 +43,11 @@ type HeaderScope struct {
 // A winner from the project or a project-group scope, or one that allows any
 // host, authorizes no reference: the per-slug target is shared more broadly
 // than either scope, so its name is left out (a group winner does not fall back
-// to a generic declaration it overrode). One limited to named header fields is
-// reported apart: which header a provider sends its key in is not known to the
-// transfer.
+// to a generic declaration it overrode). Project winners are recorded in
+// ProjectOwned and group winners in GroupOwned so the caller refuses to admit
+// an imported credential under a name those scopes would shadow. One limited to
+// named header fields is reported apart: which header a provider sends its key
+// in is not known to the transfer.
 func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDeclarations {
 	type declaration struct {
 		spec    SecretSpec
@@ -66,7 +72,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 	declared := TransferDeclarations{
 		Hosts: map[string][]string{}, HeaderBound: map[string]HeaderScope{},
 		LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
-		AnyHost: map[string]bool{},
+		GroupOwned: map[string]bool{}, AnyHost: map[string]bool{},
 	}
 	for _, name := range slices.Sorted(maps.Keys(effective)) {
 		winner := effective[name]
@@ -81,6 +87,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 			continue
 		}
 		if winner.group {
+			declared.GroupOwned[name] = true
 			continue
 		}
 		hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),

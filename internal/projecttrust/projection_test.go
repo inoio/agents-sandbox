@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
@@ -892,4 +894,62 @@ func TestGuardCoversAConfigDirCreatedLaterOnALinkedCheckout(t *testing.T) {
 	if _, err := projectguard.ReadFile(outside, os.ReadFile); err != nil {
 		t.Errorf("read outside the config dir = %v", err)
 	}
+}
+
+func TestGuardLayersRejectsAReplacedGroupDirectory(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	other := filepath.Join(t.TempDir(), "other")
+	writeGroupFile(t, other, configpaths.EnvFileName, "GROUP=2\n")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+	_, err = projectguard.ReadFile(filepath.Join(groupDir, configpaths.EnvFileName), os.ReadFile)
+
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+// TestGuardLayersRejectsARelinkedGroupDirectory pins that a spelled group dir
+// link relinked after installation is refused, not read through.
+func TestGuardLayersRejectsARelinkedGroupDirectory(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	writeGroupFile(t, first, configpaths.EnvFileName, "GROUP=1\n")
+	second := filepath.Join(base, "second")
+	writeGroupFile(t, second, configpaths.EnvFileName, "GROUP=1\n")
+	groupDir := filepath.Join(base, "group")
+	require.NoError(t, os.Symlink(first, groupDir))
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	require.NoError(t, os.Remove(groupDir))
+	require.NoError(t, os.Symlink(second, groupDir))
+	_, err = projectguard.ReadFile(filepath.Join(groupDir, configpaths.EnvFileName), os.ReadFile)
+
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
+func TestGuardLayersVerifiesGroupReads(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	path := filepath.Join(groupDir, configpaths.EnvFileName)
+	data, err := projectguard.ReadFile(path, os.ReadFile)
+	require.NoError(t, err)
+	require.Equal(t, "GROUP=1\n", string(data))
+
+	require.NoError(t, os.WriteFile(path, []byte("GROUP=2\n"), 0o600))
+	_, err = projectguard.ReadFile(path, os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }

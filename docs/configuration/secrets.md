@@ -109,8 +109,8 @@ Group rules:
   `.agents-sandbox/` directory, and must be neither a git checkout or worktree root nor inside one. A symlinked
   `.agents-sandbox` must resolve inside your home and outside the project's workspace directory.
 - Discovery walks the ancestors of the directory bound at `/workspace`: a checkout uses its root, a bare checkout uses
-  its bare root from any worktree (so a group enclosing the bare root applies, while the bare root's own
-  `.agents-sandbox` stays project config), and a worktree outside its checkout uses its own location.
+  its bare root from any worktree inside the bare checkout (so a group enclosing the bare root applies, while the bare
+  root's own `.agents-sandbox` stays project config), and a worktree outside the bare checkout uses its own location.
 - Nested groups apply outer to inner, with the inner group winning. Within each format tier later scopes win, so
   per-slug user and project values override group values, while a group `env.secret.yaml` entry still outranks a
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
@@ -118,7 +118,9 @@ Group rules:
   shell under a group lists its shared inputs and asks you to approve them; a change to an approved group's `env`
   values, its secret names, hosts, header fields, or dangerous flag asks again, while a secret `value` change does not,
   as with project secrets (see [launcher.md]({% link configuration/launcher.md %})). Edits that leave these recorded
-  entries unchanged do not ask again, and the approved inputs are read only as approved. Without a terminal an applying
+  entries unchanged do not ask again, and the approved inputs are read only as approved. A group with no projected
+  entries is approved automatically on first run, so its first run does not prompt, and removing a group's last
+  approved entry also does not prompt because the empty projection is approved again. Without a terminal an applying
   command refuses, `--dry-run` reports the change and leaves the group out, and other commands warn and ignore it. An
   unapproved project config layer is left out while an approved group scope stays.
 - Project groups are currently read for `env`, `env.secret`, and `env.secret.yaml` only; other config files in a group

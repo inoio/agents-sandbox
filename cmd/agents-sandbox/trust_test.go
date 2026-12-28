@@ -623,3 +623,62 @@ func mustGroupProjection(t *testing.T, groupConfig string) projecttrust.Projecti
 	}
 	return projection
 }
+
+// TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup pins that every path
+// which leaves a group out reports keep=false: an unreadable group on an
+// applying command (error), the same on a non-applying command, an unapproved
+// preview, and a declined or refused approval.
+func TestResolveGroupLayerReportsNoKeepWhenItOmitsTheGroup(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
+
+	runCmd, _, err := f.root.Find([]string{cmdRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(runCmd, f.ui, groupConfig); err == nil || keep {
+		t.Errorf("applying unreadable group = keep %v, err %v; want keep false, err set", keep, err)
+	}
+	stopCmd, _, err := f.root.Find([]string{cmdStop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(stopCmd, f.ui, groupConfig); err != nil || keep {
+		t.Errorf("non-applying unreadable group = keep %v, err %v; want keep false, nil", keep, err)
+	}
+
+	f2, groupConfig2 := newGroupGateFixture(t)
+	f2.ui.IsInteractiveResult = false
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f2.ui,
+		groupConfig2,
+	); !errors.Is(err, projecttrust.ErrGroupApprovalRequired) ||
+		keep {
+		t.Errorf(
+			"non-interactive applying group = keep %v, err %v; want keep false, ErrGroupApprovalRequired",
+			keep,
+			err,
+		)
+	}
+	f2.ui.IsInteractiveResult = true
+	f2.ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "q", nil }
+	if _, keep, err := resolveGroupLayer(
+		runCmd,
+		f2.ui,
+		groupConfig2,
+	); !errors.Is(err, projecttrust.ErrGroupDeclined) ||
+		keep {
+		t.Errorf("declined group = keep %v, err %v; want keep false, ErrGroupDeclined", keep, err)
+	}
+	dryRunCmd, _, err := f2.root.Find([]string{cmdRun, "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dryRunCmd.Flags().Parse([]string{"--dry-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := resolveGroupLayer(dryRunCmd, f2.ui, groupConfig2); err != nil || keep {
+		t.Errorf("preview group = keep %v, err %v; want keep false, nil", keep, err)
+	}
+}

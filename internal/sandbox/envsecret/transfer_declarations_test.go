@@ -174,4 +174,6 @@ func TestDeclaredForTransferTreatsGroupWinnersAsUnauthorizing(t *testing.T) {
 
 	require.Equal(t, map[string][]string{"SLUG_WINS": {"slug.example"}}, declared.Hosts)
 	require.Equal(t, map[string]bool{"GROUP_ANY": true}, declared.AnyHost)
+	require.Equal(t, map[string]bool{"SHARED": true, "GROUP_ONLY": true}, declared.GroupOwned,
+		"a group winner is recorded as group-owned so admission refuses the shared target")
 }

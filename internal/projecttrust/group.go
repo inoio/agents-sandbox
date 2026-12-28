@@ -37,7 +37,13 @@ func groupInputPaths(groupDir string) []string {
 }
 
 // GroupGuardLayer guards only the group files ComputeGroup consumes, so another
-// scope sharing the directory is not guarded as a group input.
+// scope sharing the directory is not guarded as a group input. Roots use the
+// spelled group dir so the guard records the location the readers will name;
+// Install adds the symlink-resolved form beside it.
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
-	return GuardLayer{Projection: projection, Roots: groupInputPaths(groupDir)}
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
+	return GuardLayer{
+		Projection: projection,
+		Roots:      []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()},
+	}
 }
