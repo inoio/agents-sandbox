@@ -408,6 +408,27 @@ func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T
 	}
 }
 
+func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T) {
+	const agentName = "test-empty-imported-credential"
+	upstreamAuths[agentName] = upstreamAuth{}
+	t.Cleanup(func() { delete(upstreamAuths, agentName) })
+
+	runnerCalls := 0
+	step := stepAssertImportedCredentialAbsentFromVMWithRunner(
+		func(_ *Context, _ string) (int, *driver.Session, error) {
+			runnerCalls++
+			return 0, &driver.Session{}, nil
+		},
+	)
+	err := step.Run(&Context{Agent: agentName})
+	if err == nil || err.Error() != "a host credential value is empty" {
+		t.Errorf("credential absence step error = %v, want the invalid credential error", err)
+	}
+	if runnerCalls != 0 {
+		t.Errorf("shell runner calls = %d, want none for invalid credential facts", runnerCalls)
+	}
+}
+
 // Every harness the journey lists has a setup, and another one is refused.
 func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 	for _, name := range importedKeyUpstreamJourney.Harnesses {

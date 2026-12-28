@@ -464,6 +464,7 @@ type recordingHistoryShell struct {
 	markerErrors      map[string]error
 	writeError        error
 	commandWriteError error
+	exitWriteError    error
 	waitCode          int
 	waitError         error
 }
@@ -478,6 +479,9 @@ func (session *recordingHistoryShell) Write(input []byte) error {
 	}
 	if len(session.writes) == 2 {
 		return session.commandWriteError
+	}
+	if len(session.writes) == 3 {
+		return session.exitWriteError
 	}
 	return nil
 }
@@ -528,6 +532,30 @@ func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *tes
 	}
 	if !slices.Equal(session.events, wantEvents) {
 		t.Errorf("events = %v, want %v", session.events, wantEvents)
+	}
+}
+
+func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
+	cause := errors.New("shell exit write failed")
+	session := &recordingHistoryShell{
+		markerErrors:   map[string]error{},
+		exitWriteError: cause,
+	}
+
+	code, err := runShellCommandWithoutHistory(session, "true")
+	if code != 0 || !errors.Is(err, cause) || !strings.Contains(err.Error(), "exit the credential-check shell") {
+		t.Fatalf("runShellCommandWithoutHistory = %d, %v; want the exit-write error", code, err)
+	}
+	wantEvents := []string{
+		"write",
+		"marker:" + shellHistoryDisabledMarker,
+		"write",
+		"marker:" + shellCommandStartedMarker,
+		"marker:" + shellCommandCompletedMarker,
+		"write",
+	}
+	if !slices.Equal(session.events, wantEvents) {
+		t.Errorf("events = %v, want %v without waiting for shell exit", session.events, wantEvents)
 	}
 }
 
