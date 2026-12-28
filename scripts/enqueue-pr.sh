@@ -313,9 +313,13 @@ carry_backport_marker() {
   done < <(gh pr view "$pr" --json closingIssuesReferences -q '.closingIssuesReferences[].number' 2>/dev/null || true)
 }
 
-# enqueue_pr resolves, waits for, and enqueues PR $pr. It returns 0 when the PR
-# was enqueued or is already merged (merged then set to 1), and 1 otherwise.
+# enqueue_pr [retarget] resolves, waits for, and enqueues PR $pr. A non-empty
+# retarget (manual stack mode) moves it onto the default branch only after every
+# preflight and the check watch pass, immediately before the enqueue request, so
+# a failure leaves its base unchanged. It returns 0 when the PR was enqueued or
+# is already merged (merged then set to 1), and 1 otherwise.
 enqueue_pr() {
+  local retarget="${1:-}"
   merged=0
   printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
   if ! load_pr; then
@@ -352,6 +356,9 @@ enqueue_pr() {
   # A push during the watch moves the head, and a review at the old content no
   # longer covers it, so the gate is re-read against the head just watched.
   refuse_if_unreviewed || return 1
+  if [[ -n "$retarget" ]]; then
+    retarget_onto_default || return 1
+  fi
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
   # Called under `||`, so set -e does not apply here: every step checks itself.
@@ -618,9 +625,8 @@ fi
 default_branch="$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)"
 previous_head=""
 for pr in "$@"; do
-  retarget_onto_default || exit 1
   head_branch="$(gh pr view "$pr" --json headRefName -q .headRefName)" || exit 1
-  enqueue_pr || exit 1
+  enqueue_pr retarget || exit 1
   if [[ "$merged" == 0 ]]; then
     wait_merged_all "$pr" || exit 1
   fi

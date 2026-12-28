@@ -425,6 +425,28 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
 		// The upper PR's guard refuses before it pays for its check watch.
 		assertNotContains(t, "argv", h.argv(), "pr checks 42")
+		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack leaves the upper PR's base unchanged when its review gate fails", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":            "1",
+			"ENQUEUE_PR_FAKE_GATE_EXIT": "1",
+			"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: fail (no-review)\n" +
+				"review-gate: PR #42: next: request a review",
+			"ENQUEUE_PR_FAKE_GATE_FAIL_FOR": "42",
+		}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
 		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
