@@ -117,6 +117,12 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
 	defer release()
+	if err = symlinkedDestination(profile, configpaths.ConfigScope{
+		Kind: configpaths.ScopePerSlugUser,
+		Dir:  scopeDir,
+	}); err != nil {
+		return SeedResult{}, err
+	}
 	if f.reopenSetup {
 		conflict := run.joinSetupSnippets(f, scopes, policy)
 		if conflict != nil || len(f.HostFiles) == 0 {
@@ -622,8 +628,8 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
-	// KeptInstructions are the managed instruction files and skills a reopened
-	// setup left in place of the host copy.
+	// KeptInstructions are the managed instruction files and skills the seed left
+	// in place of the host copy.
 	KeptInstructions []string
 	// DeclinedSkills are the skills with scripts the user chose not to copy.
 	DeclinedSkills []string

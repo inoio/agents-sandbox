@@ -156,9 +156,11 @@ A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`
 and the report names it and those keys, never a value, as not reviewed.
 
 The seed is a one-time copy: later host edits do not follow, and a file or skill with a managed copy is kept and named, on
-the first run too. The managed copy is mirrored and so takes precedence over a
-drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed
-dir, or deletes it to fall back to the drop-in.
+the first run too. The seed writes nothing through a symlinked per-slug agent config directory: a symlinked directory
+refuses the host import, and a destination below a symlinked subdirectory is left uncopied — an instruction file or skill
+named as kept, a hook script treated as occupied and left out. The managed copy is mirrored and so takes precedence over a
+drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed dir,
+or deletes it to fall back to the drop-in.
 
 ## `config harden`
 

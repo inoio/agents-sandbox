@@ -128,6 +128,20 @@ func TestHookScriptsInstallWhatWasReviewedAndKeepADifferentFile(t *testing.T) {
 	require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
 }
 
+func TestHookScriptsRefuseASymlinkedHooksDirectory(t *testing.T) {
+	home := scriptsHome(t, map[string]string{"x.sh": "#!/bin/sh\n"})
+	target := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(target, "hooks")))
+	scripts := newHookScripts(home, target, nil)
+
+	require.Contains(t, scripts.check(hookcheck.ScriptCall{Path: "x.sh"}), "already holds")
+	created, err := scripts.install("x.sh")
+	require.ErrorIs(t, err, errScriptOccupied)
+	require.False(t, created)
+	require.NoFileExists(t, filepath.Join(outside, "x.sh"))
+}
+
 func TestHookScriptsInstallAnEmptyScript(t *testing.T) {
 	target := t.TempDir()
 	scripts := newHookScripts(scriptsHome(t, map[string]string{"empty.sh": ""}), target, nil)
