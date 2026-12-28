@@ -252,9 +252,13 @@ type HomeFileWrite struct {
 	Content []byte
 }
 
-// SecretWrite carries no Value field — the value is threaded in memory from
-// readback.Credential.Value to the writer and never persisted in a finding.
+// SecretWrite never persists its value: findings live in memory only, and a
+// value is otherwise resolved by the writer when it applies.
 type SecretWrite struct {
+	// Value is the literal read at the setting a config write replaces, so it is
+	// never looked up by name. Empty elsewhere.
+	//exhaustruct:optional
+	Value        string
 	EnvVar       string
 	Provider     string
 	Hosts        []string
