@@ -69,7 +69,7 @@ func strictFacts(t *testing.T, baseline, candidate string) (analyser.ManagedConf
 	return analyser.ManagedConfigFacts{
 		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "opencode2",
 		ReadBack: changedConfigBack(managedConfigTestPath), Logger: ui, StrictTransfer: true,
-		Baseline: strictBaseline(t, baseline),
+		Baseline: strictBaseline(t, baseline), BaselineMembers: []string{},
 	}, ui
 }
 

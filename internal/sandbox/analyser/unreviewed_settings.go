@@ -36,22 +36,6 @@ func namedSettings(names []string) string {
 	return listed
 }
 
-// refusesWholeEffect reports, after saying why, that the write-back must not
-// write whole: without a snippet the config written here replaces the drop-in,
-// which would lose what is left out of it.
-func (f ManagedConfigFacts) refusesWholeEffect(
-	result transfer.WriteBackResult, layers *snippetLayers, others []memberDocument,
-) bool {
-	unreviewed := outsideMembers(result.Unreviewed, func(path []string) []string { return path }, others)
-	if layers.snippets || len(unreviewed) == 0 && len(result.Dependent) == 0 {
-		return false
-	}
-	f.warnf("Did not update the managed config: without a launcher config snippet the whole config is saved, and it "+
-		"holds settings agents-sandbox has not reviewed. Create `%s` with the settings you want to keep, then start a "+
-		"new learning session.", layers.perSlugFile)
-	return true
-}
-
 // savedConfigHolds reports whether the config the next start would read with
 // content in the per-slug file passes the strict boundary as a whole, and says
 // why when it does not.
