@@ -21,6 +21,8 @@ session needed.
 > `agents-sandbox run --setup` are off by default. Enable them with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
 > `experimental.learn-mode: true` in your config file.
 
+For diagrams of the typical flows, see [How learn mode flows]({% link learn-mode-flows.md %}).
+
 ## Quick reference
 
 | I want to ... | Run |
