@@ -645,48 +645,20 @@ func TestBuildResolvesStrictConfigTransfer(t *testing.T) {
 	}
 }
 
-// TestBuildRefusesLearnWhenGatedOff pins that a --learn run fails at option
-// resolution when the experimental gate is off, naming the env var.
-func TestBuildRefusesLearnWhenGatedOff(t *testing.T) {
+// TestBuildAllowsLearnWithTheSettingOff pins that --learn itself activates learn
+// mode for the run, so resolution does not depend on experimental.learn-mode.
+func TestBuildAllowsLearnWithTheSettingOff(t *testing.T) {
 	cmd := newRunCommand()
 	if err := cmd.Flags().Set(FlagLearn, "true"); err != nil {
 		t.Fatalf("set learn: %v", err)
 	}
-	_, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(), cmd, &termiotest.Mock{})
-	if err == nil || !strings.Contains(err.Error(), "AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE") {
-		t.Fatalf("Build with --learn and the gate off: err = %v, want a gate error naming the env var", err)
-	}
-}
-
-// TestBuildRefusesLearnPreviewWhenGatedOff pins that the gate applies before the
-// mode branch: a --dry-run --learn preview is refused like a full run (the whole
-// surface is unavailable, so previewing it would mislead).
-func TestBuildRefusesLearnPreviewWhenGatedOff(t *testing.T) {
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagLearn, "true"); err != nil {
-		t.Fatalf("set learn: %v", err)
-	}
-	if err := cmd.Flags().Set(FlagDryRun, "true"); err != nil {
-		t.Fatalf("set dry-run: %v", err)
-	}
-	_, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(), cmd, &termiotest.Mock{})
-	if err == nil || !strings.Contains(err.Error(), "AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE") {
-		t.Fatalf("Build with --dry-run --learn and the gate off: err = %v, want a gate error", err)
-	}
-}
-
-// TestBuildAllowsLearnWhenGatedOn pins that the gate on lets --learn through to
-// the rest of resolution (this test targets resolution, not a live run).
-func TestBuildAllowsLearnWhenGatedOn(t *testing.T) {
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagLearn, "true"); err != nil {
-		t.Fatalf("set learn: %v", err)
-	}
-	_, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{
-		Experimental: viperconfig.ExperimentalConfig{LearnMode: true},
-	}).Config(), cmd, &termiotest.Mock{})
+	opts, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(), cmd, &termiotest.Mock{})
 	if err != nil {
-		t.Fatalf("Build with --learn and the gate on: err = %v, want nil", err)
+		t.Fatalf("Build with --learn and the setting off: %v", err)
+	}
+	if !opts.Learn || opts.LearnModeEnabled {
+		t.Errorf("Learn = %v, LearnModeEnabled = %v; want a learning run with the setting left off",
+			opts.Learn, opts.LearnModeEnabled)
 	}
 }
 

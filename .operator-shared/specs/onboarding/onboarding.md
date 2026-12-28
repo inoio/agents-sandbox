@@ -23,8 +23,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
 3. **Learning in the sandbox is the documented story.** A new user is offered three first-run choices: learn by using
    it, learn from the host config when one exists, or configure it myself ([learn mode](learn-mode.md)). The host-first
    route seeds a learning session from the host config; it derives managed config rather than declaring it, and it never
-   silently does nothing when config is missing or unclassifiable. The whole flow sits behind the `experimental.learn-mode`
-   gate (off by default): with it off no menu is shown and no learn surface is offered.
+   silently does nothing when config is missing or unclassifiable. The first-run flow sits behind the `experimental.learn-mode`
+   gate (off by default): with it off no menu is shown. `run --learn` needs no gate ([learn mode](learn-mode.md)).
 4. **Public egress by default, least privilege as an informed choice.** The default network profile is `public` (first
    run just works). Learn mode treats least privilege (`none` plus the hosts a real session reached) as the recommended
    posture, and agents-sandbox never silently broadens or narrows a user's chosen policy.

@@ -54,9 +54,9 @@ const (
 // defaultAgentName is the fallback agent used when --agent is not provided.
 const defaultAgentName = agent.DefaultAgentName
 
-// LearnGateMessage is the refusal when an experimental learn surface is used
-// while the gate is off. It names both the env var and the config key, so a user
-// who typed --learn knows exactly how to opt in.
+// LearnGateMessage is the refusal of the setup menu while experimental.learn-mode
+// is off. It names both the env var and the config key, so a user who typed
+// --setup knows how to opt in.
 const LearnGateMessage = "learn mode is experimental and off by default; " +
 	"set AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true or experimental.learn-mode: true"
 
@@ -512,12 +512,6 @@ func resolveAgentAndValidate(
 	// cannot serve without attaching.
 	if opts.Learn && opts.ServeOnly {
 		return agent.Resolved{}, errors.New("--learn and --serve-only cannot be combined")
-	}
-	// The learn surface is gated off by default: refuse before any sandbox work,
-	// including the --dry-run preview (the whole surface is unavailable, so
-	// previewing it would mislead).
-	if opts.Learn && !cfg.LearnModeEnabled() {
-		return agent.Resolved{}, errors.New(LearnGateMessage)
 	}
 	return resolved, nil
 }

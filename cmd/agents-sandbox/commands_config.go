@@ -395,9 +395,6 @@ func buildConfigLearnCmd(ui loggerPrompterUI) *cobra.Command {
 
 func runConfigLearn(cmd *cobra.Command, ui loggerPrompterUI) error {
 	r := resolverFromContext(cmd.Context())
-	if !r.Config().LearnModeEnabled() {
-		return errors.New(runoptions.LearnGateMessage)
-	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {
 		return err

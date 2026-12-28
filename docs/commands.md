@@ -74,7 +74,7 @@ password, are printed as `<credentials>`; fill them in again.
 | `--serve-only` | `-s`  | `false`  | Start the agent server published on host loopback at a dynamically allocated host port (no in-VM TUI); press `Ctrl-D` to exit, or send `SIGINT`/`SIGTERM` when stdin is not a terminal. The printed `http://127.0.0.1:<port>` URL is authoritative — use it (rather than assuming a fixed port) to connect from clients like Opencode Desktop. opencode2's server requires the baked credential `opencode:opencode` (username:password). |
 | `--port` | `-p` | `[]` | Publish a VM port on the host loopback: `<port>` or `<host>:<guest>` (TCP only, e.g. `3000` or `8080:3000`); comma-separated or repeated. Opt-in — no ports are published by default. Applied at VM creation; a change triggers recreation. Also settable via the `ports:` config key and `AGENTS_SANDBOX_PORTS`. See [Networking]({% link configuration/networking.md %}#published-ports). |
 | `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
-| `--learn` | — | `false` | Start a learning session directly. Requires the [experimental learn gate]({% link learn-your-setup.md %}#learn-from-a-session). |
+| `--learn` | — | `false` | Start an [experimental learning session]({% link learn-your-setup.md %}#learn-from-a-session) directly, without any setting. |
 | `--setup` | — | `false` | Reopen the [setup menu]({% link learn-your-setup.md %}#reopen-the-setup-menu), even after a previous decision. Requires an interactive run with the experimental learn gate enabled. Cannot be combined with `--learn`. |
 | `--notify`     | —     | `off`     | Notification channels: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Session status comes from `opencode2`, `claude-code`, `codex`, `grok-build`, `kimi-code`, `mistral-vibe` and `qwen-code`; with any other agent the channels carry what [`notify-send` in the sandbox]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) sends. |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
@@ -646,7 +646,7 @@ normal run resolves the home. A review is available again when its home is resto
 A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
 is gone, the review covers the agent's home only.
 
-This command requires the experimental learn-mode toggle. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
+This command is experimental and needs no setting. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 
 #### config harden
 
@@ -688,8 +688,7 @@ It audits:
   items change only the shared `network` keys.
 - an `env.secret.yaml` whose file mode is too broad → tighten it to `0600`.
 - `provision-host-config: true` → turn host-config provisioning off. Run `agents-sandbox run --learn` first to derive
-  your managed config from a real session (that surface is experimental; enable it with
-  `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
+  your managed config from a real session (that surface is experimental).
 - a static secret left inline in a managed agent config → move the value to `env.secret.yaml` and tell you to
   replace the literal with a reference in the config: that secret's placeholder, which is a per-slug or project
   declaration's custom one when that entry carries it, and `${VAR}` otherwise. A move the per-slug secret file already

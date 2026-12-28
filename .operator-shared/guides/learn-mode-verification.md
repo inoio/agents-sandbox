@@ -25,7 +25,6 @@ not. The expected shapes and the durable results live in
 - The launcher built from the checkout under test (`make build`), and `jq` for `volume inspect --format json`.
 - A scratch project outside the checkout under test, so the run gets its own home volume and cannot touch the dev
   home. One scratch project per store state, or reset the volume between them.
-- The learn gate on: `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true`.
 - The credentials the case needs. Use a disposable key or a sentinel where the shape is what matters, and a real
   login where the provider exchange is what matters.
 
@@ -40,7 +39,7 @@ storage root with a group-writable ancestor. If the run fails with `catalog ance
 From the scratch project:
 
 ```console
-AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true /path/to/agents-sandbox run --learn --agent <agent>
+/path/to/agents-sandbox run --learn --agent <agent>
 ```
 
 Configure the harness inside the VM exactly as a user would (its own `/login`, a saved key, an endpoint), use it for
