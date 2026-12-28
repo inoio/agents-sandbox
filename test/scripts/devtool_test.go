@@ -142,25 +142,36 @@ func TestDevtoolLauncherRejectsNonExecutableOverride(t *testing.T) {
 // letting the child outlive the launcher.
 func TestDevtoolLauncherForwardsSignalToBuiltChild(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	checkout := filepath.Join(root, "checkout")
-	scriptDir := filepath.Join(checkout, "scripts")
-	if err := os.MkdirAll(scriptDir, 0o750); err != nil {
-		t.Fatalf("create scripts dir: %v", err)
-	}
-	launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
-	if err != nil {
-		t.Fatalf("read devtool launcher: %v", err)
-	}
-	launcherPath := filepath.Join(scriptDir, "devtool.sh")
-	testutil.WriteExecutable(t, launcherPath, launcher)
+	for _, testCase := range []struct {
+		name   string
+		signal syscall.Signal
+		want   int
+		marker string
+	}{
+		{name: "TERM", signal: syscall.SIGTERM, want: 143, marker: "term"},
+		{name: "HUP", signal: syscall.SIGHUP, want: 129, marker: "hup"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			checkout := filepath.Join(root, "checkout")
+			scriptDir := filepath.Join(checkout, "scripts")
+			if err := os.MkdirAll(scriptDir, 0o750); err != nil {
+				t.Fatalf("create scripts dir: %v", err)
+			}
+			launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+			if err != nil {
+				t.Fatalf("read devtool launcher: %v", err)
+			}
+			launcherPath := filepath.Join(scriptDir, "devtool.sh")
+			testutil.WriteExecutable(t, launcherPath, launcher)
 
-	binDir := filepath.Join(root, "bin")
-	if err := os.MkdirAll(binDir, 0o750); err != nil {
-		t.Fatalf("create bin dir: %v", err)
-	}
-	fakeGo := filepath.Join(binDir, "go")
-	testutil.WriteExecutable(t, fakeGo, []byte(`#!/bin/sh
+			binDir := filepath.Join(root, "bin")
+			if err := os.MkdirAll(binDir, 0o750); err != nil {
+				t.Fatalf("create bin dir: %v", err)
+			}
+			fakeGo := filepath.Join(binDir, "go")
+			testutil.WriteExecutable(t, fakeGo, []byte(`#!/bin/sh
 out=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -176,42 +187,45 @@ done
 cat >"$out" <<'BINARY'
 #!/bin/sh
 trap 'echo term > "$LAUNCHER_TEST_SIGNAL"; exit 143' TERM
+trap 'echo hup > "$LAUNCHER_TEST_SIGNAL"; exit 129' HUP
 echo started > "$LAUNCHER_TEST_STARTED"
 while :; do sleep 1; done
 BINARY
 chmod +x "$out"
 `))
 
-	started := filepath.Join(root, "started")
-	signaled := filepath.Join(root, "signaled")
-	cmd := scriptCommand(t, checkout, map[string]string{
-		"DEVTOOL":           "",
-		"DEVTOOL_REPO_ROOT": "",
-		"PATH": binDir + string(
-			os.PathListSeparator,
-		) + os.Getenv(
-			"PATH",
-		), //testenv:allow the launcher build invokes go from PATH
-		"LAUNCHER_TEST_STARTED": started,
-		"LAUNCHER_TEST_SIGNAL":  signaled,
-	}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
-	startLauncherCommand(t, cmd)
-	waitFor(t, "the built child to start", func() bool {
-		_, err := os.Stat(started)
-		return err == nil
-	})
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("signal launcher: %v", err)
-	}
-	if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 143 {
-		t.Fatalf("launcher exit status = %d, want 143", status)
-	}
-	data, err := os.ReadFile(signaled)
-	if err != nil {
-		t.Fatalf("read child signal marker: %v", err)
-	}
-	if got := strings.TrimSpace(string(data)); got != "term" {
-		t.Fatalf("child received %q, want term", got)
+			started := filepath.Join(root, "started")
+			signaled := filepath.Join(root, "signaled")
+			cmd := scriptCommand(t, checkout, map[string]string{
+				"DEVTOOL":           "",
+				"DEVTOOL_REPO_ROOT": "",
+				"PATH": binDir + string(
+					os.PathListSeparator,
+				) + os.Getenv(
+					"PATH",
+				), //testenv:allow the launcher build invokes go from PATH
+				"LAUNCHER_TEST_STARTED": started,
+				"LAUNCHER_TEST_SIGNAL":  signaled,
+			}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
+			startLauncherCommand(t, cmd)
+			waitFor(t, "the built child to start", func() bool {
+				_, err := os.Stat(started)
+				return err == nil
+			})
+			if err := cmd.Process.Signal(testCase.signal); err != nil {
+				t.Fatalf("signal launcher: %v", err)
+			}
+			if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != testCase.want {
+				t.Fatalf("launcher exit status = %d, want %d", status, testCase.want)
+			}
+			data, err := os.ReadFile(signaled)
+			if err != nil {
+				t.Fatalf("read child signal marker: %v", err)
+			}
+			if got := strings.TrimSpace(string(data)); got != testCase.marker {
+				t.Fatalf("child received %q, want %s", got, testCase.marker)
+			}
+		})
 	}
 }
 
@@ -246,8 +260,8 @@ done
 cp "$FAKE_GO_BINARY_SOURCE" "$out"
 `))
 	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
-echo started > "$CTRLC_STARTED"
 trap 'echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
+echo started > "$CTRLC_STARTED"
 while :; do sleep 1; done
 `))
 	started := filepath.Join(root, "started")
@@ -278,6 +292,10 @@ while :; do sleep 1; done
 	if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 130 {
 		t.Fatalf("launcher exit status = %d, want 130", status)
 	}
+	waitFor(t, "the foreground git child to stop", func() bool {
+		_, err := os.Stat(stopped)
+		return err == nil
+	})
 	data, err := os.ReadFile(stopped)
 	if err != nil {
 		t.Fatalf("read foreground child stop marker: %v", err)

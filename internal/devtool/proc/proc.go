@@ -101,6 +101,9 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	}
 	defer files.cleanup()
 	command := newProcessCommand(argv, opts, files)
+	if err := ctx.Err(); err != nil {
+		return Output{}, newError(err.Error(), 1, false)
+	}
 	if err := command.Start(); err != nil {
 		return Output{}, newError(err.Error(), 2, false)
 	}

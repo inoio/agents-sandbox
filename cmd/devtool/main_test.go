@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1620,7 +1621,7 @@ func TestRunEntry(t *testing.T) {
 		var capture waitForReviewCapture
 		capture.status = 7
 		stubWaitForReview(t, &capture)
-		notifyCalled := false
+		var registered []os.Signal
 		stopCalled := false
 		var stdout, stderr bytes.Buffer
 		status := runEntry(
@@ -1628,14 +1629,19 @@ func TestRunEntry(t *testing.T) {
 			&stdout,
 			&stderr,
 			envMap(),
-			func(chan<- os.Signal, ...os.Signal) { notifyCalled = true },
+			func(_ chan<- os.Signal, signals ...os.Signal) { registered = signals },
 			func(chan<- os.Signal) { stopCalled = true },
 		)
 		if status != 7 {
 			t.Fatalf("status = %d, want 7", status)
 		}
-		if !notifyCalled || !stopCalled {
-			t.Errorf("notifyCalled = %v stopCalled = %v, want both true", notifyCalled, stopCalled)
+		if !stopCalled {
+			t.Error("stopCalled = false, want true")
+		}
+		for _, wantSignal := range []os.Signal{syscall.SIGTERM, os.Interrupt, syscall.SIGHUP} {
+			if !slices.Contains(registered, wantSignal) {
+				t.Errorf("registered signals = %v, want %v", registered, wantSignal)
+			}
 		}
 	})
 }
@@ -1838,6 +1844,7 @@ func TestRunCancellationAware(t *testing.T) {
 	}{
 		{"SIGTERM", syscall.SIGTERM, 143},
 		{"SIGINT", syscall.SIGINT, 130},
+		{"SIGHUP", syscall.SIGHUP, 129},
 		{"custom signal", testSignal("custom"), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -278,7 +278,7 @@ func runCancellationAware(
 	defer cancel()
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the function handles one signal and returns, so a second queued slot is never read"
 	signals := make(chan os.Signal, 1)
-	notify(signals, syscall.SIGTERM, os.Interrupt)
+	notify(signals, syscall.SIGTERM, os.Interrupt, syscall.SIGHUP)
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="one goroutine sends exactly one result and every select path receives it, so the buffer capacity only changes blocking timing"
 	results := make(chan int, 1)
 	go func() {

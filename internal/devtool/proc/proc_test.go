@@ -91,7 +91,10 @@ func TestProcHelper(t *testing.T) {
 	}
 	switch mode {
 	case "echo":
-		input, _ := io.ReadAll(os.Stdin)
+		input, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			os.Exit(2)
+		}
 		workingDir, _ := os.Getwd()
 		value := os.Getenv("PROC_HELPER_VALUE") //testenv:allow reads the value the option-env test set
 		_, _ = io.WriteString(os.Stdout, "stdin="+string(input)+"\nwd="+workingDir+"\nenv="+value+"\n")
@@ -317,15 +320,23 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		}
 	})
 
-	t.Run("nil stdin leaves the child with an empty stdin", func(t *testing.T) {
-		output, err := Run(ctx, helperCommand(t), Options{Env: helperEnv("echo")})
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if !strings.HasPrefix(output.Stdout, "stdin=\n") {
-			t.Fatalf("stdout = %q, want empty stdin prefix", output.Stdout)
-		}
-	})
+	for _, testCase := range []struct {
+		name  string
+		stdin []byte
+	}{
+		{name: "nil stdin", stdin: nil},
+		{name: "explicitly empty stdin", stdin: []byte{}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			output, err := Run(ctx, []string{"/bin/cat"}, Options{Stdin: testCase.stdin})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if output != (Output{}) {
+				t.Fatalf("Output = %+v, want empty output", output)
+			}
+		})
+	}
 
 	t.Run("preserves stderr and exit status", func(t *testing.T) {
 		argv := helperCommand(t)
@@ -408,6 +419,46 @@ func TestRunCanceledContextDoesNotStart(t *testing.T) {
 	if output != (Output{}) {
 		t.Fatalf("Output = %+v, want zero output", output)
 	}
+}
+
+func TestRunCanceledDuringProcessFileSetupDoesNotStart(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	previous := createTempFile
+	t.Cleanup(func() { createTempFile = previous })
+	calls := 0
+	var paths []string
+	createTempFile = func(dir, pattern string) (*os.File, error) {
+		calls++
+		if calls == 2 {
+			cancel()
+		}
+		file, err := os.CreateTemp(dir, pattern)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, file.Name())
+		return file, nil
+	}
+	output, err := Run(ctx, []string{"touch", marker}, Options{})
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Start marker stat = %v, want not exist", statErr)
+	}
+	var commandErr *Error
+	if !errors.As(err, &commandErr) {
+		t.Fatalf("err = %v (%T), want *Error", err, err)
+	}
+	if commandErr.ExitCode != 1 || commandErr.Stderr != context.Canceled.Error() {
+		t.Fatalf("Error = %+v, want status 1 and context canceled stderr", commandErr)
+	}
+	if output != (Output{}) {
+		t.Fatalf("Output = %+v, want zero output", output)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("created %d temp files, want 2", len(paths))
+	}
+	assertTempPathsRemoved(t, paths)
 }
 
 func TestWaitForGroupGone(t *testing.T) {
@@ -1119,7 +1170,12 @@ func TestRunStdinTempFailures(t *testing.T) {
 	t.Run("seek failure", func(t *testing.T) {
 		previous := createTempFile
 		t.Cleanup(func() { createTempFile = previous })
-		createTempFile = func(string, string) (*os.File, error) {
+		calls := 0
+		createTempFile = func(dir, pattern string) (*os.File, error) {
+			calls++
+			if calls > 1 {
+				return os.CreateTemp(dir, pattern)
+			}
 			readFile, writeFile, err := os.Pipe()
 			if err != nil {
 				t.Fatalf("os.Pipe: %v", err)
