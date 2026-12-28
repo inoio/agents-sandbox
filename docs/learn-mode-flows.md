@@ -122,23 +122,17 @@ sequenceDiagram
     V->>L: Network requests, recorded by a proxy if it starts
     V->>L: The session ends
     L->>You: Save what agents-sandbox learned?
-    alt Review and save (default, wip, issue 1542), or Save all
+    alt Review and save (default), or Save all
         V->>L: Read what changed
         L->>You: Choose setting by setting (plan, issue 1459)
         You->>L: Your answers
         L->>C: Settings, keys, network rules
-    else Later (wip, issue 1542)
-        L->>L: Keep the session for config learn (wip, issue 1542)
-    else Discard (wip, issue 1542)
-        L->>L: Forget the session (wip, issue 1542)
+    else Later
+        L->>L: Keep the session for config learn
+    else Discard
+        L->>L: Forget the session
     end
 ```
-
-Not built yet:
-
-- "Review and save" as the default, "Later", and "Discard" (in progress): [#1542](https://github.com/inoio/agents-sandbox/issues/1542)
-
-Today the choices are "Review and save", "Save all" and "Not now". "Not now" is preselected and forgets the session.
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
