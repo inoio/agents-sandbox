@@ -15,11 +15,12 @@ var skillTreeNames = []string{"skills", "skill"}
 
 // instructionSource is one host file the seed may copy: its path as the user
 // sees it (under the allowlist entry, through any symlink), the resolved path
-// it is read from, and its path relative to the mirror root.
+// it is read from, its path relative to the mirror root, and its permissions.
 type instructionSource struct {
 	hostPath string
 	readPath string
 	rel      string
+	mode     os.FileMode
 }
 
 // instructionUnit is what the seed admits or refuses as a whole: one
@@ -27,23 +28,26 @@ type instructionSource struct {
 type instructionUnit struct {
 	name    string
 	sources []instructionSource
+	// scripted marks a skill holding a non-Markdown file, which is copied only
+	// when the user agrees to its files.
+	scripted bool
 }
 
 // instructionPlan is the seed's view of a host's instruction files: the units
 // it may copy, sorted by name, and what it rejected while planning.
 type instructionPlan struct {
-	units          []instructionUnit
-	scriptedSkills []string
-	escapingLinks  []string
+	units         []instructionUnit
+	escapingLinks []string
 }
 
-// planInstructions walks a's instruction allowlist under hostHome. Only
-// Markdown files are candidates; .git and node_modules are never descended
-// into. A symlink is followed when its target resolves inside the host home
+// planInstructions walks a's instruction allowlist under hostHome. Outside a
+// skill only Markdown files are candidates, and prunedInstructionEntries are
+// passed over everywhere. A symlink is followed when its target resolves inside the host home
 // (a dotfiles checkout) and is otherwise rejected and recorded, as is a link to
 // the home itself; every file keeps its path under the allowlist entry and is
 // read from its resolved path. Under a skills tree each top-level directory is
-// one unit, rejected whole when it holds a non-Markdown file or a rejected link;
+// one unit, scripted when it holds a non-Markdown file and rejected whole when it
+// holds a rejected link;
 // every other Markdown file is its own unit. The units are in allowlist order,
 // each tree in lexical order, which is the order the seed's caps admit them in.
 func planInstructions(a agent.Agent, hostHome string) instructionPlan {
@@ -70,15 +74,16 @@ func planInstructions(a agent.Agent, hostHome string) instructionPlan {
 func (p *instructionPlan) addFiles(sources []instructionSource) {
 	for _, source := range sources {
 		if source.readPath != "" && isInstructionFileName(source.rel) {
-			p.units = append(p.units, instructionUnit{name: source.rel, sources: []instructionSource{source}})
+			p.units = append(p.units, instructionUnit{
+				name: source.rel, sources: []instructionSource{source}, scripted: false,
+			})
 		}
 	}
 }
 
 // addSkillTree adds each skill directory under treeRel as one unit, and a
 // Markdown file directly in the tree as its own, in the tree's lexical order. A
-// skill holding a non-Markdown file is recorded as scripted; one holding a
-// rejected link is incomplete. Either is left out whole.
+// skill holding a rejected link is incomplete and left out whole.
 func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSource) {
 	var unitNames []string
 	units := map[string][]instructionSource{}
@@ -97,10 +102,10 @@ func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSour
 		case unitSources[0].rel == name:
 			p.addFiles(unitSources)
 		case slices.ContainsFunc(unitSources, isRejectedLink):
-		case slices.ContainsFunc(unitSources, isNotMarkdown):
-			p.scriptedSkills = append(p.scriptedSkills, name)
 		default:
-			p.units = append(p.units, instructionUnit{name: name, sources: unitSources})
+			p.units = append(p.units, instructionUnit{
+				name: name, sources: unitSources, scripted: slices.ContainsFunc(unitSources, isNotMarkdown),
+			})
 		}
 	}
 }
@@ -112,7 +117,8 @@ func isNotMarkdown(source instructionSource) bool { return !isInstructionFileNam
 // instructionWalker collects the files under allowlist entries, following
 // symlinks that stay inside home and recording those that do not.
 type instructionWalker struct {
-	home          string
+	home string
+	// visited are the directories the walk is inside of.
 	visited       map[string]bool
 	escapingLinks []string
 }
@@ -123,24 +129,26 @@ type instructionWalker struct {
 func (w *instructionWalker) collect(hostPath, rel string) []instructionSource {
 	readPath, info, result := w.resolve(hostPath)
 	if result == linkRejected {
-		return []instructionSource{{hostPath: hostPath, readPath: "", rel: rel}}
+		// gomutants:disable-next-line INTEGER_INCREMENT reason="a rejected link is never copied, so its mode is not read"
+		return []instructionSource{{hostPath: hostPath, readPath: "", rel: rel, mode: 0}}
 	}
 	if result == pathMissing {
 		return nil
 	}
 	if info.Mode().IsRegular() {
-		return []instructionSource{{hostPath: hostPath, readPath: readPath, rel: rel}}
+		return []instructionSource{{hostPath: hostPath, readPath: readPath, rel: rel, mode: info.Mode().Perm()}}
 	}
 	// A visited directory is a link cycle.
 	if w.visited[readPath] {
 		return nil
 	}
 	w.visited[readPath] = true
+	defer delete(w.visited, readPath)
 	// A non-directory or an unreadable one lists no entries.
 	entries, _ := os.ReadDir(readPath)
 	var sources []instructionSource
 	for _, entry := range entries {
-		if slices.Contains(prunedInstructionDirs, entry.Name()) {
+		if slices.Contains(prunedInstructionEntries, entry.Name()) {
 			continue
 		}
 		sources = append(sources, w.collect(

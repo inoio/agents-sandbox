@@ -220,6 +220,9 @@ func seedSetupFromHost(
 	for _, kept := range seeded.KeptInstructions {
 		ui.Infof("first-run setup: kept your managed %s instead of the host copy", termio.EscapeControl(kept))
 	}
+	for _, skill := range seeded.DeclinedSkills {
+		ui.Infof("first-run setup: left out the skill `%s`; it stays on your host", termio.EscapeControl(skill))
+	}
 	for _, file := range seeded.UnreviewedInstructions {
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
@@ -273,6 +276,7 @@ func seedOptions(
 		ImportNodeSettings: nil,
 		CreateSecrets:      nil,
 		SelectPlugin:       nil,
+		ImportSkill:        nil,
 		LookupEnv:          nil,
 		OnLockWait:         func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
@@ -292,11 +296,28 @@ func seedOptions(
 		options.SelectPlugin = func(offer firstrun.PluginOffer) firstrun.PluginDecision {
 			return choosePlugin(ui, offer)
 		}
+		options.ImportSkill = func(offer firstrun.SkillOffer) bool {
+			return importSkill(ui, offer)
+		}
 		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
 			return createReferencedSecrets(ui, offer)
 		}
 	}
 	return options
+}
+
+// importSkill asks whether to copy a skill that holds more than Markdown. It
+// names every file, so consent covers the files shown and nothing else.
+func importSkill(ui termio.Confirmer, offer firstrun.SkillOffer) bool {
+	lines := []string{fmt.Sprintf("Copy the skill `%s` from your host? It holds more than Markdown:",
+		termio.EscapeControl(offer.Name))}
+	for _, file := range offer.Files {
+		lines = append(lines, "  "+termio.EscapeControl(file))
+	}
+	lines = append(lines, "The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. "+
+		"No leaves the skill on your host.")
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	return err == nil && accepted
 }
 
 // choosePlugin asks about one plugin of a host file: whether to import it

@@ -131,17 +131,22 @@ the kept file is named. The refusal reason (binding and path, never a value) is 
 The seed also copies the agent's instruction files verbatim into the per-slug managed agent config dir, at the same path
 relative to the directory of the agent's VM config file, so the config-dir mirror carries them into the VM. The set is an
 explicit per-agent allowlist (`agent.InstructionSeeder`), independent of the provision rules, so it never snapshots a
-whole config tree. Within it only Markdown files are copied (no scripts, no lockfiles), and `.git/` and `node_modules/`
-are never descended into. Every copied path must resolve inside the host home (not to the home itself): a symlink into
+whole config tree. Outside a skill only Markdown files are copied (no scripts, no lockfiles), and `.git/`,
+`node_modules/`, `__pycache__/`, and `.DS_Store` are passed over everywhere. Every copied path must resolve inside the host home (not to the home itself): a symlink into
 a dotfiles checkout in the home is followed, one leaving it or dangling is skipped and reported, and a file keeps its
 path under the allowlist entry while it is read from its resolved path.
-Each top-level directory of a skills tree is one unit, copied whole or not at all: a skill holding a non-Markdown file
-is skipped and reported (the drop-in is the path for it). The copy admits whole units in sorted order up to 200 files
+Each top-level directory of a skills tree is one unit, copied whole or not at all. The copy admits whole units in sorted order up to 200 files
 and 2 MiB. Free text is outside the structured credential walk, so a file is refused, never copied, when any line looks
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
 (`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
 skipped file, which names at most 10 paths per reason. A harness with a transfer policy also refuses a file holding a
 [screened value](learn-mode/config-transfer.md#screened-values) and names the variable beside it.
+A skill holding a non-Markdown file is copied, with its file modes, only after a yes to that skill (default no) in a
+question that lists all its files and says its scripts were not reviewed. Only a skill that passes every check is
+offered. The answers are taken before the lock, and the copy checks again: a skill whose file list changed since is
+skipped and reported. A run that cannot ask copies none. A non-Markdown file must be text, else nothing can check it for
+secrets, and passes the rules for [hook scripts](learn-mode/config-transfer.md): those for code by extension (python,
+JavaScript, TypeScript), and for every other file those for shell and for code.
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 

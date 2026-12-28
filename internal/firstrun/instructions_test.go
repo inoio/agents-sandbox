@@ -75,15 +75,17 @@ func TestHostInstructionFilesNeverSelectsATree(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/commands/frontend/lint.sh", "#!/bin/sh\n")
 	writeHostFile(t, hostHome, ".claude/skills/docs/SKILL.md", "# docs\n")
 	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "# deploy\n")
+	writeHostFile(t, hostHome, ".claude/skills/deploy/run.sh", "#!/bin/sh\n")
 	for _, rel := range []string{
 		".claude/settings.json",                               // config, not an instruction file
 		".claude/notes.md",                                    // Markdown outside the allowlist
 		".claude/projects/widget/memory.md",                   // a tree outside the allowlist
 		".claude/commands/package-lock.json",                  // a lockfile beside a command
-		".claude/skills/deploy/run.sh",                        // a script: the whole skill is skipped
 		".claude/skills/docs/node_modules/left-pad/index.js",  // dependencies are pruned
 		".claude/skills/docs/.git/HEAD",                       // a nested git dir is pruned
 		".claude/skills/.git/description.md",                  // a checkout's git dir is pruned
+		".claude/skills/docs/__pycache__/run.pyc",             // a cache is pruned
+		".claude/skills/docs/.DS_Store",                       // so is what a file manager leaves
 		".claude/skills/stray.txt",                            // a stray non-Markdown file
 		".claude/skills/docs/node_modules/left-pad/README.md", // never descended into
 	} {
@@ -95,6 +97,8 @@ func TestHostInstructionFilesNeverSelectsATree(t *testing.T) {
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/commands/frontend/lint.md"),
 		filepath.Join(hostHome, ".claude/commands/review.md"),
+		filepath.Join(hostHome, ".claude/skills/deploy/SKILL.md"),
+		filepath.Join(hostHome, ".claude/skills/deploy/run.sh"),
 		filepath.Join(hostHome, ".claude/skills/docs/SKILL.md"),
 	}, got, "only a skills tree is taken in whole directories; a command beside a script is still a file")
 }
@@ -176,7 +180,15 @@ func TestSeedInstructionsReportsAFailedWriteAndContinues(t *testing.T) {
 	writeHostFile(t, targetDir, "CLAUDE.md/blocker", "a directory where the file would go\n")
 	writeHostFile(t, targetDir, "skills/deploy/README.md/blocker", "a directory where the file would go\n")
 
-	outcome := seedInstructions(claudeCodeAgent(t), hostHome, targetDir, nil, nil, atomicwrite.WriteFileMode)
+	outcome := seedInstructions(
+		claudeCodeAgent(t),
+		hostHome,
+		targetDir,
+		nil,
+		nil,
+		seedRun{}.answerFor,
+		atomicwrite.WriteFileMode,
+	)
 
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/CLAUDE.md"),
@@ -265,6 +277,22 @@ func TestSeedFromHostRefusesAnInstructionFileWithASecret(t *testing.T) {
 		"the clean files are still seeded")
 }
 
+func TestHostInstructionFilesFollowsADirectoryTwoSkillsLinkTo(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, "shared/lib.sh", "true\n")
+	for _, skill := range []string{"a", "b"} {
+		writeHostFile(t, hostHome, ".claude/skills/"+skill+"/SKILL.md", "# skill\n")
+		symlinkHostPath(t, filepath.Join(hostHome, "shared"), hostHome, ".claude/skills/"+skill+"/lib")
+	}
+
+	require.Equal(t, []string{
+		filepath.Join(hostHome, ".claude/skills/a/SKILL.md"),
+		filepath.Join(hostHome, ".claude/skills/a/lib/lib.sh"),
+		filepath.Join(hostHome, ".claude/skills/b/SKILL.md"),
+		filepath.Join(hostHome, ".claude/skills/b/lib/lib.sh"),
+	}, HostInstructionFiles(claudeCodeAgent(t), hostHome), "neither skill is cut in half")
+}
+
 func TestSeedFromHostSkipsASkillWithNonMarkdownFilesWhole(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -278,7 +306,8 @@ func TestSeedFromHostSkipsASkillWithNonMarkdownFilesWhole(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t,
-		"firstrun: skipped 1 skill(s) with non-Markdown files; use the drop-in or copy them yourself: skills/deploy",
+		"firstrun: skipped 1 skill(s) with non-Markdown files, which need your yes to exactly these files; "+
+			"run the setup again or copy them yourself: skills/deploy",
 		err.Error(), "a stray file in the skills tree is not a skill")
 	require.Equal(t, 1, result.InstructionFiles)
 	require.NoDirExists(t, filepath.Join(managedClaudeDir(paths), "skills/deploy"))
@@ -310,10 +339,11 @@ func TestSeedFromHostAdmitsWholeSkillsUnderTheFileCap(t *testing.T) {
 	writeHostFile(t, hostHome, ".claude/skills/a/SKILL.md", "# a\n")
 	writeHostFile(t, hostHome, ".claude/skills/a/more.md", "# a, more\n")
 	writeHostFile(t, hostHome, ".claude/skills/b/SKILL.md", "# b\n")
+	writeHostFile(t, hostHome, ".claude/skills/c/SKILL.md", "# c\n")
 
 	result, err := SeedFromHost(claudeCodeSeedFacts(), paths, hostHome, SeedOptions{})
 
-	assertOverCap(t, err, 2)
+	assertOverCap(t, err, 3)
 	require.Equal(t, maxSeedInstructionFiles, result.InstructionFiles, "the cap admits a file exactly at it")
 	require.NoDirExists(t, filepath.Join(managedClaudeDir(paths), "skills/a"), "a skill is never cut in half")
 	require.FileExists(t, filepath.Join(managedClaudeDir(paths), "skills/b/SKILL.md"),
