@@ -35,6 +35,29 @@ func egressAllowWrite(t *testing.T, finding Finding) Write {
 	return Write{}
 }
 
+func TestObservationLeavesTheSecretsOfAConfigUnitToTheStrictWriteBack(t *testing.T) {
+	credential := readback.Credential{
+		Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
+		EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
+	}
+	facts := SessionFacts{
+		Agent: "opencode2", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{credential}},
+	}
+	require.Empty(t, ObservationFindings(facts))
+	facts.StrictTransfer = false
+	require.Len(t, ObservationFindings(facts), 1)
+
+	// The config's claim still refuses a name another source holds differently.
+	other := credential
+	other.Source, other.Value = ".config/opencode/.env", "sk-dotenv"
+	facts.StrictTransfer = true
+	facts.ReadBack.Static = append(facts.ReadBack.Static, other)
+	findings := ObservationFindings(facts)
+	require.Len(t, findings, 1)
+	require.Empty(t, findings[0].Writes)
+}
+
 func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	const hint = `env_key = "CORP_API_KEY"`
 	credential := readback.Credential{
@@ -50,7 +73,7 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 		"strict codex":          {agent: "codex", strict: true, source: ".codex/config.toml", says: true},
 		"switch off":            {agent: "codex", source: ".codex/config.toml"},
 		"another file":          {agent: "codex", strict: true, source: ".codex/other.json"},
-		"with a write-back":     {agent: "opencode2", strict: true, source: ".config/opencode/opencode.jsonc"},
+		"with a write-back":     {agent: "opencode2", strict: true, source: ".config/opencode/.env"},
 		"an agent with no rows": {agent: "pi", strict: true, source: ".codex/config.toml"},
 	} {
 		credential.Source = test.source

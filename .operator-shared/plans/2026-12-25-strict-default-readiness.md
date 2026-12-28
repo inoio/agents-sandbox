@@ -35,10 +35,9 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 |---|---|---|---|
 | 1 Keep rules added since the launch (#1520, in progress) | S | low | - |
 | 2 One way to write | M | medium | - |
-| 3 One secret source (#1518) | M | high | 2 |
 | 4 Fixed by default | S | low | - |
 | 5 Managed file format | S | low | - |
-| 6 codex saves plain settings | M | high | 3, 4, 5 |
+| 6 codex saves plain settings | M | high | 4, 5 |
 | 7 Save chosen parts | M | medium | 4 |
 | 8 Selection on save | M | high | 6, 7 |
 | 9 Unknown settings as chosen lines | S | high | 8, #1494 |
@@ -129,7 +128,7 @@ Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-
 
 | Where | Issues |
 |---|---|
-| Save strand | #1459, #1520, #1518, #1494 (before save 9), #1423 (its third point, save 2) |
+| Save strand | #1459, #1520, #1494 (before save 9), #1423 (its third point, save 2) |
 | Before the default | #1453, #1456, then #1227 |
 | Watch | #1504: a sporadic 401 with imported keys, waiting for a microsandbox release |
 | After the default | #1461 first, then the rest of #1405 and #1404 |

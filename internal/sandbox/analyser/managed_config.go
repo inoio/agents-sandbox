@@ -30,7 +30,7 @@ type ManagedConfigFacts struct {
 	ReadBack readback.ReadBack
 	// SecretEnvVars names the static secrets the analysis will propose as
 	// env.secret.yaml entries (the env-var names with a value and a host). The
-	// write-back substitutes a credential only when its name is here, so a
+	// heuristic write-back substitutes a credential only when its name is here, so a
 	// managed config never carries a ${ENVVAR} placeholder without a matching
 	// secret entry; a file holding a credential that will not become a secret is
 	// refused whole rather than copied with a raw sibling value.

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,7 +29,8 @@ import (
 // the session started from, and the settings it changed are written into the
 // per-slug managed config, leaving every other setting there as it was.
 // Without any config snippet that file is created only if it displaces no
-// config the sandbox gets now. An
+// config the sandbox gets now. The finding stores the secrets of the literal
+// credentials it writes, before the config. An
 // unreviewed setting is never written, and named when the session changed it. A
 // refused unit, a missing baseline, or a credential that will not become a
 // secret is reported, by file and location and never by value, and yields no
@@ -91,18 +93,19 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if write == nil {
 		return nil, nil
 	}
-	return f.strictConfigFinding(policy.ManagedFile(), layers, write, result, provisioning), nil
+	return f.strictConfigFinding(policy, layers, write, result, provisioning), nil
 }
 
 func (f ManagedConfigFacts) strictConfigFinding(
-	managedFile string, layers *snippetLayers, write *strictWrite, result transfer.WriteBackResult, provisioning string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, write *strictWrite, result transfer.WriteBackResult,
+	provisioning string,
 ) []Finding {
-	requires, ok := f.requiredSecrets(write.credentials)
+	secrets, ok := f.secretWrites(policy, write.credentials)
 	if !ok {
 		return nil
 	}
-	requires = sortedUnique(append(requires, referencedNames(write.written)...))
-	finding := newManagedConfigFinding(managedFile, write.content, requires)
+	requires := sortedUnique(referencedNames(write.written))
+	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = write.replaces
 	finding.Writes[0].ManagedConfig().CreatesFirstSnippet = !layers.snippets
 	finding.Writes[0].ManagedConfig().ProvisionHostConfig = f.ProvisionHostConfig
@@ -118,6 +121,7 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
+	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
 }
 
@@ -280,21 +284,44 @@ func pathWritten(keyPath []string, changes [][]string) bool {
 	})
 }
 
-// requiredSecrets returns the secrets the replaced literals need, and false
-// after reporting when one will not be proposed: its placeholder would reach
-// the managed config with no declaration behind it.
-func (f ManagedConfigFacts) requiredSecrets(credentials []readback.Credential) ([]string, bool) {
-	proposed := stringSet(f.SecretEnvVars)
-	var names []string
+// secretWrites returns one secret write per env-var name of the credentials,
+// each holding the value read at its setting. False after reporting when a name
+// cannot be stored: its sources disagree on value, host, or header scope, or it
+// has no host.
+func (f ManagedConfigFacts) secretWrites(
+	policy transfer.WriteBackPolicy, credentials []readback.Credential,
+) ([]Write, bool) {
+	claims := f.ReadBack
+	claims.Static = append(outsideUnit(policy, f.ReadBack.Static), credentials...)
+	scanned, claimed := conflictedEnvVars(f.ReadBack), conflictedEnvVars(claims)
+	//exhaustruct:ignore // the credentials alone, without an observation or attribution
+	walked := SessionFacts{ReadBack: readback.ReadBack{Static: credentials}}
+	values := map[string]string{}
 	for _, credential := range credentials {
-		if !proposed[credential.EnvVar] {
-			f.warnf("Did not update the managed config: it holds a credential for %s that is not proposed as a "+
-				"secret. It stays as it was.", credential.EnvVar)
+		values[credential.EnvVar] = credential.Value
+	}
+	var writes []Write
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if scanned[name] || claimed[name] {
+			f.warnf("Did not update the managed config: the credential for %s differs in value, host, or header "+
+				"scope between its sources. It stays as it was.", name)
 			return nil, false
 		}
-		names = append(names, credential.EnvVar)
 	}
-	return sortedUnique(names), true
+	for _, finding := range walked.secretFindings(nil) {
+		write := finding.Writes[0]
+		secret := write.Secret()
+		secret.Value = values[secret.EnvVar]
+		write.Text = secret.EnvVar + " becomes an env secret for " + strings.Join(secret.Hosts, ", ") +
+			", in the per-slug user config (every clone of the remote)."
+		writes = append(writes, write)
+	}
+	if len(writes) != len(values) {
+		f.warnf("Did not update the managed config: it holds a credential without a host to limit it to. " +
+			"It stays as it was.")
+		return nil, false
+	}
+	return writes, true
 }
 
 // withoutLayerOwned drops, after reporting it, each change at a path the
