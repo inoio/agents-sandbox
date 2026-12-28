@@ -102,7 +102,7 @@ sequenceDiagram
     end
     C->>V: Start (often with little config)
     You->>V: You work: sign in, change settings
-    V->>L: Network requests, recorded by a proxy
+    V->>L: Network requests, recorded by a proxy if it starts
     V->>L: The session ends
     L->>You: Save what agents-sandbox learned?
     alt Review and save (default, in progress), or Save all
@@ -125,7 +125,7 @@ Not built yet:
 Today the choices are "Review and save", "Save all" and "Not now". "Not now" is preselected and forgets the session.
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
-agents-sandbox config holds. A sign-in you make in the sandbox stays there as a real token.
+agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
 For Codex, only secrets and network rules are saved today.
 
 ## Way C: configure it yourself
