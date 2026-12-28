@@ -220,6 +220,9 @@
 - `plans/2026-12-28-save-selection.md`
   - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).
   - Read If: Working on #1459; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
+- `plans/2026-12-28-learn-journeys.md`
+  - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
+  - Read If: Adding a learn-mode or transfer journey; changing a learn-mode flow.
 
 ### `research/` - Findings on external tools and services
 
