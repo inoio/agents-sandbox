@@ -460,6 +460,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"shell-portability", "shellcheck", "surface-sweep-test"},
 		},
 		{
+			"modified quiet-run script",
+			"scripts/quiet-run.sh",
+			"# x",
+			[]string{"quiet-run-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified quiet-run Go harness",
+			"test/scripts/quiet_run_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "quiet-run-test", "test", "validate-fmt"},
+		},
+		{
 			"modified surface-sweep Go harness",
 			"test/scripts/surface_sweep_test.go",
 			"# x",

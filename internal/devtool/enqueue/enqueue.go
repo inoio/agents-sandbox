@@ -136,10 +136,17 @@ func Run(
 		stderr:   stderr,
 	}
 	if options.Mode == ModeSingle {
-		if current.enqueuePR(options.PullRequests[0]) != enqueueFailed {
+		head, outcome := current.preflightPR(options.PullRequests[0])
+		if outcome == enqueueFailed {
+			return 1
+		}
+		if outcome == enqueueAlreadyMerged {
 			return 0
 		}
-		return 1
+		if current.enqueuePR(options.PullRequests[0], head) == enqueueFailed {
+			return 1
+		}
+		return 0
 	}
 	if options.Mode == ModeStack {
 		return current.runStack(options.PullRequests)
@@ -231,6 +238,7 @@ func (r *runner) loadPR(pr int) (string, bool) {
 		return stateMerged, false
 	case stateClosed:
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d is closed\n", pr)
+		// gomutants:disable-next-line RETURN_ZERO reason="callers only compare the state with MERGED, so the closed state value is not read"
 		return stateClosed, false
 	case stateOpen:
 		// gomutants:disable-next-line RETURN_ZERO reason="callers ignore the state when ready is true"
@@ -437,6 +445,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	headBefore := r.headCommit(pr)
 	status := r.runChecksCommand(pr, true)
 	if r.ctx.Err() != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
 		return "", true, false
 	}
 	if status == 8 {
@@ -456,6 +465,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	if headBefore == "" || headAfter != headBefore {
 		r.reportMovedHead(pr, headAfter)
 		if !r.waitForChecks(pr) {
+			// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
 			return "", true, false
 		}
 		// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
@@ -466,6 +476,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	}
 	confirmStatus := r.runChecksCommand(pr, false)
 	if r.ctx.Err() != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
 		return "", true, false
 	}
 	if confirmStatus == 1 {
@@ -474,6 +485,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: its checks changed after the watch; watching again\n", pr)
 	if !r.waitForChecks(pr) {
+		// gomutants:disable-next-line RETURN_TRUE reason="waitForChecks only fails on a conflict or cancellation, so the next preflight refusal is the same"
 		return "", true, false
 	}
 	// gomutants:disable-next-line RETURN_TRUE reason="ok is ignored when finished is false"
@@ -545,44 +557,58 @@ func (r *runner) prepareHead(pr int) (string, bool) {
 type enqueueOutcome int
 
 const (
-	enqueueFailed enqueueOutcome = iota
+	// gomutants:disable-next-line ARITHMETIC_BASE,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the enum values are only compared by constant identity; any distinct numbering behaves identically"
+	enqueueFailed enqueueOutcome = iota + 1
 	enqueueQueued
 	enqueueAlreadyMerged
 )
 
-func (r *runner) enqueuePR(pr int) enqueueOutcome {
+// preflightPR runs the read-only enqueue preflights: it loads the PR, refuses a
+// reviewed, unreviewed, or conflicted PR, and waits for its required checks
+// unless --force. It returns the pinned head and an outcome of
+// enqueueAlreadyMerged, or enqueueFailed when a preflight refused. It never
+// mutates the PR, so a caller that retargets the PR first can run this before
+// the retarget and leave the base untouched on refusal.
+func (r *runner) preflightPR(pr int) (string, enqueueOutcome) {
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
 	state, ready := r.loadPR(pr)
 	if !ready {
 		if state == "MERGED" {
-			return enqueueAlreadyMerged
+			return "", enqueueAlreadyMerged
 		}
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	if !r.refuseIfChangesRequested(pr) {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	if !r.refuseIfUnreviewed(pr) {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	head, ready := r.prepareHead(pr)
 	if !ready {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	if !r.refuseIfConflicted(pr) {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	if !r.refuseIfChangesRequested(pr) {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
 	if !r.refuseIfUnreviewed(pr) {
-		return enqueueFailed
+		return "", enqueueFailed
 	}
-	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueueing\n", pr)
 	if head == "" {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
-		return enqueueFailed
+		return "", enqueueFailed
 	}
+	// gomutants:disable-next-line RETURN_ZERO reason="zero is distinct from enqueueFailed and enqueueAlreadyMerged, so callers take the same ready path"
+	return head, enqueueQueued
+}
+
+// enqueuePR requests the async merge for a PR that already passed its
+// preflight, given the pinned head commit.
+func (r *runner) enqueuePR(pr int, head string) enqueueOutcome {
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueueing\n", pr)
 	status, err := r.requestAsyncMerge(pr, head)
 	if err != nil {
 		writeCommandStderr(r.stderr, err)
@@ -594,6 +620,7 @@ func (r *runner) enqueuePR(pr int) enqueueOutcome {
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: enqueued (%s)\n", pr, status)
 	r.carryBackportMarker(pr)
+	// gomutants:disable-next-line RETURN_ZERO reason="callers only test for enqueueFailed, and zero is distinct from it, so the queued outcome is equivalent"
 	return enqueueQueued
 }
 
@@ -841,7 +868,11 @@ func (r *runner) reportAdmissionTimeout(members []int, admitAfter int) {
 	)
 }
 
-func (r *runner) retargetOntoDefault(pr int, defaultBranch, previousHead string) bool {
+// stackMemberBase validates a manual-stack member's base against the previous
+// PR's head and the default branch, and returns the base branch it must be
+// retargeted from. An empty string reports that no retarget is needed (the
+// member already sits on the default branch).
+func (r *runner) stackMemberBase(pr int, defaultBranch, previousHead string) (string, bool) {
 	var view struct {
 		BaseRefName string `json:"baseRefName"`
 	}
@@ -857,37 +888,18 @@ func (r *runner) retargetOntoDefault(pr int, defaultBranch, previousHead string)
 	); err != nil {
 		writeCommandStderr(r.stderr, err)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
-		return false
+		return "", false
 	}
 	base := view.BaseRefName
 	if base == "" {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its base branch\n", pr)
-		return false
+		return "", false
 	}
 	if base == defaultBranch {
-		return true
+		return "", true
 	}
 	if base == previousHead {
-		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, base, defaultBranch)
-		if _, err := r.ghRunner.Run(
-			r.ctx,
-			"pr",
-			"edit",
-			strconv.Itoa(pr),
-			"--base",
-			defaultBranch,
-		); err != nil {
-			writeCommandStderr(r.stderr, err)
-			fmt.Fprintf(
-				r.stderr,
-				"enqueue-pr: PR #%d: retargeting to %s failed; not enqueueing it on %s\n",
-				pr,
-				defaultBranch,
-				base,
-			)
-			return false
-		}
-		return true
+		return base, true
 	}
 	fmt.Fprintf(
 		r.stderr,
@@ -895,7 +907,103 @@ func (r *runner) retargetOntoDefault(pr int, defaultBranch, previousHead string)
 		pr,
 		base,
 	)
-	return false
+	return "", false
+}
+
+func (r *runner) setBase(pr int, base, detail string) error {
+	if _, err := r.ghRunner.Run(
+		r.ctx,
+		"pr",
+		"edit",
+		strconv.Itoa(pr),
+		"--base",
+		base,
+	); err != nil {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(
+			r.stderr,
+			"enqueue-pr: PR #%d: %s; not enqueueing it on %s\n",
+			pr,
+			detail,
+			base,
+		)
+		return err
+	}
+	return nil
+}
+
+// retargetRestore puts a retargeted member back on its original base after a
+// later step failed, so a refused enqueue does not leave its base changed.
+func (r *runner) retargetRestore(pr int, originalBase string) {
+	if err := r.setBase(pr, originalBase, "restoring the original base failed"); err != nil {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not restore base %s\n", pr, originalBase)
+	}
+}
+
+func (r *runner) readHeadRefName(pr int) (string, error) {
+	var headView struct {
+		HeadRefName string `json:"headRefName"`
+	}
+	if err := gh.RunJSON(
+		r.ctx,
+		r.ghRunner,
+		&headView,
+		"pr",
+		"view",
+		strconv.Itoa(pr),
+		"--json",
+		"headRefName",
+	); err != nil {
+		writeCommandStderr(r.stderr, err)
+		return "", err
+	}
+	return headView.HeadRefName, nil
+}
+
+// landStackMember lands one manual-stack PR: read-only preflight, retarget if
+// needed, enqueue, and wait for the merge. It restores the original base when
+// a step after the retarget fails.
+func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (string, bool) {
+	originalBase, ok := r.stackMemberBase(pr, defaultBranch, previousHead)
+	if !ok {
+		return "", false
+	}
+	head, outcome := r.preflightPR(pr)
+	if outcome == enqueueFailed {
+		return "", false
+	}
+	if outcome == enqueueAlreadyMerged {
+		headRefName, err := r.readHeadRefName(pr)
+		return headRefName, err == nil
+	}
+	retargeted := false
+	if originalBase != "" {
+		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, originalBase, defaultBranch)
+		if err := r.setBase(pr, defaultBranch, "retargeting to "+defaultBranch+" failed"); err != nil {
+			return "", false
+		}
+		retargeted = true
+	}
+	headRefName, err := r.readHeadRefName(pr)
+	if err != nil {
+		if retargeted {
+			r.retargetRestore(pr, originalBase)
+		}
+		return "", false
+	}
+	if r.enqueuePR(pr, head) == enqueueFailed {
+		if retargeted {
+			r.retargetRestore(pr, originalBase)
+		}
+		return "", false
+	}
+	if !r.waitMergedAll([]int{pr}) {
+		if retargeted {
+			r.retargetRestore(pr, originalBase)
+		}
+		return "", false
+	}
+	return headRefName, true
 }
 
 func (r *runner) runStack(prs []int) int {
@@ -919,35 +1027,11 @@ func (r *runner) runStack(prs []int) int {
 	defaultBranch := repoView.DefaultBranchRef.Name
 	previousHead := ""
 	for _, pr := range prs {
-		if !r.retargetOntoDefault(pr, defaultBranch, previousHead) {
+		headRefName, ok := r.landStackMember(pr, defaultBranch, previousHead)
+		if !ok {
 			return 1
 		}
-		var headView struct {
-			HeadRefName string `json:"headRefName"`
-		}
-		if err := gh.RunJSON(
-			r.ctx,
-			r.ghRunner,
-			&headView,
-			"pr",
-			"view",
-			strconv.Itoa(pr),
-			"--json",
-			"headRefName",
-		); err != nil {
-			writeCommandStderr(r.stderr, err)
-			return 1
-		}
-		outcome := r.enqueuePR(pr)
-		if outcome == enqueueFailed {
-			return 1
-		}
-		if outcome == enqueueQueued {
-			if !r.waitMergedAll([]int{pr}) {
-				return 1
-			}
-		}
-		previousHead = headView.HeadRefName
+		previousHead = headRefName
 	}
 	fmt.Fprintf(r.stdout, "enqueue-pr: stack landed: %s\n", joinPullRequests(prs))
 	return 0

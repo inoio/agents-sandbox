@@ -344,6 +344,7 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 	}
 	recent, code := r.hasRecentTrigger(*candidate, headEpoch, comments, events)
 	if code != 0 {
+		// gomutants:disable-next-line RETURN_TRUE reason="the run loop returns on code != 0 without reading the eligible flag"
 		return false, code
 	}
 	if recent {
@@ -378,6 +379,7 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 		} `json:"commit"`
 	}
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
 			"could not parse head commit %s of PR #%d: %s",
 			candidate.head,
@@ -387,6 +389,7 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	}
 	date := payload.Commit.Committer.Date
 	if date == "" {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
 			"head commit %s of PR #%d has no timestamp",
 			candidate.head,
@@ -395,6 +398,7 @@ func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {
 	}
 	parsed, err := time.Parse(time.RFC3339, date)
 	if err != nil {
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers check code != 0 before using the epoch, so the returned epoch is irrelevant"
 		return 0, r.fail(fmt.Sprintf(
 			"could not parse head commit %s of PR #%d: %s",
 			candidate.head,
@@ -475,6 +479,7 @@ func (r *sweepRun) readPendingCheck(candidate sweepCandidate) (bool, int) {
 		StatusCheckRollup []sweepCheck `json:"statusCheckRollup"`
 	}
 	if decodeErr := json.Unmarshal([]byte(output), &payload); decodeErr != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the pending flag"
 		return false, r.fail(fmt.Sprintf(
 			"could not parse checks of PR #%d: %s",
 			candidate.number,
@@ -528,6 +533,7 @@ func (r *sweepRun) hasRecentTrigger(
 		}
 		at, err := parseTimestamp(comment.CreatedAt)
 		if err != nil {
+			// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the recent flag"
 			return false, r.fail(fmt.Sprintf(
 				"could not inspect activity of PR #%d: %s",
 				candidate.number,
@@ -546,6 +552,7 @@ func (r *sweepRun) hasRecentTrigger(
 		}
 		at, err := parseTimestamp(event.CreatedAt)
 		if err != nil {
+			// gomutants:disable-next-line RETURN_TRUE reason="the caller returns on code != 0 without reading the recent flag"
 			return false, r.fail(fmt.Sprintf(
 				"could not inspect activity of PR #%d: %s",
 				candidate.number,
@@ -613,6 +620,7 @@ func (r *sweepRun) sortEligible() {
 				// gomutants:disable-next-line INTEGER_INCREMENT reason="slices.SortFunc uses only the sign of the comparator result, so -1 and -2 sort identically"
 				return -1
 			}
+			// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,RETURN_ZERO reason="the mirrored branch: slices.SortFunc only orders by the comparator's sign and calls it in both directions, so 0, 1, and 2 all sort ready candidates first"
 			return 1
 		}
 		if left.headEpoch != right.headEpoch {

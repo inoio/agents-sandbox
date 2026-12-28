@@ -1095,6 +1095,30 @@ func TestRunAsyncMergeAndMarker(t *testing.T) {
 		}
 	})
 
+	t.Run("unreadable linked issue is skipped for the next one", func(t *testing.T) {
+		fake := newSingle(
+			closingIssuesRoute(42, 7, 8),
+			newRoute(
+				containsArgs("issue view 7 --json labels"),
+				failResult(1, "gh: labels down\n"),
+			),
+			newRoute(
+				containsArgs("issue view 8 --json labels"),
+				okResult(`{"labels":[{"name":"needs-backport"}]}`),
+			),
+			newRoute(containsArgs("pr edit 42 --add-label needs-backport"), okResult("")),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.stdout, "marked needs-backport")
+		if !fake.hasCall("issue view 8") {
+			t.Errorf("next linked issue was not checked: %v", fake.joinedCalls())
+		}
+	})
+
 	t.Run("closing issue read failure is ignored", func(t *testing.T) {
 		fake := newSingle(newRoute(
 			containsArgs("pr view 42 --json closingIssuesReferences"),
@@ -1483,6 +1507,56 @@ func TestRunManualStack(t *testing.T) {
 		}
 		if fake.hasCall("/pulls/42/merge-async") {
 			t.Errorf("upper PR enqueued after the failed retarget")
+		}
+	})
+
+	t.Run("refused upper PR is not retargeted", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42"),
+			decisionRoute(42, "CHANGES_REQUESTED"),
+			queueRoute(41, queuedOpen, mergedQueue),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		if fake.hasCall("pr edit 42 --base") {
+			t.Errorf("refused upper PR was retargeted: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("failed enqueue restores the retargeted base", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			newRoute(
+				containsArgs("/pulls/42/merge-async"),
+				failResult(1, "gh: merge refused\n"),
+			),
+			newRoute(
+				containsArgs("pr edit 42 --base feat-a"),
+				okResult(""),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		if !fake.hasCall("pr edit 42 --base main") {
+			t.Errorf("upper PR was not retargeted: %v", fake.joinedCalls())
+		}
+		if !fake.hasCall("pr edit 42 --base feat-a") {
+			t.Errorf("retargeted base was not restored: %v", fake.joinedCalls())
 		}
 	})
 
@@ -2270,6 +2344,9 @@ func TestRunUnreviewedGateCancellation(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want no diagnostic on cancellation", stderr.String())
 	}
+	if strings.Contains(stdout.String(), "waiting for checks") {
+		t.Errorf("stdout = %q, check wait started after cancellation", stdout.String())
+	}
 }
 
 func TestRunWaitForChecksCancellation(t *testing.T) {
@@ -2314,6 +2391,10 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if len(sleeper.delays) != 0 {
 			t.Errorf("sleeps = %v, want none after watch cancellation", sleeper.delays)
 		}
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1 after cancellation", fake.countWatchCalls())
+		}
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after cancellation: %v", fake.joinedCalls())
 		}
@@ -2329,6 +2410,10 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if !slices.Equal(sleeper.delays, []time.Duration{4 * time.Second}) {
 			t.Errorf("sleeps = %v, want the single settle delay", sleeper.delays)
 		}
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1 after the failed settle sleep", fake.countWatchCalls())
+		}
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 	})
 
 	t.Run("moved head follow-up wait fails", func(t *testing.T) {
@@ -2350,6 +2435,7 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if fake.countWatchCalls() != 1 {
 			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
 		}
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after the follow-up conflict")
 		}
@@ -2375,6 +2461,10 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1 after confirmation cancellation", fake.countWatchCalls())
+		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after confirmation cancellation")
 		}
@@ -2400,6 +2490,7 @@ func TestRunWatchAttemptCancellationAndFollowUpFailures(t *testing.T) {
 		if fake.countWatchCalls() != 1 {
 			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
 		}
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 		assertNotContains(t, "stderr", result.stderr, "gave up after")
 	})
 }
@@ -2639,6 +2730,9 @@ func TestRunNilGHRunnerUsesDefault(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "PR #42 is already merged") {
 		t.Errorf("stdout = %q, want the already-merged message", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "enqueueing") {
+		t.Errorf("stdout = %q, already-merged PR must not be enqueued", stdout.String())
 	}
 }
 

@@ -269,17 +269,21 @@ keep these contracts:
 - **`enqueue-pr [--force] <PR> | --stack <bottom>...<top> | --native-stack <PR>`**: runs conflict,
   `CHANGES_REQUESTED`, and in-process review-gate preflights, watches required checks unless `--force`,
   submits the REST async merge pinned to the read head, copies the linked issue's `needs-backport` label
-  onto the PR, and polls admission/drop. A manual stack retargets each upper PR to the default branch
-  after the lower merges and waits for each to merge; a native stack watches pending members bottom-up,
-  pins and re-reads each head and review decision, requests landing through the top pending member, and
-  waits for pending members. Tuning knobs: `ENQUEUE_PR_RETRY_SECONDS`, `ENQUEUE_PR_POLL_SECONDS`,
+  onto the PR, and in the stack modes polls admission/drop. A single-PR run returns when `enqueuePR`
+  completes, so it confirms the enqueue request but not queue admission or a later drop; only the stack
+  paths call `waitMergedAll`. A manual stack retargets each upper PR to the default branch after the
+  lower merges and waits for each to merge; a native stack watches pending members bottom-up, pins and
+  re-reads each head and review decision, requests landing through the top pending member, and waits for
+  pending members. Tuning knobs: `ENQUEUE_PR_RETRY_SECONDS`, `ENQUEUE_PR_POLL_SECONDS`,
   `ENQUEUE_PR_ADMIT_POLLS`, `ENQUEUE_PR_SETTLE_SECONDS`, `ENQUEUE_PR_API_VERSION`; the in-process gate
   needs `DEVTOOL_REPO_ROOT`. Exit 0 landed/enqueued, 1 refusal/failure/timeout, 2 usage.
 - **Shared process contract**: child `gh`/`git`/classifier processes run through `internal/devtool/proc`
-  in their own process groups, with bounded deadlines and temp-file stdout/stderr capture. A deadline
-  expiry makes the command report its timeout result and exit 1; `SIGTERM`/`SIGINT` cancellation instead
-  exits 143/130 after TERM, a one-second grace, and KILL to the group. The retired script-path override
-  environment variables are not supported.
+  in their own process groups, with bounded deadlines and temp-file stdout/stderr capture. Teardown
+  follows context cancellation or a deadline expiry the caller supplied: expiry makes the command report
+  its timeout result and exit 1, and `SIGTERM`/`SIGINT` cancellation exits 143/130 after TERM, a
+  one-second grace, and KILL to the group. Not every command sets a deadline (`proc.Run` creates none;
+  for example `wait-for-greptile` checks its own timeout between reads, so one blocked read may outlast
+  it). The retired script-path override environment variables are not supported.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the

@@ -272,4 +272,3 @@ func TestRunRequestCoderabbit(t *testing.T) {
 		}
 	})
 }
-

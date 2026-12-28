@@ -33,19 +33,24 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		assertNoWrites(t, h)
 	})
 
-	t.Run("waits for a spent allowance to free by default", func(t *testing.T) {
+	t.Run("labels once a spent allowance frees by default", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		// The older trigger frees the next slot shortly after the command
+		// starts; whether it has already expired or the command waits it out,
+		// the default (without --once) run labels the PR. Waiting itself is
+		// pinned deterministically with a fake clock and sleeper in the
+		// coderabbit.RequestReview tests.
 		nowEpoch := time.Now().UTC().Unix()
-		older := time.Unix(nowEpoch-3600+3, 0).UTC()
-		newer := time.Unix(nowEpoch-3600+4, 0).UTC()
-		h.setAllowanceSpent(older, newer)
+		h.setAllowanceSpent(
+			time.Unix(nowEpoch-3600+3, 0).UTC(),
+			time.Unix(nowEpoch-3600+4, 0).UTC(),
+		)
 
 		result := h.run()
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: waiting until ")
 		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
 		assertWrites(t, h, "pr edit 42 --add-label review-ready")
 	})

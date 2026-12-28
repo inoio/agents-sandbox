@@ -127,8 +127,11 @@ and does not count against `scripts/devtool.sh coderabbit-allowance`'s account),
 */10 * * * * cd /path/to/agents-sandbox && scripts/devtool.sh request-coderabbit-review --once
 ```
 
-Without `--once` the same command can run as a single background process that sleeps through a spent
-window and fires when it opens.
+Cron's default `PATH=/usr/bin:/bin` does not include the host's Go bin directory, and the launcher
+builds `cmd/devtool` with `go build`; either set a crontab `PATH` containing it (for example
+`PATH=/usr/local/go/bin:/usr/bin:/bin`) or set `DEVTOOL` to a prebuilt executable. Without `--once`
+the same command can run as a single background process that sleeps through a spent window and fires
+when it opens.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.

@@ -935,6 +935,13 @@ func TestRequestCoderabbitReviewPendingChecks(t *testing.T) {
 				},
 				expect: true,
 			},
+			{
+				name: "other check before a pending CodeRabbit check does not hide it",
+				checks: []map[string]any{
+					{"__typename": "CheckRun", "name": "Other", "status": "COMPLETED"},
+					{"__typename": "CheckRun", "name": "CodeRabbit", "status": "IN_PROGRESS"},
+				},
+			},
 		}
 		for _, testCase := range cases {
 			h := newSweepHarness(t)

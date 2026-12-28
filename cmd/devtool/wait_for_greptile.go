@@ -189,6 +189,7 @@ func validateWaitForGreptileRawArgs(
 	}
 	pollSeconds, ok := parsePositiveWholeSeconds(raw.pollText)
 	if !ok {
+		// gomutants:disable-next-line RETURN_ZERO reason="empty is the zero WaitGreptileOptions; exhaustruct spells it out"
 		return empty, prReviewParseError, "expected a positive poll interval in seconds: " + raw.pollText
 	}
 	return prreview.WaitGreptileOptions{

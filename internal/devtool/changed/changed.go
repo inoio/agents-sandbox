@@ -232,6 +232,8 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/changed_targets_test.go":           {"changed-targets-test"},
 	"scripts/check.sh":                               {"check-test"},
 	"test/scripts/check_test.go":                     {"check-test"},
+	"scripts/quiet-run.sh":                           {"quiet-run-test"},
+	"test/scripts/quiet_run_test.go":                 {"quiet-run-test"},
 	"scripts/cleanup-merged-branches.sh":             {"cleanup-branches-test"},
 	"test/scripts/cleanup_merged_branches_test.go":   {"cleanup-branches-test"},
 	"scripts/surface-sweep.sh":                       {"surface-sweep-test"},
