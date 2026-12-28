@@ -3,11 +3,13 @@
 # check.sh - run the `make check` targets with a concise per-target summary.
 #
 # Each target runs as its own `make` invocation with stdout+stderr captured to a
-# per-target log. One `PASS|FAIL <target> <n>s (cpu <m>s) [heavy|light]` line is
-# printed as each target finishes, followed by a `check: <n> targets in <t>s`
-# total (singular `target` for one; `check: <done> of <total> targets in <t>s`
-# when skipped pending targets leave some undone); the captured log of every
-# failing target is dumped last, so failures land at the end by construction.
+# per-target log. One `PASS <target> <n>s` or `FAIL <target> <n>s (cpu <m>s)
+# [heavy|light]` line is printed as each target finishes, followed by a
+# `check: <n> targets in <t>s` total (singular `target` for one; `check: <done>
+# of <total> targets in <t>s` when skipped pending targets leave some undone);
+# the captured log of every failing target is dumped last, so failures land at
+# the end by construction. A failing log longer than CHECK_LOG_LINES is printed
+# as its first and last halves around an elision marker naming its kept path.
 # After a failure it stops launching pending targets; already-running targets
 # finish, and pending ones are reported as `SKIP <target>`. The CPU-heavy
 # targets run one at a time; the rest run in a pool.
@@ -28,6 +30,8 @@
 #                        of skipping them (already-running targets still finish)
 #   CHECK_PROGRESS=1/0   force the live status line on/off (default: on for a TTY;
 #                        a forced on still requires capture mode, so it is off under VERBOSE)
+#   CHECK_DETAIL=1       include cpu seconds and lane on PASS lines too
+#   CHECK_LOG_LINES      failing-log line cap (default: 200; 0 disables truncation)
 #   MAKE                 make command (default: make)
 #
 # Exit status: 0 if every target passed, 1 if any failed, 2 on a usage error or
@@ -71,8 +75,16 @@ if [[ "${#heavy_targets[@]}" -gt 0 ]]; then
   done
 fi
 
+check_log_lines="${CHECK_LOG_LINES:-200}"
+if [[ ! "$check_log_lines" =~ ^[0-9]+$ ]]; then
+  printf 'check: CHECK_LOG_LINES must be a non-negative integer\n' >&2
+  exit 2
+fi
+check_detail="${CHECK_DETAIL:-0}"
+
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
+keep_logs=0
+trap 'if [[ "$keep_logs" == 0 ]]; then rm -rf "$tmp"; fi' EXIT
 
 is_heavy() {
   if [[ "${#heavy_targets[@]}" -eq 0 ]]; then return 1; fi
@@ -280,7 +292,11 @@ reap_finished() {
       if is_heavy "${targets[$i]}"; then lane=heavy; fi
       clear_progress
       if [[ "$status" -eq 0 ]]; then
-        printf 'PASS %s %ss (cpu %ss) [%s]\n' "${targets[$i]}" "$elapsed" "$cpu" "$lane"
+        if [[ "$check_detail" == 1 ]]; then
+          printf 'PASS %s %ss (cpu %ss) [%s]\n' "${targets[$i]}" "$elapsed" "$cpu" "$lane"
+        else
+          printf 'PASS %s %ss\n' "${targets[$i]}" "$elapsed"
+        fi
       else
         printf 'FAIL %s %ss (cpu %ss) [%s]\n' "${targets[$i]}" "$elapsed" "$cpu" "$lane"
       fi
@@ -318,6 +334,31 @@ else
   printf 'check: %s targets in %ss\n' "${#targets[@]}" "$total"
 fi
 
+# dump_log prints a failing target's log, eliding its middle when it exceeds
+# CHECK_LOG_LINES. An elided log keeps the runner's temp dir so the full log
+# path printed in the marker stays readable.
+dump_log() {
+  local path="$1" lines head_count tail_count omitted
+  if [[ "$check_log_lines" == 0 ]]; then
+    cat "$path"
+    return
+  fi
+  lines="$(awk 'END {print NR}' "$path")"
+  if [[ "$lines" -le "$check_log_lines" ]]; then
+    cat "$path"
+    return
+  fi
+  keep_logs=1
+  head_count=$((check_log_lines / 2))
+  tail_count=$((check_log_lines - head_count))
+  omitted=$((lines - check_log_lines))
+  if [[ "$head_count" -gt 0 ]]; then
+    head -n "$head_count" "$path"
+  fi
+  printf '... %s lines omitted; full log: %s ...\n' "$omitted" "$path"
+  tail -n "$tail_count" "$path"
+}
+
 failed=0
 for i in "${!targets[@]}"; do
   if [[ "${state[$i]}" != "done" ]]; then continue; fi
@@ -326,7 +367,7 @@ for i in "${!targets[@]}"; do
     failed=1
     if [[ "$capture" == 1 ]]; then
       printf '\n--- FAIL %s ---\n' "${targets[$i]}"
-      cat "${logs[$i]}"
+      dump_log "${logs[$i]}"
     fi
   fi
 done

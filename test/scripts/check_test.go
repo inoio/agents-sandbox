@@ -60,6 +60,13 @@ if [[ "${STUB_CPU:-0}" == 1 ]]; then
   }
   burn_cpu
 fi
+if [[ -n "${STUB_LINES:-}" ]]; then
+  i=1
+  while [[ "$i" -le "$STUB_LINES" ]]; do
+    printf 'line %s %s\n' "$i" "$target"
+    i=$((i + 1))
+  done
+fi
 printf 'stdout %s\n' "$target"
 printf 'stderr %s\n' "$target" >&2
 status=0
@@ -92,14 +99,17 @@ func newCheckHarness(t *testing.T) *checkHarness {
 // CHECK_HEAVY_TARGETS; jobs, serial, verbose, progress, cpu and order overlay
 // the runner's environment, each defaulting to the bash harness's default.
 type checkRun struct {
-	heavy     string
-	jobs      string
-	serial    string
-	verbose   string
-	progress  string
-	cpu       string
-	order     string
-	keepGoing string
+	heavy         string
+	jobs          string
+	serial        string
+	verbose       string
+	progress      string
+	cpu           string
+	order         string
+	keepGoing     string
+	lines         string
+	checkDetail   string
+	checkLogLines string
 }
 
 // checkRun drives check.sh with the targets and environment, returning its
@@ -122,6 +132,10 @@ func (h *checkHarness) environment(run checkRun) map[string]string {
 		"STUB_CPU":            run.cpu,
 		"STUB_ORDER":          checkDefaultString(run.order, "0"),
 		"KEEP_GOING":          run.keepGoing,
+		"STUB_LINES":          run.lines,
+		"CHECK_DETAIL":        run.checkDetail,
+		"CHECK_LOG_LINES":     run.checkLogLines,
+		"TMPDIR":              h.dir,
 	}
 }
 
@@ -505,38 +519,6 @@ func TestCheck(t *testing.T) {
 		assertNotContains(t, "stdout", result.Stdout, "PASS ")
 	})
 
-	t.Run("per-target line reports cpu time and lane", func(t *testing.T) {
-		t.Parallel()
-		h := newCheckHarness(t)
-		result := h.run(checkRun{heavy: "alpha"}, "alpha", "beta")
-
-		assertStatus(t, result, 0)
-		heavy := regexp.MustCompile(`(?m)^PASS alpha \d+s \(cpu \d+s\) \[heavy\]$`)
-		light := regexp.MustCompile(`(?m)^PASS beta \d+s \(cpu \d+s\) \[light\]$`)
-		if !heavy.MatchString(result.Stdout) || !light.MatchString(result.Stdout) {
-			t.Errorf("PASS lines lack a cpu time or lane:\n%s", result.Stdout)
-		}
-	})
-
-	t.Run("per-target line reports the target's cpu time", func(t *testing.T) {
-		t.Parallel()
-		h := newCheckHarness(t)
-		result := h.run(checkRun{heavy: "alpha", cpu: "1"}, "alpha")
-
-		assertStatus(t, result, 0)
-		match := regexp.MustCompile(`(?m)^PASS alpha \d+s \(cpu (\d+)s\) \[heavy\]$`).FindStringSubmatch(result.Stdout)
-		if match == nil {
-			t.Fatalf("no PASS line carrying a cpu time:\n%s", result.Stdout)
-		}
-		cpu, err := strconv.Atoi(match[1])
-		if err != nil {
-			t.Fatalf("parse cpu seconds %q: %v", match[1], err)
-		}
-		if cpu < 1 {
-			t.Errorf("cpu = %ds, want >= 1 for a target that burns CPU", cpu)
-		}
-	})
-
 	t.Run("total time line reports the target count", func(t *testing.T) {
 		t.Parallel()
 		h := newCheckHarness(t)
@@ -616,6 +598,146 @@ func TestCheck(t *testing.T) {
 		want := "heavy=[validate-fmt] mode=[local] base=[] args=[validate-fmt docs-linkcheck changelog-presence]"
 		if got != want {
 			t.Errorf("check-selected keeps a selected heavy target = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestCheckOutput covers the summary-line detail knob and the failing-log cap.
+func TestCheckOutput(t *testing.T) {
+	t.Parallel()
+	t.Run("PASS line carries only the target and runtime", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		result := h.run(checkRun{heavy: "alpha"}, "alpha", "beta")
+
+		assertStatus(t, result, 0)
+		heavy := regexp.MustCompile(`(?m)^PASS alpha \d+s$`)
+		light := regexp.MustCompile(`(?m)^PASS beta \d+s$`)
+		if !heavy.MatchString(result.Stdout) || !light.MatchString(result.Stdout) {
+			t.Errorf("PASS lines lack the plain target and runtime form:\n%s", result.Stdout)
+		}
+		assertNotContains(t, "stdout", result.Stdout, "(cpu ")
+		assertNotContains(t, "stdout", result.Stdout, "[heavy]")
+		assertNotContains(t, "stdout", result.Stdout, "[light]")
+	})
+
+	t.Run("CHECK_DETAIL restores cpu time and lane on PASS lines", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		result := h.run(checkRun{heavy: "alpha", checkDetail: "1"}, "alpha", "beta")
+
+		assertStatus(t, result, 0)
+		heavy := regexp.MustCompile(`(?m)^PASS alpha \d+s \(cpu \d+s\) \[heavy\]$`)
+		light := regexp.MustCompile(`(?m)^PASS beta \d+s \(cpu \d+s\) \[light\]$`)
+		if !heavy.MatchString(result.Stdout) || !light.MatchString(result.Stdout) {
+			t.Errorf("PASS lines lack a cpu time or lane under CHECK_DETAIL:\n%s", result.Stdout)
+		}
+	})
+
+	t.Run("FAIL lines keep cpu time and lane", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(checkRun{heavy: "", jobs: "2"}, "beta")
+
+		assertStatus(t, result, 1)
+		if !regexp.MustCompile(`(?m)^FAIL beta \d+s \(cpu \d+s\) \[light\]$`).MatchString(result.Stdout) {
+			t.Errorf("FAIL line lacks cpu time or lane:\n%s", result.Stdout)
+		}
+	})
+
+	t.Run("per-target line reports the target's cpu time under CHECK_DETAIL", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		result := h.run(checkRun{heavy: "alpha", cpu: "1", checkDetail: "1"}, "alpha")
+
+		assertStatus(t, result, 0)
+		match := regexp.MustCompile(`(?m)^PASS alpha \d+s \(cpu (\d+)s\) \[heavy\]$`).FindStringSubmatch(result.Stdout)
+		if match == nil {
+			t.Fatalf("no PASS line carrying a cpu time:\n%s", result.Stdout)
+		}
+		cpu, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatalf("parse cpu seconds %q: %v", match[1], err)
+		}
+		if cpu < 1 {
+			t.Errorf("cpu = %ds, want >= 1 for a target that burns CPU", cpu)
+		}
+	})
+
+	t.Run("failure log over CHECK_LOG_LINES is elided head and tail", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "6", checkLogLines: "4"}, "beta")
+
+		assertStatus(t, result, 1)
+		for _, line := range []string{"line 1 beta", "line 2 beta", "stdout beta", "stderr beta"} {
+			assertContains(t, "stdout", result.Stdout, line+"\n")
+		}
+		assertNotContains(t, "stdout", result.Stdout, "line 3 beta")
+		match := regexp.MustCompile(`(?m)^\.\.\. 4 lines omitted; full log: (.+) \.\.\.$`).
+			FindStringSubmatch(result.Stdout)
+		if match == nil {
+			t.Fatalf("no elision marker with a full log path:\n%s", result.Stdout)
+		}
+		kept, err := os.ReadFile(match[1])
+		if err != nil {
+			t.Fatalf("read kept full log %s: %v", match[1], err)
+		}
+		for _, line := range []string{"line 1 beta", "line 3 beta", "line 6 beta", "stderr beta"} {
+			assertContains(t, "full log", string(kept), line+"\n")
+		}
+		// The runner keeps the temp dir so the printed full-log path survives.
+		if dirs, err := filepath.Glob(filepath.Join(h.dir, "check.*")); err != nil || len(dirs) == 0 {
+			t.Errorf("elided run did not keep its temp dir (dirs=%v err=%v)", dirs, err)
+		}
+	})
+
+	t.Run("failure log at the limit prints whole and removes the temp dir", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "6", checkLogLines: "8"}, "beta")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "line 6 beta")
+		assertNotContains(t, "stdout", result.Stdout, "lines omitted")
+		if dirs, err := filepath.Glob(filepath.Join(h.dir, "check.*")); err != nil || len(dirs) != 0 {
+			t.Errorf("unelided run left its temp dir (dirs=%v err=%v)", dirs, err)
+		}
+	})
+
+	t.Run("CHECK_LOG_LINES=0 disables truncation", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "250", checkLogLines: "0"}, "beta")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "line 250 beta")
+		assertNotContains(t, "stdout", result.Stdout, "lines omitted")
+	})
+
+	t.Run("failure log defaults to 200 lines", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		// Six stub lines plus the stub's stdout+stderr markers make 208 lines.
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "206"}, "beta")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "... 8 lines omitted; full log: ")
+	})
+
+	t.Run("CHECK_LOG_LINES rejects a non-integer or negative value", func(t *testing.T) {
+		t.Parallel()
+		for _, value := range []string{"-1", "many"} {
+			h := newCheckHarness(t)
+			result := h.run(checkRun{heavy: "", jobs: "2", checkLogLines: value}, "alpha")
+
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "check: CHECK_LOG_LINES must be a non-negative integer")
 		}
 	})
 }

@@ -1,10 +1,15 @@
 package scripts
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/creack/pty"
 )
 
 // TestJourneysSummary drives scripts/journeys-summary.sh over recorded
@@ -31,7 +36,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("renders per journey, with the failing step and the skip reason", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("suite.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("suite.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != suiteReport {
@@ -42,7 +47,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("marks a stream with no package verdict as interrupted", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("interrupted.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("interrupted.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != interruptedReport {
@@ -53,7 +58,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("reports a failed build instead of cells", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("build-failure.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("build-failure.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != buildFailureReport {
@@ -64,7 +69,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("keeps a setup failure that no cell explains", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("suite-setup-failure.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("suite-setup-failure.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != setupFailureReport {
@@ -75,7 +80,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("warns for a timed-out run whose cells have no verdict", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("suite-timeout.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("suite-timeout.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != suiteTimeoutReport {
@@ -86,7 +91,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("keeps a failing sibling test out of the cells", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("package-sibling-failure.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("package-sibling-failure.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != packageSiblingFailureReport {
@@ -97,7 +102,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("warns when the package failed but every cell passed", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("suite-cleanup-kill.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("suite-cleanup-kill.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != suiteCleanupKillReport {
@@ -108,7 +113,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("keeps a package failure that has no suite verdict", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("suite-killed.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("suite-killed.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != suiteKilledReport {
@@ -119,7 +124,7 @@ func TestJourneysSummary(t *testing.T) {
 	t.Run("renders a single selected cell from a recorded run", func(t *testing.T) {
 		t.Parallel()
 
-		result := RunScript(t, fixtures, nil, script, fixture("single-cell-run.jsonl"))
+		result := RunScript(t, fixtures, nil, script, "--markdown", fixture("single-cell-run.jsonl"))
 
 		assertStatus(t, result, 0)
 		if result.Stdout != singleCellReport {
@@ -131,7 +136,7 @@ func TestJourneysSummary(t *testing.T) {
 		t.Parallel()
 
 		// The child's stdin is empty, so this also pins an empty stream's report.
-		result := RunScript(t, fixtures, nil, script)
+		result := RunScript(t, fixtures, nil, script, "--markdown")
 
 		assertStatus(t, result, 0)
 		if result.Stdout != emptyReport {
@@ -208,6 +213,7 @@ func TestJourneysSummary(t *testing.T) {
 			fixtures,
 			nil,
 			script,
+			"--markdown",
 			"--note",
 			note,
 			"--html",
@@ -264,6 +270,141 @@ func TestJourneysSummary(t *testing.T) {
 		assertContains(t, "report", string(report), "the stub sent &lt;b&gt; &amp; &quot;quotes&quot;")
 		assertNotContains(t, "report", string(report), "<b>")
 	})
+
+	t.Run("non-terminal stdout gets the compact summary", func(t *testing.T) {
+		t.Parallel()
+
+		for _, testCase := range []struct {
+			name     string
+			fixture  string
+			expected string
+		}{
+			{
+				name:    "suite",
+				fixture: "suite.jsonl",
+				expected: "journeys: 6 cells: 2 passed, 2 failed, 2 skipped in 18m 13s\n" +
+					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n" +
+					"journeys: fail harness-login/codex: Then the authorization link reaches the fake browser\n",
+			},
+			{
+				name:     "single cell",
+				fixture:  "single-cell-run.jsonl",
+				expected: "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 34s\n",
+			},
+			{
+				name:    "interrupted",
+				fixture: "interrupted.jsonl",
+				expected: "journeys: 5 cells: 2 passed, 1 failed, 1 skipped, 1 no result\n" +
+					"journeys: warning: the suite did not report a complete result\n" +
+					"journeys: fail uc1-learn-by-using/oh-my-pi: Then the learned scope holds the key\n" +
+					"journeys: no result harness-login/opencode2\n",
+			},
+			{
+				name:    "build failure",
+				fixture: "build-failure.jsonl",
+				expected: "journeys: no journey cell ran\n" +
+					"journeys: the suite did not build:\n" +
+					"# github.com/inoio/agents-sandbox/test/msb/journeys [journeys.test]\n" +
+					"./runner.go:96:2: undefined: sessionTailOnExit\n",
+			},
+			{
+				name:    "setup failure",
+				fixture: "suite-setup-failure.jsonl",
+				expected: "journeys: no journey cell ran\n" +
+					"journeys: the run failed outside the cells\n",
+			},
+			{
+				name:    "timeout",
+				fixture: "suite-timeout.jsonl",
+				expected: "journeys: 1 cell: 0 passed, 0 failed, 0 skipped, 1 no result in 1h 0m\n" +
+					"journeys: warning: the suite did not report a complete result\n" +
+					"journeys: no result core-session/opencode2\n",
+			},
+			{
+				name:    "package sibling failure",
+				fixture: "package-sibling-failure.jsonl",
+				expected: "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 5s\n" +
+					"journeys: the run failed outside the cells\n",
+			},
+			{
+				name:    "cleanup kill",
+				fixture: "suite-cleanup-kill.jsonl",
+				expected: "journeys: 1 cell: 1 passed, 0 failed, 0 skipped in 1m 1s\n" +
+					"journeys: warning: the suite did not report a complete result\n",
+			},
+			{
+				name:    "suite killed",
+				fixture: "suite-killed.jsonl",
+				expected: "journeys: no journey cell ran\n" +
+					"journeys: warning: the suite did not report a complete result\n" +
+					"journeys: the run failed outside the cells\n",
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				t.Parallel()
+				result := RunScript(t, fixtures, nil, script, fixture(testCase.fixture))
+
+				assertStatus(t, result, 0)
+				if result.Stdout != testCase.expected {
+					t.Errorf("summary:\n%s\nwant:\n%s", result.Stdout, testCase.expected)
+				}
+			})
+		}
+	})
+
+	t.Run("summary carries the note warning", func(t *testing.T) {
+		t.Parallel()
+		const note = "attempt 2 wrote no stream."
+		result := RunScript(t, fixtures, nil, script, "--note", note, fixture("single-cell-run.jsonl"))
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "journeys: warning: "+note+"\n")
+	})
+
+	t.Run("terminal stdout gets the full markdown report by default", func(t *testing.T) {
+		t.Parallel()
+		stdout, status := runJourneysSummaryTTY(t, fixtures, script, fixture("suite.jsonl"))
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		if stdout != suiteReport {
+			t.Errorf("report:\n%s\nwant:\n%s", stdout, suiteReport)
+		}
+	})
+}
+
+// runJourneysSummaryTTY runs journeys-summary.sh with stdout attached to a pty,
+// so the script's terminal check sees a TTY rather than a pipe.
+func runJourneysSummaryTTY(t *testing.T, dir, script string, args ...string) (string, int) {
+	t.Helper()
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty available: %v", err)
+	}
+	defer func() { _ = master.Close() }()
+	cmd := scriptCommand(t, dir, nil, script, args...)
+	cmd.Stdout = slave
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		_ = slave.Close()
+		t.Fatalf("start %s: %v", script, err)
+	}
+	_ = slave.Close()
+	out, readErr := io.ReadAll(master)
+	waitErr := cmd.Wait()
+	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
+		t.Fatalf("read pty: %v (stderr: %s)", readErr, stderr.String())
+	}
+	status := 0
+	if cmd.ProcessState != nil {
+		status = cmd.ProcessState.ExitCode()
+	}
+	if waitErr != nil && status == 0 {
+		t.Fatalf("wait %s: %v (stderr: %s)", script, waitErr, stderr.String())
+	}
+	return strings.ReplaceAll(string(out), "\r\n", "\n"), status
 }
 
 // suiteReport is the markdown for suite.jsonl: a complete stream with a pass, a

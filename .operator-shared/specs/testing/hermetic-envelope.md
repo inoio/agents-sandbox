@@ -20,6 +20,10 @@ loop's bottleneck (see `guides/test-and-check-performance.md`); until then the s
 (`kernel.apparmor_restrict_unprivileged_userns`), so the job lifts the restriction and warms the module cache before the
 offline, namespaced run (`specs/ci/ci-pipeline.md`).
 
+A passing envelope run prints only the wrapped command's output; a failing wrapped command gets one
+stderr line naming the command, source, `netns`/`sentinel` tier, and (with `--keep`) the work dir, then
+the command's exit status.
+
 The `--netns` tier runs as uid 0 (`unshare --net --map-root-user`), so a test must not depend on the effective uid: a
 permission-denial fixture induces the read/write failure through a package seam, never `chmod`. The fixtures the tier
 surfaced now do this and it is green; the other permission-denial fixtures still `chmod` and skip under root

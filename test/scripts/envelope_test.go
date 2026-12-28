@@ -40,6 +40,7 @@ func TestEnvelope(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "HOME="+filepath.Join(work, "home"))
 		assertContains(t, "stdout", result.Stdout, "TMPDIR="+filepath.Join(work, "tmp"))
 		assertNotContains(t, "stdout", result.Stdout, "leak")
+		assertNotContains(t, "stderr", result.Stderr, "test-envelope:")
 
 		// The source tree keeps exactly the fixture files: nothing the run wrote
 		// (its marker, the copy, HOME/TMPDIR scratch) reached into it.
@@ -47,6 +48,34 @@ func TestEnvelope(t *testing.T) {
 
 		// No test-result cache can stand in for a real run.
 		assertContains(t, "stdout", result.Stdout, "GOFLAGS=-count=1")
+	})
+
+	t.Run("failing command prints one context line and preserves the status", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		fixture := envelopeFixture(t, filepath.Join(root, "base"))
+
+		result := runEnvelope(t, root, nil, "--source", fixture, "--", "bash", "-c", "printf 'boom\\n'; exit 5")
+
+		assertStatus(t, result, 5)
+		assertContains(t, "stdout", result.Stdout, "boom")
+		line := "test-envelope: command failed: bash -c printf 'boom\\n'; exit 5 (source " + fixture + ", netns=no, sentinel=no)"
+		assertContains(t, "stderr", result.Stderr, line)
+		assertNotContains(t, "stderr", result.Stderr, "work_dir ")
+	})
+
+	t.Run("failing command names sentinel and kept work_dir", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		fixture := envelopeFixture(t, filepath.Join(root, "base"))
+		work := filepath.Join(root, "keep-work")
+
+		result := runEnvelope(t, root, nil,
+			"--source", fixture, "--work-dir", work, "--keep", "--sentinel", "--", "bash", "-c", "exit 7")
+
+		assertStatus(t, result, 7)
+		assertContains(t, "stderr", result.Stderr,
+			"(source "+fixture+", netns=no, sentinel=yes, work_dir "+work+")")
 	})
 
 	t.Run("forced -count=1 is last", func(t *testing.T) {
