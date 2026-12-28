@@ -584,7 +584,7 @@ When you exit, agents-sandbox reports what it learned and offers four choices:
 | Discard | Write nothing and forget the session; the sandbox home stays as it is |
 
 Ending the input (`Ctrl-D`) at this question counts as **Later**. If you review, or choose **Save all**, and none of the
-proposed changes is accepted, the session is kept as well, and `config learn` asks about those changes again.
+proposed changes is accepted, the session is kept for `config learn` as well.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
@@ -788,13 +788,13 @@ agents-sandbox config learn --agent codex
 While the launcher that started the session still runs, for example in another terminal, `config learn` leaves the
 session to it.
 
-A `config learn` review ends the session, even if you accept nothing; only a change that could not be written, or a
+A `config learn` review ends the session, even if you accept nothing; a change that could not be written, or a
 terminal that cannot ask, keeps it.
 
 ### Run the agent before you review
 
-A normal run does not mention a saved session, but it provisions the sandbox as every run does, so some of what the
-session changed can be gone before you review it:
+A normal run provisions the sandbox as every run does, so some of what the session changed can be gone before you
+review it:
 
 - In the agent's main config file, the settings the launcher writes (from your config snippets or a copied host config)
   go back to its values. Settings only the agent wrote stay.
@@ -805,9 +805,9 @@ session changed can be gone before you review it:
 - With strict config transfer on, if the config the launcher provisions changed since the session started, the run warns
   that the session's config changes will not be saved.
 
-The review reads the sandbox home as it is then, so it also includes what later runs changed. The network observation is
-kept for 30 days; after that the review covers the home only. `run --learn` before the review replaces the saved session,
-and `run --setup` is refused until you have reviewed it.
+The review reads the sandbox home as it is then, so it also includes what later runs changed. A run removes network
+observations older than 30 days; the review then covers the home only. `run --learn` before the review replaces the saved
+session, and `run --setup` is refused until you have reviewed it.
 
 ### Continue an unfinished session
 

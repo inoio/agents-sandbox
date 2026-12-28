@@ -38,9 +38,9 @@ Save all that had a proposal to accept and accepted none (a non-interactive term
 session for an unfinished one. **Discard**, an accepted finding, and a session with nothing to accept end it.
 `config learn` is the last review and ends the session whatever is accepted.
 
-A normal run neither offers nor mentions a kept session. It provisions the home as every run does, so a setting the
+A normal run does not offer a kept session. It provisions the home as every run does, so a setting the
 launcher provisions is back at its value before the review and cannot be proposed, and the review also sees what that
-run changed. The capture ages out after 30 days.
+run changed. A run's startup sweep removes captures older than 30 days.
 
 ## Unfinished sessions
 

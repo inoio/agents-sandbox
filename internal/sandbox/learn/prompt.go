@@ -165,9 +165,10 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 }
 
 // Finish tears the channel down, saves the artefact, runs the analysis in this
-// process, prints the summary, and clears the session record. Later, and a
-// review that accepted none of its proposals, keep the record for config learn.
-// A passive Run saves an artefact only to keep its session. A run another launcher's ownership refused the session
+// process, prints the summary, and clears the session record. Later, a finding
+// whose write failed, and a review that accepted none of its proposals keep the
+// record for config learn. A passive Run saves an artefact only to keep its
+// session. A run another launcher's ownership refused the session
 // reviews nothing and leaves the owner's record alone.
 func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	observation := r.Stop()
@@ -230,45 +231,43 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	if err != nil {
 		return err
 	}
-	if r.sessionRecorded && artefactPath != "" && ApplyFailed(summary.Results) {
+	if r.sessionRecorded && (choice == exitLater || ApplyFailed(summary.Results) ||
+		learnapply.LeftUnaccepted(summary.Results)) {
 		printSummary(in.UI, summary)
-		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
-			"`agents-sandbox config learn` can retry the review.")
-		return nil
-	}
-	unaccepted := learnapply.LeftUnaccepted(summary.Results)
-	if r.sessionRecorded && (choice == exitLater || unaccepted) {
-		printSummary(in.UI, summary)
-		return r.keepForLater(in, artefactPath, unaccepted)
+		return r.keepForLater(in, artefactPath, summary.Results)
 	}
 
-	r.consumeSession(in, artefactPath)
+	consumed := r.consumeSession(in, artefactPath)
 	printSummary(in.UI, summary)
-	switch choice {
-	case exitDiscard:
+	switch {
+	case choice == exitDiscard && consumed:
 		in.UI.Infof("Discarded this learning session.")
-	case exitLater:
+	case choice == exitLater:
 		in.UI.Warnf("learn mode: this run recorded no learning session, so there is nothing to review later.")
 	}
 	return nil
 }
 
-// consumeSession clears this run's session record and deletes its capture.
-func (r *Run) consumeSession(in FinishInput, artefactPath string) {
+// consumeSession clears this run's session record and deletes its capture, and
+// reports whether the record is gone. A record it could not clear keeps its
+// capture.
+func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 	if err := r.clearOwnSession(in.Key); err != nil {
 		in.UI.Warnf("learn mode: clearing the session record failed: %v", err)
+		return false
 	}
 	if artefactPath != "" {
 		if err := channel.Delete(artefactPath); err != nil {
 			in.UI.Warnf("learn mode: deleting the capture failed: %v", err)
 		}
 	}
+	return true
 }
 
 // keepForLater leaves the recorded session to config learn and says so. A
 // session without a capture would be offered at the next run as one that did
 // not finish, so a passive run saves its empty observation.
-func (r *Run) keepForLater(in FinishInput, artefactPath string, unaccepted bool) error {
+func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learnapply.ApplyResult) error {
 	if artefactPath == "" {
 		//exhaustruct:ignore // a passive run observed nothing
 		path, err := saveArtefact(in.Key.Slug, r.startedAt.Unix(), channel.Observation{})
@@ -284,8 +283,13 @@ func (r *Run) keepForLater(in FinishInput, artefactPath string, unaccepted bool)
 			return nil
 		}
 	}
+	if ApplyFailed(results) {
+		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
+			"`agents-sandbox config learn` can retry the review.")
+		return nil
+	}
 	reason := "Kept this learning session."
-	if unaccepted {
+	if learnapply.LeftUnaccepted(results) {
 		reason = "Nothing was saved, so this learning session is kept."
 	}
 	in.UI.Infof("%s Review it with:\n  %s", reason, ReviewCommand(in.Agent))

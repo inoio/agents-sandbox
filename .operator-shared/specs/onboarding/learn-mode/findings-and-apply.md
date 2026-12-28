@@ -379,7 +379,7 @@ plain text in the home volume is the weaker outcome.
   before any of them runs: a refusal writes none and leaves every file untouched, while an unexpected failure during
   execution can stop after an earlier write (see below). A decline is remembered, keyed on a hash of the evidence,
   and re-armed when the evidence changes; the live after-run remembers its declines only when it accepted something,
-  so a session [kept](after-run.md#kept-sessions) for `config learn` asks them again. The hash is canonical — list fields are sorted — so it is stable across runs
+  so a session [kept](after-run.md#kept-sessions) for `config learn` does not skip them as declined. The hash is canonical — list fields are sorted — so it is stable across runs
   for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
   repo slug, so it survives a config-dir reset and is shared by clones.
 - A per-slug finding is planned once, asked about, and written under the repo slug's mutation lock

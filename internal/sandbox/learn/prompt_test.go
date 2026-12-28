@@ -936,9 +936,8 @@ func TestFinishKeepsNoCaptureNoRecordPointsTo(t *testing.T) {
 	}
 }
 
-// TestFinishClearsAPassiveSessionWhenAFindingFailed pins that only a session
-// with a capture is kept for a retry: a passive run has none to replay.
-func TestFinishClearsAPassiveSessionWhenAFindingFailed(t *testing.T) {
+// A passive run has no capture to save, yet a failed write must stay retryable.
+func TestFinishKeepsAPassiveSessionWhenAFindingFailed(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seedHomeVolume(t, k, "vol-1")
@@ -954,15 +953,19 @@ func TestFinishClearsAPassiveSessionWhenAFindingFailed(t *testing.T) {
 		t.Fatalf("CaptureBaseline: %v", err)
 	}
 
+	ui := &termiotest.Mock{}
+
 	if err := run.Finish(context.Background(), FinishInput{
-		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: &termiotest.Mock{},
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
 	}); err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
 
-	if _, ok, err := ReadSession(k); err != nil || ok {
-		t.Errorf("ReadSession: ok=%v err=%v, want the passive session cleared", ok, err)
-	}
+	record, ok, err := ReadSession(k)
+	require.NoError(t, err)
+	require.True(t, ok, "the session record")
+	require.FileExists(t, record.ArtefactPath)
+	require.True(t, warnContains(ui, "config learn` can retry"), "warnings = %q", ui.WarnCalls)
 }
 
 // TestFinishReportsTheSavedCaptureBeforeThePrompt pins when BeforePrompt runs:
@@ -1056,6 +1059,30 @@ func TestFinishWarnsWhenClearingTheSessionFails(t *testing.T) {
 	if !warnContains(ui, "clearing the session record failed") {
 		t.Errorf("WarnCalls = %v, want the clear-failure warning", ui.WarnCalls)
 	}
+}
+
+// A Discard that leaves the record behind has discarded nothing: the capture it
+// names stays and no success is reported.
+func TestFinishDiscardKeepsTheCaptureWhenClearingTheSessionFails(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Cleanup(state.OverrideStateWriteForTest(func(string, []byte) error { return errors.New("write failed") }))
+		return exitDiscard, nil
+	}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+	}))
+
+	record, ok, err := ReadSession(key)
+	require.NoError(t, err)
+	require.True(t, ok, "the session record")
+	require.FileExists(t, record.ArtefactPath)
+	require.True(t, warnContains(ui, "clearing the session record failed"), "warnings = %q", ui.WarnCalls)
+	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Discarded")
 }
 
 // warnContains reports whether any warning contains want.
@@ -1556,7 +1583,7 @@ func TestKeepForLaterReportsACaptureItCannotKeep(t *testing.T) {
 			}
 			ui := &termiotest.Mock{}
 
-			err := (&Run{sessionRecorded: true}).keepForLater(FinishInput{UI: ui}, "", false)
+			err := (&Run{sessionRecorded: true}).keepForLater(FinishInput{UI: ui}, "", nil)
 
 			if test.wantError != "" {
 				require.ErrorContains(t, err, test.wantError)
