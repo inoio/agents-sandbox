@@ -316,14 +316,13 @@ func probeDockerdReady(
 
 // probeDockerdReadyForReuse is the idempotency pre-check: one GET /_ping
 // request budgeted to the readiness window, so a slow but working engine can
-// answer before setup fails. A connection or HTTP-status failure confirms the
-// engine is not serving and lets the caller replace it. A timeout or a probe
-// cut off by the readiness deadline stays inconclusive and refuses the
-// pre-check with an error, so a slow engine is left running instead of being
-// stopped and replaced; caller cancellation returns its context error. A
-// retained VM whose guest helper predates --unix-socket is refused with
-// recreation guidance rather than treated as unhealthy, so a working engine is
-// never stopped.
+// answer before setup fails. Only a connection or HTTP-status failure confirms
+// the engine is not serving and lets the caller replace it; every other probe
+// failure is inconclusive and refuses the pre-check with an error, so the
+// running engine is left untouched instead of being treated as unhealthy.
+// Caller cancellation returns its context error. A retained VM whose guest
+// helper predates --unix-socket is refused with recreation guidance rather
+// than treated as unhealthy, so a working engine is never stopped.
 func probeDockerdReadyForReuse(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -331,7 +330,9 @@ func probeDockerdReadyForReuse(
 ) (bool, string, error) {
 	deadline := time.Now().Add(timeout)
 	if !time.Now().Before(deadline) {
-		return false, "", dockerdReuseInconclusiveError(timeout, "")
+		return false, "", dockerdReuseInconclusiveError(
+			fmt.Errorf("readiness window %s expired: %w", timeout, context.DeadlineExceeded),
+		)
 	}
 	readyCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -349,25 +350,23 @@ func probeDockerdReadyForReuse(
 	if ctx.Err() != nil {
 		return false, detail, ctx.Err()
 	}
-	if errors.Is(err, guesthelper.ErrTimeout) || readyCtx.Err() != nil {
-		return false, detail, dockerdReuseInconclusiveError(timeout, detail)
+	if errors.Is(err, guesthelper.ErrConnect) || errors.Is(err, guesthelper.ErrHTTPStatus) {
+		return false, detail, nil
 	}
-	return false, detail, nil
-}
-
-// dockerdReuseInconclusiveError reports that the reuse pre-check window expired
-// with only timeouts, which cannot confirm the running engine is unhealthy.
-func dockerdReuseInconclusiveError(timeout time.Duration, detail string) error {
-	if detail == "" {
-		return fmt.Errorf(
-			"dockerd readiness probe timed out within %s; leaving the running engine untouched",
-			timeout,
+	if readyCtx.Err() != nil {
+		return false, detail, dockerdReuseInconclusiveError(
+			fmt.Errorf("readiness window %s expired", timeout),
 		)
 	}
+	return false, detail, dockerdReuseInconclusiveError(err)
+}
+
+// dockerdReuseInconclusiveError reports that the reuse pre-check could not
+// determine whether the running engine is healthy, so it is left untouched.
+func dockerdReuseInconclusiveError(cause error) error {
 	return fmt.Errorf(
-		"dockerd readiness probe timed out within %s; leaving the running engine untouched: %s",
-		timeout,
-		detail,
+		"dockerd readiness probe inconclusive; leaving the running engine untouched: %w",
+		cause,
 	)
 }
 

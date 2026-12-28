@@ -663,8 +663,9 @@ const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
 const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
 
 // guestHelperLabel is the image label marking a runner image that carries the
-// protected guest helper with the filesystem verbs and Unix-socket HTTP probes
-// (image.guestHelperLabelKey/guestHelperLabelValue, which are unexported).
+// protected guest helper with the filesystem verbs, Unix-socket HTTP probes,
+// and JSON-array counting (image.guestHelperLabelKey/guestHelperLabelValue,
+// which are unexported).
 const (
 	guestHelperLabel      = "org.agents-sandbox.guest-helper"
 	guestHelperCapability = "filesystem-unix-socket-json-array-count"

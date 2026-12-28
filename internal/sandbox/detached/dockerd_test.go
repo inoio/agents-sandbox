@@ -937,25 +937,98 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 // connection or HTTP-status failure confirms the engine is unhealthy at once
 // and keeps its diagnostic detail.
 func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
-	sb := &scriptedReadySandbox{
-		MockSandbox: &msbtest.MockSandbox{},
-		results: []msb.ShellResult{
-			msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+	tests := []struct {
+		name       string
+		result     msb.ShellResult
+		wantDetail string
+	}{
+		{
+			name:       "connection failure",
+			result:     msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			wantDetail: "could not connect",
+		},
+		{
+			name:       "HTTP status failure",
+			result:     msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+			wantDetail: "HTTP status 503",
 		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{},
+				results:     []msb.ShellResult{tt.result},
+			}
 
-	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
-	if err != nil {
-		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+			healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
+			if err != nil {
+				t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+			}
+			if healthy {
+				t.Error("healthy = true, want unhealthy")
+			}
+			if !strings.Contains(detail, tt.wantDetail) {
+				t.Errorf("detail = %q, want it to contain %q", detail, tt.wantDetail)
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe", sb.calls)
+			}
+		})
 	}
-	if healthy {
-		t.Error("healthy = true, want unhealthy")
+}
+
+// TestProbeDockerdReadyForReuseTreatsUnclassifiedFailuresAsInconclusive pins
+// that observer failures do not confirm the engine is unhealthy: a helper exit
+// such as 137 or an Exec error returns an error wrapping the cause, preserves
+// the detail, and never describes the failure as a timeout.
+func TestProbeDockerdReadyForReuseTreatsUnclassifiedFailuresAsInconclusive(t *testing.T) {
+	execErr := errors.New("exec boom")
+	tests := []struct {
+		name      string
+		result    msb.ShellResult
+		execErr   error
+		wantCause error
+	}{
+		{
+			name:      "helper exit 137",
+			result:    msbtest.NewTestResult(false, 137, "", "killed", nil),
+			wantCause: guesthelper.ErrFailed,
+		},
+		{
+			name:      "exec error",
+			result:    msbtest.NewTestResult(false, guest.ExitOK, "", "", nil),
+			execErr:   execErr,
+			wantCause: execErr,
+		},
 	}
-	if !strings.Contains(detail, "could not connect") {
-		t.Errorf("detail = %q, want the connection failure detail", detail)
-	}
-	if sb.calls != 1 {
-		t.Errorf("probes = %d, want one probe", sb.calls)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{},
+				results:     []msb.ShellResult{tt.result},
+				errs:        []error{tt.execErr},
+			}
+
+			healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
+			if healthy {
+				t.Error("healthy = true, want false on an inconclusive probe failure")
+			}
+			if err == nil || !errors.Is(err, tt.wantCause) {
+				t.Fatalf("probeDockerdReadyForReuse() error = %v, want cause %v", err, tt.wantCause)
+			}
+			if !strings.Contains(err.Error(), "leaving the running engine untouched") {
+				t.Errorf("error = %v, want the engine-untouched refusal", err)
+			}
+			if strings.Contains(err.Error(), "timed out") {
+				t.Errorf("error = %v, must not describe an observer failure as a timeout", err)
+			}
+			if detail == "" {
+				t.Error("detail is empty, want the probe failure detail")
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe", sb.calls)
+			}
+		})
 	}
 }
 
@@ -1284,30 +1357,17 @@ func TestStartDockerdIfPresentPreservesEngineWhenPreCheckContextEnds(t *testing.
 	}
 }
 
-// TestDockerdReuseInconclusiveError pins the exact message with and without a
-// probe detail so the detail is preserved and no empty suffix is printed.
+// TestDockerdReuseInconclusiveError pins the inconclusive refusal message and
+// that the underlying probe failure stays wrapped for errors.Is.
 func TestDockerdReuseInconclusiveError(t *testing.T) {
-	tests := []struct {
-		name   string
-		detail string
-		want   string
-	}{
-		{
-			name: "without detail",
-			want: "dockerd readiness probe timed out within 2s; leaving the running engine untouched",
-		},
-		{
-			name:   "with detail",
-			detail: "probe detail",
-			want:   "dockerd readiness probe timed out within 2s; leaving the running engine untouched: probe detail",
-		},
+	cause := errors.New("probe detail")
+	err := dockerdReuseInconclusiveError(cause)
+	want := "dockerd readiness probe inconclusive; leaving the running engine untouched: probe detail"
+	if got := err.Error(); got != want {
+		t.Errorf("dockerdReuseInconclusiveError() = %q, want %q", got, want)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := dockerdReuseInconclusiveError(2*time.Second, tt.detail).Error(); got != tt.want {
-				t.Errorf("dockerdReuseInconclusiveError() = %q, want %q", got, tt.want)
-			}
-		})
+	if !errors.Is(err, cause) {
+		t.Errorf("dockerdReuseInconclusiveError() = %v, want it to wrap the cause", err)
 	}
 }
 
@@ -1341,6 +1401,58 @@ func TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut(t *testing.T) 
 	}
 	if sb.execCalls != 0 || len(*calls) != 0 {
 		t.Errorf("detached launches = %d (%+v), want none", sb.execCalls, *calls)
+	}
+}
+
+// TestStartDockerdIfPresentPreservesEngineOnUnclassifiedProbeFailure pins that
+// a helper failure such as exit 137 or an Exec error does not stop the running
+// dockerd job or launch a replacement.
+func TestStartDockerdIfPresentPreservesEngineOnUnclassifiedProbeFailure(t *testing.T) {
+	execErr := errors.New("exec boom")
+	tests := []struct {
+		name    string
+		result  msb.ShellResult
+		execErr error
+	}{
+		{
+			name:   "helper exit 137",
+			result: msbtest.NewTestResult(false, 137, "", "killed", nil),
+		},
+		{
+			name:    "exec error",
+			result:  msbtest.NewTestResult(false, guest.ExitOK, "", "", nil),
+			execErr: execErr,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			calls := &[]msbtest.MockDetachedCall{}
+			stale := &msbtest.MockJob{}
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{
+					ExecDetachedCalls: calls,
+					Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+					GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+				},
+				results: []msb.ShellResult{tt.result},
+				errs:    []error{tt.execErr},
+			}
+
+			present, err := StartDockerdIfPresent(context.Background(), sb, &ui, time.Second)
+			if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+				t.Fatalf("error = %v, want an inconclusive probe refusal", err)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
+			}
+			if stale.DidKill {
+				t.Error("an unclassified probe failure must not stop the running dockerd job")
+			}
+			if sb.execCalls != 0 || len(*calls) != 0 {
+				t.Errorf("detached launches = %d (%+v), want none", sb.execCalls, *calls)
+			}
+		})
 	}
 }
 
@@ -1636,6 +1748,7 @@ type scriptedReadySandbox struct {
 	*msbtest.MockSandbox
 
 	results   []msb.ShellResult
+	errs      []error
 	readyArgs [][]string
 	calls     int
 	execCalls int
@@ -1651,6 +1764,9 @@ func (s *scriptedReadySandbox) Exec(
 		s.calls++
 		s.readyArgs = append(s.readyArgs, slices.Clone(args))
 		index := s.calls - 1
+		if index < len(s.errs) && s.errs[index] != nil {
+			return nil, s.errs[index]
+		}
 		if index >= len(s.results) {
 			index = len(s.results) - 1
 		}
