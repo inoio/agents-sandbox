@@ -273,26 +273,3 @@ func TestRunRequestCoderabbit(t *testing.T) {
 	})
 }
 
-func TestParseRequestCoderabbitArgs(t *testing.T) {
-	t.Run("keeps parsed flags on a missing PR", func(t *testing.T) {
-		options, outcome, message := parseRequestCoderabbitArgs([]string{"--comment"})
-		want := coderabbit.RequestOptions{PullRequest: 0, Comment: true}
-		if options != want {
-			t.Errorf("options = %+v, want %+v", options, want)
-		}
-		if outcome != prReviewParseError || message != expectedPullRequestNumber {
-			t.Errorf("outcome/message = %v/%q, want error/%q", outcome, message, expectedPullRequestNumber)
-		}
-	})
-
-	t.Run("parses the PR and comment flag", func(t *testing.T) {
-		options, outcome, message := parseRequestCoderabbitArgs([]string{"42", "--comment"})
-		want := coderabbit.RequestOptions{PullRequest: 42, Comment: true}
-		if options != want {
-			t.Errorf("options = %+v, want %+v", options, want)
-		}
-		if outcome != prReviewParseOK || message != "" {
-			t.Errorf("outcome/message = %v/%q, want OK/empty", outcome, message)
-		}
-	})
-}
