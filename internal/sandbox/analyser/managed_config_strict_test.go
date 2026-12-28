@@ -1228,7 +1228,7 @@ func TestCurrentIntegrationProvisioningChecksTheFinalPatch(t *testing.T) {
 
 	projectSnippet(t, facts, "opencode.jsonc", `{"plugins":[]}`)
 	require.NotEqual(t, managed.IntegrationProvisioning, CurrentIntegrationProvisioning(facts, managed))
-	effect, ok := jsonObjectWithinCap(managed.Content)
+	effect, ok := managedConfigObjectWithinCap(managed.Name, managed.Content)
 	require.True(t, ok)
 	require.Empty(t, facts.reviewedProvisioningDigest(facts.snippetLayers(managed.Name),
 		&strictWrite{content: string(managed.Content), changes: [][]string{{"plugins"}}}, effect))
@@ -1342,7 +1342,7 @@ func TestOwnsSettingIgnoresAnEmptyMCPContainer(t *testing.T) {
 		`{"mcp":{"servers":{}}}`:         false,
 		`{"mcp":{"servers":{"one":{}}}}`: true,
 	} {
-		document, ok := jsonObjectWithinCap([]byte(content))
+		document, ok := managedConfigObjectWithinCap("opencode.jsonc", []byte(content))
 		require.True(t, ok)
 		require.Equal(t, owned, ownsSetting(document, []string{"mcp"}), content)
 	}
@@ -1432,9 +1432,9 @@ func TestIntegrationProvisioningRefusesAPlanThatDroppedASnippet(t *testing.T) {
 }
 
 func TestPatchPerSlugConfigWritesAnObjectThatHasMembers(t *testing.T) {
-	existing, ok := jsonObjectWithinCap([]byte(`{"compaction":{"auto":true}}`))
+	existing, ok := managedConfigObjectWithinCap("opencode.jsonc", []byte(`{"compaction":{"auto":true}}`))
 	require.True(t, ok)
-	effect, ok := jsonObjectWithinCap([]byte(`{"compaction":{"buffer":"2%"}}`))
+	effect, ok := managedConfigObjectWithinCap("opencode.jsonc", []byte(`{"compaction":{"buffer":"2%"}}`))
 	require.True(t, ok)
 
 	content, ok := ManagedConfigFacts{}.patchPerSlugConfig(
@@ -1621,6 +1621,137 @@ func writeClaudeSnippet(t *testing.T, kind configpaths.ScopeKind, dir, content s
 	snippetDir := configpaths.ConfigScope{Kind: kind, Dir: dir}.AgentConfigDir("claude")
 	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(snippetDir, "settings.json"), []byte(content), 0o600))
+}
+
+func tomlManagedConfigFacts(t *testing.T) (ManagedConfigFacts, *termiotest.Mock) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	logger := &termiotest.Mock{}
+	return ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: strictSlug, Agent: "codex", Logger: logger,
+	}, logger
+}
+
+func writeCodexSnippet(t *testing.T, scope configpaths.ConfigScope, name, content string) string {
+	t.Helper()
+	directory := scope.AgentConfigDir("codex")
+	require.NoError(t, os.MkdirAll(directory, 0o700))
+	file := filepath.Join(directory, name)
+	require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+	return file
+}
+
+func TestManagedConfigPatchAndPreviewUseTheTOMLManagedFilename(t *testing.T) {
+	facts, logger := tomlManagedConfigFacts(t)
+	writeCodexSnippet(t,
+		configpaths.ConfigScope{Kind: configpaths.ScopeGenericUser, Dir: facts.Paths.UserConfigDir()},
+		"config-extra.toml", "model = 'generic'\nprofile = 'generic-only'\n")
+
+	layers := facts.snippetLayers("config.toml")
+	require.NotNil(t, layers)
+	require.NotNil(t, layers.others)
+	require.Equal(t, configdecode.FormatTOML, layers.others.Format)
+	existing, replaces, ok, err := facts.perSlugConfig(layers.perSlugFile)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, configdecode.FormatTOML, existing.Format)
+	require.Equal(t, ManagedConfigAbsent, replaces)
+	effect, err := configdecode.ParseTransfer(configdecode.FormatTOML, []byte("model = 'from-session'\n"),
+		readback.MaxHashedBytes)
+	require.NoError(t, err)
+
+	content, ok := facts.patchPerSlugConfig(layers, existing, effect, [][]string{{"model"}}, nil)
+	require.True(t, ok)
+	provisioned := facts.provisionedWith(layers, content)
+	require.NotNil(t, provisioned)
+	require.Equal(t, configdecode.FormatTOML, provisioned.Format)
+	require.Equal(t, "from-session", lookupTransferPath(provisioned, []string{"model"}).Scalar)
+	require.Equal(t, "generic-only", lookupTransferPath(provisioned, []string{"profile"}).Scalar)
+	require.Empty(t, logger.WarnCalls)
+}
+
+func TestSnippetLayersRefuseTOMLValueTheTransferDecoderCannotRepresent(t *testing.T) {
+	facts, logger := tomlManagedConfigFacts(t)
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGenericUser, Dir: facts.Paths.UserConfigDir()}
+	configDir := scope.AgentConfigDir("codex")
+	writeCodexSnippet(t, scope, "config-extra.toml", "created = 2026-01-02T03:04:05Z\n")
+	merged, err := configmerge.BuildMergedWithout("config.toml", "config*.toml", []string{configDir}, "")
+	require.NoError(t, err)
+	require.True(t, merged.HasSnippets)
+	require.Empty(t, merged.Skipped)
+	_, parsed := parseManagedConfig("config.toml", merged.Content)
+	require.False(t, parsed)
+
+	document, ok := facts.mergedSnippets("config.toml", "config*.toml", []string{configDir}, "")
+
+	require.Nil(t, document)
+	require.False(t, ok)
+	require.Equal(t, []string{
+		"Did not update the managed config: a config snippet of the agent cannot be read.",
+	}, logger.WarnCalls)
+}
+
+func TestManagedConfigRefusesTOMLValueItCannotEncodeWithoutChangingFile(t *testing.T) {
+	facts, logger := tomlManagedConfigFacts(t)
+	const existingContent = "model = 'existing'\n"
+	file := writeCodexSnippet(t,
+		configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: facts.Paths.UserSlugConfigDir(facts.Slug)},
+		"config.toml", existingContent)
+	existing, _, ok, err := facts.perSlugConfig(file)
+	require.NoError(t, err)
+	require.True(t, ok)
+	effect, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"model":null}`),
+		readback.MaxHashedBytes)
+	require.NoError(t, err)
+	effect.Format = configdecode.FormatTOML
+
+	content, ok := facts.patchPerSlugConfig(&snippetLayers{}, existing, effect, [][]string{{"model"}}, nil)
+
+	require.False(t, ok)
+	require.Empty(t, content)
+	actual, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, existingContent, string(actual))
+	require.Equal(t, []string{"Did not update the managed config: it could not be encoded."}, logger.WarnCalls)
+}
+
+func TestManagedConfigFormatName(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		format configdecode.Format
+		want   string
+	}{
+		{name: "JSON", format: configdecode.FormatJSON, want: "JSON"},
+		{name: "TOML", format: configdecode.FormatTOML, want: "TOML"},
+		{name: "YAML", format: configdecode.FormatYAML, want: "YAML"},
+		{name: "unknown", format: configdecode.Format(-1), want: "config"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			require.Equal(t, testCase.want, managedConfigFormatName(testCase.format))
+		})
+	}
+}
+
+func TestManagedConfigObjectRejectsAnUnsupportedExtension(t *testing.T) {
+	document, ok := managedConfigObjectWithinCap("config.ini", []byte("model: existing\n"))
+
+	require.Nil(t, document)
+	require.False(t, ok)
+}
+
+func TestPerSlugConfigRefusesAnUnsupportedFormat(t *testing.T) {
+	facts, logger := tomlManagedConfigFacts(t)
+	file := filepath.Join(t.TempDir(), "config.ini")
+
+	document, replaces, ok, err := facts.perSlugConfig(file)
+
+	require.NoError(t, err)
+	require.Nil(t, document)
+	require.Empty(t, replaces)
+	require.False(t, ok)
+	require.Equal(t, []string{
+		"Did not update the managed `" + file + "`: it has an unsupported config format.",
+	}, logger.WarnCalls)
 }
 
 // TestStrictWriteBackKeepsAListChangedSinceTheSessionStarted pins that a list,
