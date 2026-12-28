@@ -136,7 +136,7 @@ type instructionSeedOutcome struct {
 	unscreened        []string
 	unreadableConfigs []string
 	scriptedSkills    []string // scripted skills the user was not asked about
-	linkedSkills      []string // scripted skills holding a symlink
+	unofferedSkills   []string // scripted skills holding a symlink or dotfile
 	changed           []string // units that are not what they were at the questions
 	declinedSkills    []string // scripted skills the user said no to
 	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
@@ -170,7 +170,7 @@ func (run seedRun) seedInstructions(
 		// The caller refuses the copy before this where a config cannot be read.
 		unreadableConfigs: nil,
 		scriptedSkills:    nil,
-		linkedSkills:      plan.linkedSkills,
+		unofferedSkills:   plan.unofferedSkills,
 		changed:           nil,
 		declinedSkills:    nil,
 		escapingLinks:     plan.escapingLinks,

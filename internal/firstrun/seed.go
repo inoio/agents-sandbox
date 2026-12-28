@@ -677,7 +677,7 @@ type seedSkips struct {
 	unscreenedInstructions []string
 	unreadableConfigs      []string
 	scriptedSkills         []string
-	linkedSkills           []string
+	unofferedSkills        []string
 	changedInstructions    []string
 	escapingLinks          []string
 	overCapInstructions    int
@@ -708,7 +708,7 @@ func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.unscreenedInstructions = instructions.unscreened
 	s.unreadableConfigs = instructions.unreadableConfigs
 	s.scriptedSkills = instructions.scriptedSkills
-	s.linkedSkills = instructions.linkedSkills
+	s.unofferedSkills = instructions.unofferedSkills
 	s.changedInstructions = instructions.changed
 	s.escapingLinks = instructions.escapingLinks
 	s.overCapInstructions = instructions.overCap
@@ -770,7 +770,10 @@ func (s seedSkips) err() error {
 	}
 	addList("skipped %d skill(s) with non-Markdown files, which are copied only after a yes; run the setup in a "+
 		"terminal or copy them yourself: %s", s.scriptedSkills)
-	addList("skipped %d skill(s) with non-Markdown files and a symlink inside; copy them yourself: %s", s.linkedSkills)
+	addList(
+		"skipped %d skill(s) with non-Markdown files and a symlink or dotfile inside; copy them yourself: %s",
+		s.unofferedSkills,
+	)
 	addList("skipped %d instruction file(s) or skill(s) that changed while setup asked; run the setup again: %s",
 		s.changedInstructions)
 	addList("skipped %d symlink(s) that resolve outside your home: %s", s.escapingLinks)

@@ -37,10 +37,11 @@ type instructionUnit struct {
 // it may copy, sorted by name, and what it rejected while planning.
 type instructionPlan struct {
 	units []instructionUnit
-	// linkedSkills are left out: they hold a non-Markdown file and a symlink,
-	// whose target a question about the skill's files would not show.
-	linkedSkills  []string
-	escapingLinks []string
+	// unofferedSkills are left out: beside a non-Markdown file they hold a
+	// symlink, whose target a question about the skill's files would not show, or
+	// a dotfile, which may be a credential store no secret check can read.
+	unofferedSkills []string
+	escapingLinks   []string
 }
 
 // planInstructions walks a's instruction allowlist under hostHome. Outside a
@@ -87,7 +88,7 @@ func (p *instructionPlan) addFiles(sources []instructionSource) {
 // addSkillTree adds each skill directory under treeRel as one unit, and a
 // Markdown file directly in the tree as its own, in the tree's lexical order. A
 // skill holding a rejected link is incomplete and left out whole, and so is a
-// scripted one holding any link.
+// scripted one holding any link or dotfile.
 func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSource) {
 	var unitNames []string
 	units := map[string][]instructionSource{}
@@ -103,13 +104,15 @@ func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSour
 	for _, name := range unitNames {
 		unitSources := units[name]
 		scripted := slices.ContainsFunc(unitSources, isNotMarkdown)
-		linked := func(source instructionSource) bool { return reachedThroughLink(name, source) }
+		unoffered := func(source instructionSource) bool {
+			return reachedThroughLink(name, source) || hiddenInSkill(name, source)
+		}
 		switch {
 		case unitSources[0].rel == name:
 			p.addFiles(unitSources)
 		case slices.ContainsFunc(unitSources, isRejectedLink):
-		case scripted && slices.ContainsFunc(unitSources, linked):
-			p.linkedSkills = append(p.linkedSkills, name)
+		case scripted && slices.ContainsFunc(unitSources, unoffered):
+			p.unofferedSkills = append(p.unofferedSkills, name)
 		default:
 			p.units = append(p.units, instructionUnit{name: name, sources: unitSources, scripted: scripted})
 		}
@@ -122,6 +125,12 @@ func reachedThroughLink(skill string, source instructionSource) bool {
 	below := strings.TrimPrefix(source.rel, skill)
 	resolvedSkill, _ := filepath.EvalSymlinks(strings.TrimSuffix(source.hostPath, below))
 	return source.readPath != resolvedSkill+below
+}
+
+// hiddenInSkill reports whether source is a dotfile or lies in a dot-directory
+// below the skill's directory.
+func hiddenInSkill(skill string, source instructionSource) bool {
+	return strings.Contains(strings.TrimPrefix(source.rel, skill), string(filepath.Separator)+".")
 }
 
 func isRejectedLink(source instructionSource) bool { return source.readPath == "" }

@@ -497,7 +497,8 @@ It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, 
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied without asking. For a skill that also holds scripts
 or other files, agents-sandbox lists its files and asks whether to copy it; the default is no. After a yes it copies the
 whole skill with its file permissions, and the agent can run the scripts in the sandbox. It does not review them. A skill
-with scripts and a symlink inside is skipped, as is anything that changes while setup asks.
+with scripts is skipped when it holds a symlink or a dotfile such as `.env` or `.netrc`, and so is anything that changes
+while setup asks.
 `.git`, `node_modules`, `__pycache__`, and `.DS_Store` are never copied, so a script that needs installed packages needs
 them installed again in the sandbox.
 

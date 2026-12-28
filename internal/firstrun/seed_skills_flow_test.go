@@ -207,7 +207,7 @@ func TestSeedCopiesNoSkillThatChangedAfterTheAnswer(t *testing.T) {
 			t.Helper()
 			require.NoError(t, os.Rename(path(host, "skills/deploy/run.sh"), filepath.Join(host.home, "run.sh")))
 			require.NoError(t, os.Symlink(filepath.Join(host.home, "run.sh"), path(host, "skills/deploy/run.sh")))
-		}, "a symlink inside"},
+		}, "a symlink or dotfile inside"},
 		"a secret": {func(t *testing.T, host *skillHost) {
 			t.Helper()
 			writeHostFile(t, host.home, ".claude/skills/deploy/run.sh", "TOKEN=deadbeef1234\n")
@@ -273,11 +273,38 @@ func TestSeedAsksAboutNoSkillWithALinkInside(t *testing.T) {
 
 			_, err := host.seed(t, acceptSkill)
 
-			require.ErrorContains(t, err, "a symlink inside; copy them yourself: skills/deploy")
+			require.ErrorContains(t, err, "a symlink or dotfile inside; copy them yourself: skills/deploy")
 			require.Empty(t, host.offers)
 			require.NoDirExists(t, managedClaudeDir(host.paths))
 		})
 	}
+}
+
+func TestSeedAsksAboutNoSkillWithADotfileInside(t *testing.T) {
+	for _, dotfile := range []string{".netrc", "scripts/.env", ".config/settings.toml", ".notes.md"} {
+		t.Run(dotfile, func(t *testing.T) {
+			host := newSkillHost(t, map[string]string{
+				"skills/deploy/run.sh": "true\n", "skills/deploy/" + dotfile: "machine example.com\n",
+			})
+
+			_, err := host.seed(t, acceptSkill)
+
+			require.ErrorContains(t, err, "a symlink or dotfile inside; copy them yourself: skills/deploy")
+			require.Empty(t, host.offers)
+			require.NoDirExists(t, managedClaudeDir(host.paths))
+		})
+	}
+}
+
+func TestSeedAsksAboutASkillWithIgnoredDotfilesOrADottedName(t *testing.T) {
+	host := newSkillHost(t, map[string]string{
+		"skills/.deploy/run.v2.sh": "true\n", "skills/.deploy/.git/HEAD": "x\n", "skills/.deploy/.DS_Store": "x\n",
+	})
+
+	_, err := host.seed(t, acceptSkill)
+
+	require.NoError(t, err)
+	require.Equal(t, []SkillOffer{{Name: "skills/.deploy", Files: []string{"run.v2.sh"}}}, host.offers)
 }
 
 func TestSeedAsksAboutASkillThatIsALink(t *testing.T) {

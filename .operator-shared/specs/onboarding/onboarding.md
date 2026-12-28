@@ -144,6 +144,8 @@ skipped file, which names at most 10 paths per reason. A harness with a transfer
 A skill holding a non-Markdown file is copied, with its file modes, only after a yes to that skill (default no) in a
 question that lists all its files and says its scripts were not reviewed. Only a skill that passes every check is
 offered, and none with a symlink inside, whose target the list would not show; the skill directory itself may be a link.
+Nor is one with a dotfile or dot-directory below the skill directory (the ignored ones aside): a `.netrc` or `.npmrc`
+holds credentials in a format no check reads.
 The answers are taken before the lock, and the copy checks again: a file or skill whose files, link targets, or modes
 changed since is skipped whole and reported, whatever the answer was. A run that cannot ask copies none. A non-Markdown file must be text, else nothing can check it for
 secrets, and passes the rules for [hook scripts](learn-mode/config-transfer.md): those for code by extension (python,
