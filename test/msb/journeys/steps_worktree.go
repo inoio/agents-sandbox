@@ -1058,9 +1058,7 @@ func drainAndReadOutput(ses sessionOutputDrainer, grace time.Duration) []byte {
 // the journey's active client and client list, so a check leaves no client
 // behind for the scenario to switch away from.
 func runInShellAside(c *Context, command string) (int, *driver.Session, error) {
-	active, clients := c.Session, c.Clients
-	defer func() { c.Session, c.Clients = active, clients }()
-	return runInShell(c, command)
+	return runInShellAsideWithCommandRunner(c, command, runShellCommand)
 }
 
 // StepRemoveWorktreeInGuest removes the journey's worktree from a shell inside

@@ -335,7 +335,7 @@ func StepAssertStrictSeedScope() Step {
 // StepAssertVMHoldsOnlyAPlaceholderFor asserts that inside the VM the variable
 // name holds a value other than value, from a shell beside the running agent.
 func StepAssertVMHoldsOnlyAPlaceholderFor(name, value string) Step {
-	return stepAssertVMHoldsOnlyAPlaceholderWithRunner(name, value, runInShellAside)
+	return stepAssertVMHoldsOnlyAPlaceholderWithRunner(name, value, runInShellAsideWithoutHistory)
 }
 
 func stepAssertVMHoldsOnlyAPlaceholderWithRunner(name, value string, runShell worktreeShellRunner) Step {
