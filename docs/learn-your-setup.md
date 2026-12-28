@@ -667,7 +667,7 @@ so every clone of it shares the same settings. It proposes:
   For both agents, a key written in the agent's config is stored as a secret only with the setting that holds it: one
   question covers both, and a refused config, a setting that is left out or a declined question stores no key. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
-  the config nor its key is saved. Should writing the config fail after the key was stored, the warning names the secret;
+  the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
 
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
