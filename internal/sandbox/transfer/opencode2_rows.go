@@ -78,51 +78,54 @@ var opencode2Rows = func() []policyRow {
 	model := []segment{provider, anyKey, named(keyModels), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
 	rows := []policyRow{
-		rowAndBelow(inSetRow(opencode2SchemaURLs), named(keySchema)).having(harmless),
+		rowAndBelow(inSetRow(opencode2SchemaURLs), named(keySchema)).saved().having(harmless),
 
-		row(objectRow, provider).having(harmless),
-		row(opencode2Policy.providerIDOK, provider, anyKey).consenting(providerConsent).having(harmless).
+		row(objectRow, provider).saved().having(harmless),
+		row(opencode2Policy.providerIDOK, provider, anyKey).saved().consenting(providerConsent).having(harmless).
 			asOnePart(),
 		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
-		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).having(harmless),
-		row(objectRow, options...).having(harmless),
+		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).saved().having(harmless),
+		row(objectRow, options...).saved().having(harmless),
 		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
 			havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
 			comparingExactly().consenting(apiKeyConsent).having(harmless),
-		row(boolRow, under(options, named("setCacheKey"))...).having(harmless),
-		row(excluded, under(options, named(keyHeaders))...),
-		row(excluded, under(options, matching(secretshape.NamesAStoredSecret))...),
-		row(objectRow, provider, anyKey, named(keyModels)).having(harmless),
-		row(pathRow(modelIDDecision), model...).having(harmless),
-		rowAndBelow(excluded, under(model, named(keyHeaders))...),
-		row(objectRow, under(model, named(keyOptions))...).having(harmless),
-		rowAndBelow(excluded, under(model, named(keyOptions), matching(secretshape.NamesAStoredSecret))...),
-		row(pathRow(displayNameAllowed), under(model, named(keyName))...).having(harmless),
-		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...).having(harmless),
-		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...).having(harmless),
-		row(opencode2Policy.familyDecision, under(model, named("family"))...).having(harmless),
-		row(valueRow(interleavedDecision), under(model, named(keyInterleaved))...).having(harmless),
+		row(boolRow, under(options, named("setCacheKey"))...).saved().having(harmless),
+		row(excluded, under(options, named(keyHeaders))...).leftOut(),
+		row(excluded, under(options, matching(secretshape.NamesAStoredSecret))...).leftOut(),
+		row(objectRow, provider, anyKey, named(keyModels)).saved().having(harmless),
+		row(pathRow(modelIDDecision), model...).saved().having(harmless),
+		rowAndBelow(excluded, under(model, named(keyHeaders))...).leftOut(),
+		row(objectRow, under(model, named(keyOptions))...).saved().having(harmless),
+		rowAndBelow(excluded, under(model, named(keyOptions), matching(secretshape.NamesAStoredSecret))...).leftOut(),
+		row(pathRow(displayNameAllowed), under(model, named(keyName))...).saved().having(harmless),
+		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...).saved().having(harmless),
+		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...).saved().having(harmless),
+		row(opencode2Policy.familyDecision, under(model, named("family"))...).saved().having(harmless),
+		row(valueRow(interleavedDecision), under(model, named(keyInterleaved))...).saved().having(harmless),
 		row(
 			numberRow(0, maxModelCost, false),
-			under(model, named(keyCost), named(opencode2CostKeys...))...).having(harmless),
+			under(model, named(keyCost), named(opencode2CostKeys...))...).saved().having(harmless),
 		row(
 			numberRow(0, maxModelLimit, true),
-			under(model, named(keyLimit), named(opencode2LimitKeys...))...).having(harmless),
+			under(model, named(keyLimit), named(opencode2LimitKeys...))...).saved().having(harmless),
 		row(
 			pathRow(modalityListDecision),
-			under(model, named(keyModalities), named(keyInput, keyOutput))...).having(harmless),
-		row(inSetRow(opencode2Reasoning), under(model, named(keyInterleaved), named(keyField))...).having(harmless),
+			under(model, named(keyModalities), named(keyInput, keyOutput))...).saved().having(harmless),
+		row(
+			inSetRow(opencode2Reasoning),
+			under(model, named(keyInterleaved), named(keyField))...).saved().
+			having(harmless),
 
 		rowAndBelow(
 			opencode2Policy.modelReferenceOK,
 			named(keyModel, keySmallModel),
-		).consenting(modelConsent).
+		).saved().consenting(modelConsent).
 			havingEffect(modelEffect),
 		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)).
 			comparingBelow(CompareExact).having(restricts("limits the providers").otherwise("no provider is excluded")),
-		row(objectRow, named(keyWebsearch)).having(harmless),
-		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)).
+		row(objectRow, named(keyWebsearch)).saved().having(harmless),
+		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)).saved().
 			consenting(websearchConsent).
 			havingByValue(map[string]settingEffect{
 				jsonFalse: restricts("the agent cannot search the web").otherwise("web search is not switched off"),
@@ -162,14 +165,14 @@ var opencode2Rows = func() []policyRow {
 			named(keyDefaultAgent),
 		).comparingBelow(CompareExact).
 			havingByValue(opencode2AgentEffects, undecided),
-		row(objectRow, named(keyCompaction)).having(harmless),
-		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")).having(harmless),
+		row(objectRow, named(keyCompaction)).saved().having(harmless),
+		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")).saved().having(harmless),
 		rowAndBelow(
 			valueRow(compactionSizeDecision),
 			named(keyCompaction),
 			named("reserved", "buffer"),
-		).having(harmless),
-		rowAndBelow(boolRow, named(keySnapshot, keySnapshots)).having(harmless),
+		).saved().having(harmless),
+		rowAndBelow(boolRow, named(keySnapshot, keySnapshots)).saved().having(harmless),
 		rowAndBelow(
 			boolRow,
 			named(keyFormatter),
@@ -259,7 +262,7 @@ func opencode2NativeProviderRows() []policyRow {
 	cost := under(model, named(keyCost))
 	secretKey := matching(secretshape.NamesAStoredSecret)
 	price := numberRow(0, maxModelCost, false)
-	return []policyRow{
+	return leftOutUnlessCompared(
 		row(objectRow, named(keyProviders)).having(harmless),
 		row(opencode2Policy.providerIDOK, provider...).having(harmless).asOnePart(),
 		row(opencode2Policy.packageMatchesProvider, under(provider, named(keyPackage))...).
@@ -297,7 +300,17 @@ func opencode2NativeProviderRows() []policyRow {
 		row(price, under(cost, named(keyInput, keyOutput))...).having(harmless),
 		row(objectRow, under(cost, named(keyCache))...).having(harmless),
 		row(price, under(cost, named(keyCache), named("read", "write"))...).having(harmless),
+	)
+}
+
+// leftOutUnlessCompared returns rows whose values no write-back saves.
+func leftOutUnlessCompared(rows ...policyRow) []policyRow {
+	for index, candidate := range rows {
+		if candidate.compare == CompareNone {
+			rows[index] = candidate.leftOut()
+		}
 	}
+	return rows
 }
 
 // table is the policy's rows with its catalogue as the decisions' receiver.
