@@ -70,11 +70,11 @@ func applyLiveModify(
 	defer release()
 
 	if creation.CheckLiveModifyBasis != nil {
-		if err := creation.CheckLiveModifyBasis(); err != nil {
+		if checkErr := creation.CheckLiveModifyBasis(); checkErr != nil {
 			return liveModifyResult{}, fmt.Errorf(
 				"live %s modify is based on stale state: %w",
 				creation.LiveModify.label(),
-				err,
+				checkErr,
 			)
 		}
 	}

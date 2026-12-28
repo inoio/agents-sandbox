@@ -125,7 +125,7 @@ type liveModifyBasis struct {
 // liveModifyBasisOf takes the snapshot of the live-modify-relevant fields from
 // a home state.
 func liveModifyBasisOf(hs state.HomeState) liveModifyBasis {
-	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState}
+	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState, pending: nil}
 	if hs.PendingLiveModify != nil {
 		pending := *hs.PendingLiveModify
 		basis.pending = &pending
