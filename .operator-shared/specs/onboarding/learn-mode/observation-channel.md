@@ -239,12 +239,24 @@ The pinned SDK (v0.7.16) exposes the outbound proxy (SOCKS4/5, HTTP CONNECT) and
 network config, which is creation-only. On an existing project VM the session therefore recreates it through the
 normal reconfiguration path and its guards — the per-project creation lock, and the same keep/quit/restart prompt
 when other clients are attached — with the prompt naming the temporary observation settings. The user's config is
-never written for the overlay. If the observation channel cannot start, the run continues as a passive read-back
-session, which establishes facts 1–3 and proposes no network change. It can still propose a static secret whose
-endpoint the entry's own config names (the config-entry fallback in [findings and apply](findings-and-apply.md)),
+never written for the overlay. If the observation channel cannot start for another reason, the run continues as a
+passive read-back session, which establishes facts 1–3 and proposes no network change. It can still propose a static
+secret whose endpoint the entry's own config names (the config-entry fallback in [findings and apply](findings-and-apply.md)),
 since that needs no attribution. The launcher records the overlay's fingerprint as the running VM's network state, so
 the first ordinary run after a learning session sees the overlay gone and recreates the VM again through the same
 path.
+
+The overlay replaces the VM's configured `network.proxy` with the local observation proxy. For either configured
+protocol, it uses `http.Transport.Proxy`; the standard library handles CONNECT and cancellation. Transport errors are
+replaced with a fixed guest-facing message. Only a 407 response for plain HTTP forwarded through a configured
+`http-connect` proxy is replaced with a fixed body and no response headers, and recorded as a denial rather than
+successful target use. A 407 returned by an HTTPS origin after CONNECT passes through unchanged, whether the configured
+egress proxy is `http-connect` or `socks5`. Raw non-HTTP CONNECT tunnels are refused rather than dialled directly.
+Plain `http://` requests go to an `http-connect` proxy in absolute form, so a CONNECT-only proxy refuses them; they are
+never dialled directly. Without a configured proxy, the observation proxy dials HTTP(S) requests directly. It ignores
+ambient proxy environment variables. Learn mode refuses to start with `socks4`. Proxy credentials stay on the host and
+are not included in the VM overlay. Errors returned after `StartObservation` reads a configured proxy password use
+fixed, credential-free messages because the run logs them when falling back to passive read-back.
 
 ## Open validation
 

@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -27,11 +28,21 @@ import (
 	"time"
 
 	"github.com/elazarl/goproxy"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 )
 
 // errChannelSeam is the failure a substituted seam returns, so an error branch
 // is exercised without a real IO or crypto failure.
 var errChannelSeam = errors.New("channel seam failure")
+
+func startUnconfiguredProxyForTest(
+	bindHost string,
+	skipUpstreamVerify bool,
+	openLog func() (*os.File, error),
+) (Handle, error) {
+	return start(bindHost, skipUpstreamVerify, network.Proxy{}, "", openLog)
+}
 
 // sortedResolution resolves a request's credentials in a stable order, because
 // headers iterate in random order.
@@ -293,7 +304,7 @@ func TestZeroHandleSetCredentialsIsNoOp(t *testing.T) {
 
 // A handle holds only the identities it was last given, and none once stopped.
 func TestHandleSetCredentialsReplacesAndForgetsOnStop(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -370,7 +381,7 @@ func proxyClient(t *testing.T, handle Handle) *http.Client {
 func TestProxyRecordsDestinationAndCredentialHeaderName(t *testing.T) {
 	// The upstream is httptest's self-signed TLS server; skip upstream
 	// verification so the test exercises observation, not certificate trust.
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -465,11 +476,90 @@ func TestProxyRecordsDestinationAndCredentialHeaderName(t *testing.T) {
 	}
 }
 
+func TestProxyPreservesOrigin407ThroughConfiguredProxies(t *testing.T) {
+	const (
+		originBody    = "origin proxy challenge body\n"
+		originDetails = "origin proxy challenge details"
+	)
+	originHandler := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Proxy-Authenticate", `Basic realm="origin challenge"`)
+		writer.Header().Set("X-Origin-Details", originDetails)
+		writer.WriteHeader(http.StatusProxyAuthRequired)
+		_, _ = io.WriteString(writer, originBody)
+	})
+	origin := httptest.NewTLSServer(originHandler)
+	defer origin.Close()
+	plainHTTPOrigin := httptest.NewServer(originHandler)
+	defer plainHTTPOrigin.Close()
+
+	for _, test := range []struct {
+		name                string
+		protocol            network.ProxyProtocol
+		startProxy          func(*testing.T) string
+		originURL           string
+		destinationProtocol string
+	}{
+		{
+			name: "HTTPS through HTTP CONNECT", protocol: network.ProxyHTTPConnect,
+			startProxy: startHTTPConnectProxyForTest, originURL: origin.URL, destinationProtocol: "https",
+		},
+		{
+			name: "HTTPS through SOCKS5", protocol: network.ProxySOCKS5,
+			startProxy: startSOCKS5ProxyForTest, originURL: origin.URL, destinationProtocol: "https",
+		},
+		{
+			name: "HTTP through SOCKS5", protocol: network.ProxySOCKS5,
+			startProxy: startSOCKS5ProxyForTest, originURL: plainHTTPOrigin.URL, destinationProtocol: "http",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			proxyAddress := test.startProxy(t)
+			handle, err := start("127.0.0.1", true, network.Proxy{
+				Protocol: test.protocol,
+				Address:  proxyAddress,
+			}, "", nil)
+			if err != nil {
+				t.Fatalf("start observation proxy: %v", err)
+			}
+			defer handle.Stop()
+
+			client := proxyClient(t, handle)
+			defer client.CloseIdleConnections()
+			response, err := client.Get(test.originURL)
+			if err != nil {
+				t.Fatalf("request through observation proxy: %v", err)
+			}
+			defer response.Body.Close()
+			responseBody, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatalf("read origin response: %v", err)
+			}
+			if response.StatusCode != http.StatusProxyAuthRequired {
+				t.Fatalf("response status = %d, want %d", response.StatusCode, http.StatusProxyAuthRequired)
+			}
+			if response.Header.Get("Proxy-Authenticate") != `Basic realm="origin challenge"` ||
+				response.Header.Get("X-Origin-Details") != originDetails || string(responseBody) != originBody {
+				t.Errorf(
+					"origin 407 was altered: proxy-authenticate=%q details=%q body=%q",
+					response.Header.Get("Proxy-Authenticate"),
+					response.Header.Get("X-Origin-Details"),
+					responseBody,
+				)
+			}
+
+			destination := destinationFor(t, handle.Stop().Destinations, test.destinationProtocol)
+			if !destination.Success || destination.Denied {
+				t.Errorf("origin 407 destination = %+v, want a successful origin response", destination)
+			}
+		})
+	}
+}
+
 func TestProxyStreamsSSEResponseIncrementally(t *testing.T) {
 	// A plain-HTTP upstream keeps the test on the default (verifying) origin
 	// transport: streaming is transport-agnostic, and httptest's TLS server is
 	// self-signed, which the default transport now rejects.
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -533,7 +623,7 @@ func TestProxyStreamsSSEResponseIncrementally(t *testing.T) {
 // issued for that hostname, or the runtime rejects the handshake and the
 // agent's request never leaves the VM.
 func TestProxyTerminatesForTheSNIHostnameOfAnIPConnect(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -605,7 +695,7 @@ func TestProxyTerminatesForTheSNIHostnameOfAnIPConnect(t *testing.T) {
 }
 
 func TestProxyRecordsDeniedDestination(t *testing.T) {
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -649,7 +739,7 @@ func TestProxyRecordsDeniedDestination(t *testing.T) {
 // self-signed one) is rejected and the request is recorded as a denial — a
 // forwarded credential can never reach an impostor.
 func TestProxyVerifiesUpstreamCertificateByDefault(t *testing.T) {
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -681,7 +771,7 @@ func TestProxyVerifiesUpstreamCertificateByDefault(t *testing.T) {
 // skip-upstream-verify lets the same self-signed upstream round-trip, proving
 // the opt-out reaches the origin dial rather than only the constructor.
 func TestProxySkipsUpstreamVerificationWhenConfigured(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -704,7 +794,7 @@ func TestProxySkipsUpstreamVerificationWhenConfigured(t *testing.T) {
 
 func TestProxyRecordsConnectTunnelWhenMitmHandshakeFails(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "proxy.log")
-	handle, err := Start("127.0.0.1", false, func() (*os.File, error) {
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, func() (*os.File, error) {
 		return os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY, 0o600)
 	})
 	if err != nil {
@@ -871,7 +961,7 @@ func TestProxyConnectHostnameRecordsEmptyIP(t *testing.T) {
 }
 
 func TestProxyHandleExposesCAAndStopsIdempotently(t *testing.T) {
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -927,7 +1017,7 @@ func TestStopCancelsAStalledUpstreamRequest(t *testing.T) {
 		<-request.Context().Done()
 	}))
 	defer upstream.Close()
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -968,7 +1058,7 @@ func TestStopCancelsAStalledUpstreamRequest(t *testing.T) {
 // after-run's summary does not claim a problem the clean session never had.
 func TestProxyCleanSessionReportsNoWarnings(t *testing.T) {
 	opened := false
-	handle, err := Start("127.0.0.1", false, func() (*os.File, error) {
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, func() (*os.File, error) {
 		opened = true
 		return nil, errChannelSeam
 	})
@@ -988,7 +1078,7 @@ func TestProxyCleanSessionReportsNoWarnings(t *testing.T) {
 // An empty bindHost must mean loopback: the proxy is never bound to every
 // interface, so a blank value cannot expose it on the network.
 func TestStartEmptyBindHostIsLoopback(t *testing.T) {
-	handle, err := Start("", false, nil)
+	handle, err := startUnconfiguredProxyForTest("", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1079,7 +1169,7 @@ func TestOnRequestDefaultsEmptySchemeToHTTP(t *testing.T) {
 // A credential is attributed once the upstream answered, whatever the status, and
 // only in the headers it was forwarded in: goproxy strips the proxy headers.
 func TestProxyAttributesForwardedCredentialsOnceAnswered(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1127,7 +1217,7 @@ func TestProxyAttributesForwardedCredentialsOnceAnswered(t *testing.T) {
 // proxy looks the home keys up again for a credential header nothing resolved,
 // and only then, and attributes the header to the key the lookup returned.
 func TestProxyResolvesAnUnmatchedCredentialAgainstTheHomeKeys(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1195,7 +1285,7 @@ func TestZeroHandleSetHomeKeysIsNoOp(t *testing.T) {
 
 // A request the upstream never answered attributes nothing.
 func TestProxyAttributesNothingToAnUnreachableDestination(t *testing.T) {
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1246,7 +1336,7 @@ func TestStartFailsWhenCAKeyGenerationFails(t *testing.T) {
 		return nil, errChannelSeam
 	})
 
-	if _, err := Start("127.0.0.1", false, nil); err == nil {
+	if _, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil); err == nil {
 		t.Error("Start with a failing key generator returned no error")
 	}
 }
@@ -1260,7 +1350,7 @@ func TestStartFailsWhenCAFileCannotBeWritten(t *testing.T) {
 	}
 	t.Setenv("TMPDIR", notADirectory)
 
-	if _, err := Start("127.0.0.1", false, nil); err == nil {
+	if _, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil); err == nil {
 		t.Error("Start with an unwritable CA temp dir returned no error")
 	}
 }
@@ -1271,7 +1361,7 @@ func TestStartFailsWhenListenFails(t *testing.T) {
 	caDir := t.TempDir()
 	t.Setenv("TMPDIR", caDir)
 
-	if _, err := Start("[::1]", false, nil); err == nil {
+	if _, err := startUnconfiguredProxyForTest("[::1]", false, nil); err == nil {
 		t.Error("Start with an unparseable bind host returned no error")
 	}
 	assertNoCAFiles(t, caDir)
@@ -1369,29 +1459,249 @@ func unusedLoopbackPort(t *testing.T) string {
 	return strconv.Itoa(port)
 }
 
-// terminateProxy configures a quiet proxy that dials upstream directly: the
-// discard logger keeps goproxy's output off the agent's TUI, and a nil
-// transport proxy and ConnectDial stop it reaching upstream through a host
-// proxy environment variable.
-func TestTerminateProxyIsQuietAndDialsDirectly(t *testing.T) {
+// terminateProxy defaults to direct HTTP(S) upstream dials when network.proxy is unset,
+// and never consults ambient proxy environment variables.
+func TestTerminateProxyIsQuietWithoutConfiguredProxy(t *testing.T) {
 	ca, _, err := generateCA()
 	if err != nil {
 		t.Fatalf("generateCA: %v", err)
 	}
 	state := &proxyState{recorder: new(recorder)}
 
-	proxy := terminateProxy(ca, state, false)
+	proxy, err := terminateProxy(ca, state, false, network.Proxy{}, "")
+	if err != nil {
+		t.Fatalf("terminateProxy: %v", err)
+	}
 	if log, ok := proxy.Logger.(*proxyLog); !ok || log == nil {
 		t.Errorf("proxy.Logger = %#v, want the session proxy log", proxy.Logger)
 	}
 	if proxy.Tr == nil || proxy.Tr.Proxy != nil {
-		t.Error("the observation proxy must dial upstream directly, not via a host proxy env var")
+		t.Error("the observation proxy without network.proxy must not use a host proxy env var")
 	}
-	if proxy.ConnectDial != nil {
-		t.Error("ConnectDial must be nil so the proxy dials upstream directly")
+	if proxy.ConnectDial == nil {
+		t.Fatal("ConnectDial is nil, so a raw tunnel could dial directly")
+	}
+	if _, err := proxy.ConnectDial("tcp", "target.example:443"); !errors.Is(err, errRawTunnelUnsupported) {
+		t.Errorf("ConnectDial error = %v, want raw tunnel refusal", err)
 	}
 	if proxy.Tr.TLSClientConfig != nil && proxy.Tr.TLSClientConfig.InsecureSkipVerify {
 		t.Error("the origin transport must verify upstream certificates by default")
+	}
+}
+
+func TestConfigureOutboundProxyUsesTransportProxyForConfiguredSchemes(t *testing.T) {
+	const (
+		proxyPassword = "proxy-password"
+		proxyUsername = "proxy-user"
+	)
+	for _, test := range []struct {
+		name        string
+		protocol    network.ProxyProtocol
+		proxyScheme string
+	}{
+		{name: "HTTP CONNECT", protocol: network.ProxyHTTPConnect, proxyScheme: "http"},
+		{name: "SOCKS5", protocol: network.ProxySOCKS5, proxyScheme: "socks5"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			proxy := goproxy.NewProxyHttpServer()
+			err := configureOutboundProxy(proxy, network.Proxy{
+				Protocol:    test.protocol,
+				Address:     "proxy.example:3128",
+				Username:    proxyUsername,
+				PasswordEnv: "PROXY_PASSWORD",
+			}, proxyPassword)
+			if err != nil {
+				t.Fatalf("configureOutboundProxy: %v", err)
+			}
+			if proxy.Tr.Proxy == nil {
+				t.Fatal("Transport.Proxy is nil")
+			}
+			proxyURL, err := proxy.Tr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: "target.example:443"}})
+			if err != nil {
+				t.Fatalf("Transport.Proxy: %v", err)
+			}
+			if proxyURL == nil || proxyURL.Scheme != test.proxyScheme || proxyURL.Host != "proxy.example:3128" {
+				t.Fatalf("transport proxy = %v, want %s://proxy.example:3128", proxyURL, test.proxyScheme)
+			}
+			if proxyURL.User == nil {
+				t.Fatal("proxy URL has no credentials")
+			}
+			username := proxyURL.User.Username()
+			gotPassword, hasPassword := proxyURL.User.Password()
+			if !hasPassword || username != proxyUsername || gotPassword != proxyPassword {
+				t.Error("proxy URL does not carry the configured credentials")
+			}
+			if proxy.Tr.DialContext != nil {
+				t.Error("configured proxy must not override Transport.DialContext")
+			}
+			if proxy.ConnectDial == nil {
+				t.Fatal("configured proxy must reject raw tunnels")
+			}
+			if _, err := proxy.ConnectDial("tcp", "target.example:443"); !errors.Is(err, errRawTunnelUnsupported) {
+				t.Errorf("ConnectDial error = %v, want raw tunnel refusal", err)
+			}
+		})
+	}
+}
+
+func TestConfigureOutboundProxyRejectsInvalidHTTPConnectURL(t *testing.T) {
+	err := configureOutboundProxy(goproxy.NewProxyHttpServer(), network.Proxy{
+		Protocol: network.ProxyHTTPConnect,
+		Address:  "[%zz]:3128",
+	}, "")
+	if err == nil || !strings.Contains(err.Error(), "http-connect") {
+		t.Fatalf("configureOutboundProxy error = %v, want invalid HTTP CONNECT address", err)
+	}
+}
+
+type closeTrackingBody struct {
+	io.Reader
+
+	closed bool
+}
+
+func (body *closeTrackingBody) Close() error {
+	body.closed = true
+	return nil
+}
+
+func TestReplaceProxyAuthenticationResponse(t *testing.T) {
+	responseBody := &closeTrackingBody{Reader: strings.NewReader("private proxy response")}
+	response := new(http.Response)
+	response.Status = "407 private proxy response text"
+	response.StatusCode = http.StatusProxyAuthRequired
+	response.Header = http.Header{
+		"Content-Type":       {"text/html"},
+		"Proxy-Authenticate": {`Basic realm="private proxy response"`},
+		"X-Proxy-Details":    {"private proxy response"},
+	}
+	response.Body = responseBody
+	response.ContentLength = int64(len("private proxy response"))
+	response.TransferEncoding = []string{"chunked"}
+	response.Trailer = http.Header{"X-Proxy-Trailer": {"private proxy response"}}
+
+	replaced := replaceProxyAuthenticationResponse(response)
+	if !responseBody.closed {
+		t.Error("original proxy response body was not closed")
+	}
+	if replaced.Status != "407 Proxy Authentication Required" {
+		t.Errorf("response status = %q, want fixed 407 status", replaced.Status)
+	}
+	if replaced.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want fixed plain-text type", replaced.Header.Get("Content-Type"))
+	}
+	if replaced.Header.Get("Proxy-Authenticate") != "" || replaced.Header.Get("X-Proxy-Details") != "" {
+		t.Errorf("proxy response headers survived replacement: %v", replaced.Header)
+	}
+	if replaced.ContentLength != int64(len(proxyAuthenticationFailureBody)) {
+		t.Errorf("ContentLength = %d, want %d", replaced.ContentLength, len(proxyAuthenticationFailureBody))
+	}
+	if len(replaced.TransferEncoding) != 0 || replaced.Trailer != nil {
+		t.Errorf(
+			"proxy framing survived replacement: transfer=%v trailer=%v",
+			replaced.TransferEncoding,
+			replaced.Trailer,
+		)
+	}
+	if !replaced.Close {
+		t.Error("replacement response does not close its connection")
+	}
+	defer replaced.Body.Close()
+	body, err := io.ReadAll(replaced.Body)
+	if err != nil {
+		t.Fatalf("read replacement body: %v", err)
+	}
+	if string(body) != proxyAuthenticationFailureBody {
+		t.Errorf("replacement body = %q, want fixed body %q", body, proxyAuthenticationFailureBody)
+	}
+}
+
+func TestConfiguredProxyRoundTripErrorUsesFixedMessage(t *testing.T) {
+	const (
+		proxyUsername = "proxy-user"
+		proxyPassword = "proxy-password"
+	)
+	for _, protocol := range []network.ProxyProtocol{network.ProxyHTTPConnect, network.ProxySOCKS5} {
+		t.Run(string(protocol), func(t *testing.T) {
+			proxy := goproxy.NewProxyHttpServer()
+			if err := configureOutboundProxy(proxy, network.Proxy{
+				Protocol:    protocol,
+				Address:     net.JoinHostPort("127.0.0.1", unusedLoopbackPort(t)),
+				Username:    proxyUsername,
+				PasswordEnv: "PROXY_PASSWORD",
+			}, proxyPassword); err != nil {
+				t.Fatalf("configureOutboundProxy: %v", err)
+			}
+			state := &proxyState{
+				recorder:                   new(recorder),
+				httpConnectProxyConfigured: protocol == network.ProxyHTTPConnect,
+			}
+			request, err := http.NewRequest(http.MethodGet, "http://target.example/observed", nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			ctx := &goproxy.ProxyCtx{Proxy: proxy}
+			if _, response := state.onRequest(request, ctx); response != nil {
+				t.Fatalf("onRequest response = %v, want nil", response)
+			}
+
+			response, err := ctx.RoundTripper.RoundTrip(request, ctx)
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("RoundTrip response = %v, want nil", response)
+			}
+			if !errors.Is(err, errConfiguredProxyRequest) {
+				t.Fatalf("RoundTrip error = %v, want the fixed configured-proxy error", err)
+			}
+			if strings.Contains(err.Error(), proxyUsername) || strings.Contains(err.Error(), proxyPassword) {
+				t.Errorf("RoundTrip error exposed proxy credentials: %v", err)
+			}
+		})
+	}
+}
+
+func TestConfigureOutboundProxyRejectsSOCKS4WithoutLeakingCredentials(t *testing.T) {
+	const proxyPassword = "proxy-password"
+	err := configureOutboundProxy(goproxy.NewProxyHttpServer(), network.Proxy{
+		Protocol:    network.ProxySOCKS4,
+		Address:     "proxy.example:1080",
+		Username:    "proxy-user",
+		PasswordEnv: "PROXY_PASSWORD",
+	}, proxyPassword)
+	if err == nil || !strings.Contains(err.Error(), "socks4") ||
+		!strings.Contains(err.Error(), "use http-connect or socks5") {
+		t.Errorf("configureOutboundProxy error = %v, want protocol in the message", err)
+	}
+	if err != nil && strings.Contains(err.Error(), proxyPassword) {
+		t.Error("configureOutboundProxy error exposed the proxy password")
+	}
+}
+
+func TestTerminateProxyBlocksRawTunnelsWhenOutboundProxyIsConfigured(t *testing.T) {
+	ca, _, err := generateCA()
+	if err != nil {
+		t.Fatalf("generateCA: %v", err)
+	}
+	for _, protocol := range []network.ProxyProtocol{network.ProxyHTTPConnect, network.ProxySOCKS5} {
+		t.Run(string(protocol), func(t *testing.T) {
+			proxy, err := terminateProxy(ca, &proxyState{recorder: new(recorder)}, false, network.Proxy{
+				Protocol:    protocol,
+				Address:     "proxy.example:3128",
+				Username:    "proxy-user",
+				PasswordEnv: "PROXY_PASSWORD",
+			}, "proxy-password")
+			if err != nil {
+				t.Fatalf("terminateProxy: %v", err)
+			}
+			if proxy.ConnectDial == nil {
+				t.Fatal("ConnectDial is nil, so a raw tunnel could dial directly")
+			}
+			if _, err := proxy.ConnectDial("tcp", "target.example:443"); !errors.Is(err, errRawTunnelUnsupported) {
+				t.Fatalf("ConnectDial error = %v, want raw tunnel refusal", err)
+			} else if strings.Contains(err.Error(), "proxy-password") {
+				t.Error("ConnectDial error exposed the proxy password")
+			}
+		})
 	}
 }
 
@@ -1404,7 +1714,10 @@ func TestTerminateProxyForwardsSkipUpstreamVerify(t *testing.T) {
 		t.Fatalf("generateCA: %v", err)
 	}
 
-	proxy := terminateProxy(ca, &proxyState{recorder: new(recorder)}, true)
+	proxy, err := terminateProxy(ca, &proxyState{recorder: new(recorder)}, true, network.Proxy{}, "")
+	if err != nil {
+		t.Fatalf("terminateProxy: %v", err)
+	}
 	if proxy.Tr == nil || proxy.Tr.TLSClientConfig == nil || !proxy.Tr.TLSClientConfig.InsecureSkipVerify {
 		t.Errorf("origin transport TLS config = %+v, want InsecureSkipVerify set", proxy.Tr.TLSClientConfig)
 	}
@@ -1494,12 +1807,23 @@ func TestOnResponseNilDoesNotMarkDestination(t *testing.T) {
 	}
 }
 
+func TestOnResponseIgnoresMissingDestination(t *testing.T) {
+	state := &proxyState{recorder: new(recorder)}
+	ctx := &goproxy.ProxyCtx{UserData: new(proxyRequest)}
+	response := new(http.Response)
+	response.StatusCode = http.StatusOK
+
+	if got := state.onResponse(response, ctx); got != response {
+		t.Fatalf("onResponse = %v, want the response unchanged", got)
+	}
+}
+
 // Stop closes the proxy's listener, so a learning session's proxy does not keep
 // accepting connections after teardown. Serve closes a listener it has not yet
 // registered when it observes the shutdown, so allow a brief window for that
 // goroutine to run before declaring the listener still open.
 func TestStopClosesProxyListener(t *testing.T) {
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1549,7 +1873,7 @@ func TestStopClosesAnEstablishedTunnelAndFreezesObservation(t *testing.T) {
 		writer.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
-	handle, err := Start("127.0.0.1", true, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1589,7 +1913,7 @@ func TestStopClosesAnEstablishedTunnelAndFreezesObservation(t *testing.T) {
 }
 
 func TestStopWaitsForPendingHandshakeDiagnostics(t *testing.T) {
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1792,4 +2116,98 @@ func TestOnResponseTracksOnlyAnUpgradeTheUpstreamAccepted(t *testing.T) {
 			}
 		})
 	}
+}
+
+func startHTTPConnectProxyForTest(t *testing.T) string {
+	t.Helper()
+	return startTCPProxyForTest(t, serveHTTPConnectProxyConnectionForTest)
+}
+
+func startSOCKS5ProxyForTest(t *testing.T) string {
+	t.Helper()
+	return startTCPProxyForTest(t, serveSOCKS5ProxyConnectionForTest)
+}
+
+func startTCPProxyForTest(t *testing.T, serveConnection func(net.Conn)) string {
+	t.Helper()
+	//testenv:allow the test proxy listens on loopback only
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for test proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveConnection(connection)
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func serveHTTPConnectProxyConnectionForTest(connection net.Conn) {
+	defer connection.Close()
+	reader := bufio.NewReader(connection)
+	request, err := http.ReadRequest(reader)
+	if err != nil || request.Method != http.MethodConnect {
+		return
+	}
+	//testenv:allow the test proxy dials only the HTTPS origin created by its test
+	upstream, err := net.Dial("tcp", request.Host)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	if _, err := io.WriteString(connection, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(upstream, reader)
+		_ = upstream.Close()
+	}()
+	_, _ = io.Copy(connection, upstream)
+}
+
+func serveSOCKS5ProxyConnectionForTest(connection net.Conn) {
+	defer connection.Close()
+	reader := bufio.NewReader(connection)
+	var greeting [3]byte
+	if _, err := io.ReadFull(reader, greeting[:]); err != nil {
+		return
+	}
+	if greeting != [3]byte{5, 1, 0} {
+		_, _ = connection.Write([]byte{5, 0xff})
+		return
+	}
+	if _, err := connection.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	var request [10]byte
+	if _, err := io.ReadFull(reader, request[:]); err != nil ||
+		request[0] != 5 || request[1] != 1 || request[2] != 0 || request[3] != 1 {
+		return
+	}
+	// The test origin is an IPv4 loopback listener.
+	target := net.JoinHostPort(
+		net.IP(request[4:8]).String(),
+		strconv.Itoa(int(binary.BigEndian.Uint16(request[8:10]))),
+	)
+	//testenv:allow the test proxy dials only the HTTPS origin created by its test
+	upstream, err := net.Dial("tcp", target)
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+	if _, err := connection.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(upstream, reader)
+		_ = upstream.Close()
+	}()
+	_, _ = io.Copy(connection, upstream)
 }
