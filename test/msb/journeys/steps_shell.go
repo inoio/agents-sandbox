@@ -195,7 +195,7 @@ func runShellCommandWithoutHistory(session shellCommandSession, command string) 
 
 	commandBlock := "printf '%s\\n' " + shellQuote(shellCommandStartedMarker) + "\n(\n" + command +
 		"\n)\ncommandStatus=$?\nprintf '%s:%s\\n' " + shellQuote(shellCommandCompletedMarker) +
-		" \"$commandStatus\"\nexit \"$commandStatus\""
+		" \"$commandStatus\""
 	if err := session.Write([]byte(commandBlock + "\r")); err != nil {
 		return 0, fmt.Errorf("type the credential check: %w", err)
 	}
@@ -204,6 +204,11 @@ func runShellCommandWithoutHistory(session shellCommandSession, command string) 
 	}
 	if err := markerSession.WaitForMarker(shellCommandCompletedMarker, scaled(loginExitTimeout)); err != nil {
 		return 0, fmt.Errorf("wait for the credential check to finish: %w", err)
+	}
+	// WaitForMarker rejects output from an exited process, so leave the shell
+	// alive until both markers have been observed.
+	if err := session.Write([]byte("exit \"$commandStatus\"\r")); err != nil {
+		return 0, fmt.Errorf("exit the credential-check shell: %w", err)
 	}
 	return session.WaitExit(scaled(loginExitTimeout))
 }

@@ -3,11 +3,14 @@ package journeys
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // launchShellCommand reports a shell that exits before its prompt, so a caller
@@ -499,8 +502,8 @@ func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *tes
 	if err != nil || exitCode != 0 {
 		t.Fatalf("runShellCommandWithoutHistory = %d, %v; want 0 and no error", exitCode, err)
 	}
-	if len(session.writes) != 2 {
-		t.Fatalf("writes = %q, want the history setup and one check command", session.writes)
+	if len(session.writes) != 3 {
+		t.Fatalf("writes = %q, want the history setup, check command, and exit", session.writes)
 	}
 	if strings.Contains(session.writes[0], credential) ||
 		strings.Contains(session.writes[0], shellHistoryDisabledMarker) ||
@@ -511,16 +514,60 @@ func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *tes
 	if !strings.Contains(session.writes[1], credential) {
 		t.Errorf("check command = %q, want the credential check after history is disabled", session.writes[1])
 	}
+	if session.writes[2] != "exit \"$commandStatus\"\r" {
+		t.Errorf("exit command = %q, want to exit after the markers are observed", session.writes[2])
+	}
 	wantEvents := []string{
 		"write",
 		"marker:" + shellHistoryDisabledMarker,
 		"write",
 		"marker:" + shellCommandStartedMarker,
 		"marker:" + shellCommandCompletedMarker,
+		"write",
 		"exit",
 	}
 	if !slices.Equal(session.events, wantEvents) {
 		t.Errorf("events = %v, want %v", session.events, wantEvents)
+	}
+}
+
+func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T) {
+	shellPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash is not installed: %v", err)
+	}
+	for _, test := range []struct {
+		name     string
+		command  string
+		wantCode int
+	}{
+		{
+			name:     "success",
+			command:  `test -n "$JOURNEYS_TEST_VALUE" && test "$JOURNEYS_TEST_VALUE" != 'host-key-value'`,
+			wantCode: 0,
+		},
+		{name: "failure", command: "false", wantCode: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			session := driver.MustStartUnderPTY(t, home, []string{
+				"HOME=" + home,
+				"PATH=/usr/bin:/bin",
+				"TERM=xterm-256color",
+				"PS1=journey$ ",
+				"HISTFILE=" + filepath.Join(home, ".bash_history"),
+				"JOURNEYS_TEST_VALUE=not-host-key",
+			}, shellPath, "--noprofile", "--norc", "-i")
+			if err := session.WaitForMarker("journey$ ", 5*time.Second); err != nil {
+				t.Fatalf("wait for the local shell prompt: %v", err)
+			}
+
+			code, err := runShellCommandWithoutHistory(session, test.command)
+			if err != nil || code != test.wantCode {
+				t.Fatalf("runShellCommandWithoutHistory = %d, %v; want exit %d (output: %s)",
+					code, err, test.wantCode, session.OutputTail())
+			}
+		})
 	}
 }
 
