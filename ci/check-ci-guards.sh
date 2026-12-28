@@ -560,8 +560,8 @@ has_token "$(job_block changelog)" 'GH_PR_BASE_REF' \
 # report, but every constituent PR already passed presence and slug, so the
 # queue runs the shape rule only.
 changelog_block="$(job_block changelog)"
-has_token "$changelog_block" '--changed /tmp/changed.txt' \
-  "ci.yml: 'changelog' does not pass the pull request's changed list"
+has_token "$changelog_block" '--changed-status /tmp/changed.txt' \
+  "ci.yml: 'changelog' does not pass the pull request's changed list with statuses"
 has_token "$changelog_block" "--author \"\$PR_AUTHOR\"" \
   "ci.yml: 'changelog' does not pass the pull request's author for the dependency-bot exemption"
 changelog_if="$(matching_lines "$changelog_block" '^    if:' || true)"
