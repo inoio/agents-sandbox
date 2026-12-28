@@ -264,7 +264,7 @@ func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testin
 			//exhaustruct:ignore // a strict analysis of one changed config
 			summary, err := analyse(t.Context(), Analysis{
 				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: paths, Home: home, StrictTransfer: true,
-			}, ui, options.ModeRun, nil, true)
+			}, ui, options.ModeRun, nil, reviewScope{acceptAll: true, repeatable: false})
 			require.NoError(t, err)
 			if tc.newer != "" && !tc.duringReview {
 				require.Zero(t, prompts, "an addition must not be offered over a current integration")

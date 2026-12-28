@@ -46,7 +46,7 @@ func StepAssertNoStrictManagedConfig() Step {
 // existing home volume, so the only way to obtain the real home volume the
 // replay resolves (and the state record naming it) is a launcher run. The
 // journey therefore begins with a preliminary `run --learn` that reaches the
-// TUI, quits, and answers the exit prompt with "Not now": that run creates the
+// TUI, quits, and answers the exit prompt with "Discard": that run creates the
 // VM and home volume, provisions the stub provider into the home (where it
 // persists in the volume for the replay's read-back), writes nothing, and clears
 // its own session record — leaving the home volume in state for
@@ -66,7 +66,7 @@ var configLearnJourney = Journey{
 		And(StepExitHarnessSetup()),
 		And(StepWaitReady()),
 		And(StepQuit()),
-		And(StepChooseExit(exitNotNowKey)),
+		And(StepChooseExit(exitDiscardKey)),
 		And(StepSeedLearnSession()),
 		When(StepLaunchCommand("config", "learn")),
 		And(StepAnswerApplyPrompts()),

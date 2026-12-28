@@ -137,7 +137,7 @@ Scenario: config-learn-replay
   And the user leaves the harness's own setup, if it shows one
   And the harness TUI comes up
   And the user quits the harness and the learn exit prompt appears
-  And the user answers the exit prompt with Not now
+  And the user answers the exit prompt with Discard
   And a recorded learning session whose launcher is gone
   When the user runs `agents-sandbox config learn`
   And the user applies every proposal

@@ -59,7 +59,7 @@ moment the user grants permission; never passive.** The object of "learn" is alw
 - The choices: **Learn by using it**; **Learn from my host setup** (only when host config exists, and recommended in
   that case); **Configure it myself** (the only option carrying the `provision-host-config: true` warning).
 - The exit prompt reports as the tool, with counts: *"agents-sandbox learned: 7 services reached, 2 keys used,
-  opencode.jsonc created."* followed by Review and save / Save all / Not now.
+  opencode.jsonc created."* followed by Review and save / Save all / Later / Discard.
 - `--learn` help: "let agents-sandbox learn your config from this session". `config learn` help: "review what the last
   learning session needed". The docs page: "Letting agents-sandbox learn your setup".
 

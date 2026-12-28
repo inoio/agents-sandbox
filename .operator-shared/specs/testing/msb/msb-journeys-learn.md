@@ -11,7 +11,7 @@ UC1, UC4, `config learn`, the attribution and the login-key journeys run with `e
 on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their cells still drive the default copy.
 
 - **UC1** — fresh install, no host config: the menu offers "Learn by using it"; drive the stub
-  provider, exit, assert the exit prompt ("Review and save / Save all / Not now"), accept, and assert
+  provider, exit, assert the exit prompt ("Review and save / Save all / Later / Discard"), accept, and assert
   the static credential lands scoped in `env.secret.yaml` under the per-slug user scope. It asserts no
   managed config: the provisioned provider file precedes `CaptureBaseline`, so the read-back reports
   nothing changed (see below).
@@ -27,7 +27,7 @@ on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their c
   unavailable to a blackbox suite that drives the real binary, and there is no `volume create` — the
   volume commands only replace an existing home volume — so the journey obtains the real volume from
   a **preliminary `run --learn`** that reaches the TUI, quits, and answers the exit prompt with
-  "Not now": it creates the VM and home volume, provisions the stub provider into the home (where it
+  "Discard": it creates the VM and home volume, provisions the stub provider into the home (where it
   persists for the replay's read-back), writes nothing, and clears its own session record. The
   journey then seeds the record and a scrubbed observation through `learn.RecordSession` and
   `channel.Save` under an isolated state root.

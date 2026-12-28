@@ -1422,7 +1422,7 @@ func TestConfigLearnReplaysAgainstTheAgentsOwnPolicy(t *testing.T) {
 
 // TestConfigLearnWarnsWithAReportedFinding pins that the replay prints a
 // report-only finding (a plain-text login key), which the applier asks nothing
-// about: config learn is where a non-interactive or "Not now" session is sent.
+// about: config learn is where a non-interactive or "Later" session is sent.
 func TestConfigLearnWarnsWithAReportedFinding(t *testing.T) {
 	initTestProjectDir(t)
 	cmd, ui := setupConfigLearnFixtures(t)

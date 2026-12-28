@@ -194,7 +194,7 @@ func TestStepAssertLearnArtefactGone(t *testing.T) {
 }
 
 func TestExitChoiceLabelNamesThePromptsChoices(t *testing.T) {
-	for key, want := range map[string]string{exitSaveAllKey: "Save all", exitNotNowKey: "Not now", "r": `"r"`} {
+	for key, want := range map[string]string{exitSaveAllKey: "Save all", exitDiscardKey: "Discard", "r": `"r"`} {
 		if got := exitChoiceLabel(key); got != want {
 			t.Errorf("exitChoiceLabel(%q) = %q, want %q", key, got, want)
 		}

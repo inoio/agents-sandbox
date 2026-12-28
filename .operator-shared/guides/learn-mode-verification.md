@@ -43,7 +43,7 @@ From the scratch project:
 ```
 
 Configure the harness inside the VM exactly as a user would (its own `/login`, a saved key, an endpoint), use it for
-one short turn if the case needs a request, then quit. Answer the learn exit prompt with **Not now** when only the
+one short turn if the case needs a request, then quit. Answer the learn exit prompt with **Discard** when only the
 classification is under test: the after-run has already analysed the session, and nothing is written to a scope. Use
 **Save all** for the leak check, so the write-back path runs too.
 
@@ -90,8 +90,8 @@ exercises another's value, so one run's zero-match search would leave a route un
 
 The pair is needed because the exit prompt's answer changes what survives. The after-run writes its capture under
 `~/.local/state/agents-sandbox/learn/<slug>/` before the exit prompt and deletes it once the prompt returns, so the
-capture can only be inspected while the prompt is open. A finished exit also clears the session record whatever the
-answer, so `config learn` needs a run that ends without one.
+capture can only be inspected while the prompt is open. A save or Discard also clears the session record, so this
+procedure replays a run that ends without an answer; **Later** keeps it too.
 
 In both runs, complete at least one harness request that uses the stored credential before the exit prompt, and
 record that it completed before reading any search result. A run that exits at the prompt without such a request has
