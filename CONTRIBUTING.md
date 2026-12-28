@@ -71,7 +71,7 @@ Run these from the module root:
 | `make compile-all`   | Compile all code incl. `integration`-tagged test files      |
 | `make lint`          | Run the linter                                             |
 | `make fmt`           | Format all source files                                    |
-| `make check`         | Format, lint, test, and the brain check — prints one line per target (runtime, CPU seconds, heavy/light lane), a total, and failing logs (a live status line on a terminal); run before finalizing any change |
+| `make check`         | Format, lint, test, and the brain check — prints one line per target (runtime; CPU seconds and lane on failure or `CHECK_DETAIL=1`), a total, and failing logs (a live status line on a terminal); run before finalizing any change |
 | `make check-docs`    | Finalize a docs/brain-only change: brain check and documentation links, without the Go-heavy targets |
 | `make check-local-changes` | Fast inner loop: run only the checks the uncommitted working tree affects (lint scoped to the changed packages); skip it when `make check` follows soon and run `make changelog-presence` instead |
 | `make check-branch-changes` | Fast inner loop: run only the checks the branch (since `origin/main`) affects (lint scoped to the changed packages); skip it when `make check` follows soon and run `make changelog-presence MODE=branch` instead (`BASE=<ref>` for another base) |

@@ -171,4 +171,23 @@ fi
 mkdir -p "$work_dir/home" "$work_dir/tmp" "$work_dir/module"
 rsync -a --exclude=.git --exclude=.gomutants-cache.json "$source_dir"/ "$work_dir/module"/
 
-( cd "$work_dir/module" && env -i "${env_args[@]}" "${run_command[@]}" )
+status=0
+( cd "$work_dir/module" && env -i "${env_args[@]}" "${run_command[@]}" ) || status=$?
+if [[ "$status" -ne 0 ]]; then
+  netns_text=no
+  if (( netns )); then netns_text=yes; fi
+  sentinel_text=no
+  if (( sentinel )); then sentinel_text=yes; fi
+  work_text=""
+  if (( keep )); then work_text=", work_dir $work_dir"; fi
+  # escape_newlines keeps the diagnostic to one line.
+  escape_newlines() {
+    local text="$1"
+    printf '%s' "${text//$'\n'/\\n}"
+  }
+  printf 'test-envelope: command failed: %s (source %s, netns=%s, sentinel=%s%s)\n' \
+    "$(escape_newlines "${run_command[*]}")" "$(escape_newlines "$source_dir")" \
+    "$(escape_newlines "$netns_text")" "$(escape_newlines "$sentinel_text")" \
+    "$(escape_newlines "$work_text")" >&2 || :
+  exit "$status"
+fi

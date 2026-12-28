@@ -574,13 +574,22 @@ certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.
-When you exit, agents-sandbox reports what it learned and offers three choices:
+When you exit at an interactive terminal, agents-sandbox reports what it learned. If it recorded a learning session, it
+offers four choices:
 
 | Choice | What it does |
 | --- | --- |
-| Review and save | Ask about each proposed change in turn |
+| Review and save (the default) | Ask about each proposed change in turn |
 | Save all | Save proposals; keys whose host was learned from the session and config changes that need explicit consent still ask |
-| Not now | Write nothing |
+| Later | Write nothing and keep the session for [`config learn`](#review-a-session-later) |
+| Discard | Write nothing and forget the session; the sandbox home stays as it is |
+
+If agents-sandbox could not record the starting point, it omits **Later** because there is no session from this run to
+keep. Ending the input (`Ctrl-D`) selects **Later** when a session was recorded; otherwise it selects **Review and save**.
+With a recorded session, if you choose **Review and save** or **Save all** and accept nothing, a newly declined or
+otherwise unresolved proposal keeps the session for `config learn`. A finding skipped only because its unchanged decline
+was saved earlier does not keep the session by itself. A failed write also keeps the session so you can retry it. A run
+without a recorded session keeps nothing for later.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
@@ -769,8 +778,10 @@ learn mode reports the key but doesn't move it when:
 
 ## Review a session later
 
-If the process that started the learning session is gone — you closed the terminal, or the launcher was killed —
-agents-sandbox records the session so you can review it later:
+A session stays recorded when you choose **Later**, when **Review and save** or **Save all** accepts nothing and leaves a
+proposal newly declined or otherwise unresolved, when a change could not be written, or when the process that started it
+is gone — you closed the terminal, or the launcher was killed. A finding skipped only because its unchanged decline was
+saved earlier does not keep the session by itself. Review it with:
 
 ```console
 agents-sandbox config learn
@@ -784,6 +795,27 @@ agents-sandbox config learn --agent codex
 
 While the launcher that started the session still runs, for example in another terminal, `config learn` leaves the
 session to it.
+
+A `config learn` review ends the session, even if you accept nothing; a change that could not be written, or a
+terminal that cannot ask, keeps it.
+
+### Run the agent before you review
+
+A normal run provisions the sandbox as every run does, so some of what the session changed can be gone before you
+review it:
+
+- In the agent's main config file, the settings the launcher writes (from your config snippets or a copied host config)
+  go back to its values. Settings only the agent wrote stay.
+- Other files the launcher provides are written again: the drop-in copy and the config mirror on every run, `home:`
+  entries at the next VM start.
+- With `provision-host-config` off (the default), a config or credential file the drop-in copy would take from your host
+  is deleted.
+- With strict config transfer on, if the config the launcher provisions changed since the session started, the run warns
+  that the session's config changes will not be saved.
+
+The review reads the sandbox home as it is then, so it also includes what later runs changed. A run removes network
+observations older than 30 days; the review then covers the home only. `run --learn` before the review replaces the saved
+session, and `run --setup` is refused until you have reviewed it.
 
 ### Continue an unfinished session
 

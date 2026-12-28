@@ -5090,3 +5090,79 @@ func TestPlanManagedConfigWriteRequiresTheReviewedProvisioning(t *testing.T) {
 	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "launcher config override `XDG_CONFIG_HOME`",
 		"the refusal says what stands in the way")
 }
+
+// A review that accepts nothing is asked again later, so its declines must not
+// be remembered; one that accepts something remembers them as usual.
+func TestApplyRemembersDeclinesOnlyIfAccepted(t *testing.T) {
+	for name, acceptSecond := range map[string]bool{"nothing accepted": false, "one accepted": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			unsetKeyEnvironment(t, "network.profile")
+			unsetKeyEnvironment(t, "memory")
+			declined := perSlugWrite("network.profile", "none")
+			declined.EvidenceHash = "declined-hash"
+			asked := 0
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				asked++
+				if asked == 2 && acceptSecond {
+					return applyFindingKey, nil
+				}
+				return skipFindingKey, nil
+			}
+
+			Apply([]analyser.Finding{declined, perSlugWrite("memory", "8G")}, ApplyOptions{
+				Paths: configpaths.Get(), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+				RememberDeclinesOnlyIfAccepted: true,
+			})
+
+			remembered, err := learnDeclined(testSlug, declined.EvidenceHash)
+			require.NoError(t, err)
+			require.Equal(t, acceptSecond, remembered)
+		})
+	}
+}
+
+func TestApplyReportsAFailedDeferredDeclineRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "memory")
+	declined := perSlugWrite("network.profile", "none")
+	declined.EvidenceHash = "declined-hash"
+	asked := 0
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		asked++
+		if asked == 1 {
+			return skipFindingKey, nil
+		}
+		t.Cleanup(state.OverrideStateWriteForTest(func(string, []byte) error {
+			return errors.New("state write boom")
+		}))
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]analyser.Finding{declined, perSlugWrite("memory", "8G")}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		RememberDeclinesOnlyIfAccepted: true,
+	})
+
+	require.Contains(t, results[0].Err, "state write boom")
+}
+
+func TestLeftUnaccepted(t *testing.T) {
+	for name, test := range map[string]struct {
+		results []ApplyResult
+		want    bool
+	}{
+		"nothing proposed": {},
+		"only reported":    {results: []ApplyResult{{Outcome: OutcomeNotApplicable}}},
+		"declined":         {results: []ApplyResult{{Outcome: OutcomeDeclined}}, want: true},
+		"skipped":          {results: []ApplyResult{{Outcome: OutcomeSkipped, Note: nonInteractiveNote}}, want: true},
+		"declined before":  {results: []ApplyResult{{Outcome: OutcomeSkipped, Note: declinedNote}}},
+		"one accepted":     {results: []ApplyResult{{Outcome: OutcomeDeclined}, {Outcome: OutcomeApplied}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.want, LeftUnaccepted(test.results))
+		})
+	}
+}
