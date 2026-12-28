@@ -89,3 +89,99 @@ func TestDNSStubKnowsNoOtherName(t *testing.T) {
 		t.Errorf("answer = %+v, want no such name", answer)
 	}
 }
+
+// packQuery packs a query with one A question per name.
+func packQuery(t *testing.T, id uint16, names ...string) []byte {
+	t.Helper()
+	query := dnsmessage.Message{ID: id}
+	for _, name := range names {
+		query.Questions = append(query.Questions, dnsmessage.Question{
+			Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET,
+		})
+	}
+	packed, err := query.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return packed
+}
+
+// The stub handles datagrams in order, so the first answer after the ones it is
+// to drop shows both that they got none and that it still serves.
+func TestDNSStubDropsWhatIsNotOneQuestion(t *testing.T) {
+	server, err := startDNSStub(t, claudeSeedKeyHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), proxyAnswerTimeout)
+	defer cancel()
+	connection, err := new(net.Dialer).DialContext(ctx, "udp", server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+	if err = connection.SetDeadline(time.Now().Add(proxyAnswerTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	name := claudeSeedKeyHost + "."
+	for _, datagram := range [][]byte{
+		[]byte("garbage"),
+		packQuery(t, 1),
+		packQuery(t, 2, name, name),
+		packQuery(t, 3, name),
+	} {
+		if _, err = connection.Write(datagram); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer := make([]byte, dnsDatagramSize)
+	length, err := connection.Read(buffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer dnsmessage.Message
+	if err = answer.Unpack(buffer[:length]); err != nil {
+		t.Fatal(err)
+	}
+	if answer.ID != 3 {
+		t.Errorf("first answer is to query %d, want 3", answer.ID)
+	}
+}
+
+func TestDNSStubStopsServingOnceClosed(t *testing.T) {
+	//testenv:allow a listener closed at once, for the server to find closed
+	listener, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp", net.JoinHostPort(stubLoopback, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() {
+		serveDNS(listener, claudeSeedKeyHost+".")
+		close(served)
+	}()
+	select {
+	case <-served:
+	case <-time.After(proxyAnswerTimeout):
+		t.Fatal("the server goes on after its listener closed")
+	}
+}
+
+func TestDNSStubReleasesItsPortOnCleanup(t *testing.T) {
+	tb := &recordingTB{}
+	server, err := startDNSStub(tb, claudeSeedKeyHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cleanup := range tb.cleanups {
+		cleanup()
+	}
+	//testenv:allow rebinding shows that the stub's listener is closed
+	listener, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp", server)
+	if err != nil {
+		t.Fatalf("the stub still holds its port: %v", err)
+	}
+	_ = listener.Close()
+}

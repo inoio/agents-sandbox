@@ -3,6 +3,7 @@ package journeys
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 
@@ -16,8 +17,8 @@ const (
 	// the answer that named the destination lives, which a client's own address
 	// cache may outlast.
 	stubDNSTTL = 3600
-	// dnsDatagramSize holds any query for one name.
-	dnsDatagramSize = 1232
+	// dnsDatagramSize holds any UDP payload.
+	dnsDatagramSize = math.MaxUint16
 )
 
 // stubDNSAddress is from TEST-NET-3: the public profile admits it and nothing
