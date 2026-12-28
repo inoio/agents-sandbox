@@ -160,7 +160,7 @@ func TestVMConfigHoldsNoImportedKey(t *testing.T) {
 		{
 			"the key in the shell history",
 			map[string]string{managed: facts.vmConfigReference, ".bash_history": facts.value},
-			false,
+			true,
 		},
 		{"no managed config", nil, true},
 		{"no reference", map[string]string{managed: "{}"}, true},
@@ -199,6 +199,275 @@ func TestVMConfigHoldsNoImportedKey(t *testing.T) {
 	}
 }
 
+func TestVMConfigCheckFailsWhenCredentialScanCannotRun(t *testing.T) {
+	facts := upstreamAuths[claudeCodeAgentName]
+	home := t.TempDir()
+	managedPath := filepath.Join(home, filepath.FromSlash(facts.vmConfigPath))
+	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managedPath, []byte(facts.vmConfigReference), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	grepPath, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDirectory := t.TempDir()
+	grepShim := `#!/bin/sh
+if [ "$1" = "-rqF" ]; then
+  exit 42
+fi
+exec "$REAL_GREP" "$@"
+`
+	if err := os.WriteFile(filepath.Join(binDirectory, "grep"), []byte(grepShim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var shellOutput []byte
+	step := stepAssertVMConfigHoldsNoImportedKeyWithRunner(
+		func(_ *Context, command string) (int, *driver.Session, error) {
+			shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+			shell.Env = []string{"HOME=" + home, "PATH=" + binDirectory, "REAL_GREP=" + grepPath}
+			output, err := shell.CombinedOutput()
+			shellOutput = output
+			var exitError *exec.ExitError
+			if err != nil && errors.As(err, &exitError) {
+				return exitError.ExitCode(), &driver.Session{}, nil
+			}
+			return 0, &driver.Session{}, err
+		},
+	)
+	if err := step.Run(&Context{Agent: claudeCodeAgentName}); err == nil ||
+		!strings.Contains(err.Error(), "exit 2") ||
+		!strings.Contains(string(shellOutput), "could not scan VM home") {
+		t.Errorf("VM config check error = %v, want a failed credential scan", err)
+	}
+}
+
+func TestImportedKeyJourneyEndsWithNoHostCredentialCheck(t *testing.T) {
+	steps := importedKeyUpstreamJourney.Steps
+	if len(steps) == 0 {
+		t.Fatal("the imported-key journey has no steps")
+	}
+	const want = "the VM home and environment hold no copy of the imported host credential"
+	if got := steps[len(steps)-1].Name; got != want {
+		t.Errorf("last step = %q, want %q", got, want)
+	}
+}
+
+func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
+	const (
+		hostKey    = "host-key-value"
+		loginValue = "host-login-value"
+	)
+	command, err := hostCredentialAbsenceCommand([]string{hostKey, loginValue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name        string
+		homeFile    string
+		homeContent string
+		environment string
+		path        string
+		wantFailure bool
+	}{
+		{name: "neither value is present"},
+		{name: "host key in config", homeFile: ".config/agent.json", homeContent: hostKey, wantFailure: true},
+		{name: "login value in shell history", homeFile: ".bash_history", homeContent: loginValue, wantFailure: true},
+		{name: "host key in environment", environment: hostKey, wantFailure: true},
+		{name: "login value in environment", environment: loginValue, wantFailure: true},
+		{name: "home scan fails closed", path: "/nonexistent", wantFailure: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			if test.homeFile != "" {
+				path := filepath.Join(home, test.homeFile)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(test.homeContent), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+			path := test.path
+			if path == "" {
+				path = "/usr/bin:/bin"
+			}
+			shell.Env = []string{"HOME=" + home, "PATH=" + path, "JOURNEYS_TEST_CREDENTIAL=" + test.environment}
+			err := shell.Run()
+			var exitError *exec.ExitError
+			if err != nil && !errors.As(err, &exitError) {
+				t.Fatalf("credential scan: %v", err)
+			}
+			failed := exitError != nil && exitError.ExitCode() != 0
+			if failed != test.wantFailure {
+				t.Errorf("credential scan failed = %v, want %v (exit %v)", failed, test.wantFailure, exitError)
+			}
+		})
+	}
+}
+
+func TestImportedCredentialAbsenceCheckDoesNotWriteCredentialToShellHistory(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash is not installed: %v", err)
+	}
+
+	root := t.TempDir()
+	homeBase := t.TempDir()
+	vmHome := driver.HomeDir(homeBase)
+	if err := os.MkdirAll(vmHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(root, "launcher")
+	launcherScript := "#!/bin/sh\n" +
+		"export PS1='dev@journey$ '\n" +
+		"export HISTFILE=\"$HOME/.bash_history\"\n" +
+		"exec " + shellQuote(bashPath) + " --noprofile --norc -i\n"
+	if err := os.WriteFile(launcher, []byte(launcherScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	context := &Context{
+		TB: t, Root: root, Binary: launcher, Agent: claudeCodeAgentName,
+		Spec: driver.Specs[claudeCodeAgentName], Home: homeBase, Project: root,
+	}
+	if err := StepAssertImportedCredentialAbsentFromVM().Run(context); err != nil {
+		t.Fatalf("credential absence check: %v", err)
+	}
+
+	history, err := os.ReadFile(filepath.Join(vmHome, ".bash_history"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read shell history: %v", err)
+	}
+	credential := upstreamAuths[claudeCodeAgentName].value
+	if strings.Contains(string(history), credential) {
+		t.Errorf("the credential absence command was written to .bash_history")
+	}
+}
+
+func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
+	command, err := hostCredentialAbsenceCommand([]string{"host-key-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binDirectory := t.TempDir()
+	grepPath, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(grepPath, filepath.Join(binDirectory, "grep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDirectory, "env"), []byte("#!/bin/sh\nexit 42\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+	shell.Env = []string{"HOME=" + t.TempDir(), "PATH=" + binDirectory}
+	output, err := shell.CombinedOutput()
+	var exitError *exec.ExitError
+	if err == nil || !errors.As(err, &exitError) {
+		t.Fatalf("credential scan error = %v, want a failed environment scan (output %q)", err, output)
+	}
+	if exitError.ExitCode() != 2 || !strings.Contains(string(output), "could not scan VM environment") {
+		t.Errorf("credential scan = exit %d, output %q; want environment scan failure", exitError.ExitCode(), output)
+	}
+}
+
+func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []string
+	}{
+		{name: "no values"},
+		{name: "an empty value", values: []string{""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command, err := hostCredentialAbsenceCommand(test.values)
+			if command != "" || err == nil {
+				t.Errorf("hostCredentialAbsenceCommand = %q, %v; want an error and no command", command, err)
+			}
+		})
+	}
+}
+
+func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
+	for agentName, facts := range upstreamAuths {
+		t.Run(agentName, func(t *testing.T) {
+			var command string
+			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
+				func(_ *Context, typed string) (int, *driver.Session, error) {
+					command = typed
+					return 0, &driver.Session{}, nil
+				},
+			)
+			if err := step.Run(&Context{Agent: agentName}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(command, shellQuote(facts.value)) ||
+				!strings.Contains(command, `"$HOME"`) || !strings.Contains(command, "environment=$(env)") {
+				t.Errorf("credential scan command does not check the home, environment and %s", agentName)
+			}
+		})
+	}
+}
+
+func TestImportedCredentialAbsenceStepReportsShellErrorsAndFindings(t *testing.T) {
+	cause := errors.New("shell command failed")
+	for _, test := range []struct {
+		name       string
+		code       int
+		shellError error
+	}{
+		{name: "shell launch failed", shellError: cause},
+		{name: "credential found", code: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			step := stepAssertImportedCredentialAbsentFromVMWithRunner(
+				func(_ *Context, _ string) (int, *driver.Session, error) {
+					return test.code, &driver.Session{}, test.shellError
+				},
+			)
+			err := step.Run(&Context{Agent: codexAgentName})
+			if err == nil || test.shellError != nil && !errors.Is(err, test.shellError) {
+				t.Fatalf("credential absence step error = %v, want failure", err)
+			}
+			if test.shellError == nil && !strings.Contains(err.Error(), "exit 1") {
+				t.Errorf("credential finding error = %v, want exit status", err)
+			}
+			if strings.Contains(err.Error(), upstreamAuths[codexAgentName].value) {
+				t.Errorf("credential absence error exposed the host key: %v", err)
+			}
+		})
+	}
+}
+
+func TestImportedCredentialAbsenceStepReportsInvalidCredentialFacts(t *testing.T) {
+	const agentName = "test-empty-imported-credential"
+	upstreamAuths[agentName] = upstreamAuth{}
+	t.Cleanup(func() { delete(upstreamAuths, agentName) })
+
+	runnerCalls := 0
+	step := stepAssertImportedCredentialAbsentFromVMWithRunner(
+		func(_ *Context, _ string) (int, *driver.Session, error) {
+			runnerCalls++
+			return 0, &driver.Session{}, nil
+		},
+	)
+	err := step.Run(&Context{Agent: agentName})
+	if err == nil || err.Error() != "a host credential value is empty" {
+		t.Errorf("credential absence step error = %v, want the invalid credential error", err)
+	}
+	if runnerCalls != 0 {
+		t.Errorf("shell runner calls = %d, want none for invalid credential facts", runnerCalls)
+	}
+}
+
 // Every harness the journey lists has a setup, and another one is refused.
 func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 	for _, name := range importedKeyUpstreamJourney.Harnesses {
@@ -215,6 +484,7 @@ func TestImportedKeyJourneyHasASetupPerHarness(t *testing.T) {
 		StepSeedProviderStandIn(), StepSeedUpstreamHostSetup(), StepAnswerUpstreamImport(),
 		StepAssertImportedSecretScope(), StepAssertVMHoldsOnlyTheImportedPlaceholder(),
 		StepAssertImportedKeyReachedProvider(), StepAssertVMConfigHoldsNoImportedKey(),
+		StepAssertImportedCredentialAbsentFromVM(),
 	} {
 		if err := step.Run(
 			&Context{Agent: "goose"},

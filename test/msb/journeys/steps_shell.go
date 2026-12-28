@@ -1,6 +1,7 @@
 package journeys
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,12 @@ import (
 // launcher's attach takes the terminal only once the VM is up, so input typed
 // earlier can be lost.
 const keyRetypeInterval = 2 * time.Second
+
+const (
+	shellHistoryDisabledMarker  = "__journey_shell_history_disabled__"
+	shellCommandStartedMarker   = "__journey_shell_command_started__"
+	shellCommandCompletedMarker = "__journey_shell_command_completed__"
+)
 
 // launchShellCommand waits for a new shell's prompt and submits command once.
 // The shell exits with the command's status, which the caller checks after
@@ -162,6 +169,62 @@ func runShellCommand(session shellCommandSession, command string) (int, error) {
 		return 0, err
 	}
 	return session.WaitExit(budget)
+}
+
+type shellCommandMarkerSession interface {
+	shellCommandSession
+	WaitForMarker(string, time.Duration) error
+}
+
+// runShellCommandWithoutHistory disables shell history and terminal echo before
+// sending a command that contains a host credential. The markers confirm the
+// shell accepted each line without retyping a long-running scan.
+func runShellCommandWithoutHistory(session shellCommandSession, command string) (int, error) {
+	markerSession, ok := session.(shellCommandMarkerSession)
+	if !ok {
+		return 0, errors.New("shell session cannot confirm history is disabled")
+	}
+	historyCommand := "set +o history && stty -echo && printf '%s%s\\n' " +
+		shellQuote("__journey_shell_history_") + " " + shellQuote("disabled__")
+	if err := session.Write([]byte(historyCommand + "\r")); err != nil {
+		return 0, fmt.Errorf("disable history before the credential check: %w", err)
+	}
+	if err := markerSession.WaitForMarker(shellHistoryDisabledMarker, scaled(shellPromptTimeout)); err != nil {
+		return 0, fmt.Errorf("wait for history to be disabled: %w", err)
+	}
+
+	commandBlock := "printf '%s\\n' " + shellQuote(shellCommandStartedMarker) + "\n(\n" + command +
+		"\n)\ncommandStatus=$?\nprintf '%s:%s\\n' " + shellQuote(shellCommandCompletedMarker) +
+		" \"$commandStatus\""
+	if err := session.Write([]byte(commandBlock + "\r")); err != nil {
+		return 0, fmt.Errorf("type the credential check: %w", err)
+	}
+	if err := markerSession.WaitForMarker(shellCommandStartedMarker, scaled(shellPromptTimeout)); err != nil {
+		return 0, fmt.Errorf("wait for the credential check to start: %w", err)
+	}
+	if err := markerSession.WaitForMarker(shellCommandCompletedMarker, scaled(loginExitTimeout)); err != nil {
+		return 0, fmt.Errorf("wait for the credential check to finish: %w", err)
+	}
+	// WaitForMarker rejects output from an exited process, so leave the shell
+	// alive until both markers have been observed.
+	if err := session.Write([]byte("exit \"$commandStatus\"\r")); err != nil {
+		return 0, fmt.Errorf("exit the credential-check shell: %w", err)
+	}
+	return session.WaitExit(scaled(loginExitTimeout))
+}
+
+func runInShellAsideWithoutHistory(c *Context, command string) (int, *driver.Session, error) {
+	return runInShellAsideWithCommandRunner(c, command, runShellCommandWithoutHistory)
+}
+
+func runInShellAsideWithCommandRunner(
+	c *Context,
+	command string,
+	runCommand func(shellCommandSession, string) (int, error),
+) (int, *driver.Session, error) {
+	active, clients := c.Session, c.Clients
+	defer func() { c.Session, c.Clients = active, clients }()
+	return runInShellWithCommandRunner(c, command, runCommand)
 }
 
 // logHarnessDiagnostics prints the harness's own view of its sessions

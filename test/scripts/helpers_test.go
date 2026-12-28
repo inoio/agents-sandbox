@@ -401,6 +401,11 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	}
 	stub := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> \"$MAKE_ARGS_RECORD\"\n"
 	testutil.WriteExecutable(t, scriptPath, []byte(stub))
+	testutil.WriteExecutable(
+		t,
+		filepath.Join(dir, "scripts", "quiet-run.sh"),
+		[]byte("#!/usr/bin/env bash\nshift\nexec \"$@\"\n"),
+	)
 	binDir := t.TempDir()
 	fakeGo := "#!/usr/bin/env bash\n" +
 		"set -euo pipefail\n" +

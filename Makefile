@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test quiet-run-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test changelog-checker-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test scheduled-failure-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
@@ -210,17 +210,17 @@ bootstrap:
 TEST_COUNT = $(if $(AGENTS_SANDBOX_HERMETIC_SENTINEL),-count=1,)
 
 test:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
+	@./scripts/quiet-run.sh test env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) $(TEST_COUNT) ./...
 
 test-uncached:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
+	@./scripts/quiet-run.sh test-uncached env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -count=1 ./...
 
 # Race-detector run across the module. The launcher runs concurrent state
 # transactions, legacy-volume copy campaigns, daemon health polling, and
 # watchers, so a data race is a real bug; kept out of `test`/`check` because
 # it is substantially slower.
 test-race:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
+	@./scripts/quiet-run.sh test-race env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -race ./...
 
 # Drive the fuzz targets with generated input for a bounded time per target.
 # The seed corpus (and any committed crasher) already runs as part of `make
@@ -246,8 +246,7 @@ fuzz:
 		if [ -n "$(FUZZTARGET)" ]; then targets=$$(printf '%s\n' "$$targets" | grep -x -F "$(FUZZTARGET)" || true); fi; \
 		for target in $$targets; do \
 			matched=$$((matched + 1)); \
-			echo "== fuzz $$pkg $$target"; \
-			$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
+			./scripts/quiet-run.sh "fuzz $$pkg $$target" env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -run='^$$' -fuzz="^$$target$$" -fuzztime=$(FUZZTIME) "./$$pkg" || status=1; \
 		done; \
 	done; \
 	if [ -n "$(FUZZTARGET)" ] && [ "$$matched" -eq 0 ]; then echo "no fuzz target found for FUZZTARGET='$(FUZZTARGET)'"; exit 1; fi; \
@@ -351,12 +350,14 @@ JOURNEYS_RUN = $(if $(JOURNEY)$(HARNESS),-run 'TestHarnessJourneys/^$(or $(JOURN
 JOURNEYS_JSON ?=
 
 test-msb-journeys: msb-reuse-root
+	@format=pkgname-and-test-fails; \
+	if [ -t 1 ]; then format=testdox; fi; \
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	AGENTS_SANDBOX_JOURNEYS_JOURNEY=$(JOURNEY) AGENTS_SANDBOX_JOURNEYS_HARNESS=$(HARNESS) \
 	$(MSB_PARALLEL_ENV) \
 	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) \
-		$(if $(JOURNEYS_JSON),--jsonfile "$(JOURNEYS_JSON)") --format testdox -- \
+		$(if $(JOURNEYS_JSON),--jsonfile "$(JOURNEYS_JSON)") --format "$$format" -- \
 		-tags msb -timeout 60m -count=1 $(JOURNEYS_RUN) ./test/msb/journeys/...
 
 # Compile every test binary including build-tagged files (`//go:build
@@ -367,7 +368,7 @@ test-msb-journeys: msb-reuse-root
 # compiled instead of compiling a third variant of the module. The embedded-FFI
 # variant is the msb suite's (see NO_EMBEDDED_FFI_TAG).
 compile-all:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' ./...
+	@./scripts/quiet-run.sh compile-all env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags 'integration msb microsandbox_ffi_path' -run='^$$' ./...
 
 # Scan the module for reachable vulnerabilities against the Go vulnerability
 # database. Needs network access on first run (and to refresh the DB); exits
@@ -452,7 +453,7 @@ mutation:
 		$(PKG)
 
 coverage:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Run the default coverage profile and fail on any uncovered added Go line in
@@ -472,9 +473,13 @@ base_assignment = $(if $(value BASE),BASE=$(call shell_quote,$(value BASE)))
 
 coverage-patch:
 	@./scripts/coverage-patch.sh --check-clean
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage-patch env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 	./scripts/coverage-patch.sh --profile coverage.out --base $(call shell_quote,$(base_arg))
+
+# Test the quiet-run wrapper and its recipe wiring (fixtures only).
+quiet-run-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run QuietRun
 
 # Test the patch-coverage helper and its script wrapper (fixtures only).
 coverage-patch-test:
@@ -496,7 +501,7 @@ fetch-base-test:
 
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
-	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	@./scripts/quiet-run.sh coverage-junit env $(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
 # Lint the whole module, including the integration, msb, and
@@ -536,8 +541,14 @@ actionlint:
 shellcheck:
 	@count="$$(git ls-files '*.sh' | wc -l | tr -d '[:space:]')"; \
 	test "$$count" -gt 0 || { echo "shellcheck: no tracked *.sh files found" >&2; exit 1; }; \
-	shellcheck --version | grep '^version:'; \
-	git ls-files -z '*.sh' | xargs -0 shellcheck --
+	if [ "$${VERBOSE:-0}" = 1 ]; then shellcheck --version | grep '^version:'; fi; \
+	status=0; \
+	output="$$(git ls-files -z '*.sh' | xargs -0 shellcheck -- 2>&1)" || status=$$?; \
+	if [ "$$status" -ne 0 ]; then \
+		shellcheck --version | grep '^version:'; \
+		if [ -n "$$output" ]; then printf '%s\n' "$$output"; fi; \
+		exit "$$status"; \
+	fi
 
 # Refuse GNU-only commands and flags, GNU checksums, and bash-4 features in the
 # tracked shell scripts, and list every finding with the rule that named it.
@@ -577,7 +588,7 @@ journeys-summary-jq-compat:
 		jq --version; \
 		status=0; \
 		for fixture in test/scripts/testdata/journeys-summary/*.jsonl; do \
-			./scripts/journeys-summary.sh --html /tmp/report.html "$$fixture" >/tmp/report.md || status=1; \
+			./scripts/journeys-summary.sh --markdown --html /tmp/report.html "$$fixture" >/tmp/report.md || status=1; \
 			if [ ! -s /tmp/report.md ] || [ ! -s /tmp/report.html ]; then echo "no report for $$fixture"; status=1; fi; \
 		done; \
 		if [ "$$status" -eq 0 ]; then echo "the renderer runs on this jq"; fi; \

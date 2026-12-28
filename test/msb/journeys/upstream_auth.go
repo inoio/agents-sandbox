@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -170,6 +171,7 @@ var importedKeyUpstreamJourney = Journey{
 		When(StepSendPrompt("journeys imported key turn")),
 		Then(StepAssertReplyShown()),
 		And(StepAssertImportedKeyReachedProvider()),
+		And(StepAssertImportedCredentialAbsentFromVM()),
 	},
 }
 
@@ -390,7 +392,7 @@ func StepAssertVMHoldsOnlyTheImportedPlaceholder() Step {
 // config holds the key itself. A config that kept the key would authenticate
 // without any substitution.
 func StepAssertVMConfigHoldsNoImportedKey() Step {
-	return stepAssertVMConfigHoldsNoImportedKeyWithRunner(runInShellAside)
+	return stepAssertVMConfigHoldsNoImportedKeyWithRunner(runInShellAsideWithoutHistory)
 }
 
 func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner) Step {
@@ -403,13 +405,35 @@ func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner
 					return err
 				}
 				managed := "~/" + facts.vmConfigPath
-				// The shell history is left out: the journey's own checks type the key
-				// into a shell of the VM.
-				command := "test -f " + managed +
-					" && grep -qF -e " + shellQuote(facts.vmConfigReference) + " " + managed +
-					" && ! grep -rqF -D skip --exclude=.bash_history -e " + shellQuote(facts.value) +
-					" ~ /etc/claude-code /etc/codex 2>/dev/null"
-				code, ses, err := runShell(c, command)
+				var command strings.Builder
+				fmt.Fprintf(&command, `test -f %s && grep -qF -e %s %s || exit 1
+if grep -rqF -D skip -e %s "$HOME" 2>/dev/null; then
+  printf '%%s\n' 'host credential found in VM home or system config' >&2
+  exit 1
+else
+  scanStatus=$?
+  if [ "$scanStatus" -ne 1 ]; then
+    printf '%%s\n' 'could not scan VM home for host credentials' >&2
+    exit 2
+  fi
+fi
+for scanPath in /etc/claude-code /etc/codex; do
+  if [ -d "$scanPath" ] || [ -f "$scanPath" ]; then
+    if grep -rqF -D skip -e %s "$scanPath" 2>/dev/null; then
+      printf '%%s\n' 'host credential found in VM home or system config' >&2
+      exit 1
+    else
+      scanStatus=$?
+      if [ "$scanStatus" -ne 1 ]; then
+        printf '%%s\n' 'could not scan VM system config for host credentials' >&2
+        exit 2
+      fi
+    fi
+  fi
+done
+`, managed, shellQuote(facts.vmConfigReference), managed, shellQuote(facts.value), shellQuote(facts.value))
+				commandText := command.String()
+				code, ses, err := runShell(c, commandText)
 				if err != nil {
 					return err
 				}
@@ -421,6 +445,78 @@ func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner
 			},
 		},
 	)
+}
+
+// StepAssertImportedCredentialAbsentFromVM checks the VM home and environment
+// after the authenticated turn for the value the strict import read from the
+// host.
+func StepAssertImportedCredentialAbsentFromVM() Step {
+	return stepAssertImportedCredentialAbsentFromVMWithRunner(runInShellAsideWithoutHistory)
+}
+
+func stepAssertImportedCredentialAbsentFromVMWithRunner(runShell worktreeShellRunner) Step {
+	return AsCheck(Step{
+		Name: "the VM home and environment hold no copy of the imported host credential",
+		Run: func(c *Context) error {
+			facts, err := upstreamAuthFor(c)
+			if err != nil {
+				return err
+			}
+			command, err := hostCredentialAbsenceCommand([]string{facts.value})
+			if err != nil {
+				return err
+			}
+			code, session, err := runShell(c, command)
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return fmt.Errorf(
+					"the VM home or environment holds the imported host credential, or could not be scanned (exit %d): %s",
+					code,
+					session.OutputTail(),
+				)
+			}
+			return nil
+		},
+	})
+}
+
+func hostCredentialAbsenceCommand(values []string) (string, error) {
+	if len(values) == 0 {
+		return "", errors.New("no host credential values to scan")
+	}
+	var command strings.Builder
+	for _, value := range values {
+		if value == "" {
+			return "", errors.New("a host credential value is empty")
+		}
+		quotedValue := shellQuote(value)
+		fmt.Fprintf(&command, `if grep -rqF -D skip -e %s "$HOME" 2>/dev/null; then
+  printf '%%s\n' 'host credential found in VM home' >&2
+  exit 1
+else
+  scanStatus=$?
+  if [ "$scanStatus" -ne 1 ]; then
+    printf '%%s\n' 'could not scan VM home for host credentials' >&2
+    exit 2
+  fi
+fi
+environment=$(env)
+scanStatus=$?
+if [ "$scanStatus" -ne 0 ]; then
+  printf '%%s\n' 'could not scan VM environment for host credentials' >&2
+  exit 2
+fi
+case "$environment" in
+  *%s*)
+  printf '%%s\n' 'host credential found in VM environment' >&2
+  exit 1
+  ;;
+esac
+`, quotedValue, quotedValue)
+	}
+	return command.String(), nil
 }
 
 // StepAssertImportedKeyReachedProvider asserts every turn reached the
