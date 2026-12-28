@@ -96,3 +96,22 @@ func TestOwnershipRefusalNamesAProjectGroupDeclaration(t *testing.T) {
 	require.Contains(t, ownershipRefusal(declared, "SHARED"), "declared by a project group")
 	require.Empty(t, ownershipRefusal(declared, "OTHER"))
 }
+
+func TestOfferableSecretsSkipsANameAProjectGroupOwns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	//exhaustruct:ignore // the offer filter reads only the paths and the environment
+	run := seedRun{
+		paths: configpaths.Get(), slug: "widget-abc",
+		lookupEnv: hostEnvironment(map[string]string{"SHARED": hostSecretValue}),
+	}
+	secret := transfer.MissingSecret{
+		EnvVar: "SHARED", Host: "a.example.com", HeaderFields: nil, Path: nil,
+	}
+
+	offer := run.offerableSecrets(
+		[]transfer.MissingSecret{secret},
+		envsecret.TransferDeclarations{GroupOwned: map[string]bool{"SHARED": true}},
+	)
+
+	require.Empty(t, offer)
+}
