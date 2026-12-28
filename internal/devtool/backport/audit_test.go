@@ -2,6 +2,7 @@ package backport
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,26 +10,101 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
 func stubGH(t *testing.T, handler func(args []string) (string, error)) {
 	t.Helper()
-	previous := runGH
-	runGH = func(args ...string) (string, error) { return handler(args) }
-	t.Cleanup(func() { runGH = previous })
+	stubGHContext(t, func(_ context.Context, args []string) (string, error) {
+		return handler(args)
+	})
+}
+
+func stubGHContext(
+	t *testing.T,
+	handler func(ctx context.Context, args []string) (string, error),
+) {
+	t.Helper()
+	previous := ghRunner
+	ghRunner = gh.RunnerFunc(func(ctx context.Context, args ...string) (string, error) {
+		return handler(ctx, args)
+	})
+	t.Cleanup(func() { ghRunner = previous })
+}
+
+type handlerGitRunner struct {
+	run   func(ctx context.Context, repo string, args ...string) (string, error)
+	input func(ctx context.Context, repo, input string, args ...string) (string, error)
+}
+
+func (r handlerGitRunner) Run(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	if r.run == nil {
+		panic("unexpected git Run call")
+	}
+	return r.run(ctx, repo, args...)
+}
+
+func (r handlerGitRunner) RunInput(
+	ctx context.Context,
+	repo, input string,
+	args ...string,
+) (string, error) {
+	if r.input == nil {
+		panic("unexpected git RunInput call")
+	}
+	return r.input(ctx, repo, input, args...)
 }
 
 func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
 	t.Helper()
-	previous := git.SetCommand(handler)
-	t.Cleanup(func() { git.SetCommand(previous) })
+	stubGitContext(t, func(_ context.Context, repo string, args ...string) (string, error) {
+		return handler(repo, args...)
+	})
+}
+
+func stubGitContext(
+	t *testing.T,
+	handler func(ctx context.Context, repo string, args ...string) (string, error),
+) {
+	t.Helper()
+	previous := gitRunner
+	next := handlerGitRunner{}
+	if existing, ok := previous.(handlerGitRunner); ok {
+		next = existing
+	}
+	next.run = handler
+	gitRunner = next
+	t.Cleanup(func() { gitRunner = previous })
 }
 
 func stubGitInput(t *testing.T, handler func(repo, input string, args ...string) (string, error)) {
 	t.Helper()
-	previous := git.SetInputCommand(handler)
-	t.Cleanup(func() { git.SetInputCommand(previous) })
+	stubGitInputContext(
+		t,
+		func(_ context.Context, repo, input string, args ...string) (string, error) {
+			return handler(repo, input, args...)
+		},
+	)
+}
+
+func stubGitInputContext(
+	t *testing.T,
+	handler func(ctx context.Context, repo, input string, args ...string) (string, error),
+) {
+	t.Helper()
+	previous := gitRunner
+	next := handlerGitRunner{}
+	if existing, ok := previous.(handlerGitRunner); ok {
+		next = existing
+	}
+	next.input = handler
+	gitRunner = next
+	t.Cleanup(func() { gitRunner = previous })
 }
 
 func auditDefaults() AuditOptions {
@@ -116,7 +192,7 @@ func TestRunAuditNoExpectedPulls(t *testing.T) {
 	})
 	stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 	var stdout, stderr bytes.Buffer
-	status := RunAudit(auditDefaults(), &stdout, &stderr)
+	status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 	assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
 	if stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("stdout=%q stderr=%q, want both empty", stdout.String(), stderr.String())
@@ -131,14 +207,14 @@ func TestRunAuditGhFailures(t *testing.T) {
 				return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
 			}
 			if strings.HasPrefix(call, "issue list ") {
-				return "", &CommandError{Stderr: "issue list failed\n", ExitCode: 4}
+				return "", &gh.CommandError{Stderr: "issue list failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 4, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "issue list failed") {
 			t.Fatalf("stderr = %q", stderr.String())
@@ -159,7 +235,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "could not decode gh output") {
 			t.Fatalf("stderr = %q", stderr.String())
@@ -175,14 +251,14 @@ func TestRunAuditGhFailures(t *testing.T) {
 			case strings.HasPrefix(call, "issue list "):
 				return `[{"number":5,"closedByPullRequestsReferences":[7]}]`, nil
 			case strings.HasPrefix(call, "pr view 7 "):
-				return "", &CommandError{Stderr: "pr view failed\n", ExitCode: 4}
+				return "", &gh.CommandError{Stderr: "pr view failed\n", ExitCode: 4}
 			}
 			t.Fatalf("unexpected gh call: %s", call)
 			return "", nil
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 4, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "pr view failed") {
 			t.Fatalf("stderr = %q", stderr.String())
@@ -205,7 +281,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "could not decode gh output") {
 			t.Fatalf("stderr = %q", stderr.String())
@@ -223,7 +299,7 @@ func TestRunAuditGhFailures(t *testing.T) {
 		})
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "could not decode gh output") {
 			t.Fatalf("stderr = %q", stderr.String())
@@ -255,7 +331,7 @@ func TestRunAuditSkipsPullWithoutMergeCommit(t *testing.T) {
 	}))
 	stubGitInput(t, func(string, string, ...string) (string, error) { return "", nil })
 	var stdout, stderr bytes.Buffer
-	status := RunAudit(auditDefaults(), &stdout, &stderr)
+	status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 	assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
 	if stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("stdout=%q stderr=%q, want both empty", stdout.String(), stderr.String())
@@ -272,7 +348,7 @@ func TestRunAuditNoReleaseBranch(t *testing.T) {
 			return "", nil
 		})
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if got, want := stderr.String(), "backport-audit: not a git repository: repo\n"; got != want {
 			t.Fatalf("stderr = %q, want %q", got, want)
@@ -286,7 +362,7 @@ func TestRunAuditNoReleaseBranch(t *testing.T) {
 			return "", nil
 		})
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
 		if !strings.Contains(stdout.String(), "backport-audit: no release branch; nothing to audit") {
 			t.Fatalf("stdout = %q, want no-release sentence", stdout.String())
@@ -383,7 +459,7 @@ func TestRunAuditDebtAndClears(t *testing.T) {
 	})
 
 	var stdout, stderr bytes.Buffer
-	status := RunAudit(auditDefaults(), &stdout, &stderr)
+	status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 	assertAuditStatus(t, status, 1, stdout.String(), stderr.String())
 	want := "#7\tFix seven\thttps://github.com/o/r/pull/7\tmissing:1\topen:open-url\n" +
 		"#11\tIssue eleven\thttps://github.com/o/r/pull/11\tmissing:1\topen:\n"
@@ -463,7 +539,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 				}))
 				stubGitInput(t, func(string, string, ...string) (string, error) { return "id-present sha\n", nil })
 				var stdout, stderr bytes.Buffer
-				status := RunAudit(options, &stdout, &stderr)
+				status := RunAuditContext(context.Background(), options, &stdout, &stderr)
 				assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 				if stdout.Len() != 0 {
 					t.Errorf("stdout = %q, want empty", stdout.String())
@@ -511,7 +587,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 		}))
 		stubGitInput(t, func(string, string, ...string) (string, error) { return "id-present sha\n", nil })
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(options, &stdout, &stderr)
+		status := RunAuditContext(context.Background(), options, &stdout, &stderr)
 		assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
 		if stderr.Len() != 0 {
 			t.Fatalf("stderr = %q, want empty", stderr.String())
@@ -519,11 +595,11 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 	})
 
 	t.Run("gh failure propagates status and stderr", func(t *testing.T) {
-		wantErr := &CommandError{Stderr: "gh: rate limited\n", ExitCode: 4}
+		wantErr := &gh.CommandError{Stderr: "gh: rate limited\n", ExitCode: 4}
 		stubGH(t, func([]string) (string, error) { return "", wantErr })
 		stubGit(t, releaseGitHandler(t, "refs/heads/release/0.1", nil))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 4, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "gh: rate limited") {
 			t.Fatalf("stderr = %q, want gh stderr", stderr.String())
@@ -538,7 +614,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 			return "", &git.CommandError{Stderr: "fatal: refs failed\n", ExitCode: 128}
 		})
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 128, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "fatal: refs failed") {
 			t.Fatalf("stderr = %q, want git stderr", stderr.String())
@@ -564,7 +640,7 @@ func TestRunAuditCapsAndFailures(t *testing.T) {
 			return "", nil, false
 		}))
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 128, stdout.String(), stderr.String())
 		if !strings.Contains(stderr.String(), "fatal: bad object") {
 			t.Fatalf("stderr = %q, want git stderr", stderr.String())
@@ -622,7 +698,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 		})
 		stubGitInput(t, func(string, string, ...string) (string, error) { return "id sha\n", nil })
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(options, &stdout, &stderr)
+		status := RunAuditContext(context.Background(), options, &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if stdout.Len() != 0 {
 			t.Fatalf("stdout = %q, want empty", stdout.String())
@@ -647,7 +723,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 		})
 		stubGitInput(t, func(string, string, ...string) (string, error) { return "id sha\n", nil })
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if stdout.Len() != 0 || !strings.Contains(stderr.String(), "could not read the commits of PR #7") {
 			t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
@@ -672,7 +748,7 @@ func TestRunAuditPerPRFailures(t *testing.T) {
 		})
 		stubGitInput(t, func(string, string, ...string) (string, error) { return "id sha\n", nil })
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		assertAuditStatus(t, status, 2, stdout.String(), stderr.String())
 		if stdout.Len() != 0 || !strings.Contains(stderr.String(), "could not read the patch-id of c1 (PR #7)") {
 			t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
@@ -743,7 +819,7 @@ func TestRunAuditGraceEmptyAndPorted(t *testing.T) {
 			return id + " sha\n", nil
 		})
 		var stdout, stderr bytes.Buffer
-		status := RunAudit(auditDefaults(), &stdout, &stderr)
+		status := RunAuditContext(context.Background(), auditDefaults(), &stdout, &stderr)
 		return status, stdout.String(), stderr.String()
 	}
 
@@ -789,7 +865,7 @@ func TestExpectedPullsDeduplicates(t *testing.T) {
 		return "", nil
 	})
 	var stderr bytes.Buffer
-	merged, status := expectedPulls(auditDefaults(), &stderr)
+	merged, status := expectedPulls(context.Background(), auditDefaults(), &stderr)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
@@ -818,7 +894,7 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 		return "", nil
 	})
 	var stderr bytes.Buffer
-	labeled, status := issueLabeledPulls(auditDefaults(), &stderr)
+	labeled, status := issueLabeledPulls(context.Background(), auditDefaults(), &stderr)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
@@ -837,10 +913,10 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 
 func TestPullListReturnsGHFailureStatus(t *testing.T) {
 	stubGH(t, func([]string) (string, error) {
-		return "", &CommandError{Stderr: "gh failed\n", ExitCode: 4}
+		return "", &gh.CommandError{Stderr: "gh failed\n", ExitCode: 4}
 	})
 	var stderr bytes.Buffer
-	pulls, status := pullList(&stderr, "source", 10, "pr", "list")
+	pulls, status := pullList(context.Background(), &stderr, "source", 10, "pr", "list")
 	if status != 4 || pulls != nil {
 		t.Fatalf("pullList = (%v, %d), want (nil, 4)", pulls, status)
 	}
@@ -875,7 +951,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 
 	t.Run("empty merge commit", func(t *testing.T) {
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull(""), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull(""), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 0 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 0)", missing, status)
 		}
@@ -890,7 +968,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -909,7 +989,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -934,7 +1016,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -970,9 +1054,144 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 1 || status != 0 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (1, 0)", missing, status)
 		}
 	})
+}
+
+func TestRunAuditContextThreadsContext(t *testing.T) {
+	ctx := context.WithValue(context.Background(), contextProbeKey{}, "run-audit")
+	var gitContexts, ghContexts, inputContexts []context.Context
+	stubGHContext(t, func(callCtx context.Context, args []string) (string, error) {
+		ghContexts = append(ghContexts, callCtx)
+		call := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(call, "pr list --state merged --base main"):
+			return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
+		case strings.HasPrefix(call, "issue list "):
+			return `[]`, nil
+		case strings.HasPrefix(call, "pr list --state open --base release/0.1"):
+			return `[]`, nil
+		case strings.HasPrefix(call, "pr list --state merged --base release/0.1"):
+			return `[]`, nil
+		}
+		t.Fatalf("unexpected gh call: %s", call)
+		return "", nil
+	})
+	stubGitContext(t, func(callCtx context.Context, repo string, args ...string) (string, error) {
+		gitContexts = append(gitContexts, callCtx)
+		switch strings.Join(args, " ") {
+		case "rev-parse --git-dir":
+			return ".git", nil
+		case "for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*":
+			return "refs/heads/release/0.1\n", nil
+		case "log -p --no-merges refs/heads/release/0.1":
+			return "diff\n", nil
+		case "cat-file -e m7^{commit}":
+			return "", nil
+		case "log --no-merges --reverse --format=%H m7^1..m7":
+			return "c1\n", nil
+		case "show c1":
+			return "patch-c1\n", nil
+		}
+		t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+		return "", nil
+	})
+	stubGitInputContext(
+		t,
+		func(
+			callCtx context.Context,
+			repo, input string,
+			args ...string,
+		) (string, error) {
+			inputContexts = append(inputContexts, callCtx)
+			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
+				t.Fatalf("unexpected git input args: %v", args)
+			}
+			switch input {
+			case "diff\n", "patch-c1\n":
+				return "id-present sha\n", nil
+			}
+			t.Fatalf("unexpected git input: repo=%q input=%q", repo, input)
+			return "", nil
+		},
+	)
+	var stdout, stderr bytes.Buffer
+	status := RunAuditContext(ctx, auditDefaults(), &stdout, &stderr)
+	assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
+	if len(gitContexts) == 0 || len(ghContexts) == 0 || len(inputContexts) == 0 {
+		t.Fatalf(
+			"contexts = git %d gh %d input %d, want all calls recorded",
+			len(gitContexts),
+			len(ghContexts),
+			len(inputContexts),
+		)
+	}
+	for i, callCtx := range append(append(gitContexts, ghContexts...), inputContexts...) {
+		if got := callCtx.Value(contextProbeKey{}); got != "run-audit" {
+			t.Errorf("call %d context marker = %v, want run-audit", i, got)
+		}
+	}
+}
+
+func TestRunAuditContextCancellationStopsBeforeLaterWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var gitCalls, ghCalls []string
+	stubGHContext(t, func(_ context.Context, args []string) (string, error) {
+		call := strings.Join(args, " ")
+		ghCalls = append(ghCalls, call)
+		switch {
+		case strings.HasPrefix(call, "pr list --state merged --base main"):
+			return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
+		case strings.HasPrefix(call, "issue list "):
+			return `[]`, nil
+		}
+		t.Fatalf("unexpected gh call after cancellation: %s", call)
+		return "", nil
+	})
+	stubGitContext(t, func(callCtx context.Context, repo string, args ...string) (string, error) {
+		command := strings.Join(args, " ")
+		gitCalls = append(gitCalls, command)
+		switch command {
+		case "rev-parse --git-dir":
+			return ".git", nil
+		case "for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*":
+			return "refs/heads/release/0.1\n", nil
+		case "log -p --no-merges refs/heads/release/0.1":
+			cancel()
+			return "", callCtx.Err()
+		}
+		t.Fatalf("unexpected git command after cancellation: repo=%q args=%v", repo, args)
+		return "", nil
+	})
+	stubGitInputContext(t, func(
+		context.Context,
+		string,
+		string,
+		...string,
+	) (string, error) {
+		t.Fatal("patch-id ran after cancellation")
+		return "", nil
+	})
+	var stdout, stderr bytes.Buffer
+	status := RunAuditContext(ctx, auditDefaults(), &stdout, &stderr)
+	if status == 0 {
+		t.Fatal("status = 0, want failure after cancellation")
+	}
+	for _, call := range gitCalls {
+		if strings.HasPrefix(call, "cat-file ") || strings.HasPrefix(call, "show ") ||
+			strings.HasPrefix(call, "log --no-merges --reverse") {
+			t.Errorf("cancelled audit still ran git %q", call)
+		}
+	}
+	for _, call := range ghCalls {
+		if strings.Contains(call, "--state open") || strings.Contains(call, "--state merged --base release/0.1") {
+			t.Errorf("cancelled audit still ran gh %q", call)
+		}
+	}
 }
