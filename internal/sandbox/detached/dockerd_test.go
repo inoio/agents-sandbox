@@ -1187,6 +1187,154 @@ func TestProbeDockerdReadyForReuseStopsRetryingWhenCanceled(t *testing.T) {
 	}
 }
 
+// TestProbeDockerdReadyForReuseDeadlineExpiryDuringProbeIsInconclusive pins
+// that a probe cut off by the readiness deadline is inconclusive rather than
+// unhealthy, so the running engine is left untouched.
+func TestProbeDockerdReadyForReuseDeadlineExpiryDuringProbeIsInconclusive(t *testing.T) {
+	sb := &contextReadySandbox{MockSandbox: &msbtest.MockSandbox{}}
+
+	healthy, detail, err := probeDockerdReadyForReuse(
+		context.Background(),
+		sb,
+		20*time.Millisecond,
+		time.Millisecond,
+	)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive deadline refusal", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want an inconclusive refusal, not the raw deadline error", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on an inconclusive deadline")
+	}
+	if !strings.Contains(detail, "context deadline exceeded") {
+		t.Errorf("detail = %q, want the context deadline detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe cut off by the deadline", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseCallerCancellationDuringProbeReturnsContextError
+// pins that caller cancellation during the probe surfaces the context error
+// rather than classifying the engine unhealthy.
+func TestProbeDockerdReadyForReuseCallerCancellationDuringProbeReturnsContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &contextReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		onExec:      func(context.Context) { cancel() },
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second, time.Millisecond)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on caller cancellation")
+	}
+	if !strings.Contains(detail, "context canceled") {
+		t.Errorf("detail = %q, want the cancellation detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe before cancellation", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentPreservesEngineWhenPreCheckContextEnds pins that
+// deadline expiry and caller cancellation during the reuse probe both refuse
+// the pre-check before killing or replacing the running engine.
+func TestStartDockerdIfPresentPreservesEngineWhenPreCheckContextEnds(t *testing.T) {
+	tests := []struct {
+		name         string
+		readyTimeout time.Duration
+		cancelDuring bool
+		wantErr      func(error) bool
+	}{
+		{
+			name:         "deadline expiry",
+			readyTimeout: 20 * time.Millisecond,
+			wantErr: func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "leaving the running engine untouched")
+			},
+		},
+		{
+			name:         "caller cancellation",
+			readyTimeout: time.Second,
+			cancelDuring: true,
+			wantErr:      func(err error) bool { return errors.Is(err, context.Canceled) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			calls := &[]msbtest.MockDetachedCall{}
+			stale := &msbtest.MockJob{}
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			var onExec func(context.Context)
+			if tt.cancelDuring {
+				ctx, cancel = context.WithCancel(context.Background())
+				defer cancel()
+				onExec = func(context.Context) { cancel() }
+			}
+			sb := &contextReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{
+					ExecDetachedCalls: calls,
+					Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{dockerdRootlessBinary}}},
+					GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+				},
+				onExec: onExec,
+			}
+
+			present, err := StartDockerdIfPresent(ctx, sb, &ui, tt.readyTimeout)
+			if !tt.wantErr(err) {
+				t.Fatalf("StartDockerdIfPresent() error = %v, want the pre-check refusal", err)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
+			}
+			if stale.DidKill {
+				t.Error("an ended pre-check must not stop the running dockerd job")
+			}
+			if len(*calls) != 0 {
+				t.Errorf("detached calls = %+v, want none", *calls)
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe ended by the context", sb.calls)
+			}
+		})
+	}
+}
+
+// TestDockerdReuseInconclusiveError pins the exact message with and without a
+// probe detail so the detail is preserved and no empty suffix is printed.
+func TestDockerdReuseInconclusiveError(t *testing.T) {
+	tests := []struct {
+		name   string
+		detail string
+		want   string
+	}{
+		{
+			name: "without detail",
+			want: "dockerd readiness probe timed out within 2s; leaving the running engine untouched",
+		},
+		{
+			name:   "with detail",
+			detail: "probe detail",
+			want:   "dockerd readiness probe timed out within 2s; leaving the running engine untouched: probe detail",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dockerdReuseInconclusiveError(2*time.Second, tt.detail).Error(); got != tt.want {
+				t.Errorf("dockerdReuseInconclusiveError() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut pins that
 // persistent pre-check timeouts end at the readiness window as an inconclusive
 // error, leaving the running engine and its job untouched rather than replacing
@@ -1547,4 +1695,30 @@ func (s *scriptedReadySandbox) ExecDetached(
 ) (msb.Job, error) {
 	s.execCalls++
 	return s.MockSandbox.ExecDetached(ctx, cmd, args, spec)
+}
+
+// contextReadySandbox models an SDK Exec that stays blocked until its context
+// ends, returning the context error rather than a helper exit code.
+type contextReadySandbox struct {
+	*msbtest.MockSandbox
+
+	calls  int
+	onExec func(context.Context)
+}
+
+func (s *contextReadySandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.calls++
+		if s.onExec != nil {
+			s.onExec(ctx)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }

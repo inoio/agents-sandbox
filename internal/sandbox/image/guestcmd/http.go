@@ -20,6 +20,8 @@ import (
 
 var errInvalidRequest = errors.New("invalid request")
 
+var errInvalidJSONArray = errors.New("invalid JSON array response")
+
 type headerValueList []string
 
 func (h *headerValueList) String() string {
@@ -109,8 +111,11 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func writeJSONArrayCountResponse(stdout, stderr io.Writer, body io.Reader) int {
 	if err := writeJSONArrayCount(stdout, body); err != nil {
-		_, _ = fmt.Fprintln(stderr, "invalid JSON array response")
-		return exitFailure
+		if errors.Is(err, errInvalidJSONArray) {
+			_, _ = fmt.Fprintln(stderr, errInvalidJSONArray)
+			return exitFailure
+		}
+		return reportRequestError(stderr, err)
 	}
 	return exitOK
 }
@@ -122,9 +127,13 @@ func writeJSONArrayCount(destination io.Writer, source io.Reader) error {
 	if err != nil {
 		return err
 	}
+	trimmed := bytes.TrimSpace(body)
+	if !bytes.HasPrefix(trimmed, []byte("[")) {
+		return errInvalidJSONArray
+	}
 	var elements []json.RawMessage
-	if err := json.Unmarshal(body, &elements); err != nil {
-		return err
+	if err := json.Unmarshal(trimmed, &elements); err != nil {
+		return errInvalidJSONArray
 	}
 	return writeResponseString(destination, strconv.Itoa(len(elements))+"\n")
 }

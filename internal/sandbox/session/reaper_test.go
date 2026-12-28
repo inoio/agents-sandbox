@@ -189,6 +189,7 @@ func TestParseRunningContainerCount(t *testing.T) {
 		{"count without newline", "1", 1},
 		{"zero", "0\n", 0},
 		{"negative", "-1\n", 0},
+		{"overflow", "99999999999999999999999999\n", 0},
 		{"empty", "", 0},
 		{"not a number", "id1\nid2\n", 0},
 		{"trailing text", "2 extra", 0},

@@ -320,7 +320,6 @@ func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
 			wantText: "2\n",
 		},
 		{name: "empty array", body: `[]`, wantText: "0\n"},
-		{name: "null", body: `null`, wantText: "0\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -340,7 +339,7 @@ func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
 
 func TestHTTPJSONArrayCountRejectsNonArrayResponsesWithoutLeakingTheBody(t *testing.T) {
 	const secretBody = `{"Id":"secret-container"}`
-	for _, body := range []string{secretBody, `[{"Id":`, `not json`} {
+	for _, body := range []string{secretBody, `null`, `[{"Id":`, `not json`} {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = w.Write([]byte(body))
@@ -367,6 +366,66 @@ func TestWriteJSONArrayCountPropagatesReadAndWriteErrors(t *testing.T) {
 	writeErr := errors.New("write boom")
 	if err := writeJSONArrayCount(fullErrorWriter{err: writeErr}, strings.NewReader(`[]`)); !errors.Is(err, writeErr) {
 		t.Errorf("writeJSONArrayCount write error = %v, want %v", err, writeErr)
+	}
+}
+
+func TestWriteJSONArrayCountResponseClassifiesErrors(t *testing.T) {
+	readErr := errors.New("read boom")
+	writeErr := errors.New("write boom")
+	tests := []struct {
+		name         string
+		body         io.Reader
+		writeFailure bool
+		wantExit     int
+		wantStdout   string
+		wantStderr   string
+	}{
+		{
+			name:       "success",
+			body:       strings.NewReader(`[]`),
+			wantExit:   exitOK,
+			wantStdout: "0\n",
+		},
+		{
+			name:       "invalid JSON array",
+			body:       strings.NewReader(`null`),
+			wantExit:   exitFailure,
+			wantStderr: "invalid JSON array response\n",
+		},
+		{
+			name:       "read error",
+			body:       erroringReader{err: readErr},
+			wantExit:   exitFailure,
+			wantStderr: "request failed\n",
+		},
+		{
+			name:       "read timeout",
+			body:       erroringReader{err: context.DeadlineExceeded},
+			wantExit:   exitTimeout,
+			wantStderr: "timed out\n",
+		},
+		{
+			name:         "write error",
+			body:         strings.NewReader(`[]`),
+			writeFailure: true,
+			wantExit:     exitFailure,
+			wantStderr:   "request failed\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			output := io.Writer(&stdout)
+			if tt.writeFailure {
+				output = fullErrorWriter{err: writeErr}
+			}
+			var stderr bytes.Buffer
+			code := writeJSONArrayCountResponse(output, &stderr, tt.body)
+			if code != tt.wantExit || stdout.String() != tt.wantStdout || stderr.String() != tt.wantStderr {
+				t.Fatalf("writeJSONArrayCountResponse() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout.String(), stderr.String(), tt.wantExit, tt.wantStdout, tt.wantStderr)
+			}
+		})
 	}
 }
 
@@ -433,6 +492,37 @@ func TestHTTPTimeoutDuringBodyReadExits4WithoutLeakingURL(t *testing.T) {
 	)
 	if code != exitTimeout {
 		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitTimeout, stderr)
+	}
+	if strings.Contains(stderr, secretToken) || strings.Contains(stderr, server.URL) {
+		t.Fatalf("stderr = %q leaked request URL", stderr)
+	}
+	if !strings.Contains(stderr, "timed out") {
+		t.Fatalf("stderr = %q, want timed out", stderr)
+	}
+}
+
+func TestHTTPJSONArrayCountTimeoutDuringBodyReadExits4(t *testing.T) {
+	const secretToken = "secret-oauth-code"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			_, _ = w.Write([]byte("[{"))
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--json-array-count",
+		"--timeout", "100ms",
+		server.URL+"/callback?code="+secretToken,
+	)
+	if code != exitTimeout {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitTimeout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
 	}
 	if strings.Contains(stderr, secretToken) || strings.Contains(stderr, server.URL) {
 		t.Fatalf("stderr = %q leaked request URL", stderr)

@@ -61,10 +61,10 @@ func runningContainersRequest() guest.HTTPRequest {
 // decimal integer yields zero so the probe stays silent.
 func parseRunningContainerCount(body []byte) int {
 	count, err := strconv.Atoi(strings.TrimSpace(string(body)))
-	if err != nil || count < 0 {
+	if err != nil {
 		return 0
 	}
-	return count
+	return max(count, 0)
 }
 
 // warnRunningContainers warns that the sandbox's idle stop will also stop any

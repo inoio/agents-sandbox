@@ -323,11 +323,12 @@ func probeDockerdReady(
 // bound means one timeout can be transient, so retry timed-out probes within
 // the readiness window. A connection or HTTP-status failure confirms the
 // engine is not serving and lets the caller replace it. Persistent timeouts
-// stay inconclusive and refuse the pre-check with an error, so a consistently
-// slow engine is left running instead of being stopped and replaced. A
-// retained VM whose guest helper predates --unix-socket is refused with
-// recreation guidance rather than treated as unhealthy, so a working engine is
-// never stopped.
+// and a probe cut off by the readiness deadline stay inconclusive and refuse
+// the pre-check with an error, so a consistently slow engine is left running
+// instead of being stopped and replaced; caller cancellation returns its
+// context error. A retained VM whose guest helper predates --unix-socket is
+// refused with recreation guidance rather than treated as unhealthy, so a
+// working engine is never stopped.
 func probeDockerdReadyForReuse(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -348,20 +349,31 @@ func probeDockerdReadyForReuse(
 					"recreate the VM to adopt the current runner image: %w", err,
 			)
 		}
-		var healthy bool
-		healthy, detail = classifyDockerdProbe(err)
+		if err == nil {
+			return true, "", nil
+		}
+		_, detail = classifyDockerdProbe(err)
+		if ctx.Err() != nil || readyCtx.Err() != nil {
+			return false, detail, dockerdReuseInterruptionError(ctx, timeout, detail)
+		}
 		if !errors.Is(err, guesthelper.ErrTimeout) {
-			return healthy, detail, nil
+			return false, detail, nil
 		}
 		select {
 		case <-readyCtx.Done():
-			if ctx.Err() != nil {
-				return false, detail, ctx.Err()
-			}
-			return false, detail, dockerdReuseInconclusiveError(timeout, detail)
+			return false, detail, dockerdReuseInterruptionError(ctx, timeout, detail)
 		case <-time.After(pollInterval):
 		}
 	}
+}
+
+// dockerdReuseInterruptionError returns the caller's context error when the
+// caller canceled, otherwise the inconclusive readiness-window refusal.
+func dockerdReuseInterruptionError(ctx context.Context, timeout time.Duration, detail string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return dockerdReuseInconclusiveError(timeout, detail)
 }
 
 // dockerdReuseInconclusiveError reports that the reuse pre-check window expired
