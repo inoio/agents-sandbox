@@ -17,13 +17,14 @@ import (
 )
 
 // Sentinel errors classify guest helper failures. Helper exit codes map as
-// follows: 3 to ErrConnect, 4 to ErrTimeout, 5 to ErrHTTPStatus, and 1, 2, or
-// any unknown code to ErrFailed.
+// follows: 3 to ErrConnect, 4 to ErrTimeout, 5 to ErrHTTPStatus, 2 to ErrUsage
+// (which also matches ErrFailed), and 1 or any unknown code to ErrFailed.
 var (
 	ErrConnect       = errors.New("guest helper connect failed")
 	ErrTimeout       = errors.New("guest helper timed out")
 	ErrHTTPStatus    = errors.New("guest helper rejected HTTP status")
 	ErrFailed        = errors.New("guest helper failed")
+	ErrUsage         = fmt.Errorf("%w: usage error", ErrFailed)
 	ErrHelperMissing = errors.New("guest helper missing")
 )
 
@@ -59,6 +60,9 @@ func Do(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, err
 			return curlDo(ctx, sb, req)
 		}
 		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("%w (no result)", ErrFailed)
 	}
 	if result.ExitCode() == helperNotFoundExitCode && guestHelperMissing(ctx, sb) {
 		return curlDo(ctx, sb, req)
@@ -280,6 +284,9 @@ func curlResponseStatus(headerBlock []byte) (int, bool) {
 }
 
 func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
+	if req.JSONArrayCount {
+		return nil, fmt.Errorf("%w (JSON array count requires the guest helper)", ErrFailed)
+	}
 	result, err := sb.Exec(ctx, legacyCurlBinary, curlHTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
 	if err != nil {
 		return nil, err
@@ -322,6 +329,9 @@ func HTTPArgs(req guest.HTTPRequest) []string {
 	if req.Method != "" {
 		args = append(args, "--method", req.Method)
 	}
+	if req.UnixSocket != "" {
+		args = append(args, "--unix-socket", req.UnixSocket)
+	}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--timeout", req.Timeout.String())
@@ -331,6 +341,9 @@ func HTTPArgs(req guest.HTTPRequest) []string {
 	}
 	if req.Include {
 		args = append(args, "--include")
+	}
+	if req.JSONArrayCount {
+		args = append(args, "--json-array-count")
 	}
 	if req.Body != nil {
 		args = append(args, "--body-stdin")
@@ -356,6 +369,9 @@ func curlHTTPArgs(req guest.HTTPRequest) []string {
 		method = http.MethodGet
 	}
 	args := []string{"--silent", "--globoff", "--noproxy", "*", "--request", method}
+	if req.UnixSocket != "" {
+		args = append(args, "--unix-socket", req.UnixSocket)
+	}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))
@@ -427,6 +443,8 @@ func sentinelForExitCode(exitCode int) error {
 		return ErrTimeout
 	case guest.ExitHTTPStatus:
 		return ErrHTTPStatus
+	case guest.ExitUsage:
+		return ErrUsage
 	default:
 		return ErrFailed
 	}

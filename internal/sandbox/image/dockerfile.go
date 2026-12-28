@@ -160,12 +160,14 @@ const (
 )
 
 // guestHelperLabelKey and guestHelperLabelValue mark a runner image that carries
-// the protected guest helper with the filesystem verbs at guest.HelperPath.
-// Older images have no label and cannot keep running when helper-backed setup
-// is required, so the image disposition gates deferral on this marker.
+// the protected guest helper with the filesystem verbs, Unix-socket HTTP probes,
+// and JSON array counting at guest.HelperPath. The value names the required
+// capability set, so an image carrying an earlier helper (such as one that
+// rejects --unix-socket or --json-array-count) is treated as incompatible and
+// rebuilt rather than run.
 const (
 	guestHelperLabelKey   = "org.agents-sandbox.guest-helper"
-	guestHelperLabelValue = "filesystem"
+	guestHelperLabelValue = "filesystem-unix-socket-json-array-count"
 )
 
 // dockerfileIDLabelKey is the image label carrying the content identity of the

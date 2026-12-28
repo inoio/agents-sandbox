@@ -104,14 +104,14 @@
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 
 - `specs/architecture/`
-  - Description: Package seams: client injection, dry-run preview, msb seam, package boundaries, termio UI/roles, presentation boundaries, and VM/session run seams.
-  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/inspect DTOs, formatting, or `StyleStatus` between domain packages, `internal/view`, and `internal/cliout`; narrowing `termio.UI`/`Prompter` roles; VM/session run seams; an SDK upgrade.
+  - Description: Package seams: client injection, dry-run, msb seam, package boundaries, termio roles, presentation boundaries, VM/session runs.
+  - Read If: `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift or `ExecRequest.StdinBytes`; Printer/inspect DTOs, formatting, `StyleStatus` across `internal/view`/`cliout`; `termio.UI`/`Prompter` roles; SDK upgrades.
 
 #### `specs/ci/` - CI pipeline and quality gates
 
 - `specs/ci/`
-  - Description: CI contracts: `ci-pipeline.md`, `auxiliary-workflows.md`, `hosted-msb-workflows.md`, `changelog-fragments.md`, `quality-gates.md`, `mutation-testing.md`, `review-gate.md`.
-  - Read If: Changing workflows/triggers/required checks, the `changes` gate, msb PR/nightly jobs, CodeQL/fuzz/backport/scheduled-failure issues, changelog shape, lint/dead-code/shellcheck gates, `make mutation`, or the PR review requirement and churn protocol.
+  - Description: CI contracts: pipeline, auxiliary/hosted-msb workflows, changelog fragments, quality gates, mutation testing, review gate.
+  - Read If: Workflows/triggers/required checks, `changes` gate, msb jobs, CodeQL/fuzz/backport/scheduled issues, changelog shape, lint/dead-code/shellcheck, `make mutation`, PR review/churn protocol.
 
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
@@ -164,8 +164,8 @@
 #### `specs/runner-image/` - Runner image build, composition, PATH, CA trust
 
 - `specs/runner-image/`
-  - Description: Runner image: `buildkit-build.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `docker-engine.md`, `ca-trust-helper.md`, `login-shell-path.md`.
-  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, `agents-sandbox-guest` stage/verbs/exits/`guesthelper`, the in-VM engine, final-stage library checks, CA trust/interception, or PATH/login-shell.
+  - Description: Runner image build, composition, docker engine, CA trust helper, login-shell PATH.
+  - Read If: Builder choice/fallback, image caching/`--rebuild`, post-msb cache refresh, Dockerfile stages, `agents-sandbox-guest` stage/verbs/exits/`guesthelper`, in-VM engine, final-stage library checks, CA trust/interception, PATH/login-shell.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
@@ -176,8 +176,8 @@
 #### `specs/testing/` - Test coverage, isolation, and harness smoke tests
 
 - `specs/testing/`
-  - Description: Test contracts: coverage, isolation, hermetic envelope, shell harnesses, release surface, run lock, and `msb/` (smoke tests, journeys, harness facts, learn journeys).
-  - Read If: What to test or a codecov failure; test isolation/hermetic runs; an msb test that fails only on a reused `AGENTS_SANDBOX_MSB_TEST_HOME` after an SDK bump; shell harnesses; the release surface; the run lock; `make test-msb`, a broken journey, or a reused smoke root's volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
+  - Description: Test contracts: coverage, isolation, hermetic envelope, shell harnesses, release surface, run lock, `msb/` smoke tests and journeys.
+  - Read If: What to test or a codecov failure; test isolation/hermetic runs; msb test failing on reused `AGENTS_SANDBOX_MSB_TEST_HOME` after SDK bump; `make test-msb`, broken journey, reused smoke root volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
@@ -200,17 +200,17 @@
 ### `plans/` - TDD implementation plans
 
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
-  - Description: Design for 0.8.0 (learn gated off) and the optional 0.9.0-beta.1; release shapes, one-way doors, downgrade constraints.
-  - Read If: Planning 0.8/0.9 release sequencing, the `experimental.learn-mode` gate, or the #849 read-back rewrite.
+  - Description: Design for 0.8.0 and optional 0.9.0-beta.1: release shapes, one-way doors, downgrade constraints.
+  - Read If: 0.8/0.9 release sequencing, `experimental.learn-mode` gate, or #849 read-back rewrite.
 - `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
-  - Description: TDD plan for 0.8.0 Part A (release mechanics + learn gate) and 0.9.0-beta Part B (read-back rewrite, beta channel).
-  - Read If: Executing the 0.8/0.9-beta plan or the learn gate; the #849 read-back rewrite and its coverage.
+  - Description: TDD plan for 0.8.0 Part A (release mechanics + learn gate) and 0.9.0-beta Part B (read-back rewrite).
+  - Read If: Executing the 0.8/0.9-beta plan or learn gate; #849 read-back rewrite and coverage.
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
-  - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
-  - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+  - Description: TDD plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, verification.
+  - Read If: Docker buildx/compose work; `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
 - `plans/2026-12-25-codex-strict-transfer.md`
-  - Description: Plan for codex's strict transfer policy and its provider credential: decisions, path table, steps.
-  - Read If: Working on #1405 or #873 for codex: a codex transfer policy, `env_key`, TOML transfer, no codex write-back; choosing the next harness.
+  - Description: Plan for codex's strict transfer policy and provider credential: decisions, path table, steps.
+  - Read If: #1405 or #873 for codex: transfer policy, `env_key`, TOML transfer, no codex write-back; next harness.
 - `plans/2026-12-25-strict-default-readiness.md`
   - Description: Hub for making learn mode and the strict config transfer the default: criterion, save and import strands, issue order.
   - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode` or `strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.
@@ -223,6 +223,15 @@
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode or transfer journey; changing a learn-mode flow.
+- `plans/2026-12-28-group-shared-env-secrets.md`, `plans/2026-12-28-group-shared-env-secrets-plan.md`
+  - Description: Slice 1 (#1554): group discovery, boundaries, staging helper, shared env/secrets.
+  - Read If: Group env/secrets, `WorkspaceRoot`, `ScopeGroup`, `ConfigScopesWithGroups`, bare/anchor rules.
+- `plans/2026-12-28-group-shared-project-config.md`, `plans/2026-12-28-group-shared-project-config-plan.md`
+  - Description: Slice 2 (#1556): group launcher/agent/home/hooks readers+labels.
+  - Read If: Group `config.yaml`, agent/home scopes, `ConfigSource` labels, `config paths` group rows.
+- `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
+  - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
+  - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
 
 ### `research/` - Findings on external tools and services
 
@@ -236,8 +245,8 @@
   - Description: Greptile's OSS terms (the 300→100 credit report), alternatives, and a CodeRabbit-vs-Greptile comparison.
   - Read If: Evaluating Greptile terms or replacing a reviewer; choosing an AI reviewer; for the adopted setup read `guides/ai-code-review.md`.
 - `research/learn-mode-design-review.md`
-  - Description: Design review of learn mode and its strict config-transfer boundary after #1173/#1174: value, line counts, complexity, modularization, and simpler delivery options.
-  - Read If: Planning the next learn-mode increment or the 0.9.0-beta scope; deciding between #1173 and #1174; changing `readback`, `analyser`, `learn`, the first-run seed, `channel`, `configmerge`, `modelsdev`, `keypattern`, or `learnpatterns`; or asking why learn mode is large, single-harness, or gated.
+  - Description: Design review of learn mode and strict config-transfer boundary after #1173/#1174: value, size, complexity, simpler delivery.
+  - Read If: Next learn-mode increment or 0.9.0-beta; #1173 vs #1174; `readback`, `analyser`, `learn`, first-run seed, `channel`, `configmerge`, `modelsdev`, `keypattern`, `learnpatterns`; why learn mode is large or gated.
 - `research/microsandbox-dns-host-change.md`
   - Description: Root cause of #1102 (a running sandbox loses DNS after a host network change) and the 0.8.5 upstream fix.
   - Read If: Triaging #1102 or a DNS-loss report; deciding whether the launcher can fix pinning; revisiting the runtime pin.

@@ -13,6 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 const dockerTestRunID = "0123456789abcdef0123456789abcdef"
@@ -444,15 +449,193 @@ func TestDockerInSandboxJourneyIsRegisteredForOpencode2(t *testing.T) {
 	if _, ok := Exemptions[dockerInSandboxJourney.Name]; !ok {
 		t.Errorf("%q has no exemptions for the other registered harnesses", dockerInSandboxJourney.Name)
 	}
+	if len(dockerInSandboxJourney.ProjectDockerfile) == 0 {
+		t.Fatal("docker journey does not shadow the guest docker CLI")
+	}
 	steps := make([]string, 0, len(dockerInSandboxJourney.Steps))
 	for _, step := range dockerInSandboxJourney.Steps {
 		steps = append(steps, step.Name)
 	}
 	joined := strings.Join(steps, "\n")
-	for _, want := range []string{"Docker-enabled project", "--docker", "fresh Docker run ID", "Docker image ran"} {
+	for _, want := range []string{
+		"Docker-enabled project", "--docker", "fresh Docker run ID", "Docker image ran",
+		"never ran the guest docker CLI",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("journey steps do not contain %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestStepAssertDockerCLINotProbed(t *testing.T) {
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Project: project}
+	if err := StepAssertDockerCLINotProbed().Run(ctx); err != nil {
+		t.Fatalf("absent probe log: %v", err)
+	}
+
+	logPath := filepath.Join(project, dockerCLIProbeLogFile)
+	if err := os.WriteFile(logPath, []byte("info\nps -q\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepAssertDockerCLINotProbed().Run(ctx); err == nil ||
+		!strings.Contains(err.Error(), "info\nps -q") {
+		t.Fatalf("probe log error = %v, want the recorded CLI calls", err)
+	}
+}
+
+func TestStepAssertDockerCLINotProbedRejectsNonRegularLogs(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, logPath string)
+	}{
+		{
+			name: "directory",
+			setup: func(t *testing.T, logPath string) {
+				t.Helper()
+				if err := os.Mkdir(logPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink",
+			setup: func(t *testing.T, logPath string) {
+				t.Helper()
+				target := filepath.Join(t.TempDir(), "outside")
+				if err := os.WriteFile(target, []byte("info\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, logPath); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project := t.TempDir()
+			ctx := &Context{TB: t, Root: project, Project: project}
+			test.setup(t, filepath.Join(project, dockerCLIProbeLogFile))
+			err := StepAssertDockerCLINotProbed().Run(ctx)
+			if err == nil ||
+				!errors.Is(err, fs.ErrInvalid) ||
+				!strings.Contains(err.Error(), "read the docker CLI probe log") ||
+				!strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("probe log error = %v, want a non-regular rejection", err)
+			}
+		})
+	}
+}
+
+func TestStepAssertDockerCLINotProbedRejectsOversizedLog(t *testing.T) {
+	project := t.TempDir()
+	ctx := &Context{TB: t, Root: project, Project: project}
+	logPath := filepath.Join(project, dockerCLIProbeLogFile)
+	oversized := strings.Repeat("x", projectFixtureReadLimit+1)
+	if err := os.WriteFile(logPath, []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := StepAssertDockerCLINotProbed().Run(ctx)
+	if err == nil ||
+		!errors.Is(err, fs.ErrInvalid) ||
+		!strings.Contains(err.Error(), "read the docker CLI probe log") ||
+		!strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("probe log error = %v, want the size-limit refusal", err)
+	}
+}
+
+func TestDockerProbeShadowDockerfileWritesTheShimBeforeTheDockerBlock(t *testing.T) {
+	dockerfile := string(dockerProbeShadowProjectDockerfile)
+	for _, want := range []string{
+		"FROM agents-sandbox/runner-base-docker:latest",
+		"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue,
+		"-q*|--quiet|-[!-]*q*)",
+		"RUN printf '%s\\n' '#!/bin/sh' 'probe=' ",
+		"> /usr/local/bin/docker",
+	} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("shadow Dockerfile lacks %q:\n%s", want, dockerfile)
+		}
+	}
+
+	profile, ok := agent.Lookup(opencode2AgentName)
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	rendered, err := image.RenderDockerfile(
+		profile,
+		"1.2.3",
+		dockerProbeShadowProjectDockerfile,
+		options.DockerSetting{},
+	)
+	if err != nil {
+		t.Fatalf("render the shadow Dockerfile: %v", err)
+	}
+	out := string(rendered)
+	if strings.Contains(out, "FROM agents-sandbox/runner-base") {
+		t.Errorf("rendered Dockerfile builds on the managed reference:\n%s", out)
+	}
+	if !strings.Contains(out, "> /usr/local/bin/docker") {
+		t.Errorf("rendered Dockerfile lost the docker shim:\n%s", out)
+	}
+}
+
+func TestDockerProbeShadowScriptRecordsEquivalentProbeShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantLog    string
+		wantExit   int
+		wantStdout string
+	}{
+		{name: "info", args: []string{"info"}, wantLog: "info", wantExit: 97},
+		{name: "ps short quiet", args: []string{"ps", "-q"}, wantLog: "ps -q", wantExit: 97},
+		{name: "ps long quiet", args: []string{"ps", "--quiet"}, wantLog: "ps --quiet", wantExit: 97},
+		{name: "ps combined quiet", args: []string{"ps", "-aq"}, wantLog: "ps -aq", wantExit: 97},
+		{name: "ps combined quiet first", args: []string{"ps", "-qa"}, wantLog: "ps -qa", wantExit: 97},
+		{name: "ps combined quiet first long", args: []string{"ps", "-qal"}, wantLog: "ps -qal", wantExit: 97},
+		{name: "ps unquiet passes through", args: []string{"ps", "-a"}, wantStdout: "real:ps -a\n"},
+		{name: "build passes through", args: []string{"build", "-t", "x", "."}, wantStdout: "real:build -t x .\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			realDocker := filepath.Join(dir, "docker-real")
+			writeDockerScriptTool(t, realDocker, "#!/bin/sh\nprintf 'real:%s\\n' \"$*\"\n")
+			logPath := filepath.Join(dir, "probes.log")
+			shimPath := filepath.Join(dir, "docker")
+			writeDockerScriptTool(t, shimPath, dockerProbeShadowScript(realDocker, logPath))
+
+			//testenv:allow executes the journey's shim against a fake real docker in a temporary directory
+			command := exec.Command("/bin/sh", append([]string{shimPath}, tc.args...)...)
+			output, err := command.CombinedOutput()
+			exit := 0
+			if err != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) {
+					t.Fatalf("run shim: %v; output: %s", err, output)
+				}
+				exit = exitErr.ExitCode()
+			}
+			if exit != tc.wantExit {
+				t.Fatalf("exit = %d, want %d; output: %s", exit, tc.wantExit, output)
+			}
+			if string(output) != tc.wantStdout {
+				t.Errorf("stdout = %q, want %q", output, tc.wantStdout)
+			}
+			logged, readErr := os.ReadFile(logPath)
+			if tc.wantLog == "" {
+				if !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("probe log read error = %v (content %q), want no log", readErr, logged)
+				}
+				return
+			}
+			if readErr != nil {
+				t.Fatalf("read probe log: %v", readErr)
+			}
+			if string(logged) != tc.wantLog+"\n" {
+				t.Errorf("probe log = %q, want %q", logged, tc.wantLog+"\n")
+			}
+		})
 	}
 }
 

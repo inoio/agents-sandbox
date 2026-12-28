@@ -150,7 +150,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
-						guestHelperLabel:                            guestHelperFilesystem,
+						guestHelperLabel:                            guestHelperCapability,
 					},
 				},
 			}, nil
@@ -361,7 +361,7 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
-						guestHelperLabel:                            guestHelperFilesystem,
+						guestHelperLabel:                            guestHelperCapability,
 					},
 				},
 			}, nil
@@ -1916,7 +1916,7 @@ func opencodeImageConfig(env ...string) *dockerspec.DockerOCIImageConfig {
 		Env: env,
 		Labels: map[string]string{
 			"org.agents-sandbox.agent": "opencode2",
-			guestHelperLabel:           guestHelperFilesystem,
+			guestHelperLabel:           guestHelperCapability,
 		},
 	}
 }
@@ -1971,7 +1971,7 @@ func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVer
 					Labels: map[string]string{
 						"org.agents-sandbox.agent":                  "opencode2",
 						"org.agents-sandbox.identity.agent-version": version,
-						guestHelperLabel:                            guestHelperFilesystem,
+						guestHelperLabel:                            guestHelperCapability,
 					},
 				},
 			}, nil
@@ -2550,12 +2550,12 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	newLabels := map[string]string{
 		dockerfileIDLabel: desiredID,
 		agentVersionLabel: "1.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	built := false
 	buildCalls := 0
@@ -2672,7 +2672,7 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string, preHelper ..
 	oldLabels := map[string]string{
 		dockerfileIDLabel: "stale-dockerfile-id",
 		agentVersionLabel: "1.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	if len(preHelper) > 0 && preHelper[0] {
 		delete(oldLabels, guestHelperLabel)
@@ -2680,12 +2680,12 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string, preHelper ..
 	currentLabels := map[string]string{
 		dockerfileIDLabel: desiredCurrentID,
 		agentVersionLabel: "1.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	upgradeLabels := map[string]string{
 		dockerfileIDLabel: desiredUpgradeID,
 		agentVersionLabel: "2.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	buildCalls := 0
 	builtVersion := ""
@@ -3639,7 +3639,7 @@ func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
-						guestHelperLabel:                            guestHelperFilesystem,
+						guestHelperLabel:                            guestHelperCapability,
 					},
 				},
 			}, nil
@@ -3954,7 +3954,7 @@ func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 					Labels: map[string]string{
 						"org.agents-sandbox.dockerfile-id":          dockerfileID,
 						"org.agents-sandbox.identity.agent-version": "1.0.0",
-						guestHelperLabel:                            guestHelperFilesystem,
+						guestHelperLabel:                            guestHelperCapability,
 					},
 				},
 			}, nil
@@ -4320,12 +4320,12 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 	oldLabels := map[string]string{
 		dockerfileIDLabel: desiredCurrentID,
 		agentVersionLabel: "1.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	newLabels := map[string]string{
 		dockerfileIDLabel: desiredUpgradeID,
 		agentVersionLabel: "2.0.0",
-		guestHelperLabel:  guestHelperFilesystem,
+		guestHelperLabel:  guestHelperCapability,
 	}
 	var built atomic.Bool
 	buildCalls := 0

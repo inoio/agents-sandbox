@@ -155,6 +155,126 @@ func TestDoBuildsDirectHelperArgvAndPassesStdin(t *testing.T) {
 	}
 }
 
+func TestDoPassesUnixSocketToHelper(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.execResult = msbtest.NewTestResult(true, guest.ExitOK, "", "", []byte("OK"))
+
+	got, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://docker.invalid/_ping",
+		UnixSocket:   "/var/run/docker.sock",
+		Timeout:      2 * time.Second,
+		FailOnStatus: true,
+	})
+	if err != nil || string(got) != "OK" {
+		t.Fatalf("Do() = (%q, %v), want (OK, nil)", got, err)
+	}
+	if len(sandbox.execCalls) != 1 {
+		t.Fatalf("Exec calls = %d, want 1", len(sandbox.execCalls))
+	}
+	wantArgs := []string{
+		"http",
+		"--method", "GET",
+		"--unix-socket", "/var/run/docker.sock",
+		"--timeout", "2s",
+		"--fail-on-status",
+		"http://docker.invalid/_ping",
+	}
+	if gotArgs := sandbox.execCalls[0].args; !equalStrings(gotArgs, wantArgs) {
+		t.Fatalf("Exec args = %#v, want %#v", gotArgs, wantArgs)
+	}
+}
+
+func TestDoPassesJSONArrayCountToHelper(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.execResult = msbtest.NewTestResult(true, guest.ExitOK, "", "", []byte("2\n"))
+
+	got, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		Method:         http.MethodGet,
+		URL:            "http://docker.invalid/containers/json?all=false",
+		UnixSocket:     "/var/run/docker.sock",
+		Timeout:        time.Second,
+		FailOnStatus:   true,
+		JSONArrayCount: true,
+	})
+	if err != nil || string(got) != "2\n" {
+		t.Fatalf("Do() = (%q, %v), want (2\\n, nil)", got, err)
+	}
+	wantArgs := []string{
+		"http",
+		"--method", "GET",
+		"--unix-socket", "/var/run/docker.sock",
+		"--timeout", "1s",
+		"--fail-on-status",
+		"--json-array-count",
+		"http://docker.invalid/containers/json?all=false",
+	}
+	if len(sandbox.execCalls) != 1 || !equalStrings(sandbox.execCalls[0].args, wantArgs) {
+		t.Fatalf("Exec calls = %+v, want args %#v", sandbox.execCalls, wantArgs)
+	}
+}
+
+func TestDoCurlFallbackRefusesJSONArrayCount(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+		if command == guest.HelperPath {
+			return nil, errors.New("helper missing")
+		}
+		t.Fatalf("unexpected fallback command %q: JSON array count must stay inside the guest", command)
+		return nil, errors.New("unexpected fallback")
+	}
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		URL:            "http://docker.invalid/containers/json?all=false",
+		UnixSocket:     "/var/run/docker.sock",
+		JSONArrayCount: true,
+	})
+	if !errors.Is(err, guesthelper.ErrFailed) ||
+		!strings.Contains(err.Error(), "JSON array count requires the guest helper") {
+		t.Fatalf("Do() error = %v, want count-specific ErrFailed refusal", err)
+	}
+	if len(sandbox.execCalls) != 1 || sandbox.execCalls[0].command != guest.HelperPath {
+		t.Fatalf("Exec calls = %+v, want only the helper attempt", sandbox.execCalls)
+	}
+}
+
+func TestDoCurlFallbackPassesUnixSocket(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+		if command == guest.HelperPath {
+			return nil, errors.New("helper missing")
+		}
+		return msbtest.NewTestResult(
+			true, 0, `[{"Id":"abc"}]`, "agents-sandbox-http-status:200", nil,
+		), nil
+	}
+
+	got, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://docker.invalid/containers/json",
+		UnixSocket:   "/var/run/docker.sock",
+		FailOnStatus: true,
+	})
+	if err != nil || string(got) != `[{"Id":"abc"}]` {
+		t.Fatalf("Do() = (%q, %v), want containers body and nil", got, err)
+	}
+	wantCurlArgs := []string{
+		"--silent", "--globoff", "--noproxy", "*",
+		"--request", "GET",
+		"--unix-socket", "/var/run/docker.sock",
+		"--fail", "--write-out", "%{stderr}agents-sandbox-http-status:%{http_code}",
+		"--", "http://docker.invalid/containers/json",
+	}
+	if len(sandbox.execCalls) != 2 {
+		t.Fatalf("Exec calls = %d, want helper then curl", len(sandbox.execCalls))
+	}
+	if gotArgs := sandbox.execCalls[1].args; !equalStrings(gotArgs, wantCurlArgs) {
+		t.Fatalf("curl args = %#v, want %#v", gotArgs, wantCurlArgs)
+	}
+}
+
 func TestDoMapsExitCodesToSentinels(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -164,7 +284,7 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 		{name: "connect", exitCode: guest.ExitConnect, want: guesthelper.ErrConnect},
 		{name: "timeout", exitCode: guest.ExitTimeout, want: guesthelper.ErrTimeout},
 		{name: "http status", exitCode: guest.ExitHTTPStatus, want: guesthelper.ErrHTTPStatus},
-		{name: "usage", exitCode: guest.ExitUsage, want: guesthelper.ErrFailed},
+		{name: "usage", exitCode: guest.ExitUsage, want: guesthelper.ErrUsage},
 		{name: "failure", exitCode: guest.ExitFailure, want: guesthelper.ErrFailed},
 	}
 
@@ -197,6 +317,9 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Do() error = %v, want errors.Is %v", err, tc.want)
 			}
+			if tc.exitCode == guest.ExitUsage && !errors.Is(err, guesthelper.ErrFailed) {
+				t.Fatalf("Do() error = %v, want usage error to also match ErrFailed", err)
+			}
 			if !strings.Contains(err.Error(), reason) {
 				t.Fatalf("Do() error = %q, want trimmed stderr reason %q", err, reason)
 			}
@@ -215,6 +338,18 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDoTreatsNilResultAsFailure(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.execFn = func(string, []string, msb.ExecRequest) (msb.ShellResult, error) {
+		return nil, nil //nolint:nilnil // models an SDK nil-result probe
+	}
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:4096/info"})
+	if !errors.Is(err, guesthelper.ErrFailed) {
+		t.Fatalf("Do() error = %v, want errors.Is %v", err, guesthelper.ErrFailed)
 	}
 }
 
