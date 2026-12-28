@@ -224,6 +224,7 @@ out if it is missing, links out of the directory, is not a text file, is very la
 script of that name, and if your project's `.agents-sandbox` config or a `home:` entry puts a different file at the
 script's path in the sandbox (or, for a script the command executes itself, a non-executable one), since that file takes
 the copy's place.
+This is checked at import; a file you add at that path later runs instead of the copy.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
