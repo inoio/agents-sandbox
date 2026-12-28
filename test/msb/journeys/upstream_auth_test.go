@@ -199,6 +199,52 @@ func TestVMConfigHoldsNoImportedKey(t *testing.T) {
 	}
 }
 
+func TestVMConfigCheckFailsWhenCredentialScanCannotRun(t *testing.T) {
+	facts := upstreamAuths[claudeCodeAgentName]
+	home := t.TempDir()
+	managedPath := filepath.Join(home, filepath.FromSlash(facts.vmConfigPath))
+	if err := os.MkdirAll(filepath.Dir(managedPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(managedPath, []byte(facts.vmConfigReference), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	grepPath, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDirectory := t.TempDir()
+	grepShim := `#!/bin/sh
+if [ "$1" = "-rqF" ]; then
+  exit 42
+fi
+exec "$REAL_GREP" "$@"
+`
+	if err := os.WriteFile(filepath.Join(binDirectory, "grep"), []byte(grepShim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var shellOutput []byte
+	step := stepAssertVMConfigHoldsNoImportedKeyWithRunner(
+		func(_ *Context, command string) (int, *driver.Session, error) {
+			shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+			shell.Env = []string{"HOME=" + home, "PATH=" + binDirectory, "REAL_GREP=" + grepPath}
+			output, err := shell.CombinedOutput()
+			shellOutput = output
+			var exitError *exec.ExitError
+			if err != nil && errors.As(err, &exitError) {
+				return exitError.ExitCode(), &driver.Session{}, nil
+			}
+			return 0, &driver.Session{}, err
+		},
+	)
+	if err := step.Run(&Context{Agent: claudeCodeAgentName}); err == nil ||
+		!strings.Contains(err.Error(), "exit 2") ||
+		!strings.Contains(string(shellOutput), "could not scan VM home") {
+		t.Errorf("VM config check error = %v, want a failed credential scan", err)
+	}
+}
+
 func TestImportedKeyJourneyEndsWithNoHostCredentialCheck(t *testing.T) {
 	steps := importedKeyUpstreamJourney.Steps
 	if len(steps) == 0 {
@@ -264,6 +310,36 @@ func TestHostCredentialAbsenceCommandChecksTheHomeAndEnvironment(t *testing.T) {
 	}
 }
 
+func TestHostCredentialAbsenceCommandFailsWhenEnvFails(t *testing.T) {
+	command, err := hostCredentialAbsenceCommand([]string{"host-key-value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binDirectory := t.TempDir()
+	grepPath, err := exec.LookPath("grep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(grepPath, filepath.Join(binDirectory, "grep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDirectory, "env"), []byte("#!/bin/sh\nexit 42\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	shell := exec.CommandContext(t.Context(), "sh", "-c", command)
+	shell.Env = []string{"HOME=" + t.TempDir(), "PATH=" + binDirectory}
+	output, err := shell.CombinedOutput()
+	var exitError *exec.ExitError
+	if err == nil || !errors.As(err, &exitError) {
+		t.Fatalf("credential scan error = %v, want a failed environment scan (output %q)", err, output)
+	}
+	if exitError.ExitCode() != 2 || !strings.Contains(string(output), "could not scan VM environment") {
+		t.Errorf("credential scan = exit %d, output %q; want environment scan failure", exitError.ExitCode(), output)
+	}
+}
+
 func TestHostCredentialAbsenceCommandRefusesMissingValues(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -295,7 +371,7 @@ func TestImportedCredentialAbsenceStepChecksEveryHarness(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(command, shellQuote(facts.value)) ||
-				!strings.Contains(command, `"$HOME"`) || !strings.Contains(command, "env | grep") {
+				!strings.Contains(command, `"$HOME"`) || !strings.Contains(command, "environment=$(env)") {
 				t.Errorf("credential scan command does not check the home, environment and %s", agentName)
 			}
 		})

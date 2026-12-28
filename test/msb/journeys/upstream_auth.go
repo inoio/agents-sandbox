@@ -405,11 +405,35 @@ func stepAssertVMConfigHoldsNoImportedKeyWithRunner(runShell worktreeShellRunner
 					return err
 				}
 				managed := "~/" + facts.vmConfigPath
-				command := "test -f " + managed +
-					" && grep -qF -e " + shellQuote(facts.vmConfigReference) + " " + managed +
-					" && ! grep -rqF -D skip -e " + shellQuote(facts.value) +
-					" ~ /etc/claude-code /etc/codex 2>/dev/null"
-				code, ses, err := runShell(c, command)
+				var command strings.Builder
+				fmt.Fprintf(&command, `test -f %s && grep -qF -e %s %s || exit 1
+if grep -rqF -D skip -e %s "$HOME" 2>/dev/null; then
+  printf '%%s\n' 'host credential found in VM home or system config' >&2
+  exit 1
+else
+  scanStatus=$?
+  if [ "$scanStatus" -ne 1 ]; then
+    printf '%%s\n' 'could not scan VM home for host credentials' >&2
+    exit 2
+  fi
+fi
+for scanPath in /etc/claude-code /etc/codex; do
+  if [ -d "$scanPath" ] || [ -f "$scanPath" ]; then
+    if grep -rqF -D skip -e %s "$scanPath" 2>/dev/null; then
+      printf '%%s\n' 'host credential found in VM home or system config' >&2
+      exit 1
+    else
+      scanStatus=$?
+      if [ "$scanStatus" -ne 1 ]; then
+        printf '%%s\n' 'could not scan VM system config for host credentials' >&2
+        exit 2
+      fi
+    fi
+  fi
+done
+`, managed, shellQuote(facts.vmConfigReference), managed, shellQuote(facts.value), shellQuote(facts.value))
+				commandText := command.String()
+				code, ses, err := runShell(c, commandText)
 				if err != nil {
 					return err
 				}
@@ -478,16 +502,18 @@ else
     exit 2
   fi
 fi
-if env | grep -Fq -e %s; then
+environment=$(env)
+scanStatus=$?
+if [ "$scanStatus" -ne 0 ]; then
+  printf '%%s\n' 'could not scan VM environment for host credentials' >&2
+  exit 2
+fi
+case "$environment" in
+  *%s*)
   printf '%%s\n' 'host credential found in VM environment' >&2
   exit 1
-else
-  scanStatus=$?
-  if [ "$scanStatus" -ne 1 ]; then
-    printf '%%s\n' 'could not scan VM environment for host credentials' >&2
-    exit 2
-  fi
-fi
+  ;;
+esac
 `, quotedValue, quotedValue)
 	}
 	return command.String(), nil
