@@ -24,9 +24,9 @@ const defaultSandboxUser = "dev"
 
 // Provision reconciles the agent's main config with the launcher's content
 // (reconcileMainConfig), and writes the drop-in copy and the mirror into the
-// sandbox. It writes each home file (but a keep-login target holding a
-// renewing login) only until it has written them once since the VM started;
-// after that it names the ones changed on the host instead
+// sandbox. Cleanup leaves paths at or beneath configured bind mounts alone. It
+// writes each home file once per VM start, except a keep-login target holding a
+// renewing login. Later attaches name the home files changed on the host instead
 // (ForgetWrittenHomeFiles). It creates parent directories as needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
 // and home hooks. The SDK's file writes create root-owned files and
@@ -65,7 +65,7 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
-	removeStalePaths(ctx, fs, slices.Concat(cf.Remove, cf.Retired), ui)
+	removeStalePaths(ctx, fs, pathsOutsideBindMounts(slices.Concat(cf.Remove, cf.Retired), cf.BindMountTargets), ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
 	var reconcileErr error
 	reconciled, reconcileErr = reconcileMainConfig(store, cf)
@@ -192,6 +192,26 @@ func removeStalePaths(ctx context.Context, fs msb.SandboxFS, remove []string, ui
 		}
 		ui.Verbosef("removed stale config %s", p)
 	}
+}
+
+// pathsOutsideBindMounts returns paths that are not at or below a configured
+// bind-mount target.
+func pathsOutsideBindMounts(paths, bindMountTargets []string) []string {
+	return slices.DeleteFunc(paths, func(path string) bool {
+		return isMountedPath(path, bindMountTargets)
+	})
+}
+
+// isMountedPath reports whether path is a bind-mount target or one of its
+// descendants.
+func isMountedPath(path string, bindMountTargets []string) bool {
+	for _, target := range bindMountTargets {
+		relative, _ := filepath.Rel(target, path)
+		if filepath.IsLocal(relative) {
+			return true
+		}
+	}
+	return false
 }
 
 // chownPaths runs a single recursive helper chown over the given paths so all

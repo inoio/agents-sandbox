@@ -187,7 +187,8 @@ Run `agents-sandbox config agent` to print the merged config that would be provi
 > **Note:** the merged config is written to the agent's VM config path (for opencode2, `opencode.jsonc`, the last file
 > opencode2 loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
 > files of the config-file family (for opencode2: `config.json`, `opencode.json`, …) are removed from the VM so a stale
-> copy of any of them cannot shadow it.
+> copy of any of them cannot shadow it. Cleanup skips a main config or sibling covered by a configured bind mount,
+> since the mounted path may refer to a host file.
 
 ### Settings the agent writes itself
 
@@ -197,8 +198,9 @@ snippets the drop-in copy of your host file). Settings the agent saves there ins
 agents-sandbox sets every key it writes to its own value again — so a setting from a snippet, such as a
 `permissions.deny` entry or codex's `sandbox_mode`, cannot be changed from inside the VM for good — and removes a key
 it wrote last time but no longer writes. Every other key is left alone. When the file already holds the launcher's
-values, it is not touched at all, so its formatting and comments survive. A file that is not valid
-JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
+values, it is not touched at all, so its formatting and comments survive. If the main config or its recorded base is at or
+beneath a configured bind mount, reconciliation leaves both untouched to protect the mounted host files. Outside configured
+bind mounts, a file that is not valid JSON, TOML, or YAML is replaced by the launcher's content. To make an in-VM setting portable across projects and machines, put
 it in a snippet, or let [learn mode]({% link learn-your-setup.md %}) propose it.
 
 See the [permissions example](#example-permissions) for a concrete snippet.
@@ -244,7 +246,8 @@ The drop-in copy is scoped to the agent's settings and, for opencode2, its crede
 
 - **opencode2** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
   `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
-  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`.
+  the VM unless a configured bind mount covers it, or a `home:` entry or the config-dir mirror provides it) plus
+  `~/.local/share/opencode/auth.json`.
   `node_modules/` is not copied because packages built on your machine do not run reliably in the Linux VM. When
   `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run` warns that plugins importing them will
   not load; install them inside the VM as described in
@@ -315,9 +318,10 @@ merge and `home:` mappings apply.
 
 ### Switching the drop-in copy off again
 
-Turning provisioning off does not wipe an existing home volume. On each setup, the main config is reconciled and other
-files in its config-file family are removed, except those your explicit `home:` mappings target; copied files outside that family may remain because the launcher keeps no
-inventory of the full host copy. Instead, `run` and `shell` offer a new home volume when the recorded one may hold a copy.
+Turning provisioning off does not wipe an existing home volume. On each setup, the main config is reconciled unless it or
+its recorded base is covered by a configured bind mount. Other files in its config-file family are removed unless they are
+covered by a configured bind mount or targeted by your explicit `home:` mappings. Copied files outside that family may
+remain because the launcher keeps no inventory of the full host copy. Instead, `run` and `shell` offer a new home volume when the recorded one may hold a copy.
 That is every volume a run with provisioning on used, and every volume created by an earlier agents-sandbox version.
 
 The launcher asks while the selected agent has no running VM in this project; another agent's VM does not matter. A new home volume, as [`volume reset`]({% link commands.md %})
