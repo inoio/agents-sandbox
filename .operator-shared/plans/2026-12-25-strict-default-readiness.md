@@ -35,12 +35,9 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
-| 1 Keep rules added since the launch (#1520, in progress) | S | low | - |
-| 2 One way to write | M | medium | - |
-| 4 Fixed by default | S | low | - |
 | 5 Managed file format | S | low | - |
-| 6 codex saves plain settings | M | high | 4, 5 |
-| 7 Save chosen parts | M | medium | 4 |
+| 6 codex saves plain settings | M | high | 5 |
+| 7 Save chosen parts | M | medium | - |
 | 8 Selection on save | M | high | 6, 7 |
 | 9 Unknown settings as chosen lines | S | high | 8, #1494 |
 | 11 New providers for codex and claude-code | M | high | 8 |
@@ -87,7 +84,7 @@ says that other checkouts were not checked.
 - **Import before switching off.** A new home volume has none of the copied settings. Until I5, messages name both steps
   in this order.
 - **Import before the first save**, until I6.
-- Save 1, 2, 4, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
+- Save 1, 2, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
   dialog's files.
 - The opt-in release needs save PR 1. Everything else can follow it.
 

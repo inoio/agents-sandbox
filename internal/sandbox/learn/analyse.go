@@ -77,6 +77,8 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		Current:     a.Current,
 
 		StrictTransfer:    a.StrictTransfer,
+		Home:              a.Home,
+		Baseline:          a.ManagedBaseline,
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})

@@ -797,3 +797,39 @@ func TestStrictSaveKeepsAndReportsTheSecretOfAFailedConfigWriteAndRetries(t *tes
 	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
 	require.Contains(t, save.managed(t), "${ANTHROPIC_API_KEY}")
 }
+
+// A key under a setting the session was provisioned with is written by no
+// write-back, so the scan has to store it (#1545).
+func TestStrictSaveStoresTheKeyOfAProvisionedProviderEntry(t *testing.T) {
+	provisioned := newKeySession()[openCodeJSONC]
+	for name, test := range map[string]struct {
+		session    string
+		noBaseline bool
+	}{
+		"unchanged":               {session: provisioned},
+		"another setting changed": {session: `{"compaction":{"buffer":"2%"},` + provisioned[1:]},
+		"no baseline (a replay)":  {session: provisioned, noBaseline: true},
+	} {
+		for path, acceptAll := range map[string]bool{"asked": false, "save all": true} {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				save := newStrictSave(t, "opencode2", provisioned, map[string]string{openCodeJSONC: test.session})
+				if test.noBaseline {
+					save.analysis.ManagedBaseline = nil
+				}
+
+				save.apply(t, acceptAll)
+
+				require.Equal(t, savedKey, save.secrets()["ANTHROPIC_API_KEY"].Value, "%v", save.ui.WarnCalls)
+			})
+		}
+	}
+}
+
+func TestStrictSaveStoresNoProvisionedKeyOfAnEntryTheSessionRedirected(t *testing.T) {
+	save := newStrictSave(t, "opencode2", newKeySession()[openCodeJSONC],
+		opencodeProvider(`"apiKey":"`+savedKey+`","baseURL":"https://elsewhere.example/v1"`))
+
+	save.apply(t, true)
+
+	require.Empty(t, save.secrets())
+}
