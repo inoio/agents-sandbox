@@ -219,11 +219,13 @@ structural and secrecy checks.
   it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
   literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
   before the config, with the value and scope read at that setting; the observation scan writes no secret for a
-  unit file under the strict switch, though its claim still counts for conflicts. No setting written, no secret
-  stored. A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
+  unit file's changed entry under the strict switch, though its claim still counts for conflicts. No changed setting
+  written, no secret stored. An entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's path)
+  that equals the baseline is the scan's, as is every entry without a baseline: no write-back stores those keys.
+  A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
-  unchanged setting is not written. Each secret a
+  unchanged setting is not written to the config. Each secret a
   written reference names is required again when the finding is applied, and its binding is checked again at
   commit under the per-slug lock: the effective declaration must still cover the provider host the analysis
   checked, be scoped by named hosts rather than any host or header fields, and keep the `${NAME}` placeholder a `${NAME}`
