@@ -91,3 +91,281 @@ func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	require.False(t, table.reviews([]string{"b"}), "a row may only name a path")
 	require.False(t, table.reviews([]string{"c"}))
 }
+
+func TestRowTableComparesAFixedDecidingRowExactly(t *testing.T) {
+	t.Parallel()
+	table := rowTable{
+		rows: []policyRow{
+			row(boolRow, named("fixed")),
+			row(boolRow, named("saved")).saved(),
+			row(boolRow, named("leftOut")).leftOut(),
+			row(nil, named("named")),
+			rowAndBelow(boolRow, named("below")),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	for name, want := range map[string]CompareMode{
+		"fixed": CompareExact, "saved": CompareNone, "leftOut": CompareNone,
+		"named": CompareNone, "below": CompareExact, "unknown": CompareNone,
+	} {
+		require.Equal(t, want, table.compareMode([]string{name}), name)
+	}
+	require.Equal(t, CompareExact, table.compareMode([]string{"below", "x"}))
+}
+
+func TestRowTableTakesTheDefaultComparisonFromTheDecidingRowOnly(t *testing.T) {
+	t.Parallel()
+	table := rowTable{
+		rows: []policyRow{
+			row(boolRow, named("a")).saved(),
+			row(boolRow, anyKey),
+			row(boolRow, named("group")).comparingBelow(CompareOrderedGroup),
+			row(boolRow, named("group"), named("member")),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	require.Equal(t, CompareNone, table.compareMode([]string{"a"}))
+	require.Equal(t, CompareOrderedGroup, table.compareMode([]string{"group", "member"}))
+}
+
+// pinnedRow renders what a write-back does with a row: its path, its rule, and
+// the comparison it states. A row that only names a path has no rule.
+func pinnedRow(candidate policyRow) string {
+	rule := map[saveRule]string{saveFixed: "fixed", saveLeftOut: "left out", saveSaved: "saved"}[candidate.rule]
+	if candidate.decide == nil {
+		rule = "named"
+	}
+	pinned := spelledPath(candidate) + ": " + rule
+	if candidate.compare == CompareNone {
+		return pinned
+	}
+	pinned += ", " + map[CompareMode]string{
+		CompareExact: "exact", CompareOrderedGroup: "ordered group", CompareAppend: "append",
+		CompareHeld: "held", CompareElements: "elements", CompareNone: "",
+	}[candidate.compare]
+	if candidate.compareBelow {
+		pinned += " below"
+	}
+	return pinned
+}
+
+func TestEveryRowPinsItsSaveRule(t *testing.T) {
+	t.Parallel()
+	for name, table := range policyTables() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pinned := make([]string, 0, len(table.rows))
+			for _, candidate := range table.rows {
+				pinned = append(pinned, pinnedRow(candidate))
+			}
+
+			require.Equal(t, pinnedRows[name], pinned)
+		})
+	}
+}
+
+// pinnedRows is every reviewed row of each policy, in order.
+var pinnedRows = map[string][]string{
+	claudeCodePolicyName: {
+		"$schema: saved",
+		"model: saved",
+		"theme: saved",
+		"includeCoAuthoredBy|verbose: saved",
+		"cleanupPeriodDays: saved",
+		"alwaysThinkingEnabled|autoCompactEnabled|autoScrollEnabled|prefersReducedMotion|showTurnDuration|spinnerTipsEnabled|terminalProgressBarEnabled: saved",
+		"editorMode: saved",
+		"tui: saved",
+		"effortLevel: saved",
+		"modelSettings: saved",
+		"modelSettings.*: saved",
+		"modelSettings.*.effortLevel: saved",
+		"modelSettings.*.autoCompactWindow: saved",
+		"permissions: saved",
+		"permissions.defaultMode: saved, held",
+		"permissions.allow: saved, elements",
+		"permissions.ask|deny: saved, append",
+		"env: saved",
+		"env.ANTHROPIC_API_KEY: fixed, exact",
+		"env.ANTHROPIC_AUTH_TOKEN: fixed, exact",
+		"env.ANTHROPIC_BASE_URL: fixed, exact",
+		"env.ANTHROPIC_CUSTOM_HEADERS: left out",
+		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|customHeadersHelper|proxyAuthHelper: left out",
+		"mcpServers.*.headersHelper: left out",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper: left out",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper: left out",
+		"statusLine: named",
+		"subagentStatusLine|fileSuggestion: named",
+		"hooks|statusLine|subagentStatusLine|fileSuggestion: named",
+		"mcpServers: named",
+		"mcpServers.*: named",
+		"mcpServers.*: named",
+	},
+	codexPolicyName: {
+		"cli_auth_credentials_store|mcp_oauth_credentials_store: fixed",
+		"model|review_model: fixed",
+		"model_provider: fixed",
+		"model_reasoning_effort|plan_mode_reasoning_effort: fixed",
+		"model_reasoning_summary: fixed",
+		"model_verbosity: fixed",
+		"web_search: fixed",
+		"file_opener: fixed",
+		"model_context_window|tool_output_token_limit|model_auto_compact_token_limit|project_doc_max_bytes: fixed",
+		"hide_agent_reasoning|show_raw_agent_reasoning: fixed",
+		"tui: fixed",
+		"tui.animations|show_tooltips|vim_mode_default: fixed",
+		"tui.theme: fixed",
+		"features: fixed",
+		"features.shell_tool: fixed",
+		"features.shell_tool|view_image|sleep_tool|unified_exec|shell_snapshot|multi_agent|goals|fast_mode|ultrafast_mode|image_generation|mentions_v2|prevent_idle_sleep|enable_request_compression|unbounded_connection_retries|default_mode_request_user_input: fixed",
+		"approval_policy: fixed",
+		"sandbox_mode: fixed",
+		"model_providers: fixed",
+		"model_providers.*: fixed",
+		"model_providers.*.name: fixed",
+		"model_providers.*.base_url: fixed",
+		"model_providers.*.wire_api: fixed",
+		"model_providers.*.requires_openai_auth|supports_websockets: fixed",
+		"model_providers.*.request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms: fixed",
+		"model_providers.*.experimental_bearer_token: fixed",
+		"model_providers.*.env_key: fixed",
+		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file: fixed",
+		"openai_base_url|chatgpt_base_url: fixed",
+		"profiles.*.openai_base_url|chatgpt_base_url: fixed",
+		"mcp_servers.*.headers_helper|http_headers_helper: fixed",
+		"otel.headers_helper|http_headers_helper: fixed",
+		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper: fixed",
+		"profiles.*.otel.headers_helper|http_headers_helper: fixed",
+		"profiles.*.model_providers.*.auth: fixed",
+		"mcp_servers: fixed",
+		"mcp_servers.*: named",
+		"mcp_servers.*: named",
+		"notify: named",
+		"plugins|marketplaces: named",
+		"otel: named",
+		"model_providers.*.*: named",
+		"tui.*: named",
+		"features.*: named",
+		"*: named",
+	},
+	opencode2PolicyName: {
+		"$schema: saved",
+		"provider: saved",
+		"provider.*: saved",
+		"provider.*.npm: fixed, exact",
+		"provider.*.name: saved",
+		"provider.*.options: saved",
+		"provider.*.options.baseURL: fixed, exact",
+		"provider.*.options.apiKey: fixed, exact",
+		"provider.*.options.setCacheKey: saved",
+		"provider.*.options.headers: left out",
+		"provider.*.options.*: left out",
+		"provider.*.models: saved",
+		"provider.*.models.*: saved",
+		"provider.*.models.*.headers: left out",
+		"provider.*.models.*.options: saved",
+		"provider.*.models.*.options.*: left out",
+		"provider.*.models.*.name: saved",
+		"provider.*.models.*.attachment|reasoning|tool_call: saved",
+		"provider.*.models.*.cost|limit|modalities: saved",
+		"provider.*.models.*.family: saved",
+		"provider.*.models.*.interleaved: saved",
+		"provider.*.models.*.cost.input|output|cache_read|cache_write|input_audio|output_audio|reasoning: saved",
+		"provider.*.models.*.limit.context|output|input: saved",
+		"provider.*.models.*.modalities.input|output: saved",
+		"provider.*.models.*.interleaved.field: saved",
+		"model|small_model: saved",
+		"enabled_providers|disabled_providers: fixed, exact below",
+		"websearch: saved",
+		"websearch.provider: saved",
+		"permissions: fixed, ordered group below",
+		"permissions.action: fixed",
+		"permissions.effect: fixed",
+		"permissions.resource: fixed",
+		"permissions: fixed",
+		"permission: fixed, ordered group below",
+		"permission.*: fixed",
+		"permission.*.*: fixed",
+		"permission: fixed",
+		"shell: fixed, exact below",
+		"share: fixed, exact below",
+		"default_agent: fixed, exact below",
+		"compaction: saved",
+		"compaction.auto|prune: saved",
+		"compaction.reserved|buffer: saved",
+		"snapshot|snapshots: saved",
+		"formatter: fixed, exact below",
+		"lsp: fixed, exact below",
+		"mcp: fixed, exact below",
+		"mcp.servers: fixed",
+		"mcp.servers.*.headers: fixed",
+		"mcp.servers.*.headers.*: fixed",
+		"mcp.*.headers: fixed",
+		"mcp.*.headers.*: fixed",
+		"mcp.context7: fixed",
+		"mcp.context7.type: fixed",
+		"mcp.context7.url: fixed",
+		"mcp.context7.oauth: fixed",
+		"mcp.context7.environment: fixed",
+		"mcp.context7.command|cwd: named",
+		"mcp.servers.context7: fixed",
+		"mcp.servers.context7.type: fixed",
+		"mcp.servers.context7.url: fixed",
+		"mcp.servers.context7.oauth: fixed",
+		"mcp.servers.context7.environment: fixed",
+		"mcp.servers.context7.command|cwd: named",
+		"mcp.github: fixed",
+		"mcp.github.type: fixed",
+		"mcp.github.url: fixed",
+		"mcp.github.oauth: fixed",
+		"mcp.github.environment: fixed",
+		"mcp.github.command|cwd: named",
+		"mcp.servers.github: fixed",
+		"mcp.servers.github.type: fixed",
+		"mcp.servers.github.url: fixed",
+		"mcp.servers.github.oauth: fixed",
+		"mcp.servers.github.environment: fixed",
+		"mcp.servers.github.command|cwd: named",
+		"providers: left out",
+		"providers.*: left out",
+		"providers.*.package: fixed, exact",
+		"providers.*.name: left out",
+		"providers.*.env: fixed, exact",
+		"providers.*.settings: left out",
+		"providers.*.settings.baseURL: fixed, exact",
+		"providers.*.settings.apiKey: fixed, exact",
+		"providers.*.settings.timeout|headerTimeout|chunkTimeout: left out",
+		"providers.*.settings.encoding: left out",
+		"providers.*.settings.transport: left out",
+		"providers.*.settings.*: left out",
+		"providers.*.models: left out",
+		"providers.*.models.*: left out",
+		"providers.*.models.*.settings: left out",
+		"providers.*.models.*.settings.*: left out",
+		"providers.*.models.*.name: left out",
+		"providers.*.models.*.modelID: left out",
+		"providers.*.models.*.family: left out",
+		"providers.*.models.*.disabled: left out",
+		"providers.*.models.*.limit: left out",
+		"providers.*.models.*.limit.context|output|input: left out",
+		"providers.*.models.*.capabilities: left out",
+		"providers.*.models.*.capabilities.tools|temperature: left out",
+		"providers.*.models.*.capabilities.input|output: left out",
+		"providers.*.models.*.cost: left out",
+		"providers.*.models.*.cost.input|output: left out",
+		"providers.*.models.*.cost.cache: left out",
+		"providers.*.models.*.cost.cache.read|write: left out",
+		"mcp.servers.*.oauth: fixed",
+		"mcp.*.oauth: fixed",
+		"mcp.servers.*.environment: fixed",
+		"mcp.servers.*: fixed",
+		"mcp.*: fixed",
+		"mcp.*.environment: fixed",
+		"mcp.*.timeout: fixed",
+		"mcp.*.type|url|enabled|command: named",
+		"plugin|plugins: fixed, exact below",
+		"agent.*.permission|permissions: named, ordered group below",
+		"agent|command|instructions: named",
+	},
+}

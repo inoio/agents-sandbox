@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -46,6 +47,10 @@ type SessionFacts struct {
 	// StrictTransfer is the strict config transfer switch, under which an agent
 	// without a write-back has its secrets named in the launcher config by hand.
 	StrictTransfer bool
+	// Home and Baseline are the session's home and the managed baseline it was
+	// provisioned with, nil when none could be read.
+	Home     string
+	Baseline transfer.EffectFingerprint
 	// ConfiguredSecrets maps an env-var name to the secret the session ran with. A
 	// name it lacks is never scoped by attribution.
 	ConfiguredSecrets map[string]ConfiguredSecret
@@ -604,15 +609,46 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	return findings
 }
 
-// scannedSecrets returns the static credentials the scan stores itself: under
-// the strict write-back a config unit file's secrets are written with their
-// settings instead. Their claims still count for conflicts.
+// scannedSecrets returns the static credentials the scan stores itself. The
+// strict write-back stores the secrets of the config unit's settings a session
+// changed, so the scan leaves those out; their claims still count for conflicts.
+// It stores the others, and all of them without a baseline to compare with.
 func (s SessionFacts) scannedSecrets() []readback.Credential {
 	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
-	if !s.StrictTransfer || !writesBack {
+	if !s.StrictTransfer || !writesBack || s.Baseline == nil {
 		return s.ReadBack.Static
 	}
-	return outsideUnit(policy, s.ReadBack.Static)
+	effect := unitEffect(s.Home, policy)
+	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
+		return slices.Contains(policy.UnitFiles(), credential.Source) && !s.provisioned(effect, credential.Path)
+	})
+}
+
+// unitEffect is the merged config unit under home, without an entry when the
+// unit is refused.
+func unitEffect(home string, policy transfer.WriteBackPolicy) *configdecode.TransferDocument {
+	files, _ := transfer.ReadUnit(home, policy) // a refused read has no files
+	effect, _ := transfer.UnitEffect(policy, files)
+	return effect
+}
+
+// providerEntryDepth is the length of a provider entry's path, which holds the
+// key together with the settings that decide where it is sent.
+const providerEntryDepth = 2
+
+// provisioned reports whether the entry holding the credential at keyPath is as
+// the session was provisioned with it.
+func (s SessionFacts) provisioned(effect *configdecode.TransferDocument, keyPath []string) bool {
+	if effect == nil {
+		return false
+	}
+	entry := keyPath[:min(providerEntryDepth, len(keyPath))]
+	node := lookupTransferPath(effect, entry)
+	if node == nil {
+		return false
+	}
+	comparison, _ := s.Baseline.Compare(entry, node) // an error compares as changed
+	return comparison == transfer.NodeEqual
 }
 
 // outsideUnit returns the credentials that come from no file of the config unit.
