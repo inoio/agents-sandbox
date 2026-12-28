@@ -7,8 +7,8 @@ read_if: 'Working on #1227, #1459, #1461 or the host import; releasing or defaul
 
 The [goal](../specs/onboarding/learn-mode.md#intent) is that `provision-host-config: false` is enough. Safe means that no
 host credential is in the VM. Until the criterion below holds, the user activates learn mode: with
-`experimental.learn-mode`, or for one run with `run --learn` or `run --setup` (`--setup` still needs the setting in the
-code and the spec). The first-run menu needs the setting.
+`experimental.learn-mode`, or for one run with `run --learn` or `run --setup`. The first-run menu without flags needs
+the setting.
 
 ## Criterion for the default
 
