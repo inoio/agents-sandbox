@@ -201,8 +201,7 @@ asking again:
 - **Until step 9** programs are "not saved from here", and **until step 8** a changed endpoint and a new codex provider.
   Each policy names the paths it knows to run a program, with or without a reviewed row (codex's `notify`, for
   example), and steps 6 to 8 refuse them before the unknown-setting consent.
-- **From step 6** a provider's secret is stored only if the provider it comes from is saved by the same choice, or the
-  managed config already holds it with that endpoint and reference.
+- **From step 6** a provider's secret is stored only if the provider it comes from is saved by the same choice.
 - **Until step 8**, if an opencode2 session added a provider with a key, today's question about the whole proposal
   stays. Reviewed remote MCP servers and plugins keep that consent afterwards too. Saving a provider waits because
   secrets are saved today independently of the choice about their provider, and codex's rewrite of the token setting
