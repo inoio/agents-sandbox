@@ -586,9 +586,10 @@ offers four choices:
 
 If agents-sandbox could not record the starting point, it omits **Later** because there is no session from this run to
 keep. Ending the input (`Ctrl-D`) selects **Later** when a session was recorded; otherwise it selects **Review and save**.
-If you choose **Review and save** or **Save all** and accept nothing, a newly declined or otherwise unresolved proposal
-keeps the session for `config learn`. A finding skipped only because its unchanged decline was saved earlier does not
-keep the session by itself. A failed write keeps the session so you can retry it.
+With a recorded session, if you choose **Review and save** or **Save all** and accept nothing, a newly declined or
+otherwise unresolved proposal keeps the session for `config learn`. A finding skipped only because its unchanged decline
+was saved earlier does not keep the session by itself. A failed write also keeps the session so you can retry it. A run
+without a recorded session keeps nothing for later.
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
 means the client may pin certificates, may not trust the sandbox CA, or may have another TLS problem; the proxy cannot
