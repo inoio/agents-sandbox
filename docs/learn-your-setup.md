@@ -675,8 +675,9 @@ so every clone of it shares the same settings. It proposes:
   `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
   session to change it.
 
-  For both agents, a key written in the agent's config is stored as a secret only with the setting that holds it: one
-  question covers both, and a refused config, a setting that is left out or a declined question stores no key. If an
+  For both agents, a key the session added or changed in the agent's config is stored as a secret only with the setting
+  that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
+  no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
