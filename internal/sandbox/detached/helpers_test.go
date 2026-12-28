@@ -19,22 +19,20 @@ type nilResultDockerd struct {
 	readyCalls int
 }
 
-func (s *nilResultDockerd) Shell(
+func (s *nilResultDockerd) Exec(
 	ctx context.Context,
 	command string,
+	args []string,
 	req msb.ExecRequest,
 ) (msb.ShellResult, error) {
-	switch command {
-	case dockerdBinaryCheckCmd:
-		return msbtest.NewTestResult(true, 0, "", "", nil), nil
-	case dockerdReadyCmd:
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
 		s.readyCalls++
 		if s.readyCalls >= 2 {
 			return nil, nil //nolint:nilnil // models an SDK nil-result probe
 		}
-		return msbtest.NewTestResult(false, 1, "", "", nil), nil
+		return msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil), nil
 	}
-	return s.Sandbox.Shell(ctx, command, req)
+	return s.Sandbox.Exec(ctx, command, args, req)
 }
 
 // fakeAgent implements only the core Agent interface with no capabilities, so
@@ -127,14 +125,23 @@ func (s *dockerdStartSandbox) Shell(
 	_ msb.ExecRequest,
 ) (msb.ShellResult, error) {
 	s.calls = append(s.calls, command)
-	switch command {
-	case dockerdBinaryCheckCmd:
-		return msbtest.NewTestResult(true, 0, "", "", nil), nil
-	case dockerdReadyCmd:
-		s.readyCalls++
-		return msbtest.NewTestResult(s.readyCalls > 1, 0, "", "", nil), nil
-	}
 	return msbtest.NewTestResult(true, 0, "", "", nil), nil
+}
+
+func (s *dockerdStartSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.readyCalls++
+		if s.readyCalls <= 1 {
+			return msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil), nil
+		}
+		return msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil), nil
+	}
+	return s.Sandbox.Exec(ctx, command, args, req)
 }
 
 // existsErrorFS is a SandboxFS whose Exists fails while every other operation is
@@ -164,17 +171,26 @@ type countingSandbox struct {
 }
 
 func (s *countingSandbox) Shell(_ context.Context, command string, _ msb.ExecRequest) (msb.ShellResult, error) {
-	switch command {
-	case dockerdBinaryCheckCmd:
+	if command == dockerdBinaryCheckCmd {
 		return msbtest.NewTestResult(true, 0, "", "", nil), nil
-	case dockerdReadyCmd:
-		s.readyCalls++
-		if s.readyCalls > s.readyCallsBeforeHealthy {
-			return msbtest.NewTestResult(true, 0, "", "", nil), nil
-		}
-		return msbtest.NewTestResult(false, 1, "", "", nil), nil
 	}
 	return msbtest.NewTestResult(true, 0, "", "", nil), nil
+}
+
+func (s *countingSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.readyCalls++
+		if s.readyCalls > s.readyCallsBeforeHealthy {
+			return msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil), nil
+		}
+		return msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 func (s *countingSandbox) ExecDetached(

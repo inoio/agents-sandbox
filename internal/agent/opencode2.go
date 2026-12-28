@@ -129,13 +129,15 @@ func (opencode2Profile) DaemonHealthRequest() guest.HTTPRequest {
 	// the body (e.g. v2's UnauthorizedError) is kept for the probe's diagnostic
 	// detail instead of being swallowed.
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          "http://127.0.0.1:" + opencode2Port + "/api/info",
-		Header:       opencode2BasicAuthHeader(),
-		Body:         nil,
-		Timeout:      2 * time.Second,
-		FailOnStatus: false,
-		Include:      false,
+		Method:         http.MethodGet,
+		URL:            "http://127.0.0.1:" + opencode2Port + "/api/info",
+		Header:         opencode2BasicAuthHeader(),
+		Body:           nil,
+		Timeout:        2 * time.Second,
+		FailOnStatus:   false,
+		Include:        false,
+		JSONArrayCount: false,
+		UnixSocket:     "",
 	}
 }
 
@@ -163,13 +165,15 @@ func (opencode2Profile) DaemonHealthParse(stdout string) (bool, error) {
 func (opencode2Profile) DirectoryLoadRequest(target string) guest.HTTPRequest {
 	query := url.Values{"location[directory]": {target}}
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          opencode2ServerURL + "/api/plugin?" + query.Encode(),
-		Header:       opencode2BasicAuthHeader(),
-		Body:         nil,
-		Timeout:      5 * time.Second,
-		FailOnStatus: false,
-		Include:      false,
+		Method:         http.MethodGet,
+		URL:            opencode2ServerURL + "/api/plugin?" + query.Encode(),
+		Header:         opencode2BasicAuthHeader(),
+		Body:           nil,
+		Timeout:        5 * time.Second,
+		FailOnStatus:   false,
+		Include:        false,
+		JSONArrayCount: false,
+		UnixSocket:     "",
 	}
 }
 
@@ -203,13 +207,15 @@ const opencode2ServerURL = "http://127.0.0.1:" + opencode2Port
 func (opencode2Profile) WorktreeResolveRequest(target string) guest.HTTPRequest {
 	query := url.Values{"location[directory]": {target}}
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          opencode2ServerURL + "/api/location?" + query.Encode(),
-		Header:       opencode2BasicAuthHeader(),
-		Body:         nil,
-		Timeout:      30 * time.Second,
-		FailOnStatus: false,
-		Include:      true,
+		Method:         http.MethodGet,
+		URL:            opencode2ServerURL + "/api/location?" + query.Encode(),
+		Header:         opencode2BasicAuthHeader(),
+		Body:           nil,
+		Timeout:        30 * time.Second,
+		FailOnStatus:   false,
+		Include:        true,
+		JSONArrayCount: false,
+		UnixSocket:     "",
 	}
 }
 
@@ -241,13 +247,15 @@ func (opencode2Profile) WorktreeParseProject(stdout string) (WorktreeProject, bo
 func (opencode2Profile) WorktreeListRequest(project WorktreeProject) guest.HTTPRequest {
 	query := url.Values{"projectID": {project.ID}}
 	return guest.HTTPRequest{
-		Method:       http.MethodGet,
-		URL:          opencode2ServerURL + "/api/worktree?" + query.Encode(),
-		Header:       opencode2BasicAuthHeader(),
-		Body:         nil,
-		Timeout:      30 * time.Second,
-		FailOnStatus: false,
-		Include:      true,
+		Method:         http.MethodGet,
+		URL:            opencode2ServerURL + "/api/worktree?" + query.Encode(),
+		Header:         opencode2BasicAuthHeader(),
+		Body:           nil,
+		Timeout:        30 * time.Second,
+		FailOnStatus:   false,
+		Include:        true,
+		JSONArrayCount: false,
+		UnixSocket:     "",
 	}
 }
 
@@ -299,13 +307,15 @@ func (opencode2Profile) WorktreeCreateRequest(spec WorktreeSpec, project Worktre
 	header := opencode2BasicAuthHeader()
 	header.Set("Content-Type", "application/json")
 	return guest.HTTPRequest{
-		Method:       http.MethodPost,
-		URL:          opencode2ServerURL + "/api/worktree",
-		Header:       header,
-		Body:         body,
-		Timeout:      30 * time.Second,
-		FailOnStatus: false,
-		Include:      true,
+		Method:         http.MethodPost,
+		URL:            opencode2ServerURL + "/api/worktree",
+		Header:         header,
+		Body:           body,
+		Timeout:        30 * time.Second,
+		FailOnStatus:   false,
+		Include:        true,
+		JSONArrayCount: false,
+		UnixSocket:     "",
 	}
 }
 
@@ -372,13 +382,15 @@ func (opencode2Profile) AttachCommand(target string, args []string) string {
 func (opencode2Profile) EventStream() EventStreamSpec {
 	return EventStreamSpec{
 		StreamRequest: guest.HTTPRequest{
-			Method:       http.MethodGet,
-			URL:          opencode2ServerURL + "/api/event",
-			Header:       opencode2BasicAuthHeader(),
-			Body:         nil,
-			Timeout:      0,
-			FailOnStatus: false,
-			Include:      false,
+			Method:         http.MethodGet,
+			URL:            opencode2ServerURL + "/api/event",
+			Header:         opencode2BasicAuthHeader(),
+			Body:           nil,
+			Timeout:        0,
+			FailOnStatus:   false,
+			Include:        false,
+			JSONArrayCount: false,
+			UnixSocket:     "",
 		},
 		BusyEvents:         []string{"session.execution.started", "session.step.started"},
 		AwaitingInput:      []string{"permission.asked", "form.created"},
@@ -392,13 +404,15 @@ func (opencode2Profile) EventStream() EventStreamSpec {
 		InterruptedEvents:  []string{"session.execution.interrupted"},
 		SessionList: NewSessionList(
 			guest.HTTPRequest{
-				Method:       http.MethodGet,
-				URL:          opencode2ServerURL + "/api/session",
-				Header:       opencode2BasicAuthHeader(),
-				Body:         nil,
-				Timeout:      30 * time.Second,
-				FailOnStatus: true,
-				Include:      false,
+				Method:         http.MethodGet,
+				URL:            opencode2ServerURL + "/api/session",
+				Header:         opencode2BasicAuthHeader(),
+				Body:           nil,
+				Timeout:        30 * time.Second,
+				FailOnStatus:   true,
+				Include:        false,
+				JSONArrayCount: false,
+				UnixSocket:     "",
 			},
 			parseOpencodeV2SessionList,
 		),

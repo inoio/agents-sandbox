@@ -9,11 +9,25 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+// runningContainersExecKey is the exact guest-helper invocation the reaper
+// makes to list running containers over the default Docker Unix socket.
+const runningContainersExecKey = "/opt/agents-sandbox/libexec/agents-sandbox-guest " +
+	"http --method GET --unix-socket /var/run/docker.sock --timeout 5s " +
+	"--fail-on-status --json-array-count http://localhost/containers/json?all=false"
+
+func helperPresentSandbox(opts msbtest.SandboxOpts) msb.Sandbox {
+	if opts.FSValue == nil {
+		opts.FSValue = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+	}
+	return msbtest.NewMockSandbox(opts)
+}
 
 func TestReapOnLastClientDoesNotWaitForSessions(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
@@ -21,8 +35,8 @@ func TestReapOnLastClientDoesNotWaitForSessions(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		Name_:      "test-vm",
 		ShellCalls: &shellCalls,
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	ui := &termiotest.Mock{}
@@ -81,8 +95,8 @@ func TestReapOnLastClientCanceledContextStillWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	ui := &termiotest.Mock{}
@@ -103,8 +117,8 @@ func TestReapOnLastClientWarnsWhenContainersRunning(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})
 	ui := &termiotest.Mock{}
@@ -122,8 +136,12 @@ func TestReapOnLastClientWarnsWhenContainersRunning(t *testing.T) {
 func TestReapOnLastClientProbesRegardlessOfDockerSetting(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	var shellCalls []string
-	sb := &msbtest.MockSandbox{Name_: "test-vm", ShellCalls: &shellCalls}
+	var shellCalls, execCalls []string
+	sb := &msbtest.MockSandbox{
+		Name_:      "test-vm",
+		ShellCalls: &shellCalls,
+		ExecCalls:  &execCalls,
+	}
 	ui := &termiotest.Mock{}
 
 	reapOnLastClient(context.Background(),
@@ -131,8 +149,13 @@ func TestReapOnLastClientProbesRegardlessOfDockerSetting(t *testing.T) {
 		sb,
 		ui,
 	)
-	if !slices.Contains(shellCalls, runningContainersProbeCmd) {
-		t.Errorf("probe must run regardless of the docker setting, got shell calls %v", shellCalls)
+	if !slices.Contains(execCalls, runningContainersExecKey) {
+		t.Errorf("probe must run regardless of the docker setting, got exec calls %v", execCalls)
+	}
+	for _, call := range shellCalls {
+		if strings.Contains(call, "docker") {
+			t.Errorf("reaper invoked the guest docker CLI: %q", call)
+		}
 	}
 	if len(ui.WarnCalls) != 0 {
 		t.Errorf("an empty/failed probe must not warn, got %v", ui.WarnCalls)
@@ -154,55 +177,124 @@ func TestReapOnLastClientNoContainerProbeWhenSandboxNil(t *testing.T) {
 	}
 }
 
-// TestWarnRunningContainers covers the container probe: it warns only when the
-// command succeeds and reports at least one running container.
-func TestWarnRunningContainers(t *testing.T) {
+// TestParseRunningContainerCount pins the helper's count-only response and that
+// a malformed or negative count yields zero so the warning stays silent.
+func TestParseRunningContainerCount(t *testing.T) {
 	tests := []struct {
-		name     string
-		out      msb.ShellResult
-		shellErr error
-		wantWarn bool
+		name string
+		body string
+		want int
 	}{
-		{"containers", msbtest.NewTestResult(true, 0, "id1\nid2\n", "", nil), nil, true},
-		{"none", msbtest.NewTestResult(true, 0, "", "", nil), nil, false},
-		{"blank lines", msbtest.NewTestResult(true, 0, "\n  \n", "", nil), nil, false},
-		// A failed probe that still printed a container id must not warn: the
-		// exit status, not the output alone, decides.
-		{"probe failure with output", msbtest.NewTestResult(false, 1, "id1\n", "cannot connect", nil), nil, false},
-		{"nil result", nil, nil, false},
-		{"shell error", nil, errors.New("boom"), false},
+		{"count with newline", "2\n", 2},
+		{"count without newline", "1", 1},
+		{"zero", "0\n", 0},
+		{"negative", "-1\n", 0},
+		{"overflow", "99999999999999999999999999\n", 0},
+		{"empty", "", 0},
+		{"not a number", "id1\nid2\n", 0},
+		{"trailing text", "2 extra", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ui := &termiotest.Mock{}
-			sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
-				ShellOut: map[string]msb.ShellResult{runningContainersProbeCmd: tt.out},
-				ShellErr: tt.shellErr,
-			})
-			warnRunningContainers(context.Background(), sb, ui)
-			if got := len(ui.WarnCalls) > 0; got != tt.wantWarn {
-				t.Errorf("warn = %v (calls %v), want %v", got, ui.WarnCalls, tt.wantWarn)
-			}
-			if tt.wantWarn && !strings.Contains(ui.WarnCalls[0], "2") {
-				t.Errorf("warning must carry the container count, got %q", ui.WarnCalls[0])
+			if got := parseRunningContainerCount([]byte(tt.body)); got != tt.want {
+				t.Errorf("parseRunningContainerCount(%q) = %d, want %d", tt.body, got, tt.want)
 			}
 		})
 	}
 }
 
-// TestWarnRunningContainersShellErrorWithPartialResultDoesNotWarn pins the error
-// guard: an error from Shell must short-circuit before any output is counted,
-// even when a result is also returned.
-func TestWarnRunningContainersShellErrorWithPartialResultDoesNotWarn(t *testing.T) {
+// TestWarnRunningContainers covers the container probe: it warns only when the
+// Docker API answers 2xx with at least one running container.
+func TestWarnRunningContainers(t *testing.T) {
+	tests := []struct {
+		name     string
+		out      msb.ShellResult
+		execErr  error
+		wantWarn bool
+	}{
+		{
+			name:     "containers",
+			out:      msbtest.NewTestResult(true, 0, "2\n", "", nil),
+			wantWarn: true,
+		},
+		{"none", msbtest.NewTestResult(true, 0, "0\n", "", nil), nil, false},
+		{"malformed count", msbtest.NewTestResult(true, 0, "id1\nid2\n", "", nil), nil, false},
+		{"count with suffix", msbtest.NewTestResult(true, 0, "2x", "", nil), nil, false},
+		// A failed probe that still printed a count must not warn: the exit
+		// status, not the output alone, decides.
+		{
+			name: "probe failure with output",
+			out:  msbtest.NewTestResult(false, guest.ExitConnect, "1\n", "cannot connect", nil),
+		},
+		{
+			name: "non-2xx with output",
+			out:  msbtest.NewTestResult(false, guest.ExitHTTPStatus, "1\n", "HTTP status 503", nil),
+		},
+		{"nil result", nil, nil, false},
+		{"exec error", nil, errors.New("boom"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+			sb := helperPresentSandbox(msbtest.SandboxOpts{
+				ExecOut: map[string]msb.ShellResult{runningContainersExecKey: tt.out},
+				ExecErr: tt.execErr,
+			})
+			warnRunningContainers(context.Background(), sb, ui)
+			if got := len(ui.WarnCalls) > 0; got != tt.wantWarn {
+				t.Errorf("warn = %v (calls %v), want %v", got, ui.WarnCalls, tt.wantWarn)
+			}
+			if tt.wantWarn {
+				if len(ui.WarnCalls) == 0 || !strings.Contains(ui.WarnCalls[0], "2") {
+					t.Errorf("warning must carry the container count, got %q", ui.WarnCalls)
+				}
+			}
+		})
+	}
+}
+
+// TestWarnRunningContainersUsesDockerSocketAPI pins the transport: the reaper
+// probes the Docker API over its Unix socket through the guest helper, never
+// the guest docker CLI.
+func TestWarnRunningContainersUsesDockerSocketAPI(t *testing.T) {
+	ui := &termiotest.Mock{}
+	var execCalls, shellCalls []string
+	sb := &msbtest.MockSandbox{
+		ExecCalls:  &execCalls,
+		ShellCalls: &shellCalls,
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
+		},
+	}
+
+	warnRunningContainers(context.Background(), sb, ui)
+
+	if !slices.Equal(execCalls, []string{runningContainersExecKey}) {
+		t.Errorf("Exec calls = %v, want the Docker API probe", execCalls)
+	}
+	if len(shellCalls) != 0 {
+		t.Errorf("Shell calls = %v, want none", shellCalls)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "container") {
+		t.Errorf("warnings = %v, want one running-container warning", ui.WarnCalls)
+	}
+}
+
+// TestWarnRunningContainersExecErrorWithPartialResultDoesNotWarn pins the error
+// guard: an error from the helper must short-circuit before any output is
+// counted, even when a result is also returned.
+func TestWarnRunningContainersExecErrorWithPartialResultDoesNotWarn(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := errWithResultSandbox{
-		MockSandbox: &msbtest.MockSandbox{},
-		out:         msbtest.NewTestResult(true, 0, "id1\n", "", nil),
-		err:         errors.New("partial failure"),
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+		},
+		out: msbtest.NewTestResult(true, 0, "1\n", "", nil),
+		err: errors.New("partial failure"),
 	}
 	warnRunningContainers(context.Background(), sb, ui)
 	if len(ui.WarnCalls) != 0 {
-		t.Errorf("a Shell error must not warn even with a partial result, got %v", ui.WarnCalls)
+		t.Errorf("a helper error must not warn even with a partial result, got %v", ui.WarnCalls)
 	}
 }
 
@@ -213,8 +305,8 @@ func TestWarnRunningContainersShellErrorWithPartialResultDoesNotWarn(t *testing.
 func TestWarnRunningContainersCanceledContextStillWarns(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -46,13 +46,15 @@ var watchHostOpener = func(ctx context.Context, homeVolumePath string, sb msb.Sa
 func guestFetcher(sb msb.Sandbox) opener.GuestFetcher {
 	fetch := func(ctx context.Context, url string) ([]byte, error) {
 		request := guest.HTTPRequest{
-			Method:       http.MethodGet,
-			URL:          url,
-			Header:       nil,
-			Body:         nil,
-			Timeout:      110 * time.Second,
-			FailOnStatus: false,
-			Include:      true,
+			Method:         http.MethodGet,
+			URL:            url,
+			Header:         nil,
+			Body:           nil,
+			Timeout:        110 * time.Second,
+			FailOnStatus:   false,
+			Include:        true,
+			JSONArrayCount: false,
+			UnixSocket:     "",
 		}
 		return guesthelper.Do(ctx, sb, request)
 	}

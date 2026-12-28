@@ -349,11 +349,14 @@ the bound project; that script builds a `FROM scratch` image from the guest's st
 `dockerd`, runs it, and only then writes a random per-run ID and Docker version into the workspace. The
 host reads a regular marker file through the suite-rooted project handle with a 1 KiB bound and checks
 both values, so a symlink, special file, oversized result, stale marker, or stub reply cannot pass for a
-successful container run.
+successful container run. The project image also shadows `/usr/local/bin/docker` with a shim that records and
+refuses `info` and `ps` with a short or long quiet flag (`-q`, `--quiet`, including combined short flags),
+passing other commands through to the real CLI; the journey asserts that log is absent after quit, so a
+launcher probe cannot bypass the API path through the Docker CLI.
 The image uses no registry, and the journey needs no real provider or registry credentials. The
 launcher capability is harness-independent; opencode2 drives it, with the other profiles exempted.
 Other host assertions of guest-written project files use the same suite-rooted, symlink-rejecting reader
-with a 1 MiB bound; the Docker result uses its narrower limit.
+with a 1 MiB bound (including the Docker CLI probe log); the Docker result uses its narrower limit.
 
 ## Notifications (#791)
 

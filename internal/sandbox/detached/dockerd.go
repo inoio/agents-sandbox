@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 
 const (
 	dockerdBinaryCheckCmd = "command -v dockerd >/dev/null 2>&1"
-	dockerdReadyCmd       = "docker info"
 
 	// dockerdBinary is the engine executable whose presence enables Docker in
 	// the VM.
@@ -38,7 +38,12 @@ const (
 	dockerdDataRoot = "/var/lib/agents-sandbox/docker"
 	// dockerdDefaultSocket is where clients look when DOCKER_HOST is unset; it
 	// links to the rootless socket so they need no configuration.
-	dockerdDefaultSocket = "/var/run/docker.sock"
+	dockerdDefaultSocket = guest.DockerSocketPath
+
+	// dockerdReadyURL is the Docker API readiness endpoint queried over the
+	// default Unix socket. The host name is only the Host header; the helper
+	// dials the socket, never the network.
+	dockerdReadyURL = "http://localhost/_ping"
 
 	// dockerdTunCheckCmd verifies the rootless engine's networking device before
 	// the helper prepares its directories and default socket. It needs no device
@@ -238,10 +243,14 @@ func StartDockerdIfPresent(
 		return false, nil
 	}
 
+	resolvedTimeout := resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout)
 	err := ensureDetachedService(ctx, sb, ui, detachedService{
 		helper: dockerdHelper(),
 		probe: func(probeCtx context.Context) (bool, string) {
-			return probeHealthy(probeCtx, sb, dockerdReadyCmd)
+			return probeDockerdReady(probeCtx, sb, resolvedTimeout)
+		},
+		preCheckProbe: func(probeCtx context.Context) (bool, string, error) {
+			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout)
 		},
 		onUnhealthy: func(detail string) {
 			ui.Verbosef("dockerd not ready: %s", detail)
@@ -267,7 +276,7 @@ func StartDockerdIfPresent(
 		cleanup: func(cleanupCtx context.Context) error {
 			return cleanDockerdResidue(cleanupCtx, sb)
 		},
-		timeout:            resolvedReadyTimeout(readyTimeout, dockerdReadyTimeout),
+		timeout:            resolvedTimeout,
 		pollInterval:       dockerdPollInterval,
 		alreadyHealthyNote: "using already running dockerd",
 		readyNote:          "dockerd is ready",
@@ -275,6 +284,100 @@ func StartDockerdIfPresent(
 		cleanupNote:        "dockerd residue cleanup failed (continuing): %v",
 	})
 	return true, err
+}
+
+// dockerdReadyRequest is the Docker API readiness probe: GET /_ping over the
+// default Docker Unix socket, with any non-2xx response treated as unhealthy.
+func dockerdReadyRequest(timeout time.Duration) guest.HTTPRequest {
+	return guest.HTTPRequest{
+		Method:         http.MethodGet,
+		URL:            dockerdReadyURL,
+		Header:         nil,
+		Body:           nil,
+		Timeout:        timeout,
+		FailOnStatus:   true,
+		Include:        false,
+		JSONArrayCount: false,
+		UnixSocket:     dockerdDefaultSocket,
+	}
+}
+
+// probeDockerdReady reports whether the Docker API answers its readiness
+// endpoint within timeout. A missing socket or unresponsive daemon is unhealthy
+// with a diagnostic detail, never a fatal error.
+func probeDockerdReady(
+	ctx context.Context,
+	sb msb.Sandbox,
+	timeout time.Duration,
+) (bool, string) {
+	_, err := guesthelper.Do(ctx, sb, dockerdReadyRequest(timeout))
+	return classifyDockerdProbe(err)
+}
+
+// probeDockerdReadyForReuse is the idempotency pre-check: one GET /_ping
+// request budgeted to the readiness window, so a slow but working engine can
+// answer before setup fails. Only a connection or HTTP-status failure confirms
+// the engine is not serving and lets the caller replace it; every other probe
+// failure is inconclusive and refuses the pre-check with an error, so the
+// running engine is left untouched instead of being treated as unhealthy.
+// Caller cancellation returns its context error. A retained VM whose guest
+// helper predates --unix-socket is refused with recreation guidance rather
+// than treated as unhealthy, so a working engine is never stopped.
+func probeDockerdReadyForReuse(
+	ctx context.Context,
+	sb msb.Sandbox,
+	timeout time.Duration,
+) (bool, string, error) {
+	deadline := time.Now().Add(timeout)
+	if !time.Now().Before(deadline) {
+		return false, "", dockerdReuseInconclusiveError(
+			fmt.Errorf("readiness window %s expired: %w", timeout, context.DeadlineExceeded),
+		)
+	}
+	readyCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(timeout))
+	if ctx.Err() != nil {
+		_, detail := classifyDockerdProbe(err)
+		return false, detail, ctx.Err()
+	}
+	if err == nil {
+		return true, "", nil
+	}
+	if errors.Is(err, guesthelper.ErrUsage) {
+		return false, "", fmt.Errorf(
+			"project VM's guest helper lacks Unix-socket probe support; "+
+				"recreate the VM to adopt the current runner image: %w", err,
+		)
+	}
+	_, detail := classifyDockerdProbe(err)
+	if errors.Is(err, guesthelper.ErrConnect) || errors.Is(err, guesthelper.ErrHTTPStatus) {
+		return false, detail, nil
+	}
+	if readyCtx.Err() != nil {
+		return false, detail, dockerdReuseInconclusiveError(
+			fmt.Errorf("readiness window %s expired", timeout),
+		)
+	}
+	return false, detail, dockerdReuseInconclusiveError(err)
+}
+
+// dockerdReuseInconclusiveError reports that the reuse pre-check could not
+// determine whether the running engine is healthy, so it is left untouched.
+func dockerdReuseInconclusiveError(cause error) error {
+	return fmt.Errorf(
+		"dockerd readiness probe inconclusive; leaving the running engine untouched: %w",
+		cause,
+	)
+}
+
+// classifyDockerdProbe turns a Docker API probe error into the readiness
+// outcome.
+func classifyDockerdProbe(err error) (bool, string) {
+	if err != nil {
+		return false, fmt.Sprintf("dockerd readiness probe failed: %v", err)
+	}
+	return true, ""
 }
 
 // cleanDockerdResidue is a test seam for the best-effort cleanup before a
