@@ -9,12 +9,16 @@ nav_order: 55
 # How learn mode flows
 
 This page shows the typical learn mode flows as diagrams, one per flow, so you can see what happens on your host, what
-happens in the sandbox, and where settings and keys end up. The steps and the rules are in
+happens in the sandbox, and where settings and keys end up. The steps and the rules of what you can use today are in
 [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 
-> **Experimental:** Learn mode is experimental. The diagrams assume that the first-run menu is on
-> (`experimental.learn-mode: true`), that `experimental.strict-config-transfer` is `true`, and that
-> `provision-host-config` keeps its default, `false`.
+> **Note:** The diagrams show where learn mode is going. A step or choice marked **(planned)** is not in agents-sandbox
+> yet. The work is tracked in [issue 1227](https://github.com/inoio/agents-sandbox/issues/1227).
+
+> **Experimental:** Learn mode is experimental. Today you turn on the first-run menu with `experimental.learn-mode: true`
+> and the per-setting transfer with `experimental.strict-config-transfer: true`. Both are to be on by default
+> (planned). The diagrams assume that `provision-host-config` keeps its default, `false`, so your host files are not
+> copied into the sandbox.
 
 The diagrams use these names:
 
@@ -22,7 +26,7 @@ The diagrams use these names:
 | --- | --- |
 | Your host config | Your agent's own files on your host, such as `~/.claude`. agents-sandbox never changes them. |
 | agents-sandbox config | `~/.config/agents-sandbox`, on your host. |
-| Secrets | `env.secret.yaml` files, on your host. |
+| Secrets | The `env.secret.yaml` files in the agents-sandbox config, on your host. |
 | Home volume | The sandbox's home directory. It keeps what you and the agent change there. |
 
 ## First start: which way?
@@ -53,64 +57,66 @@ exists for opencode2, Claude Code, and Codex.
 sequenceDiagram
     actor You
     box Your host
-    participant H as Your host config
-    participant L as agents-sandbox
-    participant C as agents-sandbox config
-    participant K as Secrets
+    participant H as Your host<br/>config
+    participant L as agents-<br/>sandbox
+    participant C as Config and<br/>secrets
     end
     box Sandbox
-    participant V as Home volume and agent
+    participant V as Home volume<br/>and agent
     end
-    H->>L: Read and check the config
-    L->>You: This can be taken over. What do you want?
-    You->>L: Your choice, and a yes for each skill with scripts
-    L->>K: Keys
-    L->>C: Settings, with a placeholder instead of each key
-    L->>C: Instruction files and skills
-    C->>V: Start the sandbox with config and instructions
-    K-->>V: Placeholders only
+    H->>L: Read and check
+    L->>You: What do you want to take over?
+    You->>L: Your choice
+    L->>C: Settings, instructions, skills, keys
+    opt Host copy was switched on (planned)
+        L->>You: Switch the host copy off? (planned)
+        L->>You: Start with a new home volume? (planned)
+    end
+    C->>V: Start: config and instructions
+    C-->>V: Keys as placeholders only
     Note over You,V: Continues like way B from "You work"
 ```
 
-The real key stays on your host.
+A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
+The old home volume may still hold host credentials, which is why a new one is offered (planned).
 
 ## Way B: learn by using it
 
-This way applies when you set the agent up inside the sandbox. Your host config is not copied. When you exit,
-agents-sandbox offers to save what the session needed.
+This way applies when you set the agent up inside the sandbox. When you exit, agents-sandbox offers to save what the
+session needed.
 
 ```mermaid
 sequenceDiagram
     actor You
     box Your host
-    participant H as Your host config
-    participant L as agents-sandbox
-    participant C as agents-sandbox config
-    participant K as Secrets
+    participant L as agents-<br/>sandbox
+    participant C as Config and<br/>secrets
     end
     box Sandbox
-    participant V as Home volume and agent
+    participant V as Home volume<br/>and agent
     end
-    C->>V: Start the sandbox (often with little config)
-    You->>V: You work: sign in, pick a model, change settings
-    V->>L: Network requests pass through a proxy that records them
+    C->>V: Start (often with little config)
+    You->>V: You work: sign in, change settings
+    V->>L: Network requests, recorded by a proxy
     V->>L: The session ends
     L->>You: Save what agents-sandbox learned?
-    alt Review and save, or Save all
+    alt Review and save (default, planned), or Save all
         V->>L: Read what changed
-        L->>You: Proposals: config, secrets, network rules
-        You->>L: Answer the proposals
-        L->>K: Keys
-        L->>C: Settings and network rules
-    else Not now (preselected)
-        L->>L: Delete the session record and the network record
-        Note over V: Your changes stay in the home volume
+        L->>You: Choose setting by setting (planned)
+        You->>L: Your answers
+        L->>C: Settings, keys, network rules
+    else Later (planned)
+        L->>L: Keep the session for config learn (planned)
+    else Discard (planned)
+        L->>L: Forget the session (planned)
     end
 ```
 
-"Review and save" asks about each proposal. "Save all" saves them, and still asks about changes that need your explicit
-consent. For Codex, no setting is saved, only secrets and network rules. A sign-in you make in the sandbox stays in the
-home volume as a real token.
+Today the choices are "Review and save", "Save all" and "Not now". "Not now" is preselected and forgets the session.
+
+What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
+agents-sandbox config holds. A sign-in you make in the sandbox stays there as a real token.
+Codex settings are saved like those of the other agents (planned); today only its secrets and network rules are.
 
 ## Way C: configure it yourself
 
@@ -157,6 +163,9 @@ flowchart LR
 
 `agents-sandbox run --learn` starts a new learning session at any time. It follows way B.
 
+If the home volume may hold host files from an earlier host copy, agents-sandbox asks to start with a new one
+(planned).
+
 ## What the host import takes over
 
 This applies to way A, for opencode2, Claude Code, and Codex. The strict config transfer decides for each setting.
@@ -173,6 +182,21 @@ flowchart TD
 One kind of loosening is preselected, because you wrote it for that purpose: Claude Code's `permissions.allow` rules and
 its `acceptEdits` mode.
 
-Saving after a session has no choice per setting. One question covers the config changes and their keys, and a removed
-permission rule that restricts the agent can block saving them. The details are in
+## What a session saves
+
+This applies to way B, for opencode2, Claude Code, and Codex. You choose setting by setting from a numbered list
+(planned). Today one question covers all config changes, and Codex settings are not saved.
+
+```mermaid
+flowchart TD
+    A["A change from the session"] --> B{"What kind?"}
+    B -- "model, display and<br/>other harmless settings" --> S["Preselected (planned)"]
+    B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
+    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (planned)"]
+    B -- "runs a program" --> P["Add it by hand"]
+    B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
+```
+
+A new provider is saved for opencode2 today, and for Claude Code and Codex later (planned). opencode2's reviewed MCP
+servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in
 [What it proposes]({% link learn-your-setup.md %}#what-it-proposes).
