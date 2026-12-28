@@ -57,6 +57,9 @@ what the baseline recorded at that place.
 with its setting, before it. No setting chosen or authorized, no secret stored. Only a failed config write can leave the
 accepted secret behind, in the host's secret file; it is reported and a retry reuses it.
 
+**Group scopes (#1554, #1555).** Existing secret declarations are read only through `secretbinding` and `ConfigScopes`,
+with no scope walk of its own, so group declarations count once #1555 lands. Nothing is written to a group directory.
+
 **One format rule.** The managed file's name decides the format. `configdecode` already parses and encodes both.
 
 **One selection.** Import and save share the setting lines, their redaction and the numbered switching. Each keeps its own

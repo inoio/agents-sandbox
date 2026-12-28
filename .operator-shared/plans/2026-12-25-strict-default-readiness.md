@@ -78,6 +78,8 @@ question says that every repository gets them, secrets included, and that a repo
 repository. For opencode2, a new user-wide `opencode2/` makes every scope stop reading the legacy `opencode/` directory, so
 the choice is refused while the user config, any repository's directory in it, or this checkout still uses one. The question
 says that other checkouts were not checked.
+"For all repositories" means user-wide, with no group directory as a target (#1555). The question says that a group's
+config wins over it, as a repository's own does.
 
 ## Order
 
@@ -87,6 +89,9 @@ says that other checkouts were not checked.
 - Save 1, 2, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
   dialog's files.
 - The opt-in release needs save PR 1. Everything else can follow it.
+- From slice 1 of the group scopes (#1554) until #1555, learn mode and seeding do not see group secrets, so a per-slug
+  secret they write can override a group's without a warning. A release in that state, and the default switch (#1227),
+  waits for #1555 or documents the gap.
 
 Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I4 to I7 need a safety review.
 
