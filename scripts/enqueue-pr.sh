@@ -313,14 +313,16 @@ carry_backport_marker() {
   done < <(gh pr view "$pr" --json closingIssuesReferences -q '.closingIssuesReferences[].number' 2>/dev/null || true)
 }
 
-# enqueue_pr [retarget] resolves, waits for, and enqueues PR $pr. A non-empty
-# retarget (manual stack mode) moves it onto the default branch only after every
-# preflight and the check watch pass, immediately before the enqueue request, so
-# a failure leaves its base unchanged. It returns 0 when the PR was enqueued or
-# is already merged (merged then set to 1), and 1 otherwise.
+# enqueue_pr [retarget] resolves, waits for, and enqueues PR $pr. In manual
+# stack mode it retargets the PR onto the default branch after the early
+# no-write preflights but before the check watch and final review-gate read, so
+# both validate the landing base; a refusal after retargeting restores the
+# original base. It returns 0 when the PR was enqueued or is already merged
+# (merged then set to 1), and 1 otherwise.
 enqueue_pr() {
   local retarget="${1:-}"
   merged=0
+  retargeted_from=""
   printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
   if ! load_pr; then
     # A merged PR is the goal state, not a failure; a closed one is not.
@@ -337,7 +339,22 @@ enqueue_pr() {
   # The review gate is the second preflight: a non-trivial PR without a review of
   # its content is refused before the watch pays for the checks.
   refuse_if_unreviewed || return 1
+  if [[ -n "$retarget" ]]; then
+    retarget_onto_default || return 1
+    if [[ -n "$retargeted_from" ]]; then
+      if ! enqueue_after_retarget; then
+        restore_retargeted_base || true
+        return 1
+      fi
+      return 0
+    fi
+  fi
+  enqueue_after_retarget
+}
 
+# enqueue_after_retarget watches and re-reads the preflights for $pr on its
+# current base, then enqueues it.
+enqueue_after_retarget() {
   local head status
   if ((force)); then
     printf 'enqueue-pr: PR #%s: skipping check wait (--force)\n' "$pr"
@@ -354,11 +371,8 @@ enqueue_pr() {
   # Re-read after the watch: the decision can change while the checks run.
   refuse_if_changes_requested || return 1
   # A push during the watch moves the head, and a review at the old content no
-  # longer covers it, so the gate is re-read against the head just watched.
+  # longer covers it, so the gate is re-read against the head and landing base.
   refuse_if_unreviewed || return 1
-  if [[ -n "$retarget" ]]; then
-    retarget_onto_default || return 1
-  fi
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
   # Called under `||`, so set -e does not apply here: every step checks itself.
@@ -378,6 +392,20 @@ enqueue_pr() {
   # After the enqueue, so its `labeled` event cannot cancel the run the watch
   # above just observed. The issue label is the audit's durable record either way.
   carry_backport_marker || true
+}
+
+# restore_retargeted_base points a PR retargeted for enqueue back at its
+# predecessor branch after a refusal, so the failed run leaves it unchanged.
+restore_retargeted_base() {
+  [[ -n "$retargeted_from" ]] || return 0
+  if ! gh pr edit "$pr" --base "$retargeted_from" >/dev/null; then
+    printf 'enqueue-pr: PR #%s: could not restore its base to %s; it remains on %s\n' \
+      "$pr" "$retargeted_from" "$default_branch" >&2
+    return 1
+  fi
+  printf 'enqueue-pr: PR #%s: restored its base to %s\n' "$pr" "$retargeted_from"
+  retargeted_from=""
+  return 0
 }
 
 # merge_queue_fields PR: print the PR's `<state>\t<isInMergeQueue>`. `gh pr view`
@@ -471,6 +499,7 @@ wait_merged_all() {
 # enqueueing would take that PR along.
 retarget_onto_default() {
   local base
+  retargeted_from=""
   if ! base="$(gh pr view "$pr" --json baseRefName -q .baseRefName)" || [[ -z "$base" ]]; then
     printf 'enqueue-pr: PR #%s: could not read its base branch\n' "$pr" >&2
     return 1
@@ -483,6 +512,7 @@ retarget_onto_default() {
         "$pr" "$default_branch" "$base" >&2
       return 1
     fi
+    retargeted_from="$base"
     return 0
   fi
   printf 'enqueue-pr: PR #%s is based on %s, which is not the previous PR in the stack; land that first\n' \
