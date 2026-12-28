@@ -269,7 +269,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
 			return ensureImageStage(
-				ctx, client, dclient, session, &decision, assessment, &home, skipVM, ui,
+				ctx, client, dclient, session, &decision, &assessment, &home, skipVM, opts, ui,
 			)
 		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
@@ -350,9 +350,19 @@ func ensureVMStageWithKeepAlive(
 	opts options.RunOptions,
 	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, func() error, error) {
+	if err := markHostCopy(session.key, skipVM, opts); err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="VMBootConnected is the vm.VMBoot zero value"
+		return nil, vm.VMBootConnected, nil, err
+	}
 	sb, boot, err := ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="ensureVMStage returns a nil sandbox and the zero-value vm.VMBootConnected on every error (EnsureProjectVM returns both on error), so RETURN_ZERO of either is the identical value"
+		return sb, boot, nil, err
+	}
+	// A switch-off run can settle the marker between this run's early clear and
+	// its VM lock acquisition; re-clear it before setup copies host config.
+	if err = markHostCopy(session.key, skipVM, opts); err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="PrepareSandbox aborts this stage and returns nil with the error, so it discards sb and boot"
 		return sb, boot, nil, err
 	}
 	clearAdoptedPendingImage(session.key, imageInfo, boot, skipVM, ui)
@@ -664,30 +674,74 @@ func chooseAbsentImageUpgradePlan(
 }
 
 // ensureImageStage runs the ensure-image stage: it materializes the chosen
-// image target, commits a deferred fresh home from that image, and persists an
-// explicit don't-offer mark once the image and home are settled. skipVM never
-// writes the offered mark.
+// image target, commits a deferred fresh home from that image, persists an
+// explicit don't-offer mark once the image and home are settled, and settles
+// the question of an earlier host copy on the home volume. skipVM never writes
+// the offered mark or asks.
 func ensureImageStage(
 	ctx context.Context,
 	client msb.Client,
 	dclient docker.Client,
 	session sessionIdentity,
 	decision *imageDecision,
-	assessment reconfigAssessment,
+	assessment *reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
+	opts options.RunOptions,
 	ui homeUI,
 ) error {
-	if err := materializeImageDecision(ctx, dclient, session, decision, assessment, home, skipVM, ui); err != nil {
+	if err := materializeImageDecision(ctx, dclient, session, decision, *assessment, home, skipVM, ui); err != nil {
 		return err
 	}
 	if err := commitPendingFreshHome(ctx, client, session.key, decision.RunInfo, home, ui); err != nil {
 		return err
 	}
-	if !skipVM {
-		persistOfferedVersion(session.key, decision.OfferedVersion, ui)
+	if skipVM {
+		return nil
 	}
+	persistOfferedVersion(session.key, decision.OfferedVersion, ui)
+	if opts.ProvisionsHostConfig() {
+		return nil
+	}
+	return settleHostCopy(ctx, dclient, session.key, decision.RunInfo, home, &assessment.live, ui)
+}
+
+// settleHostCopy, for a run that copies no host config, offers to replace a home
+// volume that may still hold an earlier copy. A replacement or partial VM removal
+// invalidates the live VM facts read before the offer.
+func settleHostCopy(
+	ctx context.Context,
+	dclient docker.Client,
+	k state.Key,
+	imageInfo image.ImageInfo,
+	home *preparedHome,
+	live *liveProjectVM,
+	ui homeUI,
+) error {
+	offer, err := volume.OfferHomeWithoutHostCopy(ctx, dclient, k, imageInfo, ui)
+	if offer.Replaced {
+		*live = liveProjectVM{}
+	}
+	if !offer.Replaced {
+		return err
+	}
+	replacement, err := state.ReadState(k)
+	if err != nil {
+		return fmt.Errorf("read the new home volume: %w", err)
+	}
+	home.homeVolume = replacement.HomeVolume
+	home.homeState = *replacement
 	return nil
+}
+
+// markHostCopy records that the home volume may hold a host copy, for a run that
+// copies host config. It runs after any home action, which would otherwise hand
+// the run a volume recorded as never having had one.
+func markHostCopy(k state.Key, skipVM bool, opts options.RunOptions) error {
+	if skipVM || !opts.ProvisionsHostConfig() {
+		return nil
+	}
+	return volume.ForgetHostCopyAnswer(k)
 }
 
 // materializeImageDecision is the ensure-image stage: it materializes the

@@ -311,8 +311,31 @@ provision-host-config: true
 
 With it on, the whole host-config copy runs (for opencode2: `~/.config/opencode/**` and `auth.json`), while the snippet
 merge and `home:` mappings keep working. Leaving it off — the default — skips that copy entirely, so only the snippet
-merge and `home:` mappings apply. On the next run after turning provisioning off, previously drop-in-copied config and
-credential files are removed from existing home volumes so they cannot linger.
+merge and `home:` mappings apply.
+
+### Switching the drop-in copy off again
+
+Turning provisioning off does not wipe an existing home volume. On each setup, the main config is reconciled and other
+files in its config-file family are removed, except those your explicit `home:` mappings target; copied files outside that family may remain because the launcher keeps no
+inventory of the full host copy. Instead, `run` and `shell` offer a new home volume when the recorded one may hold a copy.
+That is every volume a run with provisioning on used, and every volume created by an earlier agents-sandbox version.
+
+The launcher asks while the selected agent has no running VM in this project; another agent's VM does not matter. A new home volume, as [`volume reset`]({% link commands.md %})
+creates it, holds nothing from the old one: no copied settings, no sessions, no logins, and no changes made in the
+sandbox. Settings and instruction files you want to keep can be imported from the host first, or afterwards with
+`agents-sandbox run --setup` ([experimental]({% link learn-your-setup.md %})); sessions and logins are not imported. For
+an agent other than your configured default, add `--agent <name>` to these commands.
+
+- If you confirm, a stopped VM of that agent is removed, with anything installed in it. The old volume is kept, with
+  everything in it; `agents-sandbox volume remove <name>` removes it now. `agents-sandbox volume prune` removes only eligible volumes, by
+  default no volume younger than seven days.
+- If you decline, the launcher does not ask about that volume again. `agents-sandbox volume reset` replaces it later.
+
+With a running VM of that agent, or one whose status cannot be read, without a terminal, with `--yes`, or while the volume has an
+unreviewed learning session, the launcher only warns and does not replace the volume; the normal setup still runs. An answer is also dropped with a warning if
+the project changed while the question was open, the project-VM lock is busy, or a removal fails before any VM was
+removed or found already gone. If a VM was removed or found already gone before a later removal fails, the run stops
+with an error naming the affected VMs and failed removal and telling you to run again; the old home volume remains.
 
 ### Authentication: file copy vs. env-secret
 
