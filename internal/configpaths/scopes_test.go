@@ -49,7 +49,11 @@ func groupScopeFixture(t *testing.T) (outerConfigDir, innerConfigDir string) {
 	t.Helper()
 	pinHostDirs(t)
 	configpathstest.WithRealConfigPaths(t)
-	home := physicalDir(t, os.Getenv("HOME"))
+	homePath, err := configpaths.Get().UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	home := physicalDir(t, homePath)
 	outer := filepath.Join(home, "projects")
 	inner := filepath.Join(outer, "group")
 	root := filepath.Join(inner, "proj")

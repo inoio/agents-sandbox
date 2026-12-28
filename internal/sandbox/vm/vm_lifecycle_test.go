@@ -151,6 +151,7 @@ func (relativeStatePaths) UserHomeDir() (string, error)         { return "home",
 func (relativeStatePaths) ProjectConfigDir() string             { return ".agents-sandbox" }
 func (relativeStatePaths) ProjectConfigDirAbs() string          { return "" }
 func (relativeStatePaths) IgnoredWorktreeConfigDir() string     { return "" }
+func (relativeStatePaths) WorkspaceRoot() string                { return "" }
 
 func (relativeStatePaths) ProjectDockerfile() string {
 	return filepath.Join(".agents-sandbox", "Dockerfile")

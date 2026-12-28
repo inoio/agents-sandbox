@@ -946,6 +946,7 @@ func TestScopeLabelNamesEveryScope(t *testing.T) {
 		configpaths.ScopeProject:     "project scope",
 		configpaths.ScopePerSlugUser: "per-slug user scope",
 		configpaths.ScopeGenericUser: "generic user scope",
+		configpaths.ScopeGroup:       "group scope",
 		configpaths.ScopeKind(99):    "config scope",
 	}
 	for kind, want := range labels {
@@ -1161,6 +1162,7 @@ func (noProjectConfigPaths) ProjectConfigDir() string         { return "" }
 func (noProjectConfigPaths) ProjectConfigDirAbs() string      { return "" }
 func (noProjectConfigPaths) ProjectDockerfile() string        { return "" }
 func (noProjectConfigPaths) IgnoredWorktreeConfigDir() string { return "" }
+func (noProjectConfigPaths) WorkspaceRoot() string            { return "" }
 
 // TestOwnerScopeWithoutAProjectConfigDirIsPerSlug pins that an unowned key maps
 // to the per-slug scope even when the project config dir does not resolve, so

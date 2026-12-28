@@ -2916,6 +2916,8 @@ func (p *projectDockerfilePaths) ProjectConfigDirAbs() string { return "" }
 
 func (p *projectDockerfilePaths) IgnoredWorktreeConfigDir() string { return "" }
 
+func (p *projectDockerfilePaths) WorkspaceRoot() string { return "" }
+
 // TestReadProjectDockerfileReadsOnlyTheApprovedBytes pins that the project
 // Dockerfile is read through the approval.
 func TestReadProjectDockerfileReadsOnlyTheApprovedBytes(t *testing.T) {

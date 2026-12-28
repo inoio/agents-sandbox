@@ -2084,6 +2084,7 @@ func (emptyConfigPaths) ProjectConfigDir() string         { return "" }
 func (emptyConfigPaths) ProjectConfigDirAbs() string      { return "" }
 func (emptyConfigPaths) ProjectDockerfile() string        { return "" }
 func (emptyConfigPaths) IgnoredWorktreeConfigDir() string { return "" }
+func (emptyConfigPaths) WorkspaceRoot() string            { return "" }
 
 // TestRefuseProjectOwnedKeyKeepsAKeyWithNoResolvedOwner pins that a per-slug
 // config write is allowed when no file layer owns its key, even when the

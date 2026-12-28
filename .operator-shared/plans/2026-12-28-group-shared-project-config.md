@@ -13,7 +13,7 @@ Slice 1 shares env and secrets across a directory group. Projects under the same
 
 ## Foundation
 
-This slice consumes the foundation contract in [group-shared env and secrets](2026-12-28-group-shared-env-secrets.md): group roots are inside canonical `$HOME`, outside any git checkout, anchored on `Identity.BindRoot`, ordered generic user < groups outer→inner < per-slug user < project, trusted user-layer config, and retained by `WithoutProjectLayer`.
+This slice consumes the foundation contract in [Config paths and scopes](../specs/configuration/config-scopes.md): group roots are inside canonical `$HOME`, outside any git checkout, anchored on `Identity.BindRoot`, ordered generic user < groups outer→inner < per-slug user < project, trusted user-layer config, and retained by `WithoutProjectLayer`.
 
 During slices 1 and 2, `ConfigScopesWithGroups` is the temporary opt-in helper and the old `ConfigScopes` remains group-free for later consumers. Slice 3 switches the remaining readers and removes the split.
 

@@ -121,6 +121,7 @@ func (l Launch) secretFiles() map[string][]string {
 // sharedBy says who loads the secret files of each config scope.
 var sharedBy = map[configpaths.ScopeKind]string{
 	configpaths.ScopeGenericUser: "shared by all your repositories",
+	configpaths.ScopeGroup:       "shared by projects in this directory group",
 	configpaths.ScopePerSlugUser: "shared by every clone and agent of this repository",
 	configpaths.ScopeProject:     "shared by every agent of this project",
 }

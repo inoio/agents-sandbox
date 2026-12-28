@@ -257,6 +257,45 @@ func assertNoSecretValues(t *testing.T, projection Projection, values ...string)
 	}
 }
 
+// TestComputeIgnoresGroupConfigFiles pins that the project-trust projection
+// reads only the project config dir: config, env, and secret files in an
+// ancestor group are not project-layer inputs and do not change its digest.
+func TestComputeIgnoresGroupConfigFiles(t *testing.T) {
+	home := t.TempDir()
+	groupDir := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	projectDir := filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	writeFile(t, filepath.Join(projectDir, "env"), "PROJECT_ONLY=1\n")
+	sources := Sources{
+		ProjectConfigDir:    projectDir,
+		CheckoutRoot:        projectRoot,
+		AgentConfigDirNames: []string{"opencode", "opencode2"},
+	}
+	before := compute(t, sources)
+
+	writeFile(t, filepath.Join(groupDir, "config.yaml"), "memory: 8G\n")
+	writeFile(t, filepath.Join(groupDir, "env"), "GROUP_ONLY=1\n")
+	writeFile(t, filepath.Join(groupDir, "env.secret.yaml"), "GROUP_KEY: {value: v, host: api.example.com}\n")
+	after := compute(t, sources)
+
+	if after.Digest() != before.Digest() {
+		t.Errorf("group config files changed the project projection digest")
+	}
+	for _, input := range after.Inputs {
+		if strings.HasPrefix(input.Path, groupDir+string(filepath.Separator)) {
+			t.Errorf("projection includes group input %q", input.Path)
+		}
+	}
+	if len(after.Inputs) != 1 || after.Inputs[0].Path != filepath.Join(projectDir, "env") {
+		t.Errorf("projection inputs = %+v, want only the project env file", after.Inputs)
+	}
+
+	empty := compute(t, Sources{ProjectConfigDir: "", CheckoutRoot: projectRoot})
+	if !empty.Empty() {
+		t.Errorf("Compute without a project config dir = %+v, want empty even with group files present", empty)
+	}
+}
+
 func TestComputeFileInputsAreTheirContent(t *testing.T) {
 	f := newProjectFixture(t)
 	dockerfile := f.write(t, "Dockerfile", "FROM base\nRUN make\n")

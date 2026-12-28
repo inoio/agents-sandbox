@@ -82,24 +82,57 @@ not read, so it cannot stop a run.
 > `host`/`hosts` explicitly and remove the field: the warning continues for as long as the field is set, whatever hosts
 > are declared. `agents-sandbox config harden` drops the field from a per-slug user secret in place and moves a secret in
 > the project scope to the per-slug user scope without it, keeping a custom `placeholder` either way; a secret in the
-> generic user scope (the top-level `env.secret.yaml`), and a secret that declares no hosts, are reported rather than
-> rewritten. Harden also leaves a secret with an empty `value` untouched and reports it, so remove the field from that
-> secret by hand.
+> generic user scope (the top-level `env.secret.yaml`), a project-group secret, and a secret that declares no hosts,
+> are reported rather than rewritten. Harden also leaves a secret with an empty `value` untouched and reports it, so
+> remove the field from that secret by hand.
+
+## Shared project groups
+
+A directory strictly inside your home that contains a `.agents-sandbox/` directory is a **project group**. Projects
+under that directory inherit the group's `env`, `env.secret`, and `env.secret.yaml`:
+
+```text
+~/projects/
+  group/
+    .agents-sandbox/
+      env.secret.yaml      # shared GITHUB_TOKEN
+    project-a/             # inherits it
+    project-b/             # inherits it
+  othergroup/
+    project-c/             # does not inherit it
+```
+
+Group rules:
+
+- The group directory must be strictly inside your home (`$HOME` itself is not a group), must contain an existing
+  `.agents-sandbox/` directory, and must be neither a git checkout or worktree root nor inside one. A symlinked
+  `.agents-sandbox` must resolve inside your home and outside the project's workspace directory.
+- Discovery walks the ancestors of the directory bound at `/workspace`: a checkout uses its root, a bare checkout uses
+  its bare root from any worktree (so a group enclosing the bare root applies, while the bare root's own
+  `.agents-sandbox` stays project config), and a worktree outside its checkout uses its own location.
+- Nested groups apply outer to inner, with the inner group winning. Per-slug user and project scopes still override
+  group values.
+- Group scopes are trusted user-level config: they are never part of project-config approval, and an unapproved project
+  config layer is left out while group scopes stay.
+- Project groups are currently read for `env`, `env.secret`, and `env.secret.yaml` only; other config files in a group
+  directory are not read yet.
 
 ## Precedence
 
-Secrets are read from three scopes — generic user, per-slug user, and project — and files are merged from lowest to
-highest precedence per key. The merge is tiered by format: **all** scopes' legacy `env.secret` entries are merged first
-in scope order, then **all** scopes' `env.secret.yaml` entries in scope order:
+Secrets are read from generic user, project-group (outer to inner), per-slug user, and project scopes, and files are
+merged from lowest to highest precedence per key. The merge is tiered by format: **all** scopes' legacy `env.secret`
+entries are merged first in scope order, then **all** scopes' `env.secret.yaml` entries in scope order:
 
 1. generic user `env.secret` (legacy `KEY=value@host`)
-2. per-slug user `env.secret` (legacy)
-3. project `env.secret` (legacy)
-4. generic user `env.secret.yaml`
-5. per-slug user `env.secret.yaml`
-6. project `env.secret.yaml`
+2. project-group `env.secret` (legacy, outer to inner)
+3. per-slug user `env.secret` (legacy)
+4. project `env.secret` (legacy)
+5. generic user `env.secret.yaml`
+6. project-group `env.secret.yaml` (outer to inner)
+7. per-slug user `env.secret.yaml`
+8. project `env.secret.yaml`
 
-A YAML entry always wins over a legacy entry for the same key, even across scopes — a generic user
+A YAML entry always wins over a legacy entry for the same key, even across scopes — a generic user or group
 `env.secret.yaml` overrides a project `env.secret`. Within a tier, a later scope wins. The YAML entry **fully
 replaces** the legacy entry's hosts — if a YAML entry omits `host`, `hosts`, and `allow_any_host_dangerous`, the
 resulting entry has no hosts and is dropped with a warning.
@@ -108,10 +141,14 @@ resulting entry has no hosts and is dropped with a warning.
 
 - `~/.config/agents-sandbox/env.secret` — generic user-level, legacy text format
 - `~/.config/agents-sandbox/env.secret.yaml` — generic user-level, structured YAML (or JSON)
+- `<group>/.agents-sandbox/env.secret` — project-group level (a directory strictly inside `$HOME`), legacy text format
+- `<group>/.agents-sandbox/env.secret.yaml` — project-group level, structured YAML (or JSON)
 - `~/.config/agents-sandbox/<slug>/env.secret` — per-slug user-level (repo slug, shared by every clone), legacy text format
 - `~/.config/agents-sandbox/<slug>/env.secret.yaml` — per-slug user-level, structured YAML (or JSON)
 - `.agents-sandbox/env.secret` — project-level, legacy text format
 - `.agents-sandbox/env.secret.yaml` — project-level, structured YAML (or JSON)
+
+The same scope order applies to the `env` files (`<group>/.agents-sandbox/env`, for example).
 
 ## Placeholder values
 

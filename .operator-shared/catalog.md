@@ -223,9 +223,6 @@
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode or transfer journey; changing a learn-mode flow.
-- `plans/2026-12-28-group-shared-env-secrets.md`, `plans/2026-12-28-group-shared-env-secrets-plan.md`
-  - Description: Slice 1 (#1554): group discovery, boundaries, staging helper, shared env/secrets.
-  - Read If: Group env/secrets, `WorkspaceRoot`, `ScopeGroup`, `ConfigScopesWithGroups`, bare/anchor rules.
 - `plans/2026-12-28-group-shared-project-config.md`, `plans/2026-12-28-group-shared-project-config-plan.md`
   - Description: Slice 2 (#1556): group launcher/agent/home/hooks readers+labels.
   - Read If: Group `config.yaml`, agent/home scopes, `ConfigSource` labels, `config paths` group rows.

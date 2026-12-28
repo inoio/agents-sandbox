@@ -34,6 +34,7 @@ the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spe
 | `~/.config/agents-sandbox/<slug>/<agent>/*`             | Per-project agent config dir, shared by every clone (see [Agent configuration]({% link configuration/agent.md %})) |
 
 `env` uses `KEY=value` format. `env.secret` uses `KEY=value@host` (see [Secrets]({% link configuration/secrets.md %})).
+Project-group `.agents-sandbox` directories are currently read for `env` and secret files only.
 
 Supported configuration formats/filenames: YAML (`config.yaml`, `config.yml`), JSON(`config.json`, `config.jsonc`, `config.json5`). The
 first one found is used. All three JSON extensions are parsed as JSON5, so they also accept comments and trailing commas.
@@ -420,9 +421,11 @@ Because the per-slug dir is keyed by the repo slug, it is shared by every clone 
 
 ## Environment variables
 
-Three files define environment variables passed to the sandbox, merged so later files win:
+These files define environment variables passed to the sandbox, merged so later scopes win:
 
 - `~/.config/agents-sandbox/env` — user-level, every project
+- `<group>/.agents-sandbox/env` — project-group level, shared by projects under a directory group (see
+  [Shared project groups]({% link configuration/secrets.md %}#shared-project-groups))
 - `~/.config/agents-sandbox/<slug>/env` — per-project (repo-slug), shared by every clone
 - `.agents-sandbox/env` — project-level, current project only
 
