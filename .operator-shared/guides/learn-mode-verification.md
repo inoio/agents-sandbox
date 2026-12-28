@@ -43,9 +43,9 @@ From the scratch project:
 ```
 
 Configure the harness inside the VM exactly as a user would (its own `/login`, a saved key, an endpoint), use it for
-one short turn if the case needs a request, then quit. Answer the learn exit prompt with **Discard** when only the
-classification is under test: the after-run has already analysed the session, and nothing is written to a scope. Use
-**Save all** for the leak check, so the write-back path runs too.
+one short turn if the case needs a request, then quit. Answer **Review and save** at the learn exit prompt to run the
+after-run classification; decline each proposal when only classification is under test, so nothing is written to a
+scope. **Later** and **Discard** skip the analysis. Use **Save all** for the leak check, so the write-back path runs too.
 
 For a store the harness writes only on a real login, complete that login; on a headless VM use the harness's
 paste-the-redirect-URL or authorization-code path. Record the agent version the image baked (`<agent> --version` in

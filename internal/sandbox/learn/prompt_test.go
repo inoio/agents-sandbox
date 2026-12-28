@@ -477,6 +477,16 @@ func TestChosenExitTakesEndOfInputAsLater(t *testing.T) {
 	require.Equal(t, exitLater, choice)
 }
 
+func TestChosenExitUsesReviewForEndOfInputWithoutRecordedSession(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", io.EOF }
+
+	choice, err := chosenExit(ui, "opencode", false)
+
+	require.NoError(t, err)
+	require.Equal(t, exitReview, choice)
+}
+
 // A nil or non-interactive UI asks nothing: the applier then prints its notice
 // and accepts nothing.
 func TestChosenExitWithoutATerminalIsAReview(t *testing.T) {
@@ -1535,6 +1545,24 @@ func TestFinishLaterGivesAPassiveSessionACapture(t *testing.T) {
 	requireKeptSession(t, key, ui)
 }
 
+func TestFinishLaterDoesNotClaimARetiredSessionWasKept(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		require.NoError(t, ClearSession(key), "simulate volume reset while the exit prompt is open")
+		return exitLater, nil
+	}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), UI: ui,
+	}))
+
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), "Kept this learning session.")
+}
+
 func TestFinishWithoutRecordedSessionCannotChooseLater(t *testing.T) {
 	for _, test := range []struct {
 		name         string
@@ -1670,6 +1698,85 @@ func TestKeepForLaterReportsACaptureItCannotKeep(t *testing.T) {
 			require.Empty(t, ui.InfoCalls)
 		})
 	}
+}
+
+func TestKeepForLaterStopsWhenItCannotRecordTheCapture(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	stateDirectory := filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent)
+	require.NoError(t, os.MkdirAll(stateDirectory, 0o700))
+	originalSave, originalWithSessionState := saveArtefact, withSessionState
+	t.Cleanup(func() { saveArtefact, withSessionState = originalSave, originalWithSessionState })
+	saveArtefact = channel.Save
+	withSessionState = func(state.Key, func(*state.HomeState, bool) (bool, error)) error {
+		corruptCaptureState(t, key)
+		return nil
+	}
+	ui := &termiotest.Mock{}
+
+	err := (&Run{startedAt: time.Now()}).keepForLater(
+		FinishInput{Key: key, Agent: key.Agent, UI: ui}, "", nil,
+	)
+
+	require.NoError(t, err)
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.Empty(t, ui.InfoCalls)
+}
+
+func TestKeepForLaterReportsSessionReadFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	stateFile := filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent, "state.yaml")
+	require.NoError(t, os.MkdirAll(stateFile, 0o700))
+	ui := &termiotest.Mock{}
+
+	err := (&Run{}).keepForLater(
+		FinishInput{Key: key, Agent: key.Agent, UI: ui}, filepath.Join(t.TempDir(), "capture.json"), nil,
+	)
+
+	require.ErrorContains(t, err, "check the learning session before keeping it")
+	require.ErrorIs(t, err, syscall.EISDIR)
+	require.Empty(t, ui.WarnCalls)
+	require.Empty(t, ui.InfoCalls)
+}
+
+func TestKeepForLaterRejectsAnAbsentSessionWithAZeroRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	ui := &termiotest.Mock{}
+
+	err := (&Run{}).keepForLater(
+		FinishInput{Key: key, Agent: key.Agent, UI: ui}, filepath.Join(t.TempDir(), "capture.json"), nil,
+	)
+
+	require.NoError(t, err)
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.Empty(t, ui.InfoCalls)
+}
+
+func TestKeepForLaterRejectsAReplacedSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	inspectedSession := state.LearnSession{
+		StartedAt:  time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC),
+		HomeVolume: "home",
+	}
+	replacement := inspectedSession
+	replacement.StartedAt = replacement.StartedAt.Add(time.Second)
+	require.NoError(t, state.WithHomeState(key, func(current *state.HomeState, _ bool) (bool, error) {
+		current.HomeVolume = inspectedSession.HomeVolume
+		current.Learn = &replacement
+		return true, nil
+	}))
+	ui := &termiotest.Mock{}
+
+	err := (&Run{record: inspectedSession}).keepForLater(
+		FinishInput{Key: key, Agent: key.Agent, UI: ui}, filepath.Join(t.TempDir(), "capture.json"), nil,
+	)
+
+	require.NoError(t, err)
+	require.True(t, warnContains(ui, "discarded"), "warnings = %q", ui.WarnCalls)
+	require.Empty(t, ui.InfoCalls)
 }
 
 func TestRunExitPromptReturnsItsChoiceAndReadsNothingBackUnlessReviewing(t *testing.T) {

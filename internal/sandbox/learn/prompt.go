@@ -277,9 +277,9 @@ func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 	return true
 }
 
-// keepForLater leaves the recorded session to config learn and says so. A
-// session without a capture would be offered at the next run as one that did
-// not finish, so a passive run saves its empty observation.
+// keepForLater confirms this run's record still exists before naming its
+// config learn command. A session without a capture would be offered at the
+// next run as one that did not finish, so a passive run saves its empty observation.
 func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learnapply.ApplyResult) error {
 	if artefactPath == "" {
 		//exhaustruct:ignore // a passive run observed nothing
@@ -295,6 +295,14 @@ func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learna
 			in.UI.Warnf("%s", sessionDiscarded)
 			return nil
 		}
+	}
+	recordedSession, pending, err := ReadSession(in.Key)
+	if err != nil {
+		return fmt.Errorf("check the learning session before keeping it: %w", err)
+	}
+	if !pending || !sameSession(&recordedSession, r.record) {
+		in.UI.Warnf("%s", sessionDiscarded)
+		return nil
 	}
 	if ApplyFailed(results) {
 		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
