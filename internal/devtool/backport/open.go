@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
+
+const gitCleanupTimeout = 5 * time.Second
 
 // OpenOptions are the resolved inputs for porting one pull request.
 type OpenOptions struct {
@@ -32,12 +35,12 @@ func RunOpenContext(
 	stdout, stderr io.Writer,
 ) int {
 	resolvedRepo, err := filepath.EvalSymlinks(options.Repo)
-	if err != nil || !git.IsRepository(resolvedRepo) {
+	if err != nil || !git.IsRepositoryContext(ctx, gitRunner, resolvedRepo) {
 		fmt.Fprintf(stderr, "open-backport-pr: not a git repository: %s\n", options.Repo)
 		return 1
 	}
 	options.Repo = resolvedRepo
-	releaseName, status := resolveOpenRelease(options, stderr)
+	releaseName, status := resolveOpenRelease(ctx, options, stderr)
 	if status != 0 {
 		return status
 	}
@@ -46,7 +49,9 @@ func RunOpenContext(
 	if status != 0 {
 		return status
 	}
-	commits, err := git.LogHashes(options.Repo, mergeOID+"^1.."+mergeOID)
+	commits, err := git.LogHashesContext(
+		ctx, gitRunner, options.Repo, mergeOID+"^1.."+mergeOID,
+	)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return git.ExitStatus(err)
@@ -55,7 +60,9 @@ func RunOpenContext(
 		fmt.Fprintf(stderr, "open-backport-pr: PR #%d has no commits to port\n", pullRequest)
 		return 1
 	}
-	portable, status := selectPortableCommits(options.Repo, commits, releaseName, stdout, stderr)
+	portable, status := selectPortableCommits(
+		ctx, options.Repo, commits, releaseName, stdout, stderr,
+	)
 	if status != 0 {
 		return status
 	}
@@ -69,7 +76,7 @@ func RunOpenContext(
 	}
 	backportBranch := BranchName(options.BranchPrefix, pullRequest, line)
 	subjects, status := cherryPickCommits(
-		options.Repo, portable, releaseName, backportBranch, stdout, stderr,
+		ctx, options.Repo, portable, releaseName, backportBranch, stdout, stderr,
 	)
 	if status != 0 {
 		return status
@@ -82,7 +89,7 @@ func RunOpenContext(
 		)
 		return 3
 	}
-	if _, status := runGit(options.Repo, stderr, "push", "-u", "origin", backportBranch); status != 0 {
+	if _, status := runGit(ctx, options.Repo, stderr, "push", "-u", "origin", backportBranch); status != 0 {
 		return status
 	}
 	body := PullRequestBody(subjects, pullRequest, options.TrackerIssue)
@@ -99,18 +106,26 @@ func RunOpenContext(
 	if backportNumber == "" {
 		return 0
 	}
-	return renameFragments(options, pullRequest, backportNumber, line, backportBranch, stderr)
+	return renameFragments(ctx, options, pullRequest, backportNumber, line, backportBranch, stderr)
 }
 
-func resolveOpenRelease(options OpenOptions, stderr io.Writer) (string, int) {
+func resolveOpenRelease(ctx context.Context, options OpenOptions, stderr io.Writer) (string, int) {
 	if options.ReleaseBranch != "" {
 		return options.ReleaseBranch, 0
 	}
-	branch, found, err := release.LatestBranch(options.Repo)
+	output, err := gitRunner.Run(
+		ctx,
+		options.Repo,
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/heads/release/*",
+		"refs/remotes/origin/release/*",
+	)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return "", git.ExitStatus(err)
 	}
+	branch, found := release.LatestBranchFromOutput(output)
 	if !found {
 		fmt.Fprintln(stderr, "open-backport-pr: no release branch to port onto")
 		return "", 1
@@ -135,22 +150,23 @@ func resolveMergeOID(ctx context.Context, pullRequest int, stderr io.Writer) (st
 }
 
 func selectPortableCommits(
+	ctx context.Context,
 	repo string,
 	commits []string,
 	releaseName string,
 	stdout, stderr io.Writer,
 ) ([]string, int) {
-	if _, status := runGit(repo, stderr, "fetch", "origin", releaseName); status != 0 {
+	if _, status := runGit(ctx, repo, stderr, "fetch", "origin", releaseName); status != 0 {
 		return nil, status
 	}
-	branchIDs, err := git.PatchIDs(repo, "origin/"+releaseName)
+	branchIDs, err := git.PatchIDsContext(ctx, gitRunner, repo, "origin/"+releaseName)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return nil, git.ExitStatus(err)
 	}
 	var portable []string
 	for _, sha := range commits {
-		patchID, err := git.PatchID(repo, sha)
+		patchID, err := git.PatchIDContext(ctx, gitRunner, repo, sha)
 		if err != nil {
 			writeGitFailure(stderr, err)
 			return nil, git.ExitStatus(err)
@@ -168,21 +184,28 @@ func selectPortableCommits(
 }
 
 func cherryPickCommits(
+	ctx context.Context,
 	repo string,
 	portable []string,
 	releaseName, backportBranch string,
 	stdout, stderr io.Writer,
 ) ([]string, int) {
 	if _, status := runGit(
-		repo, stderr, "checkout", "-b", backportBranch, "origin/"+releaseName,
+		ctx, repo, stderr, "checkout", "-b", backportBranch, "origin/"+releaseName,
 	); status != 0 {
 		return nil, status
 	}
 	var subjects []string
 	for _, sha := range portable {
-		output, err := git.Run(repo, "cherry-pick", "-x", sha)
+		output, err := gitRunner.Run(ctx, repo, "cherry-pick", "-x", sha)
 		if err != nil {
-			_, _ = git.Run(repo, "cherry-pick", "--abort")
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), gitCleanupTimeout)
+			_, _ = gitRunner.Run(cleanupCtx, repo, "cherry-pick", "--abort")
+			cancelCleanup()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				fmt.Fprintf(stderr, "open-backport-pr: %v\n", ctxErr)
+				return nil, 1
+			}
 			combined := output + git.Stderr(err)
 			if strings.Contains(strings.ToLower(combined), "is now empty") {
 				fmt.Fprintf(
@@ -200,26 +223,26 @@ func cherryPickCommits(
 			)
 			return nil, 1
 		}
-		subject, status := runGit(repo, stderr, "log", "-1", "--format=%s", sha)
+		subject, status := runGit(ctx, repo, stderr, "log", "-1", "--format=%s", sha)
 		if status != 0 {
 			return nil, status
 		}
 		subjects = append(subjects, subject)
 	}
 	if len(subjects) == 0 {
-		if _, status := runGit(repo, stderr, "checkout", "--quiet", "-"); status != 0 {
+		if _, status := runGit(ctx, repo, stderr, "checkout", "--quiet", "-"); status != 0 {
 			return nil, status
 		}
 		// gomutants:disable-next-line INTEGER_DECREMENT reason="runGit returns 0 or at least 1, and on 0 the early return is (nil, 0), the same empty result as the fall-through"
-		if _, status := runGit(repo, stderr, "branch", "-D", backportBranch); status != 0 {
+		if _, status := runGit(ctx, repo, stderr, "branch", "-D", backportBranch); status != 0 {
 			return nil, status
 		}
 	}
 	return subjects, 0
 }
 
-func runGit(repo string, stderr io.Writer, args ...string) (string, int) {
-	output, err := git.Run(repo, args...)
+func runGit(ctx context.Context, repo string, stderr io.Writer, args ...string) (string, int) {
+	output, err := gitRunner.Run(ctx, repo, args...)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return "", git.ExitStatus(err)
@@ -228,6 +251,7 @@ func runGit(repo string, stderr io.Writer, args ...string) (string, int) {
 }
 
 func renameFragments(
+	ctx context.Context,
 	options OpenOptions,
 	pullRequest int,
 	backportNumber, line, backportBranch string,
@@ -266,6 +290,7 @@ func renameFragments(
 		suffix := strings.TrimPrefix(fragmentName, prefix)
 		destination := fmt.Sprintf("%s.%s", backportNumber, suffix)
 		if _, status := runGit(
+			ctx,
 			options.Repo,
 			stderr,
 			"mv",
@@ -282,10 +307,11 @@ func renameFragments(
 	if !renamed {
 		return 0
 	}
-	if _, status := runGit(options.Repo, stderr, "add", "changelog.d"); status != 0 {
+	if _, status := runGit(ctx, options.Repo, stderr, "add", "changelog.d"); status != 0 {
 		return status
 	}
 	if _, status := runGit(
+		ctx,
 		options.Repo,
 		stderr,
 		"commit", "-q", "-m", "chore(changelog): name the backported fragment for this PR",
@@ -297,7 +323,7 @@ func renameFragments(
 		)
 		return 4
 	}
-	if _, status := runGit(options.Repo, stderr, "push", "origin", backportBranch); status != 0 {
+	if _, status := runGit(ctx, options.Repo, stderr, "push", "origin", backportBranch); status != 0 {
 		fmt.Fprintf(
 			stderr,
 			"open-backport-pr: could not push the renamed fragment for #%d; the PR is open but unrenamed\n",

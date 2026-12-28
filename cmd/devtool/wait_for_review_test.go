@@ -135,6 +135,7 @@ func TestRunWaitForReviewHelp(t *testing.T) {
 			"devtool wait-for-review <PR> <HEAD_SHA> [TIMEOUT_SECONDS]",
 			"Arguments:",
 			"TIMEOUT_SECONDS",
+			"not a strict upper bound",
 			"WAIT_FOR_REVIEW_POLL_SECONDS",
 			"DEVTOOL_REPO_ROOT",
 			"Exit status:",

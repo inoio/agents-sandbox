@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-
-	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func stubGitCommand(t *testing.T, fn func(string, ...string) (string, error)) {
@@ -289,7 +287,9 @@ func TestDefaultRunInputCommand(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "git")
 		script := "#!/bin/sh\nprintf 'patch-id-out\\n'\n"
-		testutil.WriteExecutable(t, path, []byte(script))
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
 		t.Setenv("PATH", dir)
 		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
 		if err != nil {
@@ -304,7 +304,9 @@ func TestDefaultRunInputCommand(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "git")
 		script := "#!/bin/sh\nIFS= read -r line || true\nprintf 'got:%s\\n' \"$line\"\n"
-		testutil.WriteExecutable(t, path, []byte(script))
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
 		t.Setenv("PATH", dir)
 		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
 		if err != nil {
@@ -319,7 +321,9 @@ func TestDefaultRunInputCommand(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "git")
 		script := "#!/bin/sh\nprintf 'fatal: patch-id failed\\n' >&2\nexit 5\n"
-		testutil.WriteExecutable(t, path, []byte(script))
+		if err := os.WriteFile(path, []byte(script), 0o750); err != nil {
+			t.Fatalf("write fake git: %v", err)
+		}
 		t.Setenv("PATH", dir)
 		output, err := defaultRunInputCommand("repo", "patch-stdin\n", "patch-id", "--stable")
 		if output != "" {

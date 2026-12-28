@@ -18,6 +18,17 @@ type Runner interface {
 // DefaultRunner returns the production git runner.
 func DefaultRunner() Runner { return productionRunner{} }
 
+type signaledCommandError struct {
+	*CommandError
+}
+
+func (e *signaledCommandError) Unwrap() error { return e.CommandError }
+
+func isSignaledCommandError(err error) bool {
+	_, ok := errors.AsType[*signaledCommandError](err)
+	return ok
+}
+
 var procRun = proc.Run
 
 type productionRunner struct{}
@@ -35,11 +46,73 @@ func runWithProc(ctx context.Context, repo string, stdin []byte, args []string) 
 	output, err := procRun(ctx, fullArgs, proc.Options{Dir: "", Env: nil, Stdin: stdin, Grace: 0})
 	if err != nil {
 		if commandErr, ok := errors.AsType[*proc.Error](err); ok {
-			return "", &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
+			converted := &CommandError{Stderr: commandErr.Stderr, ExitCode: commandErr.ExitCode}
+			if commandErr.Signaled {
+				return "", &signaledCommandError{CommandError: converted}
+			}
+			return "", converted
 		}
 		return "", err
 	}
 	return strings.TrimRight(output.Stdout, "\n"), nil
+}
+
+// IsRepositoryContext reports whether repo is inside a git work tree.
+func IsRepositoryContext(ctx context.Context, runner Runner, repo string) bool {
+	_, err := runner.Run(ctx, repo, "rev-parse", "--git-dir")
+	return err == nil
+}
+
+// LogHashesContext returns the non-merge commit hashes in a git revision
+// range, in reverse chronological order as git emits them.
+func LogHashesContext(ctx context.Context, runner Runner, repo, revision string) ([]string, error) {
+	output, err := runner.Run(ctx, repo, "log", "--no-merges", "--reverse", "--format=%H", revision)
+	if err != nil {
+		return nil, err
+	}
+	return nonEmptyLines(output), nil
+}
+
+// PatchIDsContext returns the set of stable patch-ids in the commits reachable
+// from revision, excluding merges.
+func PatchIDsContext(ctx context.Context, runner Runner, repo, revision string) (map[string]struct{}, error) {
+	patches, err := runner.Run(ctx, repo, "log", "-p", "--no-merges", revision)
+	if err != nil {
+		return nil, err
+	}
+	output, err := runner.RunInput(ctx, repo, patches, "patch-id", "--stable")
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{})
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		ids[fields[0]] = struct{}{}
+	}
+	return ids, nil
+}
+
+// PatchIDContext returns the stable patch-id of object, or an empty string
+// when the object changes nothing.
+func PatchIDContext(ctx context.Context, runner Runner, repo, object string) (string, error) {
+	patch, err := runner.Run(ctx, repo, "show", object)
+	if err != nil {
+		return "", err
+	}
+	output, err := runner.RunInput(ctx, repo, patch, "patch-id", "--stable")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			return fields[0], nil
+		}
+	}
+	return "", nil
 }
 
 // CommitExistsContext reports whether object resolves to a commit.
@@ -125,6 +198,7 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 			return "", false, ctxErr
 		}
 		if commandErr, ok := errors.AsType[*CommandError](err); ok &&
+			!isSignaledCommandError(err) &&
 			commandErr.ExitCode == 1 &&
 			strings.TrimSpace(commandErr.Stderr) == "" {
 			return "", false, nil

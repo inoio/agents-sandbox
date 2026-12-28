@@ -1,7 +1,9 @@
 package scripts
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -10,6 +12,21 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+func startLauncherCommand(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launcher: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(
+			-cmd.Process.Pid,
+			syscall.SIGKILL,
+		) //testenv:allow reaps the launcher process group the test started
+		_ = cmd.Wait()
+	})
+}
 
 // TestDevtoolLauncherPropagatesExternalExecutable pins that the launcher
 // resolves an explicit DEVTOOL path as one word even under a checkout path
@@ -178,9 +195,7 @@ chmod +x "$out"
 		"LAUNCHER_TEST_STARTED": started,
 		"LAUNCHER_TEST_SIGNAL":  signaled,
 	}, launcherPath, "wait-for-review", "42", strings.Repeat("a", 40))
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start launcher: %v", err)
-	}
+	startLauncherCommand(t, cmd)
 	waitFor(t, "the built child to start", func() bool {
 		_, err := os.Stat(started)
 		return err == nil
@@ -197,5 +212,157 @@ chmod +x "$out"
 	}
 	if got := strings.TrimSpace(string(data)); got != "term" {
 		t.Fatalf("child received %q, want term", got)
+	}
+}
+
+// TestDevtoolLauncherStopsForegroundCommandOnCtrlC pins that a non-cancellation
+// command keeps normal foreground Ctrl+C delivery, stopping the launcher and
+// its git subprocess instead of leaving the child blocking on ignored SIGINT.
+func TestDevtoolLauncherStopsForegroundCommandOnCtrlC(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o750); err != nil {
+		t.Fatalf("create repo dir: %v", err)
+	}
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
+		t.Fatalf("create bin dir: %v", err)
+	}
+	realBinary := devtoolBinary(t)
+	testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+cp "$FAKE_GO_BINARY_SOURCE" "$out"
+`))
+	testutil.WriteExecutable(t, filepath.Join(binDir, "git"), []byte(`#!/bin/sh
+echo started > "$CTRLC_STARTED"
+trap 'echo stopped > "$CTRLC_STOPPED"; exit 130' INT TERM
+while :; do sleep 1; done
+`))
+	started := filepath.Join(root, "started")
+	stopped := filepath.Join(root, "stopped")
+	cmd := scriptCommand(t, repoDir, map[string]string{
+		"DEVTOOL":               "",
+		"DEVTOOL_REPO_ROOT":     "",
+		"FAKE_GO_BINARY_SOURCE": realBinary,
+		"PATH": binDir + string(
+			os.PathListSeparator,
+		) + os.Getenv(
+			"PATH",
+		), //testenv:allow the launcher build invokes go and git from PATH
+		"CTRLC_STARTED": started,
+		"CTRLC_STOPPED": stopped,
+	}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"), "changed-files", "local")
+	startLauncherCommand(t, cmd)
+	waitFor(t, "the foreground git child to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	if err := syscall.Kill(
+		-cmd.Process.Pid,
+		syscall.SIGINT,
+	); err != nil { //testenv:allow simulates terminal Ctrl+C to the test's launcher group
+		t.Fatalf("send SIGINT to launcher group: %v", err)
+	}
+	if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 130 {
+		t.Fatalf("launcher exit status = %d, want 130", status)
+	}
+	data, err := os.ReadFile(stopped)
+	if err != nil {
+		t.Fatalf("read foreground child stop marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "stopped" {
+		t.Fatalf("foreground child marker = %q, want stopped", got)
+	}
+}
+
+// TestDevtoolLauncherPreservesStdin pins that both the foreground and the
+// background cancellation-aware launch paths preserve standard input, so
+// --body-file /dev/stdin keeps working through the launcher.
+func TestDevtoolLauncherPreservesStdin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "background cancellation-aware command",
+			args: []string{"wait-for-review", "42", strings.Repeat("a", 40)},
+		},
+		{name: "foreground command", args: []string{"changed-files", "local"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			binDir := filepath.Join(root, "bin")
+			if err := os.MkdirAll(binDir, 0o750); err != nil {
+				t.Fatalf("create bin dir: %v", err)
+			}
+			testutil.WriteExecutable(t, filepath.Join(binDir, "go"), []byte(`#!/bin/sh
+out=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o)
+		out=$2
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+cat >"$out" <<'BINARY'
+#!/bin/sh
+cat
+BINARY
+chmod +x "$out"
+`))
+			stdinPath := filepath.Join(root, "body.md")
+			if err := os.WriteFile(stdinPath, []byte("review body\n"), 0o600); err != nil {
+				t.Fatalf("write stdin fixture: %v", err)
+			}
+			stdinFile, err := os.Open(stdinPath)
+			if err != nil {
+				t.Fatalf("open stdin fixture: %v", err)
+			}
+			t.Cleanup(func() { _ = stdinFile.Close() })
+			cmd := scriptCommand(t, root, map[string]string{
+				"DEVTOOL":           "",
+				"DEVTOOL_REPO_ROOT": "",
+				"PATH": binDir + string(
+					os.PathListSeparator,
+				) + os.Getenv(
+					"PATH",
+				), //testenv:allow the launcher build invokes go from PATH
+			}, filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"), tc.args...)
+			cmd.Stdin = stdinFile
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start launcher: %v", err)
+			}
+			if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 0 {
+				t.Fatalf(
+					"launcher status = %d, want 0; stderr=%q",
+					status,
+					stderr.String(),
+				)
+			}
+			if stdout.String() != "review body\n" {
+				t.Fatalf("stdout = %q, want the stdin body", stdout.String())
+			}
+		})
 	}
 }

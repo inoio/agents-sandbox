@@ -102,9 +102,12 @@ func (w *waitReviewRun) wait() int {
 		if exit, done := w.pollHeadMoved(); done {
 			return exit
 		}
-		status := w.runGate()
+		status, childErr := w.runGate()
 		if w.ctx.Err() != nil {
 			return waitOutcomeTimeout
+		}
+		if childErr != nil && status != gatePassExit && !waitReviewReportedAtHead(w.lastVerdict) {
+			return w.reportTimeout()
 		}
 		var exit int
 		var done bool
@@ -244,7 +247,7 @@ func (w *waitReviewRun) readHeadTime() string {
 	return headTime
 }
 
-func (w *waitReviewRun) runGate() int {
+func (w *waitReviewRun) runGate() (int, error) {
 	var output strings.Builder
 	childCtx, cancel := context.WithTimeout(w.ctx, w.deadline.ChildBudget())
 	status := w.gate(
@@ -254,9 +257,10 @@ func (w *waitReviewRun) runGate() int {
 		&output,
 		&output,
 	)
+	childErr := childCtx.Err()
 	cancel()
 	w.lastVerdict = strings.TrimRight(output.String(), "\n")
-	return status
+	return status, childErr
 }
 
 func (w *waitReviewRun) confirmHead() (bool, string) {

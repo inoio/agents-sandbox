@@ -16,23 +16,95 @@ import (
 
 func stubGH(t *testing.T, handler func(args []string) (string, error)) {
 	t.Helper()
-	previous := ghRunner
-	ghRunner = gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+	stubGHContext(t, func(_ context.Context, args []string) (string, error) {
 		return handler(args)
+	})
+}
+
+func stubGHContext(
+	t *testing.T,
+	handler func(ctx context.Context, args []string) (string, error),
+) {
+	t.Helper()
+	previous := ghRunner
+	ghRunner = gh.RunnerFunc(func(ctx context.Context, args ...string) (string, error) {
+		return handler(ctx, args)
 	})
 	t.Cleanup(func() { ghRunner = previous })
 }
 
+type handlerGitRunner struct {
+	run   func(ctx context.Context, repo string, args ...string) (string, error)
+	input func(ctx context.Context, repo, input string, args ...string) (string, error)
+}
+
+func (r handlerGitRunner) Run(
+	ctx context.Context,
+	repo string,
+	args ...string,
+) (string, error) {
+	if r.run == nil {
+		panic("unexpected git Run call")
+	}
+	return r.run(ctx, repo, args...)
+}
+
+func (r handlerGitRunner) RunInput(
+	ctx context.Context,
+	repo, input string,
+	args ...string,
+) (string, error) {
+	if r.input == nil {
+		panic("unexpected git RunInput call")
+	}
+	return r.input(ctx, repo, input, args...)
+}
+
 func stubGit(t *testing.T, handler func(repo string, args ...string) (string, error)) {
 	t.Helper()
-	previous := git.SetCommand(handler)
-	t.Cleanup(func() { git.SetCommand(previous) })
+	stubGitContext(t, func(_ context.Context, repo string, args ...string) (string, error) {
+		return handler(repo, args...)
+	})
+}
+
+func stubGitContext(
+	t *testing.T,
+	handler func(ctx context.Context, repo string, args ...string) (string, error),
+) {
+	t.Helper()
+	previous := gitRunner
+	next := handlerGitRunner{}
+	if existing, ok := previous.(handlerGitRunner); ok {
+		next = existing
+	}
+	next.run = handler
+	gitRunner = next
+	t.Cleanup(func() { gitRunner = previous })
 }
 
 func stubGitInput(t *testing.T, handler func(repo, input string, args ...string) (string, error)) {
 	t.Helper()
-	previous := git.SetInputCommand(handler)
-	t.Cleanup(func() { git.SetInputCommand(previous) })
+	stubGitInputContext(
+		t,
+		func(_ context.Context, repo, input string, args ...string) (string, error) {
+			return handler(repo, input, args...)
+		},
+	)
+}
+
+func stubGitInputContext(
+	t *testing.T,
+	handler func(ctx context.Context, repo, input string, args ...string) (string, error),
+) {
+	t.Helper()
+	previous := gitRunner
+	next := handlerGitRunner{}
+	if existing, ok := previous.(handlerGitRunner); ok {
+		next = existing
+	}
+	next.input = handler
+	gitRunner = next
+	t.Cleanup(func() { gitRunner = previous })
 }
 
 func auditDefaults() AuditOptions {
@@ -879,7 +951,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 
 	t.Run("empty merge commit", func(t *testing.T) {
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull(""), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull(""), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 0 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 0)", missing, status)
 		}
@@ -894,7 +968,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -913,7 +989,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -938,7 +1016,9 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 0 || status != 2 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (0, 2)", missing, status)
 		}
@@ -974,9 +1054,144 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		var stderr bytes.Buffer
-		missing, status := missingCommitCount("repo", newPull("m7"), map[string]struct{}{}, &stderr)
+		missing, status := missingCommitCount(
+			context.Background(), "repo", newPull("m7"), map[string]struct{}{}, &stderr,
+		)
 		if missing != 1 || status != 0 {
 			t.Fatalf("missingCommitCount = (%d, %d), want (1, 0)", missing, status)
 		}
 	})
+}
+
+func TestRunAuditContextThreadsContext(t *testing.T) {
+	ctx := context.WithValue(context.Background(), contextProbeKey{}, "run-audit")
+	var gitContexts, ghContexts, inputContexts []context.Context
+	stubGHContext(t, func(callCtx context.Context, args []string) (string, error) {
+		ghContexts = append(ghContexts, callCtx)
+		call := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(call, "pr list --state merged --base main"):
+			return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
+		case strings.HasPrefix(call, "issue list "):
+			return `[]`, nil
+		case strings.HasPrefix(call, "pr list --state open --base release/0.1"):
+			return `[]`, nil
+		case strings.HasPrefix(call, "pr list --state merged --base release/0.1"):
+			return `[]`, nil
+		}
+		t.Fatalf("unexpected gh call: %s", call)
+		return "", nil
+	})
+	stubGitContext(t, func(callCtx context.Context, repo string, args ...string) (string, error) {
+		gitContexts = append(gitContexts, callCtx)
+		switch strings.Join(args, " ") {
+		case "rev-parse --git-dir":
+			return ".git", nil
+		case "for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*":
+			return "refs/heads/release/0.1\n", nil
+		case "log -p --no-merges refs/heads/release/0.1":
+			return "diff\n", nil
+		case "cat-file -e m7^{commit}":
+			return "", nil
+		case "log --no-merges --reverse --format=%H m7^1..m7":
+			return "c1\n", nil
+		case "show c1":
+			return "patch-c1\n", nil
+		}
+		t.Fatalf("unexpected git command: repo=%q args=%v", repo, args)
+		return "", nil
+	})
+	stubGitInputContext(
+		t,
+		func(
+			callCtx context.Context,
+			repo, input string,
+			args ...string,
+		) (string, error) {
+			inputContexts = append(inputContexts, callCtx)
+			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
+				t.Fatalf("unexpected git input args: %v", args)
+			}
+			switch input {
+			case "diff\n", "patch-c1\n":
+				return "id-present sha\n", nil
+			}
+			t.Fatalf("unexpected git input: repo=%q input=%q", repo, input)
+			return "", nil
+		},
+	)
+	var stdout, stderr bytes.Buffer
+	status := RunAuditContext(ctx, auditDefaults(), &stdout, &stderr)
+	assertAuditStatus(t, status, 0, stdout.String(), stderr.String())
+	if len(gitContexts) == 0 || len(ghContexts) == 0 || len(inputContexts) == 0 {
+		t.Fatalf(
+			"contexts = git %d gh %d input %d, want all calls recorded",
+			len(gitContexts),
+			len(ghContexts),
+			len(inputContexts),
+		)
+	}
+	for i, callCtx := range append(append(gitContexts, ghContexts...), inputContexts...) {
+		if got := callCtx.Value(contextProbeKey{}); got != "run-audit" {
+			t.Errorf("call %d context marker = %v, want run-audit", i, got)
+		}
+	}
+}
+
+func TestRunAuditContextCancellationStopsBeforeLaterWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var gitCalls, ghCalls []string
+	stubGHContext(t, func(_ context.Context, args []string) (string, error) {
+		call := strings.Join(args, " ")
+		ghCalls = append(ghCalls, call)
+		switch {
+		case strings.HasPrefix(call, "pr list --state merged --base main"):
+			return `[{"number":7,"title":"Fix","url":"u7","mergedAt":"2020-01-01T00:00:00Z","mergeCommit":{"oid":"m7"}}]`, nil
+		case strings.HasPrefix(call, "issue list "):
+			return `[]`, nil
+		}
+		t.Fatalf("unexpected gh call after cancellation: %s", call)
+		return "", nil
+	})
+	stubGitContext(t, func(callCtx context.Context, repo string, args ...string) (string, error) {
+		command := strings.Join(args, " ")
+		gitCalls = append(gitCalls, command)
+		switch command {
+		case "rev-parse --git-dir":
+			return ".git", nil
+		case "for-each-ref --format=%(refname) refs/heads/release/* refs/remotes/origin/release/*":
+			return "refs/heads/release/0.1\n", nil
+		case "log -p --no-merges refs/heads/release/0.1":
+			cancel()
+			return "", callCtx.Err()
+		}
+		t.Fatalf("unexpected git command after cancellation: repo=%q args=%v", repo, args)
+		return "", nil
+	})
+	stubGitInputContext(t, func(
+		context.Context,
+		string,
+		string,
+		...string,
+	) (string, error) {
+		t.Fatal("patch-id ran after cancellation")
+		return "", nil
+	})
+	var stdout, stderr bytes.Buffer
+	status := RunAuditContext(ctx, auditDefaults(), &stdout, &stderr)
+	if status == 0 {
+		t.Fatal("status = 0, want failure after cancellation")
+	}
+	for _, call := range gitCalls {
+		if strings.HasPrefix(call, "cat-file ") || strings.HasPrefix(call, "show ") ||
+			strings.HasPrefix(call, "log --no-merges --reverse") {
+			t.Errorf("cancelled audit still ran git %q", call)
+		}
+	}
+	for _, call := range ghCalls {
+		if strings.Contains(call, "--state open") || strings.Contains(call, "--state merged --base release/0.1") {
+			t.Errorf("cancelled audit still ran gh %q", call)
+		}
+	}
 }

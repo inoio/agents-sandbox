@@ -258,9 +258,10 @@ A pull request may be enqueued when all of these hold:
 **Trivial** means `ci/classify-changes.sh` prints `code=false` for the PR's changed-file list - the same
 definition the CI `changes` gate uses. There is no second definition of "not code".
 
-**High-risk paths** are the ten listed in the gate's `requires_hosted_review` pattern. They are the path
-form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the
-list changes.
+**High-risk paths** are the ten listed in `highRiskPathPattern` in
+`internal/devtool/prreview/gate.go`, the pattern the gate enforces. They are the path form of
+`.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the list
+changes.
 
 `scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and, unless `--force` skips
 the check watch, again after it, and refuses on a non-zero exit with the gate's lines. Both are

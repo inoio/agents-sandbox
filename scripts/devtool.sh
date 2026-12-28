@@ -51,6 +51,18 @@ trap 'forward_signal 129 HUP' HUP
 trap 'forward_signal 130 INT' INT
 trap 'forward_signal 143 TERM' TERM
 
+# Keep in sync with cancellationAwareCommands in cmd/devtool/main.go. Commands
+# outside this set stay in the foreground so Ctrl+C reaches their children
+# normally instead of inheriting the ignored SIGINT of an async command.
+honors_cancellation() {
+	case "${1:-}" in
+	backport-audit|open-backport-pr|pr-review-state|pr-review-record|pr-review-resolve|pr-review-gate|coderabbit-allowance|request-coderabbit|wait-for-checks|wait-for-review)
+		return 0
+		;;
+	esac
+	return 1
+}
+
 goflags=-trimpath
 if [ -n "${GOFLAGS:-}" ]; then
 	goflags="-trimpath $GOFLAGS"
@@ -65,9 +77,17 @@ if ! (
 	exit 1
 fi
 
-child_pid=
-"$binary" "$@" &
-child_pid=$!
 status=0
+if ! honors_cancellation "$@"; then
+	"$binary" "$@" || status=$?
+	exit "$status"
+fi
+
+child_pid=
+# Async commands get /dev/null as stdin unless it is saved on another fd first.
+exec 3<&0
+"$binary" "$@" <&3 3<&- &
+child_pid=$!
+exec 3<&-
 wait "$child_pid" || status=$?
 exit "$status"

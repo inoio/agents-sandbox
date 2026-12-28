@@ -16,23 +16,32 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
+type gitStubCall struct {
+	command string
+	ctx     context.Context
+}
+
 type openGitStub struct {
-	t        *testing.T
-	outputs  map[string]string
-	errors   map[string]error
-	inputs   map[string]string
-	handlers map[string]func() (string, error)
-	calls    []string
+	t               *testing.T
+	outputs         map[string]string
+	errors          map[string]error
+	inputs          map[string]string
+	handlers        map[string]func() (string, error)
+	contextHandlers map[string]func(context.Context) (string, error)
+	calls           []string
+	contexts        []gitStubCall
+	inputContexts   []context.Context
 }
 
 func newOpenGitStub(t *testing.T) *openGitStub {
 	t.Helper()
 	return &openGitStub{
-		t:        t,
-		outputs:  map[string]string{},
-		errors:   map[string]error{},
-		inputs:   map[string]string{},
-		handlers: map[string]func() (string, error){},
+		t:               t,
+		outputs:         map[string]string{},
+		errors:          map[string]error{},
+		inputs:          map[string]string{},
+		handlers:        map[string]func() (string, error){},
+		contextHandlers: map[string]func(context.Context) (string, error){},
 	}
 }
 
@@ -59,9 +68,13 @@ func cleanOpenGitStub(t *testing.T) *openGitStub {
 }
 
 func (s *openGitStub) install() {
-	stubGit(s.t, func(_ string, args ...string) (string, error) {
+	stubGitContext(s.t, func(ctx context.Context, _ string, args ...string) (string, error) {
 		command := strings.Join(args, " ")
 		s.calls = append(s.calls, command)
+		s.contexts = append(s.contexts, gitStubCall{command: command, ctx: ctx})
+		if handler, ok := s.contextHandlers[command]; ok {
+			return handler(ctx)
+		}
 		if handler, ok := s.handlers[command]; ok {
 			return handler()
 		}
@@ -74,16 +87,25 @@ func (s *openGitStub) install() {
 		s.t.Fatalf("unexpected git command: %s", command)
 		return "", nil
 	})
-	stubGitInput(s.t, func(_ string, input string, args ...string) (string, error) {
-		if !slices.Equal(args, []string{"patch-id", "--stable"}) {
-			s.t.Fatalf("unexpected git input args: %v", args)
-		}
-		if output, ok := s.inputs[input]; ok {
-			return output, nil
-		}
-		s.t.Fatalf("unexpected git input: %q", input)
-		return "", nil
-	})
+	stubGitInputContext(
+		s.t,
+		func(
+			ctx context.Context,
+			_ string,
+			input string,
+			args ...string,
+		) (string, error) {
+			s.inputContexts = append(s.inputContexts, ctx)
+			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
+				s.t.Fatalf("unexpected git input args: %v", args)
+			}
+			if output, ok := s.inputs[input]; ok {
+				return output, nil
+			}
+			s.t.Fatalf("unexpected git input: %q", input)
+			return "", nil
+		},
+	)
 }
 
 func (s *openGitStub) called(command string) bool {
@@ -92,6 +114,7 @@ func (s *openGitStub) called(command string) bool {
 
 type ghRecorder struct {
 	calls     [][]string
+	contexts  []context.Context
 	view      string
 	viewErr   error
 	url       string
@@ -100,9 +123,10 @@ type ghRecorder struct {
 
 func (g *ghRecorder) install(t *testing.T) {
 	t.Helper()
-	stubGH(t, func(args []string) (string, error) {
+	stubGHContext(t, func(ctx context.Context, args []string) (string, error) {
 		copied := append([]string(nil), args...)
 		g.calls = append(g.calls, copied)
+		g.contexts = append(g.contexts, ctx)
 		call := strings.Join(args, " ")
 		switch {
 		case strings.HasPrefix(call, "pr view "):
@@ -613,7 +637,9 @@ func TestRunOpenPartialAndNoop(t *testing.T) {
 
 func TestResolveOpenReleaseOverride(t *testing.T) {
 	var stderr bytes.Buffer
-	name, status := resolveOpenRelease(OpenOptions{ReleaseBranch: "release/2.3"}, &stderr)
+	name, status := resolveOpenRelease(
+		context.Background(), OpenOptions{ReleaseBranch: "release/2.3"}, &stderr,
+	)
 	if name != "release/2.3" || status != 0 {
 		t.Fatalf("resolveOpenRelease = (%q, %d), want (release/2.3, 0)", name, status)
 	}
@@ -1209,6 +1235,121 @@ func TestRunOpenIgnoredEntryBeforeMatchingFragment(t *testing.T) {
 	}
 }
 
+type contextProbeKey struct{}
+
+func TestRunOpenContextThreadsContext(t *testing.T) {
+	ctx := context.WithValue(context.Background(), contextProbeKey{}, "run-open")
+	stub := cleanOpenGitStub(t)
+	stub.install()
+	gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+	gh.install(t)
+	var stdout, stderr bytes.Buffer
+	status := RunOpenContext(ctx, openDefaults(t), 7, &stdout, &stderr)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	if len(stub.contexts) == 0 || len(stub.inputContexts) == 0 || len(gh.contexts) == 0 {
+		t.Fatalf(
+			"contexts = git %d input %d gh %d, want all calls recorded",
+			len(stub.contexts),
+			len(stub.inputContexts),
+			len(gh.contexts),
+		)
+	}
+	for _, call := range stub.contexts {
+		if got := call.ctx.Value(contextProbeKey{}); got != "run-open" {
+			t.Errorf("git %s context marker = %v, want run-open", call.command, got)
+		}
+	}
+	for i, callCtx := range stub.inputContexts {
+		if got := callCtx.Value(contextProbeKey{}); got != "run-open" {
+			t.Errorf("git input %d context marker = %v, want run-open", i, got)
+		}
+	}
+	for i, callCtx := range gh.contexts {
+		if got := callCtx.Value(contextProbeKey{}); got != "run-open" {
+			t.Errorf("gh %d context marker = %v, want run-open", i, got)
+		}
+	}
+}
+
+func TestRunOpenContextCancellationStopsBeforeMutation(t *testing.T) {
+	t.Run("cancel during fetch stops before branch creation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stub := cleanOpenGitStub(t)
+		stub.contextHandlers["fetch origin release/0.1"] = func(callCtx context.Context) (string, error) {
+			cancel()
+			return "", callCtx.Err()
+		}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		var stdout, stderr bytes.Buffer
+		status := RunOpenContext(ctx, openDefaults(t), 7, &stdout, &stderr)
+		if status == 0 {
+			t.Fatal("status = 0, want failure after cancellation")
+		}
+		for _, forbidden := range []string{
+			"checkout -b backport/7-0.1 origin/release/0.1",
+			"cherry-pick -x c1",
+			"push -u origin backport/7-0.1",
+		} {
+			if stub.called(forbidden) {
+				t.Errorf("cancelled run still ran %q", forbidden)
+			}
+		}
+		if len(gh.calls) != 1 {
+			t.Errorf("gh calls = %v, want only the source PR read", gh.calls)
+		}
+	})
+
+	t.Run("cancel during cherry-pick aborts with a live bounded context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		stub := cleanOpenGitStub(t)
+		stub.contextHandlers["cherry-pick -x c1"] = func(callCtx context.Context) (string, error) {
+			cancel()
+			return "", callCtx.Err()
+		}
+		var abortErr error
+		abortCalled := false
+		abortHadDeadline := false
+		stub.contextHandlers["cherry-pick --abort"] = func(callCtx context.Context) (string, error) {
+			abortCalled = true
+			abortErr = callCtx.Err()
+			_, abortHadDeadline = callCtx.Deadline()
+			return "", nil
+		}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		var stdout, stderr bytes.Buffer
+		status := RunOpenContext(ctx, openDefaults(t), 7, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "context canceled") {
+			t.Errorf("stderr = %q, want cancellation diagnostic", stderr.String())
+		}
+		if !abortCalled {
+			t.Fatal("cherry-pick --abort was not invoked")
+		}
+		if abortErr != nil {
+			t.Errorf("abort context err = %v, want live context", abortErr)
+		}
+		if !abortHadDeadline {
+			t.Error("abort context has no deadline")
+		}
+		if stub.called("push -u origin backport/7-0.1") {
+			t.Error("cancelled run still pushed the backport branch")
+		}
+		if len(gh.calls) != 1 {
+			t.Errorf("gh calls = %v, want only the source PR read", gh.calls)
+		}
+	})
+}
+
 func TestRenameFragmentsInfoFailure(t *testing.T) {
 	previous := readDir
 	readDir = func(string) ([]os.DirEntry, error) {
@@ -1216,7 +1357,9 @@ func TestRenameFragmentsInfoFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { readDir = previous })
 	var stderr bytes.Buffer
-	status := renameFragments(OpenOptions{Repo: t.TempDir()}, 7, "99", "0.1", "backport/7-0.1", &stderr)
+	status := renameFragments(
+		context.Background(), OpenOptions{Repo: t.TempDir()}, 7, "99", "0.1", "backport/7-0.1", &stderr,
+	)
 	if status != 4 {
 		t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
 	}

@@ -620,6 +620,43 @@ func TestWaitReviewReadFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("an expired gate child reports timeout instead of exit 5", func(t *testing.T) {
+		h := newWaitHarness(t, waitFailReply("review-read-failed"))
+		h.options.Timeout = 3 * time.Second
+		h.options.Interval = time.Second
+		h.gate.handler = func(
+			ctx context.Context,
+			_ GateOptions,
+			call int,
+			stdout, _ io.Writer,
+		) int {
+			if call < 3 {
+				_, _ = io.WriteString(
+					stdout,
+					"review-gate: PR #42: fail (review-read-failed)\n"+
+						"review-gate: PR #42: next: request a review\n",
+				)
+				return 1
+			}
+			<-ctx.Done()
+			_, _ = io.WriteString(stdout, "review-gate: PR #42: fail (review-read-failed)\n")
+			return 1
+		}
+		status, stdout, _ := h.run()
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if !strings.Contains(stdout, "no confirmed review at "+waitTestHead+" after 3s") {
+			t.Errorf("stdout = %q, want timeout verdict", stdout)
+		}
+		if strings.Contains(stdout, "waiting cannot fix it") {
+			t.Errorf("stdout = %q, want timeout rather than exit 5 message", stdout)
+		}
+		if got := len(h.gate.calls); got != 3 {
+			t.Errorf("gate calls = %d, want 3", got)
+		}
+	})
+
 	t.Run("an unconfirmed review resets the read-failure count", func(t *testing.T) {
 		h := newWaitHarness(t,
 			waitFailReply("review-read-failed"),
@@ -1724,8 +1761,9 @@ func TestWaitReviewChildContextsAreCanceled(t *testing.T) {
 			_, _ = io.WriteString(stdout, "verdict\n")
 			return 1
 		}
-		if status := run.runGate(); status != 1 || run.lastVerdict != "verdict" {
-			t.Fatalf("runGate = %d verdict %q", status, run.lastVerdict)
+		status, childErr := run.runGate()
+		if status != 1 || childErr != nil || run.lastVerdict != "verdict" {
+			t.Fatalf("runGate = %d, %v verdict %q", status, childErr, run.lastVerdict)
 		}
 		waitCanceledContext(t, canceled, "gate")
 	})

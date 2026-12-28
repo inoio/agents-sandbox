@@ -262,8 +262,8 @@ func TestClassifyChangesKeepsDefaultGraceOnCancellation(t *testing.T) {
 	started := filepath.Join(root, "started")
 	finished := filepath.Join(root, "finished")
 	scriptRoot := writeClassifierScript(t,
-		"touch '"+started+"'\n"+
-			"trap 'i=0; while [ \"$i\" -lt 100000 ]; do i=$((i+1)); done; touch \""+finished+"\"; exit 0' TERM\n"+
+		"trap 'i=0; while [ \"$i\" -lt 100000 ]; do i=$((i+1)); done; touch \""+finished+"\"; exit 0' TERM\n"+
+			"touch '"+started+"'\n"+
 			"while true; do sleep 1; done",
 	)
 	ctx, cancel := context.WithCancel(context.Background())

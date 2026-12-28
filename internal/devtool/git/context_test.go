@@ -30,6 +30,140 @@ func (r fakeContextRunner) RunInput(_ context.Context, repo, input string, args 
 	return r.input(repo, input, args)
 }
 
+func TestIsRepositoryContext(t *testing.T) {
+	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+		want := []string{"rev-parse", "--git-dir"}
+		if repo != "repo" || !reflect.DeepEqual(args, want) {
+			t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+		}
+		return ".git", nil
+	}}
+	if !IsRepositoryContext(context.Background(), runner, "repo") {
+		t.Fatal("IsRepositoryContext = false, want true")
+	}
+	missing := fakeContextRunner{run: func(string, []string) (string, error) {
+		return "", errors.New("not a repository")
+	}}
+	if IsRepositoryContext(context.Background(), missing, "repo") {
+		t.Fatal("IsRepositoryContext = true on error, want false")
+	}
+}
+
+func TestLogHashesContext(t *testing.T) {
+	runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
+		want := []string{"log", "--no-merges", "--reverse", "--format=%H", "range"}
+		if repo != "repo" || !reflect.DeepEqual(args, want) {
+			t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+		}
+		return "aaa\n\nbbb\n", nil
+	}}
+	got, err := LogHashesContext(context.Background(), runner, "repo", "range")
+	if err != nil || !reflect.DeepEqual(got, []string{"aaa", "bbb"}) {
+		t.Fatalf("LogHashesContext = %v, %v; want [aaa bbb]", got, err)
+	}
+	wantErr := errors.New("log failed")
+	failed := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+	if _, err := LogHashesContext(context.Background(), failed, "repo", "range"); !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want %v", err, wantErr)
+	}
+}
+
+func TestPatchIDsContext(t *testing.T) {
+	var inputs []string
+	runner := fakeContextRunner{
+		run: func(repo string, args []string) (string, error) {
+			want := []string{"log", "-p", "--no-merges", "release/0.1"}
+			if repo != "repo" || !reflect.DeepEqual(args, want) {
+				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+			}
+			return "branch-diff", nil
+		},
+		input: func(repo, input string, args []string) (string, error) {
+			if repo != "repo" || input != "branch-diff" ||
+				!reflect.DeepEqual(args, []string{"patch-id", "--stable"}) {
+				t.Fatalf("unexpected input command: repo=%q input=%q args=%v", repo, input, args)
+			}
+			inputs = append(inputs, input)
+			return "\nid1 sha1\nid2 sha2\n", nil
+		},
+	}
+	got, err := PatchIDsContext(context.Background(), runner, "repo", "release/0.1")
+	if err != nil || len(got) != 2 || len(inputs) != 1 {
+		t.Fatalf("PatchIDsContext = %v, %v; inputs=%v", got, err, inputs)
+	}
+	for _, id := range []string{"id1", "id2"} {
+		if _, ok := got[id]; !ok {
+			t.Errorf("PatchIDsContext missing %q", id)
+		}
+	}
+	wantErr := errors.New("log failed")
+	failedLog := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
+	if _, err := PatchIDsContext(context.Background(), failedLog, "repo", "rev"); !errors.Is(err, wantErr) {
+		t.Fatalf("log err = %v, want %v", err, wantErr)
+	}
+	wantPatchErr := errors.New("patch-id failed")
+	failedPatch := fakeContextRunner{
+		run: func(string, []string) (string, error) { return "diff", nil },
+		input: func(string, string, []string) (string, error) {
+			return "", wantPatchErr
+		},
+	}
+	if _, err := PatchIDsContext(context.Background(), failedPatch, "repo", "rev"); !errors.Is(err, wantPatchErr) {
+		t.Fatalf("patch err = %v, want %v", err, wantPatchErr)
+	}
+}
+
+func TestPatchIDContext(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		patchID   string
+		want      string
+		wantError bool
+	}{
+		{name: "first line wins", patchID: "\nid1 sha1\nid2 sha2\n", want: "id1"},
+		{name: "empty output is no patch", patchID: "\n", want: ""},
+		{name: "show failure propagates", wantError: true},
+		{name: "patch-id failure propagates", patchID: "failed", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			showErr := errors.New("show failed")
+			patchErr := errors.New("patch-id failed")
+			runner := fakeContextRunner{
+				run: func(repo string, args []string) (string, error) {
+					want := []string{"show", "abc123"}
+					if repo != "repo" || !reflect.DeepEqual(args, want) {
+						t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
+					}
+					if tc.name == "show failure propagates" {
+						return "", showErr
+					}
+					return "patch", nil
+				},
+				input: func(repo, input string, args []string) (string, error) {
+					if repo != "repo" || input != "patch" ||
+						!reflect.DeepEqual(args, []string{"patch-id", "--stable"}) {
+						t.Fatalf("unexpected input command: repo=%q input=%q args=%v", repo, input, args)
+					}
+					if tc.patchID == "failed" {
+						return "", patchErr
+					}
+					return tc.patchID, nil
+				},
+			}
+			got, err := PatchIDContext(context.Background(), runner, "repo", "abc123")
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("PatchIDContext succeeded, want error")
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("PatchIDContext = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestCommitExistsContext(t *testing.T) {
 	t.Run("present", func(t *testing.T) {
 		runner := fakeContextRunner{run: func(repo string, args []string) (string, error) {
@@ -261,6 +395,20 @@ func TestConfigGet(t *testing.T) {
 		}
 	})
 
+	t.Run("signaled exit one is not unset", func(t *testing.T) {
+		signaled := &signaledCommandError{CommandError: &CommandError{ExitCode: 1}}
+		runner := fakeContextRunner{run: func(string, []string) (string, error) {
+			return "", signaled
+		}}
+		value, found, err := ConfigGet(context.Background(), runner, "repo", "merge.driver")
+		if !errors.Is(err, signaled) || found || value != "" {
+			t.Fatalf("ConfigGet = %q, %t, %v; want empty false and signaled error", value, found, err)
+		}
+		if got := err.Error(); got != "git exited with status 1" {
+			t.Fatalf("Error() = %q, want generic status-1 presentation", got)
+		}
+	})
+
 	t.Run("exit one with stderr is a malformed config key, not unset", func(t *testing.T) {
 		wantErr := &CommandError{Stderr: "error: key does not contain a section: bad", ExitCode: 1}
 		runner := fakeContextRunner{run: func(string, []string) (string, error) { return "", wantErr }}
@@ -430,6 +578,38 @@ func TestDefaultRunnerProcOptions(t *testing.T) {
 	}
 	if gotOpts.Dir != "" || gotOpts.Env != nil || string(gotOpts.Stdin) != "input\n" || gotOpts.Grace != 0 {
 		t.Fatalf("options = %+v, want stdin input and zero dir/env/grace", gotOpts)
+	}
+}
+
+func TestDefaultRunnerPreservesSignaledFailure(t *testing.T) {
+	previous := procRun
+	procRun = func(context.Context, []string, proc.Options) (proc.Output, error) {
+		return proc.Output{}, &proc.Error{ExitCode: 1, Signaled: true}
+	}
+	t.Cleanup(func() { procRun = previous })
+	_, err := DefaultRunner().Run(context.Background(), "repo", "config", "--get", "merge.driver")
+	if err == nil {
+		t.Fatal("Run succeeded, want signaled error")
+	}
+	commandErr, ok := errors.AsType[*CommandError](err)
+	if !ok {
+		t.Fatalf("err = %v (%T), want unwrap to *CommandError", err, err)
+	}
+	if commandErr.ExitCode != 1 || !isSignaledCommandError(err) {
+		t.Fatalf("err = %+v, want signaled status 1", commandErr)
+	}
+	if got := err.Error(); got != "git exited with status 1" {
+		t.Fatalf("Error() = %q, want generic status-1 presentation", got)
+	}
+	if got := Stderr(err); got != "" {
+		t.Fatalf("Stderr = %q, want empty", got)
+	}
+	if got := ExitStatus(err); got != 1 {
+		t.Fatalf("ExitStatus = %d, want 1", got)
+	}
+	value, found, configErr := ConfigGet(context.Background(), DefaultRunner(), "repo", "merge.driver")
+	if configErr == nil || found || value != "" {
+		t.Fatalf("ConfigGet = %q, %t, %v; want empty false and signaled error", value, found, configErr)
 	}
 }
 

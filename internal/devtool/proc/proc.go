@@ -1,10 +1,10 @@
 package proc
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -55,10 +55,12 @@ type Output struct {
 	Stderr string
 }
 
-// Error is a failed child invocation carrying stderr and exit status.
+// Error is a failed child invocation carrying stderr, exit status, and
+// whether the child was terminated by a signal.
 type Error struct {
 	Stderr   string
 	ExitCode int
+	Signaled bool
 }
 
 // Error returns the captured stderr, or the exit status when none was written.
@@ -84,83 +86,169 @@ func Stderr(err error) string {
 // cleaned up the same way.
 func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	if len(argv) == 0 {
-		return Output{}, &Error{Stderr: "proc: empty command", ExitCode: 1}
+		return Output{}, newError("proc: empty command", 1, false)
 	}
 	if err := ctx.Err(); err != nil {
-		return Output{}, &Error{Stderr: err.Error(), ExitCode: 1}
+		return Output{}, newError(err.Error(), 1, false)
 	}
 	grace := opts.Grace
 	if grace <= 0 {
 		grace = defaultGrace
 	}
-
-	stdoutFile, err := createTempFile("", "devtool-proc-stdout-*")
+	files, cleanupFiles, err := createProcessFiles(opts.Stdin)
 	if err != nil {
-		return Output{}, &Error{Stderr: err.Error(), ExitCode: 1}
+		return Output{}, newError(err.Error(), 1, false)
 	}
-	defer func() {
-		_ = stdoutFile.Close()
-		_ = os.Remove(stdoutFile.Name())
-	}()
-	stderrFile, err := createTempFile("", "devtool-proc-stderr-*")
-	if err != nil {
-		return Output{}, &Error{Stderr: err.Error(), ExitCode: 1}
+	defer cleanupFiles()
+	command := newProcessCommand(argv, opts, files)
+	if err := command.Start(); err != nil {
+		return Output{}, newError(err.Error(), 2, false)
 	}
-	defer func() {
-		_ = stderrFile.Close()
-		_ = os.Remove(stderrFile.Name())
-	}()
+	pid := command.Process.Pid
+	waitErr, canceled := waitForCommand(ctx, command, pid, grace)
+	terminateGroup(pid, grace)
+	return collectOutput(files, waitErr, canceled)
+}
 
-	//nolint:gosec,noctx // Run starts the caller-supplied command in its own process group and cancels it through that group.
+func newError(message string, exitCode int, signaled bool) *Error {
+	return &Error{Stderr: message, ExitCode: exitCode, Signaled: signaled}
+}
+
+type processFiles struct {
+	stdin  *os.File
+	stdout *os.File
+	stderr *os.File
+}
+
+func createProcessFiles(stdin []byte) (processFiles, func(), error) {
+	var files processFiles
+	var temporary []*os.File
+	cleanup := func() {
+		for _, file := range temporary {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+		}
+	}
+	create := func(pattern string) (*os.File, error) {
+		file, err := createTempFile("", pattern)
+		if err != nil {
+			return nil, err
+		}
+		temporary = append(temporary, file)
+		return file, nil
+	}
+	if stdin != nil {
+		stdinFile, err := create("devtool-proc-stdin-*")
+		if err != nil {
+			cleanup()
+			return files, func() {}, err
+		}
+		if _, err := stdinFile.Write(stdin); err != nil {
+			cleanup()
+			return files, func() {}, err
+		}
+		if _, err := stdinFile.Seek(0, io.SeekStart); err != nil {
+			cleanup()
+			return files, func() {}, err
+		}
+		files.stdin = stdinFile
+	}
+	stdoutFile, err := create("devtool-proc-stdout-*")
+	if err != nil {
+		cleanup()
+		return files, func() {}, err
+	}
+	stderrFile, err := create("devtool-proc-stderr-*")
+	if err != nil {
+		cleanup()
+		return files, func() {}, err
+	}
+	files.stdout = stdoutFile
+	files.stderr = stderrFile
+	return files, cleanup, nil
+}
+
+func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cmd {
+	//nolint:gosec,noctx // starts the caller-supplied command in its own process group
 	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = opts.Dir
 	if opts.Env != nil {
 		command.Env = opts.Env
 	}
-	if opts.Stdin != nil {
-		command.Stdin = bytes.NewReader(opts.Stdin)
-	}
-	command.Stdout = stdoutFile
-	command.Stderr = stderrFile
+	command.Stdin = files.stdin
+	command.Stdout = files.stdout
+	command.Stderr = files.stderr
 	//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return command
+}
 
-	if err := command.Start(); err != nil {
-		return Output{}, &Error{Stderr: err.Error(), ExitCode: 2}
-	}
-	pid := command.Process.Pid
+func waitForCommand(
+	ctx context.Context,
+	command *exec.Cmd,
+	pid int,
+	grace time.Duration,
+) (error, bool) {
 	done := make(chan error)
 	go func() { done <- command.Wait() }()
-
-	var waitErr error
-	canceled := false
 	select {
-	case waitErr = <-done:
+	case waitErr := <-done:
+		return waitErr, false
 	case <-ctx.Done():
-		canceled = true
 		_ = kill(-pid, syscall.SIGTERM)
 		timeout, stopTimer := procClock.NewTimer(grace)
 		select {
-		case waitErr = <-done:
+		case waitErr := <-done:
 			stopTimer()
+			return waitErr, true
 		case <-timeout:
 			_ = kill(-pid, syscall.SIGKILL)
-			waitErr = <-done
+			return <-done, true
 		}
 	}
-	terminateGroup(pid, grace)
+}
 
-	stdout, _ := os.ReadFile(stdoutFile.Name())
-	stderr, _ := os.ReadFile(stderrFile.Name())
+func collectOutput(files processFiles, waitErr error, canceled bool) (Output, error) {
+	stdout, stdoutErr := readCaptured(files.stdout)
+	stderr, stderrErr := readCaptured(files.stderr)
 	output := Output{Stdout: string(stdout), Stderr: string(stderr)}
+	captureErr := errors.Join(stdoutErr, stderrErr)
+	exitCode, signaled := exitDetails(waitErr)
+	if captureErr != nil {
+		failureStderr := output.Stderr
+		if failureStderr != "" && !strings.HasSuffix(failureStderr, "\n") {
+			failureStderr += "\n"
+		}
+		failureStderr += "proc: could not read captured output: " + captureErr.Error() + "\n"
+		return output, newError(failureStderr, exitCode, signaled)
+	}
 	if waitErr == nil && !canceled {
 		return output, nil
 	}
+	return output, newError(output.Stderr, exitCode, signaled)
+}
+
+func exitDetails(waitErr error) (int, bool) {
 	exitCode := 1
+	signaled := false
 	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok {
+			signaled = status.Signaled()
+		}
 		exitCode = max(exitErr.ExitCode(), 1)
 	}
-	return output, &Error{Stderr: output.Stderr, ExitCode: exitCode}
+	return exitCode, signaled
+}
+
+func readCaptured(file *os.File) ([]byte, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("seek %s: %w", file.Name(), err)
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return data, fmt.Errorf("read %s: %w", file.Name(), err)
+	}
+	return data, nil
 }
 
 func terminateGroup(pid int, grace time.Duration) {

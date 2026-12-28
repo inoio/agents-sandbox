@@ -282,7 +282,7 @@ func promptFindings(prompt string) []string {
 			flush()
 			current = strings.TrimPrefix(line, "- ")
 			hasCurrent = true
-		case strings.TrimSpace(line) != "":
+		case inFindings && hasCurrent && strings.TrimSpace(line) != "":
 			current += " " + strings.TrimSpace(line)
 		}
 	}
@@ -313,7 +313,7 @@ func summaryFindings(body string) []string {
 			flush()
 			current = strings.TrimSpace(summaryBulletPattern.ReplaceAllString(line, ""))
 			hasCurrent = true
-		default:
+		case inside && hasCurrent:
 			current += " " + trimmed
 		}
 	}

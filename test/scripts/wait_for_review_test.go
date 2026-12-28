@@ -749,6 +749,7 @@ func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) 
 	case <-time.After(within):
 		//testenv:allow the case ends the group it started
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
 		t.Fatal("the signaled waiter did not exit")
 		return 0
 	}

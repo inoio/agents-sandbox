@@ -64,15 +64,23 @@ type auditIssue struct {
 // release line, threads cancellation through its gh calls, and returns the
 // script-compatible exit status.
 func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr io.Writer) int {
-	if !git.IsRepository(options.Repo) {
+	if !git.IsRepositoryContext(ctx, gitRunner, options.Repo) {
 		fmt.Fprintf(stderr, "backport-audit: not a git repository: %s\n", options.Repo)
 		return 2
 	}
-	branch, found, err := release.LatestBranch(options.Repo)
+	releaseOutput, err := gitRunner.Run(
+		ctx,
+		options.Repo,
+		"for-each-ref",
+		"--format=%(refname)",
+		"refs/heads/release/*",
+		"refs/remotes/origin/release/*",
+	)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return git.ExitStatus(err)
 	}
+	branch, found := release.LatestBranchFromOutput(releaseOutput)
 	if !found {
 		fmt.Fprintln(stdout, "backport-audit: no release branch; nothing to audit")
 		return 0
@@ -85,7 +93,7 @@ func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr i
 	if len(merged) == 0 {
 		return 0
 	}
-	branchIDs, err := git.PatchIDs(options.Repo, branch.Ref)
+	branchIDs, err := git.PatchIDsContext(ctx, gitRunner, options.Repo, branch.Ref)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		return git.ExitStatus(err)
@@ -111,7 +119,7 @@ func RunAuditContext(ctx context.Context, options AuditOptions, stdout, stderr i
 		if withinGrace(options, pull.MergedAt) || isClearedByMerged(pull, mergedBackports) {
 			continue
 		}
-		missing, status := missingCommitCount(options.Repo, pull, branchIDs, stderr)
+		missing, status := missingCommitCount(ctx, options.Repo, pull, branchIDs, stderr)
 		if status != 0 {
 			return status
 		}
@@ -246,6 +254,7 @@ func withinGrace(options AuditOptions, mergedAt string) bool {
 }
 
 func missingCommitCount(
+	ctx context.Context,
 	repo string,
 	pull auditPull,
 	branchIDs map[string]struct{},
@@ -255,7 +264,7 @@ func missingCommitCount(
 	if mergeOID == "" {
 		return 0, 0
 	}
-	if !git.CommitExists(repo, mergeOID) {
+	if !git.CommitExistsContext(ctx, gitRunner, repo, mergeOID) {
 		fmt.Fprintf(
 			stderr,
 			"backport-audit: merge commit %s for PR #%d is not in the local clone; fetch origin and the release branches, then rerun\n",
@@ -264,7 +273,7 @@ func missingCommitCount(
 		)
 		return 0, 2
 	}
-	commits, err := git.LogHashes(repo, mergeOID+"^1.."+mergeOID)
+	commits, err := git.LogHashesContext(ctx, gitRunner, repo, mergeOID+"^1.."+mergeOID)
 	if err != nil {
 		writeGitFailure(stderr, err)
 		fmt.Fprintf(
@@ -276,7 +285,7 @@ func missingCommitCount(
 	}
 	missing := 0
 	for _, sha := range commits {
-		patchID, err := git.PatchID(repo, sha)
+		patchID, err := git.PatchIDContext(ctx, gitRunner, repo, sha)
 		if err != nil {
 			writeGitFailure(stderr, err)
 			fmt.Fprintf(

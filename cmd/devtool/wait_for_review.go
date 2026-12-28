@@ -51,10 +51,13 @@ notice's wording is not a notice.
 The wait has one deadline, set before its first read. Every read, the gate, and
 the poll sleep are bounded by what is left of it; a hanging gh or git child is
 ended with its whole process group, so it cannot hold the wait past its timeout.
-The head is read before the gate and again, with retries, before a review is
-reported: a review whose head cannot be re-read is not reported, and a push
-during a wait ends the wait instead of returning a verdict for a head the caller
-did not ask about.
+The timeout is not a strict upper bound: a child that starts with nothing left
+gets one second, the deadline's granularity, plus its one-second kill grace, and
+a last poll that ends in a review runs five children, so even a zero-second
+timeout can take several seconds past TIMEOUT_SECONDS. The head is read before
+the gate and again, with retries, before a review is reported: a review whose
+head cannot be re-read is not reported, and a push during a wait ends the wait
+instead of returning a verdict for a head the caller did not ask about.
 
 Usage:
   devtool wait-for-review <PR> <HEAD_SHA> [TIMEOUT_SECONDS]

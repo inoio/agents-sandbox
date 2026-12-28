@@ -2,6 +2,7 @@ package proc
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -99,6 +100,10 @@ func TestProcHelper(t *testing.T) {
 		_, _ = io.WriteString(os.Stdout, "partial\n")
 		_, _ = io.WriteString(os.Stderr, "boom\n")
 		os.Exit(7)
+	case "fail-no-newline":
+		_, _ = io.WriteString(os.Stdout, "partial\n")
+		_, _ = io.WriteString(os.Stderr, "boom")
+		os.Exit(7)
 	case "signal":
 		//testenv:allow the helper kills itself to exercise signaled-child reporting
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
@@ -181,6 +186,18 @@ func TestProcHelper(t *testing.T) {
 		if err != nil || line != "ready\n" {
 			os.Exit(4)
 		}
+		os.Exit(0)
+	case "spawn-stdin-holder":
+		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
+		child.Env = helperEnv("hold-stdin")
+		child.Stdin = os.Stdin
+		if err := child.Start(); err != nil {
+			os.Exit(3)
+		}
+		os.Exit(0)
+	case "hold-stdin":
+		//testenv:allow the helper intentionally outlives the parent with stdin open
+		time.Sleep(24 * time.Hour)
 		os.Exit(0)
 	default:
 		os.Exit(5)
@@ -298,8 +315,8 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		if !errors.As(err, &commandErr) {
 			t.Fatalf("err = %v (%T), want *Error", err, err)
 		}
-		if commandErr.Stderr != "boom\n" || commandErr.ExitCode != 7 {
-			t.Fatalf("Error = %+v, want stderr boom and status 7", commandErr)
+		if commandErr.Stderr != "boom\n" || commandErr.ExitCode != 7 || commandErr.Signaled {
+			t.Fatalf("Error = %+v, want stderr boom, status 7, and no signal", commandErr)
 		}
 		if output.Stdout != "partial\n" || output.Stderr != "boom\n" {
 			t.Fatalf("Output = %+v, want partial stdout and boom stderr", output)
@@ -319,8 +336,8 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		if !errors.As(err, &commandErr) {
 			t.Fatalf("err = %v (%T), want *Error", err, err)
 		}
-		if commandErr.ExitCode != 1 {
-			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+		if commandErr.ExitCode != 1 || !commandErr.Signaled {
+			t.Fatalf("Error = %+v, want status 1 and signaled", commandErr)
 		}
 	})
 
@@ -835,6 +852,182 @@ func TestRunPreservesExitCodeAfterTimeoutKill(t *testing.T) {
 	if !foundTerm || !foundKill {
 		t.Fatalf("kill calls = %+v, want SIGTERM and SIGKILL calls", calls)
 	}
+}
+
+func TestRunLargeStdinDoesNotDelayProcessGroupCleanup(t *testing.T) {
+	started := time.Now()
+	_, err := Run(context.Background(), helperCommand(t), Options{
+		Env:   helperEnv("spawn-stdin-holder"),
+		Stdin: bytes.Repeat([]byte("x"), 1<<20),
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("Run took %s, want prompt return despite the stdin-holding descendant", elapsed)
+	}
+}
+
+func TestRunPropagatesCaptureReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		helper        string
+		brokenCall    int
+		wantStdout    string
+		wantStderr    string
+		wantErrStderr string
+	}{
+		{
+			name:          "stderr read failure preserves stdout",
+			helper:        "fail",
+			brokenCall:    2,
+			wantStdout:    "partial\n",
+			wantStderr:    "",
+			wantErrStderr: "could not read captured output",
+		},
+		{
+			name:          "stdout read failure preserves stderr",
+			helper:        "fail-no-newline",
+			brokenCall:    1,
+			wantStdout:    "",
+			wantStderr:    "boom",
+			wantErrStderr: "boom",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := createTempFile
+			t.Cleanup(func() { createTempFile = previous })
+			calls := 0
+			createTempFile = func(dir, pattern string) (*os.File, error) {
+				calls++
+				file, err := os.CreateTemp(dir, pattern)
+				if err != nil {
+					return nil, err
+				}
+				if calls != tc.brokenCall {
+					return file, nil
+				}
+				name := file.Name()
+				if err := file.Close(); err != nil {
+					t.Fatalf("close temp file: %v", err)
+				}
+				writeOnly, err := os.OpenFile(name, os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatalf("open write-only temp file: %v", err)
+				}
+				return writeOnly, nil
+			}
+			output, err := Run(context.Background(), helperCommand(t), Options{
+				Env: helperEnv(tc.helper),
+			})
+			if output.Stdout != tc.wantStdout || output.Stderr != tc.wantStderr {
+				t.Fatalf(
+					"Output = %+v, want stdout %q stderr %q",
+					output,
+					tc.wantStdout,
+					tc.wantStderr,
+				)
+			}
+			var commandErr *Error
+			if !errors.As(err, &commandErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if commandErr.ExitCode != 7 {
+				t.Fatalf("ExitCode = %d, want 7", commandErr.ExitCode)
+			}
+			if !strings.Contains(commandErr.Stderr, tc.wantErrStderr) {
+				t.Fatalf("Error.Stderr = %q, want %q", commandErr.Stderr, tc.wantErrStderr)
+			}
+			if tc.wantErrStderr == "boom" && !strings.Contains(commandErr.Stderr, "could not read captured output") {
+				t.Fatalf("Error.Stderr = %q, want the capture read failure detail", commandErr.Stderr)
+			}
+		})
+	}
+}
+
+func TestRunPropagatesCaptureSeekFailure(t *testing.T) {
+	previous := createTempFile
+	t.Cleanup(func() { createTempFile = previous })
+	calls := 0
+	createTempFile = func(dir, pattern string) (*os.File, error) {
+		calls++
+		if calls == 1 {
+			readFile, writeFile, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("os.Pipe: %v", err)
+			}
+			t.Cleanup(func() { _ = readFile.Close() })
+			return writeFile, nil
+		}
+		return os.CreateTemp(dir, pattern)
+	}
+	_, err := Run(context.Background(), []string{"/bin/true"}, Options{})
+	var commandErr *Error
+	if !errors.As(err, &commandErr) {
+		t.Fatalf("err = %v (%T), want *Error", err, err)
+	}
+	if commandErr.ExitCode != 1 || !strings.Contains(commandErr.Stderr, "seek") {
+		t.Fatalf("Error = %+v, want status 1 with seek failure", commandErr)
+	}
+}
+
+func TestRunStdinTempFailures(t *testing.T) {
+	t.Run("create failure", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		createTempFile = func(string, string) (*os.File, error) {
+			return nil, errors.New("no stdin temp")
+		}
+		_, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")})
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 ||
+			!strings.Contains(commandErr.Stderr, "no stdin temp") {
+			t.Fatalf("err = %v, want *Error with stdin temp failure", err)
+		}
+	})
+
+	t.Run("write failure", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		createTempFile = func(dir, pattern string) (*os.File, error) {
+			file, err := os.CreateTemp(dir, pattern)
+			if err != nil {
+				return nil, err
+			}
+			name := file.Name()
+			if err := file.Close(); err != nil {
+				t.Fatalf("close temp file: %v", err)
+			}
+			readOnly, err := os.OpenFile(name, os.O_RDONLY, 0)
+			if err != nil {
+				t.Fatalf("open read-only temp file: %v", err)
+			}
+			return readOnly, nil
+		}
+		_, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")})
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 || commandErr.Stderr == "" {
+			t.Fatalf("err = %v, want *Error with stdin write failure", err)
+		}
+	})
+
+	t.Run("seek failure", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		createTempFile = func(string, string) (*os.File, error) {
+			readFile, writeFile, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("os.Pipe: %v", err)
+			}
+			t.Cleanup(func() { _ = readFile.Close() })
+			return writeFile, nil
+		}
+		_, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")})
+		var commandErr *Error
+		if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 || commandErr.Stderr == "" {
+			t.Fatalf("err = %v, want *Error with stdin seek failure", err)
+		}
+	})
 }
 
 func TestCreateTempFailures(t *testing.T) {
