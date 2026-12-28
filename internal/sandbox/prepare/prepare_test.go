@@ -49,6 +49,152 @@ import (
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
+// withGroupConfigScopes builds a real-path project under $HOME/group and
+// returns the group's and project's absolute .agents-sandbox directories. The
+// workspace-root locator reports the project root, so group discovery anchors
+// there exactly as it does in production.
+func withGroupConfigScopes(t *testing.T) (groupConfigDir, projectConfigDir string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks(home): %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	configpathstest.WithRealConfigPaths(t)
+
+	groupRoot := filepath.Join(home, "group")
+	groupConfigDir = filepath.Join(groupRoot, configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(groupRoot, "proj")
+	projectConfigDir = filepath.Join(projectRoot, configpaths.ProjectConfigDir)
+	for _, dir := range []string{groupConfigDir, projectConfigDir} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) {
+		return projectRoot, true
+	})
+	return groupConfigDir, projectConfigDir
+}
+
+// TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets pins the run-side env
+// load: group env and secrets merge between generic user and project, and flow
+// into the fingerprint the recreate path compares.
+func TestLoadEnvFingerprintsIncludesGroupEnvAndSecrets(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ONLY=group\nSHARED=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvFileName),
+		"PROJECT_ONLY=project\nSHARED=project\n",
+	)
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+
+	ui := termiotest.NewTestMock(t)
+	env, fingerprints, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	require.NoError(t, err)
+
+	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
+	require.Equal(t, "project", env.Vars["SHARED"])
+	require.Equal(t, "project", env.Vars["PROJECT_ONLY"])
+	secrets := make(map[string]msb.SecretEntry, len(env.Secrets))
+	for _, secret := range env.Secrets {
+		secrets[secret.EnvVar] = secret
+	}
+	require.Equal(t, "group-secret", secrets["GROUP_SECRET"].Value)
+	require.Equal(t, "project-secret", secrets["PROJECT_SECRET"].Value)
+	require.Equal(t, state.BuildEnvState(env.Vars).Hash, fingerprints.Env.Hash)
+	require.Equal(t, state.BuildSecretState(env.Secrets).Hash, fingerprints.Secret.Hash)
+}
+
+// TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer pins that
+// an unapproved project layer drops only the project scope; the group env and
+// secrets still load.
+func TestLoadEnvFingerprintsKeepsGroupEnvAndSecretsWithoutProjectLayer(t *testing.T) {
+	groupConfigDir, projectConfigDir := withGroupConfigScopes(t)
+	testutil.WritePath(t, filepath.Join(groupConfigDir, configpaths.EnvFileName), "GROUP_ONLY=group\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"GROUP_SECRET:\n  value: group-secret\n  host: api.example.com\n",
+	)
+	testutil.WritePath(t, filepath.Join(projectConfigDir, configpaths.EnvFileName), "PROJECT_ONLY=project\n")
+	testutil.WritePath(
+		t,
+		filepath.Join(projectConfigDir, configpaths.EnvSecretFileName+".yaml"),
+		"PROJECT_SECRET:\n  value: project-secret\n  host: api.example.com\n",
+	)
+	restore := configpaths.Use(func() configpaths.ConfigPaths {
+		return configpaths.WithoutProjectLayer(configpaths.NewRealConfigPaths())
+	})
+	t.Cleanup(restore)
+
+	ui := termiotest.NewTestMock(t)
+	env, _, err := loadEnvFingerprints(options.RunOptions{ConfigSlug: "widget-abc"}, &ui)
+	require.NoError(t, err)
+	require.Equal(t, "group", env.Vars["GROUP_ONLY"])
+	require.NotContains(t, env.Vars, "PROJECT_ONLY")
+	names := make(map[string]struct{}, len(env.Secrets))
+	for _, secret := range env.Secrets {
+		names[secret.EnvVar] = struct{}{}
+	}
+	require.Contains(t, names, "GROUP_SECRET")
+	require.NotContains(t, names, "PROJECT_SECRET")
+}
+
+// TestPrepareSandboxValidatesGroupSecretFiles pins the run-side preflight:
+// a malformed group secret file fails before any lifecycle stage names the
+// file, with or without the project layer.
+func TestPrepareSandboxValidatesGroupSecretFiles(t *testing.T) {
+	t.Run("with project layer", func(t *testing.T) {
+		groupConfigDir, _ := withGroupConfigScopes(t)
+		broken := filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml")
+		testutil.WritePath(t, broken, "API_KEY: [\n")
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ui := termiotest.NewTestMock(t)
+
+		_, err := PrepareSandbox(
+			context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, false, &ui,
+		)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), broken)
+	})
+
+	t.Run("without project layer", func(t *testing.T) {
+		groupConfigDir, _ := withGroupConfigScopes(t)
+		broken := filepath.Join(groupConfigDir, configpaths.EnvSecretFileName+".yaml")
+		testutil.WritePath(t, broken, "API_KEY: [\n")
+		restore := configpaths.Use(func() configpaths.ConfigPaths {
+			return configpaths.WithoutProjectLayer(configpaths.NewRealConfigPaths())
+		})
+		t.Cleanup(restore)
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ui := termiotest.NewTestMock(t)
+
+		_, err := PrepareSandbox(
+			context.Background(), options.RunOptions{ConfigSlug: "widget-abc"}, false, &ui,
+		)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), broken)
+	})
+}
+
 // TestRuntimeHomeMigrationOfferSeamResolution pins the seam contract: a nil
 // options.Seams.RuntimeHomeMigrationOffer uses the production default
 // (offerRuntimeHomeMigration), while a set field is used as-is.

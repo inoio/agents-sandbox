@@ -278,7 +278,7 @@ func TestBuildSecretsFromSpecsWarnsWithHostsDeclared(t *testing.T) {
 	warning := testUI.WarnCalls[0]
 	for _, want := range []string{
 		"DECLARED", "allow_any_host_dangerous", "0.10.0", "list its host or hosts explicitly and remove the field",
-		"config harden", "reports a generic-user-scope or hostless one",
+		"config harden", "reports a generic-user-scope, group-scope, or hostless one",
 	} {
 		if !strings.Contains(warning, want) {
 			t.Errorf("warning %q missing %q", warning, want)

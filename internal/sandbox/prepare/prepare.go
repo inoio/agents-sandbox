@@ -217,7 +217,7 @@ func PrepareSandbox(
 	ui UI,
 ) (*Session, error) {
 	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
-	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
+	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
 	var (
@@ -2030,12 +2030,15 @@ func loadEnvFingerprints(
 	opts options.RunOptions,
 	ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, error) {
-	scopes := configpaths.ConfigScopes(configpaths.Get(), opts.ConfigSlug)
+	paths := configpaths.Get()
+	scopes := configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug)
 	env, err := envsecret.LoadEnvAndSecrets(ui, scopes, opts.AllowPlaceholderFor)
 	if err != nil {
 		return envsecret.EnvSecrets{}, state.Fingerprints{}, err
 	}
-	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(scopes))
+	// Host defaults still read the group-free scopes: only envsecret consumes
+	// group scopes in this slice.
+	env.Vars = hostenv.Under(env.Vars, hostEnvDefaultsFor(opts.Seams)(configpaths.ConfigScopes(paths, opts.ConfigSlug)))
 	return env, desiredFingerprints(opts, env), nil
 }
 
