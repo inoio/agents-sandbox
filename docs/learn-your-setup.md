@@ -510,9 +510,11 @@ hook script is also left out when it holds the value of a host variable your con
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
 checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
-that already has a managed copy is kept. A Claude Code skill, subagent, or command can declare
+that already has a managed copy is kept. Agents-sandbox leaves a symlinked subdirectory in your per-repository agent config
+alone: instruction files and skills beneath it are not written and are named as kept, and a hook script beneath it is left
+out. If the agent config directory itself is a symlink, nothing is copied. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
-reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
+reviewed, and agents-sandbox names it. This is a one-time copy into the per-repository config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.
@@ -536,7 +538,8 @@ imports no config. A conflict detected later also prevents it.
 The host import then still copies your instruction files and skills, also when your host has nothing else, and asks
 again about each skill with scripts. It copies a
 file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
-keeps. A file inside a symlinked subdirectory of your agent config dir is not written and is named as kept too. A copy is
+keeps. A destination inside a symlinked subdirectory of your agent config dir is not written, and an instruction file or
+skill there is named as kept too. A copy is
 mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created
 there. Nothing is copied where that would displace a legacy agent config directory or go through a
 symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of

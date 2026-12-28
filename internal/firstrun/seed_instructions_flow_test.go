@@ -59,6 +59,61 @@ func TestSeedFromHostNamesCopiedFilesWhoseFrontmatterWidensWhatTheAgentMayDo(t *
 	}
 }
 
+func TestSeedFromHostKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
+	for name, strictTransfer := range map[string]bool{"heuristic": false, "strict": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, ".claude/commands/team/review.md", "Host review\n")
+			writeHostFile(t, hostHome, ".claude/agents/plan.md", "Host plan\n")
+			const slug = "widget-abc"
+			managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+			outsideCommands := t.TempDir()
+			require.NoError(t, os.MkdirAll(managedDir, 0o755))
+			require.NoError(t, os.Symlink(outsideCommands, filepath.Join(managedDir, "commands")))
+			facts, err := BuildFacts("claude-code", slug, hostHome,
+				Gates{Learn: true, StrictTransfer: strictTransfer}, paths)
+			require.NoError(t, err)
+
+			result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+			require.NoError(t, err)
+			require.NoFileExists(t, filepath.Join(outsideCommands, "team/review.md"))
+			require.Equal(t, 1, result.InstructionFiles)
+			require.Equal(t, []string{filepath.Join(managedDir, "commands/team/review.md")}, result.KeptInstructions)
+			require.FileExists(t, filepath.Join(managedDir, "agents/plan.md"))
+		})
+	}
+}
+
+func TestSeedFromHostRefusesASymlinkedAgentConfigDirectory(t *testing.T) {
+	for name, strictTransfer := range map[string]bool{"heuristic": false, "strict": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, ".claude/commands/review.md", "Host review\n")
+			writeHostFile(t, hostHome, ".claude/settings.json", `{"model":"claude-sonnet-4-5"}`)
+			const slug = "widget-abc"
+			managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+			outside := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Dir(managedDir), 0o755))
+			require.NoError(t, os.Symlink(outside, managedDir))
+			facts, err := BuildFacts("claude-code", slug, hostHome,
+				Gates{Learn: true, StrictTransfer: strictTransfer}, paths)
+			require.NoError(t, err)
+
+			result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+			require.ErrorContains(t, err, "symlinked agent config directory")
+			require.Zero(t, result.InstructionFiles)
+			require.NoFileExists(t, filepath.Join(outside, "commands/review.md"))
+			require.NoFileExists(t, filepath.Join(outside, "settings.json"))
+		})
+	}
+}
+
 // referencedValue is a value the shape check passes, so only its variable's
 // screen can keep it out of the sandbox.
 const referencedValue = "correct-horse-battery"
