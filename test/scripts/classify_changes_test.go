@@ -136,6 +136,13 @@ func TestClassifyChanges(t *testing.T) {
 		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
 	})
 
+	t.Run("harness-sensitive learn path", func(t *testing.T) {
+		t.Parallel()
+		list := classifyChangesFixture(t, "harness-learn.txt", "internal/sandbox/analyser/observation.go\n")
+
+		assertClassifyChanges(t, runClassifyChanges(t, list), true, true, true)
+	})
+
 	t.Run("harness-inert sandbox package", func(t *testing.T) {
 		t.Parallel()
 		list := classifyChangesFixture(t, "harness-inert.txt", "internal/sandbox/state/state.go\n")
