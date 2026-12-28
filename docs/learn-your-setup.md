@@ -654,9 +654,10 @@ so every clone of it shares the same settings. It proposes:
   of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
   session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
 
-  A changed list, such as claude-code's `permissions.deny`, is saved only while your agents-sandbox config snippets
-  still hold it as they did when the session started. If you added or removed an entry there since then, a warning names
-  the list and the other settings are still saved. Start a new learning session to change that list.
+  A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
+  started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or
+  `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
+  session to change it.
 
   For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed

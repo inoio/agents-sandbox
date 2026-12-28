@@ -189,7 +189,7 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
-	changes = f.withoutListsChangedSinceBaseline(layers, existing, result.Effect, changes)
+	changes = f.withoutSettingsChangedSinceBaseline(layers, existing, changes, spellingPairs)
 	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
@@ -675,20 +675,13 @@ func snippetAfter(perSlugDir, managedName, pattern string) (string, bool) {
 // test substitutes a merge that fails now.
 var mergeProvisioned = configmerge.BuildMergedOverriding
 
-// withoutListsChangedSinceBaseline drops, after reporting it, each changed list
-// the snippets, existing being the per-slug one, no longer hold as the baseline
-// does: a list is written as one value, which would discard what was added to it
-// or removed from it since the session started. None after reporting when the
-// merge cannot be read.
-func (f ManagedConfigFacts) withoutListsChangedSinceBaseline(
-	layers *snippetLayers, existing, effect *configdecode.TransferDocument, changes [][]string,
+// withoutSettingsChangedSinceBaseline drops, after reporting it, each change at
+// a setting the snippets, existing being the per-slug one, no longer hold as the
+// baseline does: writing it would discard what was set, or removed, since the
+// session started. None after reporting when the merge cannot be read.
+func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
+	layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string, spellingPairs [][2]string,
 ) [][]string {
-	isList := func(change []string) bool {
-		return lookupTransferPath(effect, change).Kind == configdecode.TransferArray
-	}
-	if !slices.ContainsFunc(changes, isList) {
-		return changes
-	}
 	// A document the merge parsed always encodes.
 	encoded, _ := configdecode.Encode(existing)
 	current := f.provisionedWith(layers, string(encoded))
@@ -697,18 +690,52 @@ func (f ManagedConfigFacts) withoutListsChangedSinceBaseline(
 	}
 	var kept, outdated [][]string
 	for _, change := range changes {
-		comparison, _ := f.Baseline.Compare(change, lookupTransferPath(current, change))
-		if isList(change) && comparison != transfer.NodeEqual {
-			outdated = append(outdated, change)
-		} else {
+		// The MCP group is added only to an empty slot, which the integration
+		// conflicts check, and another unit file may hold the empty one.
+		if slices.Equal(change, []string{"mcp"}) ||
+			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) {
 			kept = append(kept, change)
+		} else {
+			outdated = append(outdated, change)
 		}
 	}
 	if len(outdated) > 0 {
-		f.warnf("Did not save %d changed list(s) your agents-sandbox config no longer holds as when the session "+
+		f.warnf("Did not save %d changed setting(s) your agents-sandbox config no longer holds as when the session "+
 			"started: %s. Start a new learning session to change them.", len(outdated), joinedPaths(outdated))
 	}
 	return kept
+}
+
+// holdsBaseline reports whether current holds keyPath, absence included, as the
+// baseline does, and no plain value above it that the baseline does not.
+func (f ManagedConfigFacts) holdsBaseline(current *configdecode.TransferDocument, keyPath []string) bool {
+	for depth := 1; depth <= len(keyPath); depth++ {
+		node := lookupTransferPath(current, keyPath[:depth])
+		// An object or a gap above the setting says nothing about its value.
+		if depth < len(keyPath) && (node == nil || node.Kind == configdecode.TransferObject) {
+			continue
+		}
+		if comparison, _ := f.Baseline.Compare(keyPath[:depth], node); comparison != transfer.NodeEqual {
+			return false
+		}
+	}
+	return true
+}
+
+// holdsBaselineSpelling is holdsBaseline for the other spelling of keyPath,
+// which writing keyPath removes.
+func (f ManagedConfigFacts) holdsBaselineSpelling(
+	current *configdecode.TransferDocument, keyPath []string, spellingPairs [][2]string,
+) bool {
+	name := strings.Join(keyPath, ".")
+	for _, pair := range spellingPairs {
+		for index, spelling := range pair {
+			if spelling == name && !f.holdsBaseline(current, strings.Split(pair[1-index], ".")) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // survivingChanges returns the changes whose value the next provisioning keeps:
