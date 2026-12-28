@@ -12,8 +12,9 @@ This page shows the typical learn mode flows as diagrams, one per flow, so you c
 happens in the sandbox, and where settings and keys end up. The steps and the rules of what you can use today are in
 [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 
-> **Note:** The diagrams show where learn mode is going. A step or choice marked **(plan #…)** or **(wip #…)** is
-> not in agents-sandbox yet; "wip" means that someone is building it now, and the number is the issue.
+> **Note:** The diagrams show where learn mode is going. A step or choice marked **(plan, issue N)** or
+> **(wip, issue N)** is not in agents-sandbox yet; "wip" means that someone is building it now. N is the number of the
+> GitHub issue.
 
 > **Experimental:** Learn mode is experimental. Today you turn on the first-run menu with `experimental.learn-mode: true`
 > and the per-setting transfer with `experimental.strict-config-transfer: true`. Both are to be on by default
@@ -68,9 +69,9 @@ sequenceDiagram
     L->>You: What do you want to take over?
     You->>L: Your choice
     L->>C: Settings, instructions, skills, keys
-    opt Host copy was switched on (plan #1525)
-        L->>You: Switch the host copy off? (plan #1525)
-        L->>You: Start with a new home volume? (wip #1524)
+    opt Host copy was switched on (plan, issue 1525)
+        L->>You: Switch the host copy off? (plan, issue 1525)
+        L->>You: Start with a new home volume? (wip, issue 1524)
     end
     C->>V: Start: config and instructions
     C-->>V: Keys as placeholders only
@@ -105,15 +106,15 @@ sequenceDiagram
     V->>L: Network requests, recorded by a proxy if it starts
     V->>L: The session ends
     L->>You: Save what agents-sandbox learned?
-    alt Review and save (default, wip #1542), or Save all
+    alt Review and save (default, wip, issue 1542), or Save all
         V->>L: Read what changed
-        L->>You: Choose setting by setting (plan #1459)
+        L->>You: Choose setting by setting (plan, issue 1459)
         You->>L: Your answers
         L->>C: Settings, keys, network rules
-    else Later (wip #1542)
-        L->>L: Keep the session for config learn (wip #1542)
-    else Discard (wip #1542)
-        L->>L: Forget the session (wip #1542)
+    else Later (wip, issue 1542)
+        L->>L: Keep the session for config learn (wip, issue 1542)
+    else Discard (wip, issue 1542)
+        L->>L: Forget the session (wip, issue 1542)
     end
 ```
 
@@ -202,9 +203,9 @@ Codex settings are not saved.
 ```mermaid
 flowchart TD
     A["A change from the session"] --> B{"What kind?"}
-    B -- "model, display and<br/>other harmless settings" --> S["Preselected (plan #1459)"]
+    B -- "model, display and<br/>other harmless settings" --> S["Preselected (plan, issue 1459)"]
     B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
-    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan #1459)"]
+    B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
     B -- "runs a program" --> P["Add it by hand"]
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
