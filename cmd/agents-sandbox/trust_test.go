@@ -379,13 +379,12 @@ func TestGateGuardsTheReadsOfAnApprovedLayer(t *testing.T) {
 // returns the gate fixture plus the group's config dir.
 func newGroupGateFixture(t *testing.T) (gateFixture, string) {
 	t.Helper()
-	for name := range map[string]string{
-		"HOME": "", "XDG_CONFIG_HOME": "", "XDG_CACHE_HOME": "",
-		"XDG_STATE_HOME": "", "XDG_DATA_HOME": "",
-	} {
+	homeDir := t.TempDir()
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
 		t.Setenv(name, t.TempDir())
 	}
-	home, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	t.Setenv("HOME", homeDir)
+	home, err := filepath.EvalSymlinks(homeDir)
 	if err != nil {
 		t.Fatal(err)
 	}
