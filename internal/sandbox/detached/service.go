@@ -36,10 +36,8 @@ type detachedService struct {
 	probe func(context.Context) (bool, string)
 
 	// preCheckProbe reports the service's health for the idempotency pre-check;
-	// nil uses probe. A service whose probe has a short per-request bound uses
-	// it to retry a transient timeout before stopping a running instance. A
-	// non-nil error refuses the pre-check without stopping or replacing the
-	// running service.
+	// nil uses probe. A non-nil error refuses the pre-check without stopping or
+	// replacing the running service.
 	preCheckProbe func(context.Context) (bool, string, error)
 
 	// onUnhealthy logs an unhealthy readiness poll; it may be nil.

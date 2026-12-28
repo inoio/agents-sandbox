@@ -44,11 +44,6 @@ const (
 	// default Unix socket. The host name is only the Host header; the helper
 	// dials the socket, never the network.
 	dockerdReadyURL = "http://localhost/_ping"
-	// dockerdReadyProbeTimeout bounds one dockerd reuse pre-check request so an
-	// unresponsive daemon times out and retries within the readiness window. A
-	// fresh-start readiness probe instead budgets each request to the configured
-	// window, so a slow but working engine can answer before setup fails.
-	dockerdReadyProbeTimeout = 2 * time.Second
 
 	// dockerdTunCheckCmd verifies the rootless engine's networking device before
 	// the helper prepares its directories and default socket. It needs no device
@@ -255,7 +250,7 @@ func StartDockerdIfPresent(
 			return probeDockerdReady(probeCtx, sb, resolvedTimeout)
 		},
 		preCheckProbe: func(probeCtx context.Context) (bool, string, error) {
-			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout, dockerdPollInterval)
+			return probeDockerdReadyForReuse(probeCtx, sb, resolvedTimeout)
 		},
 		onUnhealthy: func(detail string) {
 			ui.Verbosef("dockerd not ready: %s", detail)
@@ -319,61 +314,45 @@ func probeDockerdReady(
 	return classifyDockerdProbe(err)
 }
 
-// probeDockerdReadyForReuse is the idempotency pre-check: the short per-probe
-// bound means one timeout can be transient, so retry timed-out probes within
-// the readiness window. A connection or HTTP-status failure confirms the
-// engine is not serving and lets the caller replace it. Persistent timeouts
-// and a probe cut off by the readiness deadline stay inconclusive and refuse
-// the pre-check with an error, so a consistently slow engine is left running
-// instead of being stopped and replaced; caller cancellation returns its
-// context error. A retained VM whose guest helper predates --unix-socket is
-// refused with recreation guidance rather than treated as unhealthy, so a
-// working engine is never stopped.
+// probeDockerdReadyForReuse is the idempotency pre-check: one GET /_ping
+// request budgeted to the readiness window, so a slow but working engine can
+// answer before setup fails. A connection or HTTP-status failure confirms the
+// engine is not serving and lets the caller replace it. A timeout or a probe
+// cut off by the readiness deadline stays inconclusive and refuses the
+// pre-check with an error, so a slow engine is left running instead of being
+// stopped and replaced; caller cancellation returns its context error. A
+// retained VM whose guest helper predates --unix-socket is refused with
+// recreation guidance rather than treated as unhealthy, so a working engine is
+// never stopped.
 func probeDockerdReadyForReuse(
 	ctx context.Context,
 	sb msb.Sandbox,
-	timeout, pollInterval time.Duration,
+	timeout time.Duration,
 ) (bool, string, error) {
 	deadline := time.Now().Add(timeout)
+	if !time.Now().Before(deadline) {
+		return false, "", dockerdReuseInconclusiveError(timeout, "")
+	}
 	readyCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	var detail string
-	for {
-		if !time.Now().Before(deadline) {
-			return false, detail, dockerdReuseInconclusiveError(timeout, detail)
-		}
-		_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(dockerdReadyProbeTimeout))
-		if errors.Is(err, guesthelper.ErrUsage) {
-			return false, "", fmt.Errorf(
-				"project VM's guest helper lacks Unix-socket probe support; "+
-					"recreate the VM to adopt the current runner image: %w", err,
-			)
-		}
-		if err == nil {
-			return true, "", nil
-		}
-		_, detail = classifyDockerdProbe(err)
-		if ctx.Err() != nil || readyCtx.Err() != nil {
-			return false, detail, dockerdReuseInterruptionError(ctx, timeout, detail)
-		}
-		if !errors.Is(err, guesthelper.ErrTimeout) {
-			return false, detail, nil
-		}
-		select {
-		case <-readyCtx.Done():
-			return false, detail, dockerdReuseInterruptionError(ctx, timeout, detail)
-		case <-time.After(pollInterval):
-		}
+	_, err := guesthelper.Do(readyCtx, sb, dockerdReadyRequest(timeout))
+	if err == nil {
+		return true, "", nil
 	}
-}
-
-// dockerdReuseInterruptionError returns the caller's context error when the
-// caller canceled, otherwise the inconclusive readiness-window refusal.
-func dockerdReuseInterruptionError(ctx context.Context, timeout time.Duration, detail string) error {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	if errors.Is(err, guesthelper.ErrUsage) {
+		return false, "", fmt.Errorf(
+			"project VM's guest helper lacks Unix-socket probe support; "+
+				"recreate the VM to adopt the current runner image: %w", err,
+		)
 	}
-	return dockerdReuseInconclusiveError(timeout, detail)
+	_, detail := classifyDockerdProbe(err)
+	if ctx.Err() != nil {
+		return false, detail, ctx.Err()
+	}
+	if errors.Is(err, guesthelper.ErrTimeout) || readyCtx.Err() != nil {
+		return false, detail, dockerdReuseInconclusiveError(timeout, detail)
+	}
+	return false, detail, nil
 }
 
 // dockerdReuseInconclusiveError reports that the reuse pre-check window expired
