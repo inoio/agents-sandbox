@@ -496,7 +496,8 @@ searched.
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied without asking. For a skill that also holds scripts
 or other files, agents-sandbox lists its files and asks whether to copy it; the default is no. After a yes it copies the
-whole skill with its file permissions, and the agent can run the scripts in the sandbox. It does not review them.
+whole skill with its file permissions, and the agent can run the scripts in the sandbox. It does not review them. A skill
+with scripts and a symlink inside is skipped, as is anything that changes while setup asks.
 `.git`, `node_modules`, `__pycache__`, and `.DS_Store` are never copied, so a script that needs installed packages needs
 them installed again in the sandbox.
 
@@ -507,7 +508,8 @@ use a skipped skill, copy it yourself or use
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
+that already has a managed copy is kept. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
 reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a

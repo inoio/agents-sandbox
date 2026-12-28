@@ -180,15 +180,13 @@ func TestSeedInstructionsReportsAFailedWriteAndContinues(t *testing.T) {
 	writeHostFile(t, targetDir, "CLAUDE.md/blocker", "a directory where the file would go\n")
 	writeHostFile(t, targetDir, "skills/deploy/README.md/blocker", "a directory where the file would go\n")
 
-	outcome := seedInstructions(
-		claudeCodeAgent(t),
-		hostHome,
-		targetDir,
-		nil,
-		nil,
-		seedRun{}.answerFor,
-		atomicwrite.WriteFileMode,
-	)
+	run := seedRun{
+		profile: claudeCodeAgent(t), targetDir: targetDir, hookScripts: newHookScripts(hostHome, targetDir, nil),
+		managedCopyOf: func(string) string { return "" },
+	}
+	run.askForSkills(hostHome, SeedOptions{})
+
+	outcome := run.seedInstructions(hostHome, run.answerFor, atomicwrite.WriteFileMode)
 
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/CLAUDE.md"),
@@ -279,7 +277,7 @@ func TestSeedFromHostRefusesAnInstructionFileWithASecret(t *testing.T) {
 
 func TestHostInstructionFilesFollowsADirectoryTwoSkillsLinkTo(t *testing.T) {
 	hostHome := t.TempDir()
-	writeHostFile(t, hostHome, "shared/lib.sh", "true\n")
+	writeHostFile(t, hostHome, "shared/lib.md", "# lib\n")
 	for _, skill := range []string{"a", "b"} {
 		writeHostFile(t, hostHome, ".claude/skills/"+skill+"/SKILL.md", "# skill\n")
 		symlinkHostPath(t, filepath.Join(hostHome, "shared"), hostHome, ".claude/skills/"+skill+"/lib")
@@ -287,9 +285,9 @@ func TestHostInstructionFilesFollowsADirectoryTwoSkillsLinkTo(t *testing.T) {
 
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/skills/a/SKILL.md"),
-		filepath.Join(hostHome, ".claude/skills/a/lib/lib.sh"),
+		filepath.Join(hostHome, ".claude/skills/a/lib/lib.md"),
 		filepath.Join(hostHome, ".claude/skills/b/SKILL.md"),
-		filepath.Join(hostHome, ".claude/skills/b/lib/lib.sh"),
+		filepath.Join(hostHome, ".claude/skills/b/lib/lib.md"),
 	}, HostInstructionFiles(claudeCodeAgent(t), hostHome), "neither skill is cut in half")
 }
 
@@ -306,8 +304,8 @@ func TestSeedFromHostSkipsASkillWithNonMarkdownFilesWhole(t *testing.T) {
 
 	require.Error(t, err)
 	require.Equal(t,
-		"firstrun: skipped 1 skill(s) with non-Markdown files, which need your yes to exactly these files; "+
-			"run the setup again or copy them yourself: skills/deploy",
+		"firstrun: skipped 1 skill(s) with non-Markdown files, which are copied only after a yes; "+
+			"run the setup in a terminal or copy them yourself: skills/deploy",
 		err.Error(), "a stray file in the skills tree is not a skill")
 	require.Equal(t, 1, result.InstructionFiles)
 	require.NoDirExists(t, filepath.Join(managedClaudeDir(paths), "skills/deploy"))

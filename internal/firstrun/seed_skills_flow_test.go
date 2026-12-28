@@ -185,21 +185,176 @@ func TestSeedCopiesMarkdownInAnotherEncoding(t *testing.T) {
 }
 
 func TestSeedCopiesNoSkillThatChangedAfterTheAnswer(t *testing.T) {
-	for name, test := range map[string]struct{ file, content, want string }{
-		"a new file": {"more.sh", "true\n", "need your yes to exactly these files"},
-		"a secret":   {"run.sh", "TOKEN=deadbeef1234\n", "look like they hold a secret"},
+	const changed = "changed while setup asked"
+	path := func(host *skillHost, rel string) string { return filepath.Join(host.home, ".claude", rel) }
+	for name, test := range map[string]struct {
+		change func(t *testing.T, host *skillHost)
+		want   string
+	}{
+		"a new file": {func(t *testing.T, host *skillHost) {
+			t.Helper()
+			writeHostFile(t, host.home, ".claude/skills/deploy/more.sh", "true\n")
+		}, changed},
+		"no script left": {func(t *testing.T, host *skillHost) {
+			t.Helper()
+			require.NoError(t, os.Remove(path(host, "skills/deploy/run.sh")))
+		}, changed},
+		"another mode": {func(t *testing.T, host *skillHost) {
+			t.Helper()
+			require.NoError(t, os.Chmod(path(host, "skills/deploy/run.sh"), 0o755))
+		}, changed},
+		"a link": {func(t *testing.T, host *skillHost) {
+			t.Helper()
+			require.NoError(t, os.Rename(path(host, "skills/deploy/run.sh"), filepath.Join(host.home, "run.sh")))
+			require.NoError(t, os.Symlink(filepath.Join(host.home, "run.sh"), path(host, "skills/deploy/run.sh")))
+		}, "a symlink inside"},
+		"a secret": {func(t *testing.T, host *skillHost) {
+			t.Helper()
+			writeHostFile(t, host.home, ".claude/skills/deploy/run.sh", "TOKEN=deadbeef1234\n")
+		}, "look like they hold a secret"},
+	} {
+		for answerName, answer := range map[string]bool{"yes": true, "no": false} {
+			t.Run(name+" after a "+answerName, func(t *testing.T) {
+				host := newSkillHost(t, map[string]string{
+					"skills/deploy/SKILL.md": "# deploy\n", "skills/deploy/run.sh": "true\n",
+					"skills/later/SKILL.md": "# later\n",
+				})
+
+				_, err := host.seed(t, func(SkillOffer) bool {
+					test.change(t, host)
+					return answer
+				})
+
+				require.ErrorContains(t, err, test.want)
+				require.NoDirExists(t, host.managed("skills/deploy"))
+				require.FileExists(t, host.managed("skills/later/SKILL.md"), "the rest is still copied")
+			})
+		}
+	}
+}
+
+// The question about skills/later gives a skill the seed did not offer the time to
+// change.
+func TestSeedCopiesNoSkillThatWasNotOfferedAndChanged(t *testing.T) {
+	for name, test := range map[string]struct{ script, want string }{
+		"it lost its script": {"", "changed while setup asked"},
+		"it lost its secret": {"true\n", "copied only after a yes"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			host := newSkillHost(t, map[string]string{"skills/deploy/run.sh": "true\n"})
+			host := newSkillHost(t, map[string]string{
+				"skills/later/run.sh":    "true\n",
+				"skills/deploy/SKILL.md": "# deploy\n", "skills/deploy/run.sh": "TOKEN=deadbeef1234\n",
+			})
 
 			_, err := host.seed(t, func(SkillOffer) bool {
-				writeHostFile(t, host.home, ".claude/skills/deploy/"+test.file, test.content)
+				require.NoError(t, os.Remove(filepath.Join(host.home, ".claude/skills/deploy/run.sh")))
+				if test.script != "" {
+					writeHostFile(t, host.home, ".claude/skills/deploy/run.sh", test.script)
+				}
 				return true
 			})
 
 			require.ErrorContains(t, err, test.want)
+			require.Len(t, host.offers, 1)
 			require.NoDirExists(t, host.managed("skills/deploy"))
 		})
+	}
+}
+
+func TestSeedAsksAboutNoSkillWithALinkInside(t *testing.T) {
+	for name, link := range map[string]struct{ target, at string }{
+		"a file":      {"shared/lib.sh", "skills/deploy/lib.sh"},
+		"a directory": {"shared", "skills/deploy/lib"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newSkillHost(t, map[string]string{"skills/deploy/SKILL.md": "# deploy\n"})
+			writeHostFile(t, host.home, "shared/lib.sh", "true\n")
+			symlinkHostPath(t, filepath.Join(host.home, link.target), host.home, ".claude/"+link.at)
+
+			_, err := host.seed(t, acceptSkill)
+
+			require.ErrorContains(t, err, "a symlink inside; copy them yourself: skills/deploy")
+			require.Empty(t, host.offers)
+			require.NoDirExists(t, managedClaudeDir(host.paths))
+		})
+	}
+}
+
+func TestSeedAsksAboutASkillThatIsALink(t *testing.T) {
+	host := newSkillHost(t, nil)
+	writeHostFile(t, host.home, "dotfiles/deploy/scripts/run.sh", "true\n")
+	symlinkHostPath(t, filepath.Join(host.home, "dotfiles/deploy"), host.home, ".claude/skills/deploy")
+
+	_, err := host.seed(t, acceptSkill)
+
+	require.NoError(t, err)
+	require.Equal(t, []SkillOffer{{Name: "skills/deploy", Files: []string{"scripts/run.sh"}}}, host.offers)
+	require.FileExists(t, host.managed("skills/deploy/scripts/run.sh"))
+}
+
+func TestSeedCopiesNothingWhoseNameHoldsASecret(t *testing.T) {
+	const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	for name, test := range map[string]struct{ file, want string }{
+		"a skill":     {"skills/" + token + "/run.sh", "secret: skills (in the name"},
+		"a file":      {"skills/deploy/" + token, "secret: skills (in the name"},
+		"a command":   {"commands/" + token + ".md", "secret: commands (in the name"},
+		"a value":     {"skills/deploy/" + referencedValue + ".sh", "skills (CORP_TOKEN, in the name"},
+		"a directory": {"commands/" + referencedValue + "/a.md", "commands (CORP_TOKEN, in the name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := newSkillHost(t, map[string]string{
+				"settings.json": `{"env":{"X":"${CORP_TOKEN}"}}`, test.file: "true\n",
+				"skills/later/SKILL.md": "# later\n",
+			})
+			host.strict = true
+			host.environ = map[string]string{"CORP_TOKEN": referencedValue}
+
+			_, err := host.seed(t, acceptSkill)
+
+			require.ErrorContains(t, err, test.want)
+			require.NotContains(t, err.Error(), token)
+			require.NotContains(t, err.Error(), referencedValue)
+			require.Empty(t, host.offers)
+			require.NoFileExists(t, host.managed(test.file))
+			require.FileExists(t, host.managed("skills/later/SKILL.md"), "the rest is still copied")
+		})
+	}
+}
+
+func TestHeuristicSeedScreensSkillsAndInstructions(t *testing.T) {
+	host := newSkillHost(t, map[string]string{
+		"settings.json":        `{"env":{"X":"${CORP_TOKEN}"}}`,
+		"CLAUDE.md":            referencedValue + "\n",
+		"skills/deploy/run.sh": "client " + referencedValue + "\n",
+	})
+	host.environ = map[string]string{"CORP_TOKEN": referencedValue}
+
+	_, err := host.seed(t, acceptSkill)
+
+	require.ErrorContains(t, err, "CLAUDE.md (CORP_TOKEN)")
+	require.ErrorContains(t, err, "run.sh (CORP_TOKEN)")
+	require.Empty(t, host.offers)
+	require.NoFileExists(t, host.managed("CLAUDE.md"))
+	require.NoDirExists(t, host.managed("skills/deploy"))
+}
+
+func TestFirstRunKeepsManagedInstructionsAndSkills(t *testing.T) {
+	host := newSkillHost(t, map[string]string{
+		"CLAUDE.md": "# host\n", "skills/deploy/run.sh": "host\n", "skills/deploy/more.sh": "host\n",
+	})
+	writeHostFile(t, managedClaudeDir(host.paths), "CLAUDE.md", "managed\n")
+	writeHostFile(t, managedClaudeDir(host.paths), "skills/deploy/run.sh", "managed\n")
+
+	result, err := host.seed(t, acceptSkill)
+
+	require.NoError(t, err)
+	require.Empty(t, host.offers)
+	require.Equal(t, []string{host.managed("CLAUDE.md"), host.managed("skills/deploy")}, result.KeptInstructions)
+	require.NoFileExists(t, host.managed("skills/deploy/more.sh"))
+	for _, rel := range []string{"CLAUDE.md", "skills/deploy/run.sh"} {
+		content, readErr := os.ReadFile(host.managed(rel))
+		require.NoError(t, readErr)
+		require.Equal(t, "managed\n", string(content))
 	}
 }
 

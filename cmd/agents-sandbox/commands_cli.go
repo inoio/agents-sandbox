@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -307,12 +308,12 @@ func seedOptions(
 }
 
 // importSkill asks whether to copy a skill that holds more than Markdown. It
-// names every file, so consent covers the files shown and nothing else.
+// names every file, so consent covers the files shown and nothing else, and
+// quotes the names, so that no two look the same.
 func importSkill(ui termio.Confirmer, offer firstrun.SkillOffer) bool {
-	lines := []string{fmt.Sprintf("Copy the skill `%s` from your host? It holds more than Markdown:",
-		termio.EscapeControl(offer.Name))}
+	lines := []string{fmt.Sprintf("Copy the skill %q from your host? It holds more than Markdown:", offer.Name)}
 	for _, file := range offer.Files {
-		lines = append(lines, "  "+termio.EscapeControl(file))
+		lines = append(lines, "  "+strconv.Quote(file))
 	}
 	lines = append(lines, "The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. "+
 		"No leaves the skill on your host.")

@@ -786,8 +786,8 @@ func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 
-			want := "Copy the skill `skills/deploy` from your host? It holds more than Markdown:\n" +
-				"  SKILL.md\n  scripts/run.sh\n" +
+			want := "Copy the skill \"skills/deploy\" from your host? It holds more than Markdown:\n" +
+				"  \"SKILL.md\"\n  \"scripts/run.sh\"\n" +
 				"The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. " +
 				"No leaves the skill on your host."
 			if len(ui.ConfirmCalls) != 2 || ui.ConfirmCalls[0] != want {
@@ -841,7 +841,7 @@ func TestSeedOptionsOffersSkillsOnlyInteractively(t *testing.T) {
 }
 
 func TestImportSkillNeedsAnAnswerAndEscapesNames(t *testing.T) {
-	offer := firstrun.SkillOffer{Name: "skills/a\n", Files: []string{"b\x1b[2J"}}
+	offer := firstrun.SkillOffer{Name: "skills/a\n", Files: []string{"b\x1b[2J", "c\n", `c\n`}}
 	if importSkill(
 		&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("no answer")},
 		offer,
@@ -852,9 +852,10 @@ func TestImportSkillNeedsAnAnswerAndEscapesNames(t *testing.T) {
 	if !importSkill(ui, offer) {
 		t.Error("a yes must import the skill")
 	}
-	if prompt := ui.ConfirmCalls[0]; !strings.Contains(prompt, "`skills/a\\n`") ||
-		!strings.Contains(prompt, `  b\x1b[2J`) {
-		t.Errorf("prompt = %q, want escaped names", prompt)
+	for _, want := range []string{`"skills/a\n"`, "\n  \"b\\x1b[2J\"\n  \"c\\n\"\n  \"c\\\\n\"\n"} {
+		if prompt := ui.ConfirmCalls[0]; !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
 	}
 }
 

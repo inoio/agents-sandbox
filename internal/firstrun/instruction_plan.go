@@ -36,7 +36,10 @@ type instructionUnit struct {
 // instructionPlan is the seed's view of a host's instruction files: the units
 // it may copy, sorted by name, and what it rejected while planning.
 type instructionPlan struct {
-	units         []instructionUnit
+	units []instructionUnit
+	// linkedSkills are left out: they hold a non-Markdown file and a symlink,
+	// whose target a question about the skill's files would not show.
+	linkedSkills  []string
 	escapingLinks []string
 }
 
@@ -83,7 +86,8 @@ func (p *instructionPlan) addFiles(sources []instructionSource) {
 
 // addSkillTree adds each skill directory under treeRel as one unit, and a
 // Markdown file directly in the tree as its own, in the tree's lexical order. A
-// skill holding a rejected link is incomplete and left out whole.
+// skill holding a rejected link is incomplete and left out whole, and so is a
+// scripted one holding any link.
 func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSource) {
 	var unitNames []string
 	units := map[string][]instructionSource{}
@@ -98,16 +102,26 @@ func (p *instructionPlan) addSkillTree(treeRel string, sources []instructionSour
 	}
 	for _, name := range unitNames {
 		unitSources := units[name]
+		scripted := slices.ContainsFunc(unitSources, isNotMarkdown)
+		linked := func(source instructionSource) bool { return reachedThroughLink(name, source) }
 		switch {
 		case unitSources[0].rel == name:
 			p.addFiles(unitSources)
 		case slices.ContainsFunc(unitSources, isRejectedLink):
+		case scripted && slices.ContainsFunc(unitSources, linked):
+			p.linkedSkills = append(p.linkedSkills, name)
 		default:
-			p.units = append(p.units, instructionUnit{
-				name: name, sources: unitSources, scripted: slices.ContainsFunc(unitSources, isNotMarkdown),
-			})
+			p.units = append(p.units, instructionUnit{name: name, sources: unitSources, scripted: scripted})
 		}
 	}
+}
+
+// reachedThroughLink reports whether a link below the skill's directory, which
+// may be a link itself, leads to source.
+func reachedThroughLink(skill string, source instructionSource) bool {
+	below := strings.TrimPrefix(source.rel, skill)
+	resolvedSkill, _ := filepath.EvalSymlinks(strings.TrimSuffix(source.hostPath, below))
+	return source.readPath != resolvedSkill+below
 }
 
 func isRejectedLink(source instructionSource) bool { return source.readPath == "" }

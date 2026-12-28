@@ -139,18 +139,21 @@ Each top-level directory of a skills tree is one unit, copied whole or not at al
 and 2 MiB. Free text is outside the structured credential walk, so a file is refused, never copied, when any line looks
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
 (`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
-skipped file, which names at most 10 paths per reason. A harness with a transfer policy also refuses a file holding a
+skipped file, which names at most 10 paths per reason. A harness with a transfer policy, strict transfer on or off, also refuses a file holding a
 [screened value](learn-mode/config-transfer.md#screened-values) and names the variable beside it.
 A skill holding a non-Markdown file is copied, with its file modes, only after a yes to that skill (default no) in a
 question that lists all its files and says its scripts were not reviewed. Only a skill that passes every check is
-offered. The answers are taken before the lock, and the copy checks again: a skill whose file list changed since is
-skipped and reported. A run that cannot ask copies none. A non-Markdown file must be text, else nothing can check it for
+offered, and none with a symlink inside, whose target the list would not show; the skill directory itself may be a link.
+The answers are taken before the lock, and the copy checks again: a file or skill whose files, link targets, or modes
+changed since is skipped whole and reported, whatever the answer was. A run that cannot ask copies none. A non-Markdown file must be text, else nothing can check it for
 secrets, and passes the rules for [hook scripts](learn-mode/config-transfer.md): those for code by extension (python,
 JavaScript, TypeScript), and for every other file those for shell and for code.
+File and directory names are checked for secrets like contents; the report then names only the tree.
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 
-The seed is a one-time copy: later host edits do not follow. The managed copy is mirrored and so takes precedence over a
+The seed is a one-time copy: later host edits do not follow, and a file or skill with a managed copy is kept and named, on
+the first run too. The managed copy is mirrored and so takes precedence over a
 drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed
 dir, or deletes it to fall back to the drop-in.
 

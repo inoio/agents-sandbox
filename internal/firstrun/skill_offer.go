@@ -34,43 +34,30 @@ const (
 	skillAccepted
 )
 
-// answeredSkill is an answer and the files it was given for.
-type answeredSkill struct {
-	files  []string
-	answer skillAnswer
-}
-
-// askForSkills asks about each scripted skill the seed would copy now, and
-// records the answers for the copy, which checks everything again.
-func (run *seedRun) askForSkills(hostHome string, policy transfer.TransferPolicy, opts SeedOptions) {
+// askForSkills records what the instruction units are now and asks about each
+// scripted skill the seed would copy. The copy checks everything again and takes
+// only units that are still the same.
+func (run *seedRun) askForSkills(hostHome string, opts SeedOptions) {
+	run.plannedSources = map[string][]instructionSource{}
+	for _, unit := range planInstructions(run.profile, hostHome).units {
+		run.plannedSources[unit.name] = unit.sources
+	}
 	if opts.ImportSkill == nil {
 		return
 	}
-	// The heuristic seed screens nothing.
-	if policy != nil {
-		run.rescreen(hostHome, policy)
-	}
-	run.answeredSkills = map[string]answeredSkill{}
-	run.screenedInstructionSeed(run.profile, hostHome, func(skill instructionUnit) skillAnswer {
-		files, answer := skill.files(), skillDeclined
-		if opts.ImportSkill(SkillOffer{Name: skill.name, Files: files}) {
+	run.skillAnswers = map[string]skillAnswer{}
+	run.screenedInstructionSeed(hostHome, func(skill instructionUnit) skillAnswer {
+		answer := skillDeclined
+		if opts.ImportSkill(SkillOffer{Name: skill.name, Files: skill.files()}) {
 			answer = skillAccepted
 		}
-		run.answeredSkills[skill.name] = answeredSkill{files: files, answer: answer}
+		run.skillAnswers[skill.name] = answer
 		return answer
 	}, writeNothing)
 }
 
-// answerFor returns the recorded answer to skill. One given for other files
-// does not count.
-func (run seedRun) answerFor(skill instructionUnit) skillAnswer {
-	answered := run.answeredSkills[skill.name]
-	if !slices.Equal(answered.files, skill.files()) {
-		// gomutants:disable-next-line RETURN_ZERO reason="skillNotAsked is the zero skillAnswer"
-		return skillNotAsked
-	}
-	return answered.answer
-}
+// answerFor returns the recorded answer to skill.
+func (run seedRun) answerFor(skill instructionUnit) skillAnswer { return run.skillAnswers[skill.name] }
 
 // files are the paths of the unit's files below it.
 func (unit instructionUnit) files() []string {
