@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
@@ -1313,12 +1314,17 @@ func TestRunOpenContextCancellationStopsBeforeMutation(t *testing.T) {
 			return "", callCtx.Err()
 		}
 		var abortErr error
+		var abortDone <-chan struct{}
 		abortCalled := false
-		abortHadDeadline := false
+		abortRemaining := time.Duration(0)
 		stub.contextHandlers["cherry-pick --abort"] = func(callCtx context.Context) (string, error) {
 			abortCalled = true
+			abortDone = callCtx.Done()
 			abortErr = callCtx.Err()
-			_, abortHadDeadline = callCtx.Deadline()
+			deadline, ok := callCtx.Deadline()
+			if ok {
+				abortRemaining = time.Until(deadline)
+			}
 			return "", nil
 		}
 		stub.install()
@@ -1338,8 +1344,13 @@ func TestRunOpenContextCancellationStopsBeforeMutation(t *testing.T) {
 		if abortErr != nil {
 			t.Errorf("abort context err = %v, want live context", abortErr)
 		}
-		if !abortHadDeadline {
-			t.Error("abort context has no deadline")
+		if abortRemaining <= 4*time.Second || abortRemaining > 5*time.Second {
+			t.Errorf("abort context remaining deadline = %s, want about 5s", abortRemaining)
+		}
+		select {
+		case <-abortDone:
+		default:
+			t.Error("abort context was not canceled after RunOpenContext returned")
 		}
 		if stub.called("push -u origin backport/7-0.1") {
 			t.Error("cancelled run still pushed the backport branch")

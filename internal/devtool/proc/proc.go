@@ -95,11 +95,11 @@ func Run(ctx context.Context, argv []string, opts Options) (Output, error) {
 	if grace <= 0 {
 		grace = defaultGrace
 	}
-	files, cleanupFiles, err := createProcessFiles(opts.Stdin)
+	files, err := createProcessFiles(opts.Stdin)
 	if err != nil {
 		return Output{}, newError(err.Error(), 1, false)
 	}
-	defer cleanupFiles()
+	defer files.cleanup()
 	command := newProcessCommand(argv, opts, files)
 	if err := command.Start(); err != nil {
 		return Output{}, newError(err.Error(), 2, false)
@@ -115,57 +115,57 @@ func newError(message string, exitCode int, signaled bool) *Error {
 }
 
 type processFiles struct {
-	stdin  *os.File
-	stdout *os.File
-	stderr *os.File
+	stdin     *os.File
+	stdout    *os.File
+	stderr    *os.File
+	temporary []*os.File
 }
 
-func createProcessFiles(stdin []byte) (processFiles, func(), error) {
-	var files processFiles
-	var temporary []*os.File
-	cleanup := func() {
-		for _, file := range temporary {
-			_ = file.Close()
-			_ = os.Remove(file.Name())
-		}
+func (files *processFiles) cleanup() {
+	for _, file := range files.temporary {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 	}
+}
+
+func createProcessFiles(stdin []byte) (processFiles, error) {
+	var files processFiles
 	create := func(pattern string) (*os.File, error) {
 		file, err := createTempFile("", pattern)
 		if err != nil {
 			return nil, err
 		}
-		temporary = append(temporary, file)
+		files.temporary = append(files.temporary, file)
 		return file, nil
 	}
 	if stdin != nil {
 		stdinFile, err := create("devtool-proc-stdin-*")
 		if err != nil {
-			cleanup()
-			return files, func() {}, err
+			return processFiles{}, err
 		}
 		if _, err := stdinFile.Write(stdin); err != nil {
-			cleanup()
-			return files, func() {}, err
+			files.cleanup()
+			return processFiles{}, err
 		}
 		if _, err := stdinFile.Seek(0, io.SeekStart); err != nil {
-			cleanup()
-			return files, func() {}, err
+			files.cleanup()
+			return processFiles{}, err
 		}
 		files.stdin = stdinFile
 	}
 	stdoutFile, err := create("devtool-proc-stdout-*")
 	if err != nil {
-		cleanup()
-		return files, func() {}, err
+		files.cleanup()
+		return processFiles{}, err
 	}
 	stderrFile, err := create("devtool-proc-stderr-*")
 	if err != nil {
-		cleanup()
-		return files, func() {}, err
+		files.cleanup()
+		return processFiles{}, err
 	}
 	files.stdout = stdoutFile
 	files.stderr = stderrFile
-	return files, cleanup, nil
+	return files, nil
 }
 
 func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cmd {
@@ -175,7 +175,9 @@ func newProcessCommand(argv []string, opts Options, files processFiles) *exec.Cm
 	if opts.Env != nil {
 		command.Env = opts.Env
 	}
-	command.Stdin = files.stdin
+	if files.stdin != nil {
+		command.Stdin = files.stdin
+	}
 	command.Stdout = files.stdout
 	command.Stderr = files.stderr
 	//nolint:exhaustruct_v5 // only Setpgid is set; the rest keep system defaults
@@ -246,7 +248,7 @@ func readCaptured(file *os.File) ([]byte, error) {
 	}
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return data, fmt.Errorf("read %s: %w", file.Name(), err)
+		return nil, fmt.Errorf("read %s: %w", file.Name(), err)
 	}
 	return data, nil
 }

@@ -350,9 +350,7 @@ chmod +x "$out"
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &stdout
 			cmd.Stderr = &stderr
-			if err := cmd.Start(); err != nil {
-				t.Fatalf("start launcher: %v", err)
-			}
+			startLauncherCommand(t, cmd)
 			if status := waitForReviewExitStatus(t, cmd, 5*time.Second); status != 0 {
 				t.Fatalf(
 					"launcher status = %d, want 0; stderr=%q",

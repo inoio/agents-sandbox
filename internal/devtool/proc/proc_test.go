@@ -152,22 +152,8 @@ func TestProcHelper(t *testing.T) {
 		}
 		<-signals
 		os.Exit(0)
-	case "term-exit-42":
-		signals := make(chan os.Signal, 1)
-		signal.Notify(signals, syscall.SIGTERM)
-		fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
-		file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err != nil {
-			os.Exit(2)
-		}
-		if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
-			os.Exit(2)
-		}
-		if err := file.Close(); err != nil {
-			os.Exit(2)
-		}
-		<-signals
-		os.Exit(42)
+	case "term-exit-42", "term-exit-zero-delayed":
+		runTermExitHelper(mode)
 	case "spawn":
 		child := exec.Command(os.Args[0], "-test.run=^TestProcHelper$")
 		//testenv:allow the re-exec'd helper child inherits the parent environment
@@ -202,6 +188,29 @@ func TestProcHelper(t *testing.T) {
 	default:
 		os.Exit(5)
 	}
+}
+
+func runTermExitHelper(mode string) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM)
+	fifo := os.Getenv("PROC_HELPER_READY_FIFO") //testenv:allow reads the helper path the test set
+	file, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		os.Exit(2)
+	}
+	if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+		os.Exit(2)
+	}
+	if err := file.Close(); err != nil {
+		os.Exit(2)
+	}
+	<-signals
+	if mode == "term-exit-zero-delayed" {
+		//testenv:allow exits zero after the grace timer fires to exercise the timeout branch's canceled flag
+		time.Sleep(50 * time.Millisecond)
+		os.Exit(0)
+	}
+	os.Exit(42)
 }
 
 func withEnv(env []string, updates ...string) []string {
@@ -305,6 +314,16 @@ func TestRunCapturesOutputOptionsAndError(t *testing.T) {
 		}
 		if output.Stderr != "" {
 			t.Fatalf("stderr = %q, want empty", output.Stderr)
+		}
+	})
+
+	t.Run("nil stdin leaves the child with an empty stdin", func(t *testing.T) {
+		output, err := Run(ctx, helperCommand(t), Options{Env: helperEnv("echo")})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !strings.HasPrefix(output.Stdout, "stdin=\n") {
+			t.Fatalf("stdout = %q, want empty stdin prefix", output.Stdout)
 		}
 	})
 
@@ -854,6 +873,59 @@ func TestRunPreservesExitCodeAfterTimeoutKill(t *testing.T) {
 	}
 }
 
+func TestRunTimeoutBranchReportsCanceledCleanExit(t *testing.T) {
+	clock := newFakeClock()
+	stubProcClock(t, clock)
+	fifo := filepath.Join(t.TempDir(), "ready.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("Mkfifo: %v", err)
+	}
+	stubKill(t, func(pid int, signal syscall.Signal) error {
+		if signal == syscall.SIGKILL {
+			return nil
+		}
+		return syscall.Kill(pid, signal) //testenv:allow forwards SIGTERM to the real test child
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		output Output
+		err    error
+	}
+	results := make(chan result, 1)
+	go func() {
+		output, err := Run(ctx, helperCommand(t), Options{
+			Env:   helperEnv("term-exit-zero-delayed", "PROC_HELPER_READY_FIFO="+fifo),
+			Grace: time.Second,
+		})
+		results <- result{output: output, err: err}
+	}()
+	pid := readReadyFIFO(t, fifo)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) //testenv:allow cleans up the real test child
+	cancel()
+	select {
+	case gotGrace := <-clock.afterRequested:
+		if gotGrace != time.Second {
+			t.Fatalf("grace wait = %s, want 1s", gotGrace)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not wait for the grace period")
+	}
+	clock.afterRelease <- time.Unix(1, 0)
+	select {
+	case got := <-results:
+		var commandErr *Error
+		if !errors.As(got.err, &commandErr) {
+			t.Fatalf("err = %v, want *Error even when the child exits zero after cancellation", got.err)
+		}
+		if commandErr.ExitCode != 1 {
+			t.Fatalf("ExitCode = %d, want 1", commandErr.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the timeout branch")
+	}
+}
+
 func TestRunLargeStdinDoesNotDelayProcessGroupCleanup(t *testing.T) {
 	started := time.Now()
 	_, err := Run(context.Background(), helperCommand(t), Options{
@@ -870,28 +942,36 @@ func TestRunLargeStdinDoesNotDelayProcessGroupCleanup(t *testing.T) {
 
 func TestRunPropagatesCaptureReadFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		helper        string
-		brokenCall    int
-		wantStdout    string
-		wantStderr    string
-		wantErrStderr string
+		name            string
+		helper          string
+		brokenCall      int
+		wantStdout      string
+		wantStderr      string
+		wantErrorPrefix string
 	}{
 		{
-			name:          "stderr read failure preserves stdout",
-			helper:        "fail",
-			brokenCall:    2,
-			wantStdout:    "partial\n",
-			wantStderr:    "",
-			wantErrStderr: "could not read captured output",
+			name:            "stderr read failure preserves stdout",
+			helper:          "fail",
+			brokenCall:      2,
+			wantStdout:      "partial\n",
+			wantStderr:      "",
+			wantErrorPrefix: "proc: could not read captured output: read ",
 		},
 		{
-			name:          "stdout read failure preserves stderr",
-			helper:        "fail-no-newline",
-			brokenCall:    1,
-			wantStdout:    "",
-			wantStderr:    "boom",
-			wantErrStderr: "boom",
+			name:            "stdout read failure preserves stderr without newline",
+			helper:          "fail-no-newline",
+			brokenCall:      1,
+			wantStdout:      "",
+			wantStderr:      "boom",
+			wantErrorPrefix: "boom\nproc: could not read captured output: read ",
+		},
+		{
+			name:            "stdout read failure preserves stderr with newline",
+			helper:          "fail",
+			brokenCall:      1,
+			wantStdout:      "",
+			wantStderr:      "boom\n",
+			wantErrorPrefix: "boom\nproc: could not read captured output: read ",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -935,14 +1015,39 @@ func TestRunPropagatesCaptureReadFailures(t *testing.T) {
 			if commandErr.ExitCode != 7 {
 				t.Fatalf("ExitCode = %d, want 7", commandErr.ExitCode)
 			}
-			if !strings.Contains(commandErr.Stderr, tc.wantErrStderr) {
-				t.Fatalf("Error.Stderr = %q, want %q", commandErr.Stderr, tc.wantErrStderr)
-			}
-			if tc.wantErrStderr == "boom" && !strings.Contains(commandErr.Stderr, "could not read captured output") {
-				t.Fatalf("Error.Stderr = %q, want the capture read failure detail", commandErr.Stderr)
+			if !strings.HasPrefix(commandErr.Stderr, tc.wantErrorPrefix) {
+				t.Fatalf("Error.Stderr = %q, want prefix %q", commandErr.Stderr, tc.wantErrorPrefix)
 			}
 		})
 	}
+}
+
+func TestReadCapturedWrapsErrors(t *testing.T) {
+	t.Run("seek failure wraps ESPIPE", func(t *testing.T) {
+		readFile, writeFile, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = readFile.Close()
+			_ = writeFile.Close()
+		})
+		if _, err := readCaptured(writeFile); !errors.Is(err, syscall.ESPIPE) {
+			t.Fatalf("readCaptured on a pipe = %v, want ESPIPE", err)
+		}
+	})
+
+	t.Run("read failure wraps EBADF", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "write-only")
+		writeOnly, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatalf("open write-only file: %v", err)
+		}
+		t.Cleanup(func() { _ = writeOnly.Close() })
+		if data, err := readCaptured(writeOnly); data != nil || !errors.Is(err, syscall.EBADF) {
+			t.Fatalf("readCaptured on write-only file = (%q, %v), want nil data and EBADF", data, err)
+		}
+	})
 }
 
 func TestRunPropagatesCaptureSeekFailure(t *testing.T) {
@@ -1056,6 +1161,133 @@ func TestCreateTempFailures(t *testing.T) {
 	if !errors.As(err, &commandErr) || commandErr.ExitCode != 1 ||
 		!strings.Contains(commandErr.Stderr, "second temp failed") {
 		t.Fatalf("second temp failure err = %v, want *Error status 1 with second temp failed", err)
+	}
+}
+
+func TestRunCleansTemporaryFiles(t *testing.T) {
+	t.Run("success removes every temporary file", func(t *testing.T) {
+		dir := t.TempDir()
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		var paths []string
+		createTempFile = func(_, pattern string) (*os.File, error) {
+			file, err := os.CreateTemp(dir, pattern)
+			if err == nil {
+				paths = append(paths, file.Name())
+			}
+			return file, err
+		}
+		if _, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")}); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(paths) != 3 {
+			t.Fatalf("created %d temp files, want 3", len(paths))
+		}
+		assertTempPathsRemoved(t, paths)
+	})
+
+	t.Run("stdin write failure removes the created file", func(t *testing.T) {
+		dir := t.TempDir()
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		var paths []string
+		createTempFile = func(_, pattern string) (*os.File, error) {
+			file, err := os.CreateTemp(dir, pattern)
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, file.Name())
+			name := file.Name()
+			if err := file.Close(); err != nil {
+				t.Fatalf("close temp file: %v", err)
+			}
+			return os.OpenFile(name, os.O_RDONLY, 0)
+		}
+		if _, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")}); err == nil {
+			t.Fatal("Run succeeded, want stdin write failure")
+		}
+		if len(paths) != 1 {
+			t.Fatalf("created %d temp files, want 1", len(paths))
+		}
+		assertTempPathsRemoved(t, paths)
+	})
+
+	t.Run("stdin seek failure closes the created file", func(t *testing.T) {
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		readFile, writeFile, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		t.Cleanup(func() { _ = readFile.Close() })
+		createTempFile = func(string, string) (*os.File, error) { return writeFile, nil }
+		if _, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")}); err == nil {
+			t.Fatal("Run succeeded, want stdin seek failure")
+		}
+		if _, err := writeFile.WriteString("x"); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("write to stdin temp file after cleanup = %v, want closed", err)
+		}
+	})
+
+	t.Run("stdout create failure removes the stdin file", func(t *testing.T) {
+		dir := t.TempDir()
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		var paths []string
+		calls := 0
+		createTempFile = func(_, pattern string) (*os.File, error) {
+			calls++
+			if calls == 2 {
+				return nil, errors.New("stdout create failed")
+			}
+			file, err := os.CreateTemp(dir, pattern)
+			if err == nil {
+				paths = append(paths, file.Name())
+			}
+			return file, err
+		}
+		if _, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")}); err == nil {
+			t.Fatal("Run succeeded, want stdout create failure")
+		}
+		if len(paths) != 1 {
+			t.Fatalf("created %d temp files, want 1", len(paths))
+		}
+		assertTempPathsRemoved(t, paths)
+	})
+
+	t.Run("stderr create failure removes both earlier files", func(t *testing.T) {
+		dir := t.TempDir()
+		previous := createTempFile
+		t.Cleanup(func() { createTempFile = previous })
+		var paths []string
+		calls := 0
+		createTempFile = func(_, pattern string) (*os.File, error) {
+			calls++
+			if calls == 3 {
+				return nil, errors.New("stderr create failed")
+			}
+			file, err := os.CreateTemp(dir, pattern)
+			if err == nil {
+				paths = append(paths, file.Name())
+			}
+			return file, err
+		}
+		if _, err := Run(context.Background(), []string{"/bin/true"}, Options{Stdin: []byte("x")}); err == nil {
+			t.Fatal("Run succeeded, want stderr create failure")
+		}
+		if len(paths) != 2 {
+			t.Fatalf("created %d temp files, want 2", len(paths))
+		}
+		assertTempPathsRemoved(t, paths)
+	})
+}
+
+func assertTempPathsRemoved(t *testing.T, paths []string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("temporary file %s still exists after cleanup: %v", path, err)
+		}
 	}
 }
 

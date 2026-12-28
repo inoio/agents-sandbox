@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -145,12 +146,8 @@ func pageReachesPastCutoff[T any](batch []T, createdAt func(T) string, cutoff in
 	if len(batch) == 0 {
 		return false
 	}
-	first, err := parseTimestamp(createdAt(batch[0]))
-	if err != nil {
-		return false
-	}
-	minimum := first.Unix()
-	for _, record := range batch[1:] {
+	minimum := int64(math.MaxInt64)
+	for _, record := range batch {
 		parsed, err := parseTimestamp(createdAt(record))
 		if err != nil {
 			return false

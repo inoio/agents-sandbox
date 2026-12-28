@@ -121,6 +121,7 @@ func TestPatchIDContext(t *testing.T) {
 		wantError bool
 	}{
 		{name: "first line wins", patchID: "\nid1 sha1\nid2 sha2\n", want: "id1"},
+		{name: "single field gives id", patchID: "deadbeef\n", want: "deadbeef"},
 		{name: "empty output is no patch", patchID: "\n", want: ""},
 		{name: "show failure propagates", wantError: true},
 		{name: "patch-id failure propagates", patchID: "failed", wantError: true},

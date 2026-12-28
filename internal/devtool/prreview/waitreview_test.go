@@ -657,6 +657,40 @@ func TestWaitReviewReadFailures(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		name    string
+		verdict string
+		status  int
+	}{
+		{
+			name:    "pass",
+			verdict: "review-gate: PR #42: pass (review at head from delegated)\n",
+			status:  0,
+		},
+		{
+			name:    "reported at head",
+			verdict: "review-gate: PR #42: fail (unresolved-threads)\n",
+			status:  1,
+		},
+	} {
+		t.Run("an expired gate child with a "+tc.name+" verdict still confirms it", func(t *testing.T) {
+			h := newWaitHarness(t)
+			h.options.Timeout = 0
+			h.gate.handler = func(ctx context.Context, _ GateOptions, _ int, stdout, _ io.Writer) int {
+				<-ctx.Done()
+				_, _ = io.WriteString(stdout, tc.verdict)
+				return tc.status
+			}
+			status, stdout, _ := h.run()
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stdout=%q", status, stdout)
+			}
+			if !strings.Contains(stdout, strings.TrimSpace(tc.verdict)) {
+				t.Fatalf("stdout = %q, want verdict %q", stdout, tc.verdict)
+			}
+		})
+	}
+
 	t.Run("an unconfirmed review resets the read-failure count", func(t *testing.T) {
 		h := newWaitHarness(t,
 			waitFailReply("review-read-failed"),
@@ -1376,7 +1410,7 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("context cancellation after the gate returns timeout", func(t *testing.T) {
+	t.Run("context cancellation after the gate returns timeout silently", func(t *testing.T) {
 		h := newWaitHarness(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		h.gate.handler = func(context.Context, GateOptions, int, io.Writer, io.Writer) int {
@@ -1385,8 +1419,12 @@ func TestWaitReviewEdgeCases(t *testing.T) {
 		}
 		var stdout, stderr bytes.Buffer
 		status := WaitReview(ctx, h.options, h.gate.evaluate, waitHarnessDeps(h), &stdout, &stderr)
-		if status != waitOutcomeTimeout || strings.Contains(stdout.String(), "gate exited 2") {
-			t.Fatalf("status = %d stdout = %q, want timeout after cancellation", status, stdout.String())
+		if status != waitOutcomeTimeout || strings.TrimSpace(stdout.String()) != "" {
+			t.Fatalf(
+				"status = %d stdout = %q, want silent timeout after cancellation",
+				status,
+				stdout.String(),
+			)
 		}
 	})
 

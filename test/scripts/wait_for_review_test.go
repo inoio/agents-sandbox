@@ -748,8 +748,15 @@ func waitForReviewExitStatus(t *testing.T, cmd *exec.Cmd, within time.Duration) 
 		return waitForReviewReportedStatus(t, err)
 	case <-time.After(within):
 		//testenv:allow the case ends the group it started
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-exited
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-exited:
+		case <-time.After(within):
+			t.Fatal("the signaled waiter did not exit and could not be reaped")
+			return 0
+		}
 		t.Fatal("the signaled waiter did not exit")
 		return 0
 	}
