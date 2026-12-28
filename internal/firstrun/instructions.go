@@ -139,6 +139,7 @@ type instructionSeedOutcome struct {
 	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
 	overCap           int      // files of the units past the seed's file-count or byte cap
 	admitted          []string // host paths of the files that were copied
+	kept              []string // managed copies left in place of a host unit
 	unreviewed        []UnreviewedInstruction
 }
 
@@ -149,9 +150,11 @@ type instructionSeedOutcome struct {
 // looks like a literal credential (secretshape.TextLeaksSecret), or a file holds
 // a value of screen, and skipped when
 // it would take the copy past maxSeedInstructionFiles or
-// maxSeedInstructionBytes, while a later smaller unit may still fit.
+// maxSeedInstructionBytes, while a later smaller unit may still fit. A unit
+// that managedCopyOf, when set, finds a managed copy of is kept, not copied.
 func seedInstructions(
-	a agent.Agent, hostHome, targetDir string, screen secretScreen, write func(string, []byte, os.FileMode) error,
+	a agent.Agent, hostHome, targetDir string, screen secretScreen,
+	managedCopyOf func(unitName string) string, write func(string, []byte, os.FileMode) error,
 ) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
@@ -166,10 +169,13 @@ func seedInstructions(
 		escapingLinks:     plan.escapingLinks,
 		overCap:           0,
 		admitted:          nil,
+		kept:              nil,
 		unreviewed:        nil,
 	}
 	copiedBytes := 0
-	for _, unit := range plan.units {
+	units, kept := plan.withoutManaged(managedCopyOf)
+	outcome.kept = kept
+	for _, unit := range units {
 		contents, unreadable, secretShaped := readInstructionUnit(unit)
 		outcome.unseedable = append(outcome.unseedable, unreadable...)
 		outcome.secretShaped = append(outcome.secretShaped, secretShaped...)
@@ -202,6 +208,24 @@ func seedInstructions(
 		}
 	}
 	return outcome
+}
+
+// withoutManaged splits the planned units into those to copy and the managed
+// copies that keep the others, as managedCopyOf finds them.
+func (p instructionPlan) withoutManaged(managedCopyOf func(string) string) ([]instructionUnit, []string) {
+	if managedCopyOf == nil {
+		return p.units, nil
+	}
+	var units []instructionUnit
+	var kept []string
+	for _, unit := range p.units {
+		if managed := managedCopyOf(unit.name); managed != "" {
+			kept = append(kept, managed)
+			continue
+		}
+		units = append(units, unit)
+	}
+	return units, kept
 }
 
 // readInstructionUnit reads every file of unit from its resolved path under the

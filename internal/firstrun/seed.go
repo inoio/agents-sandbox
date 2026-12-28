@@ -1,6 +1,7 @@
 package firstrun
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -82,6 +83,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		// The conflicts are computed from the prepared files below.
 		conflicted:    nil,
 		reopenSetup:   f.reopenSetup,
+		managedCopyOf: nil,
 		setupSnippets: nil,
 		leftOut:       nil,
 		hooks:         nil,
@@ -90,9 +92,17 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
-	codexHooks := run.screenAndChooseHooks(f, hostHome, scopes, opts)
+	if f.reopenSetup {
+		run.managedCopyOf = managedInstructionCopy(targetDir, dirNames, scopes)
+	}
+	// A setup that already found a config conflict asks nothing about the config.
+	importsConfig := f.seedConflict == nil
+	var codexHooks codexHookChoice
 	var decl declarations
-	if strict {
+	if importsConfig {
+		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
+	}
+	if importsConfig && strict {
 		// The saved pattern only lets the write-back hold what was imported.
 		opts.Patterns = slices.DeleteFunc(slices.Clone(opts.Patterns), func(pattern keypattern.Pattern) bool {
 			return transfer.ConsentedPerImport(pattern.Path())
@@ -108,9 +118,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	defer release()
 	if f.reopenSetup {
-		run.setupSnippets, err = setupSeedSnippets(profile, scopes, policy)
-		if err != nil {
-			return SeedResult{}, err
+		conflict := run.joinSetupSnippets(f, scopes, policy)
+		if conflict != nil || len(f.HostFiles) == 0 {
+			return run.seedInstructionsOnly(hostHome, scopes, policy, conflict)
 		}
 	}
 	// The names the seed adds to the per-slug scope are new bindings. A file
@@ -125,7 +135,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		candidates, unmergeable = seedCandidates(f, hostHome)
 		result, skips, err = run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
 		if err != nil {
-			return SeedResult{}, err
+			// Only a reopened setup's conflict with an existing snippet ends it.
+			return run.seedInstructionsOnly(hostHome, scopes, policy, err)
 		}
 	} else {
 		result, skips = run.seedHeuristic(hostHome, candidates, unmergeable)
@@ -139,6 +150,44 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	result.NodeHooks = append(result.NodeHooks, codexHooks.selected.nodeHooks...)
 	skips.unconfirmedWrites = append(skips.unconfirmedWrites, codexHooks.unconfirmed...)
 	return result, skips.err()
+}
+
+// joinSetupSnippets reads, for a reopened setup with a config to import, the
+// snippets it joins, and returns the conflict that keeps it from importing.
+func (run *seedRun) joinSetupSnippets(
+	f Facts, scopes []configpaths.ConfigScope, policy transfer.TransferPolicy,
+) error {
+	if !f.canImportConfig() {
+		return f.seedConflict
+	}
+	var err error
+	run.setupSnippets, err = setupSeedSnippets(run.profile, scopes, policy)
+	return err
+}
+
+// seedInstructionsOnly is a reopened setup that imports no config, because the
+// host has none or because of conflict: it copies the instruction files where
+// that is safe. Its error names the conflict and what it left uncopied.
+func (run seedRun) seedInstructionsOnly(
+	hostHome string, scopes []configpaths.ConfigScope, policy transfer.TransferPolicy, conflict error,
+) (SeedResult, error) {
+	if blocker := setupInstructionConflict(run.profile, scopes); blocker != nil {
+		return SeedResult{}, cmp.Or(conflict, blocker)
+	}
+	// The heuristic seed screens nothing.
+	if policy != nil {
+		run.rescreen(hostHome, policy)
+	}
+	instructions := run.seedInstructions(run.profile, hostHome)
+	var skips seedSkips
+	skips.addInstructions(instructions)
+	//exhaustruct:ignore // no config is imported
+	return SeedResult{
+		InstructionFiles:       instructions.copied,
+		InstructionDir:         run.targetDir,
+		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
+	}, errors.Join(conflict, skips.err())
 }
 
 // screenAndChooseHooks sets what no copied file may carry, from the config
@@ -204,6 +253,7 @@ func (run seedRun) seedHeuristic(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
 	}
@@ -314,6 +364,7 @@ func (run seedRun) seedStrict(
 		InstructionFiles:       instructions.copied,
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
+		KeptInstructions:       instructions.kept,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
 	}
@@ -357,17 +408,11 @@ func installedDocuments(installs []transferredFile) []*configdecode.TransferDocu
 // withheldInstructions lists the host instruction files the seed would copy,
 // applying every refusal of a real copy without writing anything.
 func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
-	if run.reopenSetup {
-		return instructionSeedOutcome{}
-	}
 	return run.screenedInstructionSeed(profile, hostHome,
 		func(string, []byte, os.FileMode) error { return nil })
 }
 
 func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
-	if run.reopenSetup {
-		return instructionSeedOutcome{}
-	}
 	return run.screenedInstructionSeed(profile, hostHome, atomicwrite.WriteFileMode)
 }
 
@@ -383,7 +428,7 @@ func (run seedRun) screenedInstructionSeed(
 			unreadableConfigs: unreadable,
 		}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, write)
+	return seedInstructions(profile, hostHome, run.targetDir, run.hookScripts.screen, run.managedCopyOf, write)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -497,14 +542,17 @@ func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 // seedRun is what seeding one host file needs from the whole seed: where it
 // writes, and the bindings the other candidates and the user's state impose.
 type seedRun struct {
-	agentName     string
-	profile       agent.Agent
-	paths         configpaths.ConfigPaths
-	slug          string
-	scopeDir      string
-	targetDir     string
-	conflicted    map[string]bool
-	reopenSetup   bool
+	agentName   string
+	profile     agent.Agent
+	paths       configpaths.ConfigPaths
+	slug        string
+	scopeDir    string
+	targetDir   string
+	conflicted  map[string]bool
+	reopenSetup bool
+	// managedCopyOf, set for a reopened setup, finds the managed copy that keeps
+	// an instruction file or skill from being copied.
+	managedCopyOf func(unitName string) string
 	setupSnippets []string
 	// leftOut are the settings this walk leaves out, per host file.
 	leftOut map[string][][]string
@@ -564,6 +612,9 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
+	// KeptInstructions are the managed instruction files and skills a reopened
+	// setup left in place of the host copy.
+	KeptInstructions []string
 	// ProjectReferenceWarnings name the project config files that already
 	// mention a secret the seed created, see secretbinding.ProjectWarning.
 	ProjectReferenceWarnings []string

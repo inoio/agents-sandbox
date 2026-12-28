@@ -217,6 +217,9 @@ func seedSetupFromHost(
 			seeded.InstructionDir,
 		)
 	}
+	for _, kept := range seeded.KeptInstructions {
+		ui.Infof("first-run setup: kept your managed %s instead of the host copy", termio.EscapeControl(kept))
+	}
 	for _, file := range seeded.UnreviewedInstructions {
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
