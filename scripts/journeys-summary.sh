@@ -3,14 +3,16 @@
 # journeys-summary.sh - render the harness-journey test stream as a report.
 #
 # Usage:
-#   journeys-summary.sh [--html <path>] [--note <text>] [<stream>]
+#   journeys-summary.sh [--markdown] [--html <path>] [--note <text>] [<stream>]
 #
 # <stream> is the line-delimited test2json stream the journeys target writes
 # (`gotestsum --jsonfile`, or `go test -json`), or stdin when omitted. Its cells
 # are the suite's subtests, `TestHarnessJourneys/<journey>/<harness>`. The
-# markdown report goes to stdout for a job summary; with `--html` the same
-# report is written as one self-contained HTML file (inline CSS, no scripts), so
-# a single GitHub artifact renders in a browser without any second file.
+# markdown report goes to stdout when stdout is a terminal or `--markdown` is
+# given; otherwise a compact plain-text summary goes to stdout. With `--html`
+# the full markdown is written as one self-contained HTML file (inline CSS, no
+# scripts), so a single GitHub artifact renders in a browser without any second
+# file.
 #
 # The failing step and the skip reason come from the runner's own log line
 # (`journey "<name>": <step>: <err>`, runner.go): test2json marks the failure
@@ -25,10 +27,11 @@ set -euo pipefail
 suite_root=TestHarnessJourneys
 
 usage() {
-  printf 'usage: %s [--html <path>] [--note <text>] [<stream>]\n' "$(basename "$0")" >&2
+  printf 'usage: %s [--markdown] [--html <path>] [--note <text>] [<stream>]\n' "$(basename "$0")" >&2
   exit 2
 }
 
+force_markdown=0
 html_path=""
 note=""
 stream_path=""
@@ -43,6 +46,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || usage
       note=$2
       shift 2
+      ;;
+    --markdown)
+      force_markdown=1
+      shift
       ;;
     -h|--help)
       usage
@@ -279,7 +286,43 @@ html_report() {
   ' <<<"$report"
 }
 
-markdown_report
+summary_report() {
+  jq -r --arg note "$note" '
+    . as $report
+    | def broken: [$report.cells[] | select(.action == "fail" or .action == "pending")];
+      def count_line:
+        if ($report.cells | length) == 0 then "journeys: no journey cell ran"
+        else
+          ([$report.cells[] | select(.action == "pass")] | length) as $passed
+          | ([$report.cells[] | select(.action == "fail")] | length) as $failed
+          | ([$report.cells[] | select(.action == "skip")] | length) as $skipped
+          | ([$report.cells[] | select(.action == "pending")] | length) as $pending
+          | "journeys: \($report.cells | length) cell\(if ($report.cells | length) == 1 then "" else "s" end): \($passed) passed, \($failed) failed, \($skipped) skipped"
+            + (if $pending > 0 then ", \($pending) no result" else "" end)
+            + (if $report.wall == null then "" else " in \($report.wallText)" end)
+        end;
+      def suite_failure:
+        ($report.suite.action == "fail")
+        and (([$report.cells[] | select(.action == "fail")] | length) == 0)
+        and (($report.buildOutput | length) == 0);
+    count_line,
+    (if $note == "" then empty else "journeys: warning: " + $note end),
+    (if $report.incomplete then "journeys: warning: the suite did not report a complete result" else empty end),
+    ($report.buildOutput | select(length > 0)
+      | "journeys: the suite did not build:\n" + (join("") | sub("\n$"; ""))),
+    (if suite_failure and (($report.suite.body | length) > 0) then "journeys: the run failed outside the cells" else empty end),
+    (broken[]
+      | if .action == "pending" then "journeys: no result \(.journey)/\(.harness)"
+        elif .step == "" then "journeys: fail \(.journey)/\(.harness)"
+        else "journeys: fail \(.journey)/\(.harness): \(.step)" end)
+  ' <<<"$report"
+}
+
+if (( force_markdown )) || [[ -t 1 ]]; then
+  markdown_report
+else
+  summary_report
+fi
 if [[ -n "$html_path" ]]; then
   html_report >"$html_path"
 fi
