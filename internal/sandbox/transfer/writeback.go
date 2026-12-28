@@ -67,11 +67,29 @@ type WriteBackResult struct {
 func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
 	var consents []Consent
 	for _, consentPath := range r.consentPaths {
-		if consentPath.appliesTo(changes) && !slices.Contains(consents, consentPath.consent) {
-			consents = append(consents, consentPath.consent)
+		if consentPath.appliesTo(changes) {
+			consents = appendUniqueConsent(consents, consentPath.consent)
 		}
 	}
 	return consents
+}
+
+// appendUniqueConsent keeps one provider consent per provider and prefers its
+// known host when both a provider entry and a target need consent.
+func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
+	for index, existing := range consents {
+		if existing == consent {
+			return consents
+		}
+		if existing.Kind == ConsentProvider && consent.Kind == ConsentProvider &&
+			existing.Provider == consent.Provider {
+			if existing.Host == "" {
+				consents[index].Host = consent.Host
+			}
+			return consents
+		}
+	}
+	return append(consents, consent)
 }
 
 func (addition consentAt) appliesTo(changes [][]string) bool {
@@ -183,9 +201,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,
 	}
 	for _, consent := range comparison.consents {
-		if !slices.Contains(result.Consents, consent.consent) {
-			result.Consents = append(result.Consents, consent.consent)
-		}
+		result.Consents = appendUniqueConsent(result.Consents, consent.consent)
 	}
 	return result
 }

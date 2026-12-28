@@ -547,9 +547,9 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	for keyPath, want := range map[string]Consent{
 		"provider.local":                {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
 		"provider.local.options.apiKey": {Kind: ConsentAPIKey, Provider: "local", Host: "models.example.com"},
-		"model":                         {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
-		"small_model":                   {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
-		"websearch.provider":            {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
+		"model":                         {Kind: ConsentProvider, Provider: "openrouter"},
+		"small_model":                   {Kind: ConsentProvider, Provider: "local"},
+		"websearch.provider":            {Kind: ConsentProvider, Provider: "openrouter"},
 	} {
 		got, ok := consent(strings.Split(keyPath, ".")...)
 		require.True(t, ok, keyPath)
@@ -1200,10 +1200,11 @@ func TestOpencode2LiteralAPIKeyOverTheHTTPSHostGatewayIsUnclassified(t *testing.
 	require.Equal(t, AuthorizedReference, declared.Disposition, "a declared reference stays the user's choice")
 }
 
-func TestOpencode2ProviderListsScaleWithTheDocument(t *testing.T) {
-	t.Parallel()
+// opencode2ProviderListDocument returns a document declaring count providers
+// and naming each of them in enabled_providers.
+func opencode2ProviderListDocument(count int) string {
 	var providers, list strings.Builder
-	for index := range 10000 {
+	for index := range count {
 		if index > 0 {
 			providers.WriteString(",")
 			list.WriteString(",")
@@ -1212,12 +1213,36 @@ func TestOpencode2ProviderListsScaleWithTheDocument(t *testing.T) {
 		providers.WriteString(`"` + id + `":{}`)
 		list.WriteString(`"` + id + `"`)
 	}
-	document := `{"provider":{` + providers.String() + `},"enabled_providers":[` + list.String() + `]}`
+	return `{"provider":{` + providers.String() + `},"enabled_providers":[` + list.String() + `]}`
+}
 
-	start := time.Now()
-	result := opencode2Seed(t, document)
-	require.Empty(t, result.Refusals)
-	require.Less(t, time.Since(start), 5*time.Second)
+func TestOpencode2ProviderListsScaleWithTheDocument(t *testing.T) {
+	t.Parallel()
+	// Warm the catalogue so its one-time load is outside both measurements.
+	require.Empty(t, opencode2Seed(t, `{"provider":{"warm":{}}}`).Refusals)
+	smallDocument := opencode2ProviderListDocument(2000)
+	largeDocument := opencode2ProviderListDocument(8000)
+	elapsed := func(document string) time.Duration {
+		start := time.Now()
+		result := opencode2Seed(t, document)
+		measured := time.Since(start)
+		require.Empty(t, result.Refusals)
+		return measured
+	}
+	fastest := func(document string) time.Duration {
+		best := elapsed(document)
+		if second := elapsed(document); second < best {
+			best = second
+		}
+		return best
+	}
+
+	small, large := fastest(smallDocument), fastest(largeDocument)
+	// Four times the input takes about four times as long with the per-document
+	// provider index, and about sixteen times as long if a lookup rescans the
+	// ids. Under -race the index takes ~0.2s and ~1.0s (ratio ~4.5), while
+	// rescanning the ids takes ~0.6s and ~11s (ratio ~17).
+	require.Less(t, large, small*9, "8000 providers took %v, 2000 took %v", large, small)
 }
 
 func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {

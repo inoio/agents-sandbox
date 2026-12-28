@@ -616,8 +616,10 @@ so every clone of it shares the same settings. It proposes:
   opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
   another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
-  configured is asked about before it is saved. The same applies to adding a reviewed MCP server (Context7 or GitHub) or Fro Bot
-  plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
+  configured is asked about before it is saved. Consent for a provider or model target names the provider, not a host,
+  because another snippet can supply its endpoint in the final merged config. API-key consent still names its checked
+  host. Adding a reviewed MCP server (Context7 or GitHub) or Fro Bot plugin to a group that was absent or empty at the
+  start and still is in your managed config and its snippets also requires consent.
   These additions require a launcher snippet and no config sibling such as an `opencode.json` supplied by `home:`
   or eligible for direct host provisioning, even when direct host provisioning is off. Write-back also skips these
   additions, and still offers the session's other settings, if a launcher `env` or secret file sets `HOME`,
@@ -635,8 +637,10 @@ so every clone of it shares the same settings. It proposes:
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
-  session's changes were saved, it saves nothing and asks you to start the agent again with learn mode; that start
-  warns when it happens.
+  session's changes were saved, it saves nothing. When two config files set the same setting, the launch warning names
+  only the top-level setting group, such as `provider` or `mcp`, and both files. It never prints a provider, server or
+  agent id or another map key. For split spellings, it names each spelling with its file. The after-run message tells you
+  to resolve the problem shown in the launch or provisioning warning before starting again with learn mode.
 
   For claude-code, with the same setting on, the session's `~/.claude/settings.json` is compared with what
   agents-sandbox provisioned, and the settings the session added or changed are saved into the per-slug `settings.json`,

@@ -948,6 +948,9 @@ func jsonObjectWithinCap(content []byte) (*configdecode.TransferDocument, bool) 
 }
 
 // describeConsents names the additions that require an explicit decision.
+// Model and web-search targets name the provider only because the final merge
+// can supply a different endpoint; provider-entry and API-key consent name
+// their known hosts.
 func describeConsents(consents []transfer.Consent) string {
 	described := make([]string, 0, len(consents))
 	for _, consent := range consents {

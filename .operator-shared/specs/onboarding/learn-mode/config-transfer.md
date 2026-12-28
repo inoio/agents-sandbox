@@ -124,7 +124,15 @@ structural and secrecy checks.
   special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
   decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
   the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
-  heuristic fallback. The comparison runs on every strict analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
+  heuristic fallback. When baseline capture refuses because two unit members set the same setting, the refusal names only
+  the leading schema-known, reviewed path component, if one exists, and the member files it knows; it never prints a
+  provider, server, agent, or other candidate-controlled map key or config values. For a cross-file overlap, it says the
+  setting is set in more than one config file and names those files. It tells the user to keep it (under either spelling)
+  in only one config file, then start a new learning session to record a baseline, so the advice does not depend on a
+  launch warning having been shown. If after-run finds a changed unit member without a baseline, its separate
+  baseline-missing message tells the user to resolve the cause shown in the launch or provisioning warning before
+  starting another learning run. The comparison runs on every strict
+  analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
   generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
   the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run
   as in `config learn`, when a session record points to the capture, so the review can be retried. The analysis
@@ -173,9 +181,13 @@ structural and secrecy checks.
   or a written change that depends on an unreviewed setting there, for example one added to the host config since the
   launch, refuses the write. The digests the finding carries bind the commit to that result.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
-  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
-   finding names them with their hosts in one question it asks even under `Save all`. It also names each
-   reviewed integration the write will add, as specified below.
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent. A model or
+  small-model consent names the provider without claiming a host, since another snippet may supply its endpoint in the
+  final merge. Web-search consent also omits a host, since its provider endpoint may come from another snippet.
+  Provider-entry consent names the host it will use when known, including an explicit `baseURL`'s host; API-key consent
+  names its known, checked host. The
+  finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
+  will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
   managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
   one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
