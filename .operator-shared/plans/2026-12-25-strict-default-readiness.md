@@ -1,79 +1,136 @@
 ---
-description: 'Plan for preparing the strict config transfer to become the default (#1227): decisions and order of work.'
-read_if: 'Working on #1227, #1447..#1456, #1458, #1459 or #1461; releasing or defaulting `experimental.strict-config-transfer`; what harnesses without a policy do after the flip.'
+description: 'Hub for making learn mode and the strict config transfer the default: the criterion, the save and import strands with their PR order, and what each open issue belongs to.'
+read_if: 'Working on #1227, #1459, #1461 or the host import; releasing or defaulting `experimental.learn-mode` or `experimental.strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.'
 ---
 
-# Preparing the strict transfer default (#1227)
+# Making learn mode the default (#1227)
 
-Date: 2026-12-25
+The [goal](../specs/onboarding/learn-mode.md#intent) is that `provision-host-config: false` is enough. Safe means that no
+host credential is in the VM. Until the criterion below holds, the user activates learn mode: with
+`experimental.learn-mode`, or for one run with `run --learn` (I1). The first-run menu needs the setting.
 
-## Where it stands
+## Criterion for the default
 
-Design of the selection: [per-setting selection](2026-12-26-per-setting-selection.md).
+For claude-code, codex and opencode2, with `provision-host-config` off and the strict transfer on:
 
-The boundary is solid on safety. It is not ready to be the default: ordinary configs are refused with no way through,
-refusals often name no next step, and no release contains the switch yet (absent from v0.8.0 and v0.8.3). While
-`experimental.learn-mode` is off by default, the change reaches only users who opted into it, but the strict path must
-meet the bar of a default first.
+1. **Set up.** The import takes over the host's settings, instruction files and skills, or names what it leaves out
+   and how to add it. Logins are not imported: the user signs in inside the sandbox. I1 to I5.
+2. **Keep.** What a session sets up is there in a fresh home volume: models, preferences, unknown settings the user
+   chose, a new provider with its key. Programs, codex's and claude-code's MCP servers, and a changed endpoint are named
+   and added by hand. Save PRs 1 to 9 and 11, with a journey per harness.
+3. **Safe.** No journey finds a host credential in the VM: in a new home volume, and after switching off a copy that I4
+   recorded. For an older volume this cannot be proven; the user is told so and how to start with a new one. I4, I5.
+4. **Current.** Policies are re-reviewed against the current releases (#1453), the docs match (#1456), and one release has
+   shipped the strict transfer as opt-in, with the findings from it fixed.
 
-Policies exist for opencode2, claude-code and codex. Catalogue and policy rows drift with agent releases (#1453).
+Then the strict transfer becomes the default (#1227), and learn mode (#1528) after it or in the same release. pi (#1461) is the
+first harness to follow, the others come later; until then they keep the heuristic transfer. Not needed: save PR 10,
+I6, I7.
 
-## Decisions
+## Save strand (#1459)
 
-- Harnesses without a reviewed policy keep the heuristic transfer, so the heuristic code stays, and with it #1434 and
-  #1441.
-- `experimental.strict-config-transfer: false` keeps working with a warning for one minor release; then the heuristic is
-  removed for harnesses that have a policy.
-- `bypassPermissions` and `auto` are offered in the import dialog with their effect named, left out by default.
-  `dontAsk` denies whatever would prompt, so it restricts and is taken over.
-- The user chooses per setting what an import takes over, with recommendations accepted in one step (#1458). One
-  unreviewed value no longer loses the whole import.
-- codex saves a session's config through the strict transfer, with the same selection as the other harnesses (#1459).
-- One release ships the strict transfer as opt-in; a later one changes the default.
+The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
-## Before the opt-in release
+| PR | Size | Risk | Needs |
+|---|---|---|---|
+| 1 Keep rules added since the launch (#1520, in progress) | S | low | - |
+| 2 One way to write | M | medium | - |
+| 3 One secret source (#1518) | M | high | 2 |
+| 4 Fixed by default | S | low | - |
+| 5 Managed file format | S | low | - |
+| 6 codex saves plain settings | M | high | 3, 4, 5 |
+| 7 Save chosen parts | M | medium | 4 |
+| 8 Selection on save | M | high | 6, 7 |
+| 9 Unknown settings as chosen lines | S | high | 8, #1494 |
+| 11 New providers for codex and claude-code | M | high | 8 |
+| 10 codex security settings | S | high | 8 |
 
-1. Done: #1436 (PR #1446) and #1221 (PR #1442), so declarations do not change shape after users have them.
-2. The `claude-code/` directory name in seed refusals (part of #1449); the launcher reads `claude/`.
-3. #1452, fixtures of documented configs. First, because it measures the steps after it.
-4. #1458, the import selection (steps 1 and 2 of its design). It comes before the next two because it takes over part of
-   their scope.
-5. #1448, common values with no way through, and #1447, opencode2's native `providers` form.
-6. The codex `env_key` secret offer (#1405; closes #873).
-7. #1449, every remaining refusal names the setting and a next step.
+## Import strand
 
-Then release, announce the switch, and collect refusals from real use.
+| PR | Size | Risk | Needs |
+|---|---|---|---|
+| I1 (#1521) `run --learn` activates learn mode | S | low | - |
+| I2 (#1522) `--setup` copies instruction files | S | medium | - |
+| I3 (#1523) Skills with scripts | M | high | I2 |
+| I4 (#1524) Clean switch-off | M | high | - |
+| I5 (#1525) Offer to switch the host copy off | M | high | I2, I3, I4 |
+| I6 (#1526) Import again after host edits | L | high | save 5 and 7, I2 |
+| I7 (#1527) Import for all repositories | M | high | I3; after I6 |
 
-## Before the default change
+**I1.** `runoptions` refuses `--learn` without the setting today. The flag alone is enough for that run. `config learn` and
+the offer to continue an unfinished session then also work without the setting when a session is recorded, else an
+interrupted run could not be reviewed. `--setup`, the only way to a later import, keeps needing the setting; messages that
+point to it say so.
 
-1. #1450: one unreviewed setting in a managed config written by the default copy blocks every later strict save
-   (probed). This is the main risk for existing users. Needs a safety review.
-2. #1451: claude-code's policy against a release. `/effort` and `/config` write settings that make the save refuse
-   (probed), and no journey asserts the save.
-3. #1458, settings that run a program, with the Dockerfile offer. Blocked hosts as `egress-deny` entries can come after
-   the default change, since the harness rule is taken over in any case.
-4. #1459, the save selection with unknown settings, then codex's write-back, then providers with their key, then
-   settings that run a program. Needs #1450 and #1451, the program part also item 3. Every part needs a safety review.
-5. #1454, an imported key authenticates. Today's journeys show scope and placeholder, not the upstream request.
-6. #1455, the learn journeys with the switch on, after #1450, #1451 and #1459. The codex ones assert a saved provider
-   config, so they need its write-back.
-7. #1453, policies re-reviewed close to the flip.
-8. #1456, docs and stale specs, with the flip.
-9. #1423, the raw host copy: with `provision-host-config: true` a host file that agents-sandbox supplies nothing over
-   reaches the VM past the policy. It is only warned about today.
+**I2.** A reopened setup copies no instruction files today, and offers no import when the host has only those or the
+config conflicts. It then copies each file or skill that has no managed copy, names the ones it keeps, and does so also
+when the config conflicts with a managed one. A config that cannot be read still withholds them all, as on the first
+run, since they cannot be checked for its credentials.
 
-The flip itself is then small: default on, a deprecation entry per
-[deprecation policy](../specs/conventions/deprecation-policy.md), a breaking-change fragment. The changelog also says
-that a user with no managed config sees the setup menu once more, because claude's `settings.json` and codex's
-`hooks.json` enter the source hash. A session open across the upgrade has no baseline and does not save its config
-changes.
+**I3.** A skill holding anything but Markdown is skipped whole today. It is offered with one yes or no per skill, default no,
+that lists its files and says that its scripts run in the sandbox. Copied whole with its file modes, under the same
+size limits and secret checks. A skill with a recognised secret or a link out of the home is still left out.
 
-The specs promise a per-run `harness-unsupported` message that no production caller emits. With the heuristic kept for
-those harnesses, the specs drop the promise.
+**I4.** With the switch off, every start deletes from the VM the config-format files that exist on the host, even if the
+agent wrote them (pi's `keybindings.json`, opencode2's top-level files). A copied file since deleted on the host, and copied
+instructions and skills, stay forever. Instead, the launcher records what the raw copy wrote, and switching off takes
+that back once:
 
-## Also worth doing
+- Config and credential files get the main config's reconciliation (`configmerge.Reconcile`): every key the copy wrote
+  goes, also one the agent changed, and the agent's own keys stay. A file that no longer parses cannot be reconciled and
+  may hold a host credential, so it is removed and named.
+- Instruction and skill files go if unchanged; changed ones are kept and named.
+- A volume without a record gets today's removal once. That misses files since deleted on the host.
 
-Not required for either release: #1461, a policy for pi, which keeps the heuristic until then; #1349 parts 1 and 3 (more
-frequent under the strict seed), the reporting of what was written from #790, the "login needed" hint from #1352, the
-third point of #1423 (a session offers settings of other scopes for saving). #1431 (only the default copy is left) and
-#1408 (the import already asks per plugin) can be closed or narrowed.
+**I5.** After an import with the switch on, one question offers to write `provision-host-config: false` to the
+repository's config and applies it to this run.
+
+- It lists what only the raw copy supplies, from `ConfigFiles.Provisioned` after precedence, also for the
+  repository's other agents, since the setting is not per agent. The default is yes only when that list is empty.
+- A project config or the environment that sets `true` wins over that file, so it is named instead of written over.
+- It promises only that the copy stops and that the recorded files are taken back. It says that this home volume may still
+  hold host credentials, from a copy before I4 or stored elsewhere by the agent, and names the command for a new volume.
+  Nothing resets the volume by itself. **To be confirmed:** telling the user is enough for older volumes.
+- `config harden` offers the same switch-off today without checking for an import; it shows the same list.
+
+**I6.** A managed copy blocks a second import today, so a user who saves a session first cannot import afterwards. The
+import records what it took over. A later one lists the settings and files that changed on the host since, and patches
+the chosen ones with the save strand's writer. What a session or the user changed in the managed copy is not
+preselected. A start whose host config differs from the recorded import says so in one line.
+
+**I7.** The summary offers "for all repositories" beside the default, this repository. Config, secrets, patterns and
+instruction files then go to the user-wide directory, under a lock of its own. Existing files there are not replaced. The
+question says that every repository gets them, secrets included, and that a repository's own config wins. Saves stay per
+repository. For opencode2, a new user-wide `opencode2/` makes every scope stop reading the legacy `opencode/` directory, so
+the choice is refused while the user config, any repository's directory in it, or this checkout still uses one. The question
+says that other checkouts were not checked.
+
+## Order
+
+- **Import before switching off.** Switching off first removes the copied settings from the VM's config at the next start.
+  Until I5, messages name both steps in this order.
+- **Import before the first save**, until I6.
+- Save 1, 2, 4, 5 and I1, I2, I4 are independent. Run one PR per strand at a time: save 8 and I3, I5 to I7 share the
+  import dialog's files, I2 and I3 the instruction copy.
+- The opt-in release needs save PR 1. Everything else can follow it.
+
+Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I3 to I7 need a safety review.
+
+## Changing the defaults
+
+- `experimental.strict-config-transfer: false` keeps working with a warning for one minor release
+  ([deprecation policy](../specs/conventions/deprecation-policy.md)); then the heuristic goes for harnesses with a policy.
+- A breaking-change fragment, which also says that a user with no managed config sees the setup menu once more, because
+  claude's `settings.json` and codex's `hooks.json` enter the source hash. A session open across the upgrade has no
+  baseline and does not save its config changes.
+- The specs drop the per-run `harness-unsupported` message, which no production caller emits.
+
+## Open issues
+
+| Where | Issues |
+|---|---|
+| Save strand | #1459, #1520, #1518, #1494 (before save 9), #1423 (its third point, save 2) |
+| Before the default | #1453, #1456, then #1227 |
+| Watch | #1504: a sporadic 401 with imported keys, waiting for a microsandbox release |
+| After the default | #1461 first, then the rest of #1405 and #1404 |
+| Postponed | #1458 (its [remaining steps](2026-12-26-per-setting-selection.md#steps)), #790, #1477, #1493, #1424, #1500, #1349, #1434 (heuristic only), #1351, #1352, #1407, #1408 |

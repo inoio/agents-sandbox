@@ -7,14 +7,14 @@ about codex's behaviour come from its source at `rust-v0.180.0`; **unverified** 
 ## Today
 
 The seed policy (steps 1 to 3) and the missing write-back (step 5) exist; their contract is in
-`specs/onboarding/learn-mode/config-transfer.md`. `auth.json` is handled: an API-key login becomes a secret, a ChatGPT
-login is never read.
+`specs/onboarding/learn-mode/config-transfer.md`. The host's `auth.json` is
+not imported. An API-key login made in the sandbox becomes a secret after a session; a ChatGPT login is never read.
 
 ## Decisions
 
 1. **No strict write-back for codex yet.** With the switch on, a session's config changes are not saved; they stay in the
    project's home volume, and the review says so. #1459 adds the write-back before the strict transfer becomes the
-   default ([design](2026-12-26-per-setting-selection.md#codex)).
+   default ([plan](2026-12-28-save-selection.md#prs), PR 6).
 2. **codex's own state is dropped without asking**: `[projects]`, `[notice]`, `[tui.model_availability_nux]`. The
    report gets a line, and `config-transfer.md` states this exception to "no semantic setting is dropped". Dropping a
    trust entry widens nothing: codex asks for an unknown folder, and the launcher trusts only `/workspace`.
