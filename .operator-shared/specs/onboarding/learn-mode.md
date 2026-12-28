@@ -25,9 +25,10 @@ This page is the hub. The contracts it points at:
 - [After-run ownership](learn-mode/after-run.md) — the owner lock and the next-run offer to continue a session.
 
 The human picture of the flows is the docs page [How learn mode flows](../../../docs/learn-mode-flows.md). It shows the
-target, with what is not built marked "(planned)"; the PR that builds such a part removes its mark. A change to a flow
-(entry choices, what is stored where, the exit prompt, the transfer classes) updates its diagrams in the same change;
-`.operator-shared/` keeps no diagrams of its own.
+target; what is not built is marked "(planned)" or "(in progress)" and listed with its issue under the diagram. The PR
+that builds such a part removes its mark and list entry. A change to a flow (entry choices, what is stored where, the
+exit prompt, the transfer classes) updates its diagrams in the same change; `.operator-shared/` keeps no diagrams of its
+own.
 
 ## Intent
 

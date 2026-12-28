@@ -12,12 +12,12 @@ This page shows the typical learn mode flows as diagrams, one per flow, so you c
 happens in the sandbox, and where settings and keys end up. The steps and the rules of what you can use today are in
 [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 
-> **Note:** The diagrams show where learn mode is going. A step or choice marked **(planned)** is not in agents-sandbox
-> yet. The work is tracked in [issue 1227](https://github.com/inoio/agents-sandbox/issues/1227).
+> **Note:** The diagrams show where learn mode is going. A step or choice marked **(planned)** or **(in progress)** is
+> not in agents-sandbox yet; "in progress" means that someone is building it now.
 
 > **Experimental:** Learn mode is experimental. Today you turn on the first-run menu with `experimental.learn-mode: true`
 > and the per-setting transfer with `experimental.strict-config-transfer: true`. Both are to be on by default
-> (planned). The diagrams assume that `provision-host-config` keeps its default, `false`, so your host files are not
+> (planned: [#1528](https://github.com/inoio/agents-sandbox/issues/1528), [#1227](https://github.com/inoio/agents-sandbox/issues/1227)). The diagrams assume that `provision-host-config` keeps its default, `false`, so your host files are not
 > copied into the sandbox.
 
 The diagrams use these names:
@@ -70,15 +70,20 @@ sequenceDiagram
     L->>C: Settings, instructions, skills, keys
     opt Host copy was switched on (planned)
         L->>You: Switch the host copy off? (planned)
-        L->>You: Start with a new home volume? (planned)
+        L->>You: Start with a new home volume? (in progress)
     end
     C->>V: Start: config and instructions
     C-->>V: Keys as placeholders only
     Note over You,V: Continues like way B from "You work"
 ```
 
+Not built yet:
+
+- Offer to switch the host copy off after an import (planned): [#1525](https://github.com/inoio/agents-sandbox/issues/1525)
+- New home volume when the host copy is switched off (in progress): [#1524](https://github.com/inoio/agents-sandbox/issues/1524)
+
 A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
-The old home volume may still hold host credentials, which is why a new one is offered (planned).
+The old home volume may still hold host credentials, which is why a new one is offered.
 
 ## Way B: learn by using it
 
@@ -100,23 +105,28 @@ sequenceDiagram
     V->>L: Network requests, recorded by a proxy
     V->>L: The session ends
     L->>You: Save what agents-sandbox learned?
-    alt Review and save (default, planned), or Save all
+    alt Review and save (default, in progress), or Save all
         V->>L: Read what changed
         L->>You: Choose setting by setting (planned)
         You->>L: Your answers
         L->>C: Settings, keys, network rules
-    else Later (planned)
-        L->>L: Keep the session for config learn (planned)
-    else Discard (planned)
-        L->>L: Forget the session (planned)
+    else Later (in progress)
+        L->>L: Keep the session for config learn (in progress)
+    else Discard (in progress)
+        L->>L: Forget the session (in progress)
     end
 ```
+
+Not built yet:
+
+- "Review and save" as the default, "Later", and "Discard" (in progress): [#1542](https://github.com/inoio/agents-sandbox/issues/1542)
+- Choosing setting by setting when you save (planned): [#1459](https://github.com/inoio/agents-sandbox/issues/1459)
 
 Today the choices are "Review and save", "Save all" and "Not now". "Not now" is preselected and forgets the session.
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. A sign-in you make in the sandbox stays there as a real token.
-Codex settings are saved like those of the other agents (planned); today only its secrets and network rules are.
+For Codex, only secrets and network rules are saved today.
 
 ## Way C: configure it yourself
 
@@ -161,10 +171,12 @@ flowchart LR
     H ~~~ V
 ```
 
-`agents-sandbox run --learn` starts a new learning session at any time. It follows way B.
+Not built yet:
 
-If the home volume may hold host files from an earlier host copy, agents-sandbox asks to start with a new one
-(planned).
+- If the home volume may hold host files from an earlier host copy, agents-sandbox asks to start with a new one (in
+  progress): [#1524](https://github.com/inoio/agents-sandbox/issues/1524)
+
+`agents-sandbox run --learn` starts a new learning session at any time. It follows way B.
 
 ## What the host import takes over
 
@@ -184,8 +196,8 @@ its `acceptEdits` mode.
 
 ## What a session saves
 
-This applies to way B, for opencode2, Claude Code, and Codex. You choose setting by setting from a numbered list
-(planned). Today one question covers all config changes, and Codex settings are not saved.
+This applies to way B, for opencode2, Claude Code, and Codex. Today one question covers all config changes, and
+Codex settings are not saved.
 
 ```mermaid
 flowchart TD
@@ -197,6 +209,13 @@ flowchart TD
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
 
-A new provider is saved for opencode2 today, and for Claude Code and Codex later (planned). opencode2's reviewed MCP
+Not built yet, all planned in [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
+
+- A numbered list in which you choose setting by setting, with harmless settings preselected
+- Settings that are not reviewed, offered one by one
+- Saving Codex settings
+- Saving a new provider with its key for Claude Code and Codex
+
+opencode2's reviewed MCP
 servers and plugins are the exception among programs: you are asked about them. The rules that apply today are in
 [What it proposes]({% link learn-your-setup.md %}#what-it-proposes).
