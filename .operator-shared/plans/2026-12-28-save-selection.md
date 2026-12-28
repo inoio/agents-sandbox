@@ -5,125 +5,143 @@ read_if: 'Implementing #1459; changing `transfer.WriteBack`, `strictManagedConfi
 
 # Save a session's config with per-setting selection (#1459)
 
-Design: [per-setting selection](2026-12-26-per-setting-selection.md), steps 6 to 9. This plan cuts them smaller and
-proposes to drop parts; the drops need the decisions at the end. #1227 is not part of it.
+Design: [per-setting selection](2026-12-26-per-setting-selection.md), steps 6 to 9. This plan cuts them smaller,
+deviates where noted and proposes drops that need the decisions at the end. #1227 is not part of it.
 
 ## On main
 
 - Import: effects, parts, `ReviewImport`, summary dialog, programs (#1458). `opencode2` and `claude-code` write back;
-  an unreviewed setting is left out and named (#1450), claude-code's own writes are reviewed, with a journey (#1451).
-- Still refusing the whole save: a changed compared or user-declared setting, a removed `ask`/`deny` rule, a session
-  `auto`/`bypassPermissions`.
-- codex has no `WriteBackPolicy`: every `Compare` is `CompareNone`, and a change is only reported as not saved.
+  unreviewed settings are left out and named (#1450); claude-code's own writes are reviewed, with a journey (#1451).
+- A changed compared or user-declared setting, a removed `ask`/`deny` rule or a session `auto`/`bypassPermissions`
+  still refuses the whole save.
+- A secret found in a session's config is a finding of its own: "Save all" stores it even when the config that used it
+  is refused or declined. The applier checks config needs secret, not the reverse.
+- codex has no `WriteBackPolicy`. Its "name `env_key` by hand" guidance is keyed to that (`seedOnlyPolicy`).
 
 ## Rules for every PR
 
 - The proposal is the managed config plus changes from the bytes analysed, never the session file minus some.
-- The unit of a choice is a part (`setting_part.go`), so a key never stays without its base URL.
-- No credential is written as a value. A secret reaches the VM only through an `env.secret.yaml` entry (msb).
-  Credential helpers are never offered.
-- Without a terminal nothing is saved. `--learn` behaviour with the strict switch off is unchanged.
+- The unit of a choice is a part (`setting_part.go`); an array is one leaf, so a list is one choice.
+- No credential is written as a value. Automatic transfer carries a secret only as an msb secret; the opt-in raw host
+  copy (`provision-host-config`) is outside this boundary (#1423). Credential helpers are never offered.
+- No terminal, preview and `--yes` write nothing. The strict switch off behaves as today.
 - Each behaviour PR: tests first, `docs/learn-your-setup.md`, the owning spec, a changelog fragment, safety review.
 
 ## PRs
 
-### 1. A refused change withholds its setting, not the save (M)
+### 1. TOML managed files in the write-back (S, no behaviour change)
 
-- Scope: the refusals listed above become withheld, named lines; dependent changes go with them (a model of a withheld
-  provider). Residue, split, missing baseline and secret refusals still refuse the unit. Without a snippet, anything
-  withheld still refuses, since the whole effect is written.
-- Files: `transfer/writeback.go`, `analyser/{managed_config_strict,unreviewed_settings}.go`,
-  `specs/onboarding/learn-mode/config-transfer.md`.
-- Tests: `writeback_test.go`, `claude_writeback_flow_test.go`, `managed_config_strict_test.go`: each refusal beside an
-  ordinary change, the dependency cases, the snippet-less case; extend the `strict_writeback.go` journey.
-- Risk: high. A withheld value must not reach the file through patching, a whole-effect write or an object leaf.
+- Scope: `MergeUnit` and the comparison keep their internal form; patch, `mergedSnippets` (parses JSON today),
+  `perSlugConfig`, `provisionedWith` and the bytes given to `CheckSaved` use the managed file's format.
+- Files: `analyser/managed_config_strict.go`, `transfer/unit_effect.go`.
+- Tests: both formats through patch and provisioning; values survive, order and layout do not. Dates and non-finite
+  numbers already refuse.
+- Risk: medium. A lossy encode would change a user's per-slug file.
 
-### 2. TOML managed files in the write-back (S, no behaviour change)
+### 2. A config secret is stored only with its setting (M)
 
-- Scope: parse, patch and encode by the managed file's format instead of assuming JSON (`jsonObjectWithinCap`,
-  `perSlugConfig`, `provisionedWith`). `configdecode.Encode` already writes TOML. Comments are lost, as for JSON.
-- Files: `analyser/managed_config_strict.go`.
-- Tests: table tests over both formats; a TOML round trip (order, inline tables, arrays of tables, dates).
-- Risk: medium. A lossy encode would silently change a user's per-slug file.
+- Scope: strict write-back agents. A secret taken from a config part is written by the same finding as that part,
+  planned together as an exposed login key is, or stored when the managed config already holds that provider with the
+  same endpoint and reference. Otherwise (refused, withheld, declined) nothing is stored and a value-free line says how
+  to declare it. Login-store and observation findings are unchanged.
+- Files: `analyser/{observation,managed_config_strict}.go`, `learn/analyse.go`, `learnapply/apply.go`.
+- Tests: "Save all", decline, refused config and a failed second write, each asserted on the config and
+  `env.secret.yaml`.
+- Risk: high. Partial failure can leave a secret without its config; a retry must reuse it.
 
-### 3. codex saves its harmless settings (L)
+### 3. Listed refusals withhold their part (M)
 
-- Scope: `codexPolicy` implements `WriteBackPolicy`. Every setting whose effect is not harmless (`sandbox_mode`,
-  `approval_policy`, `web_search`, `model_provider`, providers, `mcp_servers`, `notify`, `plugins`, `marketplaces`,
-  `otel`, unclassified rows) is compared and so withheld by PR 1; restrictions follow with the dialog. State and
-  `[hooks]` are removed from baseline and candidate alike. No provider and no credential is written.
+- Recoverable, only where the path is nameable: a changed compared setting (claude-code key, token and base URL as one
+  part; opencode2 endpoints, npm, provider lists, reviewed MCP and permission blocks); a changed user-declared path; an
+  `ask`/`deny` list that lost an element; a session `auto`/`bypassPermissions`. Dependents go with it.
+- Still refusing the unit: parse, split, overlap, residue, credential and value refusals, a missing baseline, and any
+  removal the digest baseline cannot name (a removed list, `defaultMode` or held path).
+- Structural paths travel apart from the redacted display names. The merged result is validated again. Without a
+  snippet, anything withheld refuses: `wholeEffectWrite` writes the effect and recovers filtered paths.
+- Files: `transfer/writeback.go`, `analyser/{managed_config_strict,unreviewed_settings}.go`, the transfer spec.
+- Tests: each case beside an ordinary change; a withheld descendant of a saved parent; a dependent model; credential
+  text repeated elsewhere; the snippet-less case; extend the `strict_writeback.go` journey.
+- Risk: high.
+
+### 4. Selection dialog, claude-code (L)
+
+- Scope: a save counterpart of `ReviewImport` and the dialog in one PR, so no unused API lands. Each changed part is
+  preselected, off by default, or not saved from here. Preselected: harmless settings and `ask`/`deny` additions that
+  the final merge keeps. The changed `allow` list is one off-by-default line naming its additions (the design has one
+  per rule). `a` and "Save all" save the preselected set, built from the chosen delta and validated again. Import
+  redaction and display bounds apply, `v` and manual guidance included. The dialog replaces today's consent question.
+  No one-by-one questions.
+- Files: `transfer/{import_review,import_line,writeback}.go`, `cmd/agents-sandbox/{import_summary,commands_cli}.go`
+  (inject the dialog as `ChooseSettings` is), `commands_config.go` (`config learn` replay), `learn/{analyse,prompt}.go`,
+  `learnapply/apply.go`, `analyser/managed_config_strict.go`.
+- Tests: dialog, `cli_*_test.go` for replay and no-write gates; a journey that checks the exact host patch, then starts
+  a fresh home: the chosen setting is there, a declined one is not. A restart of the same home proves nothing.
+- Risk: high. Locks and digests must cover the built content; declines stay per whole proposal.
+
+### 5. Selection dialog, opencode2 (M)
+
+- Scope: the same path. A model change is preselected only if the effective provider stays; today a move to a provider
+  the baseline holds asks nothing. Ordered permission blocks stay fixed. New provider, reviewed MCP (the group, not
+  each server) and plugin additions are off-by-default lines with their provisioning checks and secret (PR 2).
+- Files: PR 4's transfer files, `opencode2_rows.go`. Tests: per effect and consent; a journey as in PR 4.
+- Risk: high.
+
+### 6. codex saves an allowlist of preferences (L)
+
+- Scope: `codexPolicy` implements `WriteBackPolicy`. Saved: `model` and `review_model` while the effective provider
+  stays, reasoning effort and summary, verbosity, reasoning display, `tui.*`, `file_opener`. Everything else is compared
+  or set aside. Effects cannot drive this: import calls `danger-full-access`, `model_provider` and `cached` search
+  harmless. State and `[hooks]` are removed for baseline capture, reconfirmation and comparison (`UnitEffect` keeps
+  them today). Keep value-free `env_key` guidance; write no provider or secret.
 - Files: `transfer/{codex_policy,writeback,unit_effect}.go`, `learn/managed_baseline.go`,
-  `analyser/managed_config_unsaved.go`.
-- Tests: `codex_policy_test.go`, a codex write-back flow test, `managed_baseline_test.go`; a new journey in which the
-  session changes model and reasoning effort, saves, restarts and finds them.
-- Risk: high. First run of the baseline machinery on TOML, and an unclassified row must not default to saved.
-- Before coding: record what the reviewed codex release writes itself (`/model` and the like).
+  `analyser/{observation,managed_config_unsaved}.go`.
+- Tests: an unlisted path is never saved; flow and baseline tests; a journey through the dialog and a fresh home, with a
+  fixture whose snippet does not already set the chosen value (`codexStubConfig` sets `model`).
+- Risk: high. First run of the baseline machinery on TOML.
+- Before coding: record what the reviewed codex release writes itself.
 
-### 4. What a save would offer (M, no behaviour change)
+### 7. codex restrictions and loosening as choices (M)
 
-- Scope: a save counterpart of `ReviewImport`: the changed parts with value, effect and one of preselected, off by
-  default, or not saved from here (with reason); and a build from a chosen set, validated by `CheckSaved`. Preselected:
-  harmless and added restrictions. Off: loosening (one line per added `allow` rule), a model moving provider. Not from
-  here: programs, providers with a key, endpoint changes, removals, unknown settings.
-- Files: `transfer/{import_review,import_line,writeback}.go` or a sibling `save_review.go`.
-- Tests: unit tests per policy and effect; every row has a save state; secrets never appear in a line.
-- Risk: medium. Effects were reviewed for import; a removal or an added `ask` inside an opencode2 ordered block can
-  loosen.
+- Scope: `sandbox_mode`, `approval_policy`, `web_search`, `features`: added restrictions preselected, judged against the
+  value saved now and the merged result; loosening off by default.
+- Files: `codex_policy.go`, the save review. Tests: each transition, with dependent pairs. Risk: high.
 
-### 5. Selection dialog for the save (L)
+### 8. Unknown settings can be chosen (M, optional)
 
-- Scope: "Review and save" shows the summary; numbers switch, `v` shows values, `a` saves the preselected set, "Save all"
-  does the same without the dialog. No one-by-one questions: what is not chosen is not saved. A chosen loosening is
-  repeated in one warning line. A secret is stored only if the part it comes from is saved, or the managed config already
-  holds that provider with the same endpoint and reference. Choices feed the existing finding and commit checks; the
-  dialog replaces today's consent question for the managed config. Declines stay per whole proposal.
-- Files: `cmd/agents-sandbox/{import_summary,commands_cli}.go` (share the renderer, inject it into learn as the seed's
-  `ChooseSettings` is), `learn/{analyse,prompt}.go`, `analyser/managed_config_strict.go`.
-- Tests: dialog tests, `cli_*_test.go` for `config learn` and non-interactive runs, a journey per harness that selects an
-  off-by-default change, restarts and finds it.
-- Risk: high. Slug lock, baseline and layer digests must cover the built content; `config learn` replay takes the same
-  path.
+- Precondition: #1494, which also concerns the import's user tier. opencode2 `identities` of type `command` and
+  claude-code `processWrapper` have no row and would become choosable.
+- Scope: off by default, never in "accept", a second question, value on request; authorized for one walk so credential
+  screening applies; no pattern saved. Risk: high.
 
-### 6. Unknown settings can be chosen (M, optional)
-
-- Precondition: #1494. Today opencode2 `identities` of type `command` (prints a token) and claude-code `processWrapper`
-  are merely unreviewed and would become choosable.
-- Scope: an unknown part is off by default, never in "accept", asked a second time; value on request. Its path is
-  authorized for one walk so the existing credential screening applies; a recognised secret makes it not choosable. No
-  pattern is saved, so a later change is offered again.
-- Files: the PR 4 and 5 files. Tests: secret shapes and key names inside unknown tables; known program paths stay out.
-- Risk: high. A setting nobody read persists into every later VM of the repository.
-
-Order: 1 and 2 are independent; 3 needs both; 4 needs 1; 5 needs 4; 6 needs 5. After 3, codex no longer loses its save
-entirely, which is the part that blocks the default change most directly.
+Order: 1 and 2 are independent. 3 needs 2. 4 needs 3. 5 needs 4. 6 needs 1 and 4. 7 needs 6. 8 needs 5 and 6.
 
 ## Proposed drops
 
 | Item | Instead |
 |---|---|
-| Saving hooks, `notify`, status line, MCP commands, their scripts, codex `hooks.json`, Dockerfile offer on save | "Not saved from here", with the line to add by hand |
-| Saving a provider with a key or a changed endpoint through the selection, codex included | By hand; the secret offer names the declaration. opencode2's consented new provider stays as today |
+| New saving of hooks, `notify`, status line, MCP commands, scripts, codex `hooks.json`, Dockerfile offer | A safe name, the destination file and value-free guidance |
+| Endpoint changes and new keyed-provider support (codex, claude-code, existing providers) | By hand |
 | Saving removals | By hand in the managed file |
 | Asking unknown settings one by one, "leave all out" above five | Off unless chosen |
-| New rows or script detection to make more settings savable | Separate issues |
 
-opencode2's consented new provider and reviewed MCP or plugin additions stay possible: PR 5 shows them as off-by-default
-lines and keeps their provisioning check.
+Kept: opencode2's consented new provider with its key, and the reviewed MCP and plugin additions (the plugin one loads
+code). Removals: a snippet-less save persists an uncompared removal today, and stays so when nothing is left out; a
+list or object replacement must not remove a restriction.
 
 ## Open decisions
 
-1. Drop saving programs? Recommended: yes. #1459 and the design currently require it.
-2. Drop saving changed endpoints and keyed providers? Recommended: yes. #1459 requires the endpoint change.
-3. PR 6: build it, or leave unknown settings "not saved from here"? Recommended: leave out of the #1227 blockers.
-4. Removals by hand only? Recommended: yes.
-5. No snippet and no drop-in copy (codex set up only in the VM): may a save create the per-slug file from the chosen
-   changes alone? Recommended: yes; with a drop-in, refuse and name the file, as today.
+1. Drop new program saving? Recommended: yes. #1459 and the design require it; record the change on the issue.
+2. Drop endpoint changes and new keyed-provider support? Recommended: yes, keeping opencode2's existing new-provider
+   save. #1459 requires the endpoint change; the readiness plan and #1455's codex journeys expect a saved provider.
+3. Unknown settings (PR 8)? Recommended: not a #1227 blocker.
+4. Removals by hand only, apart from the snippet-less behaviour above? Recommended: yes.
+5. No snippet and nothing provisioned by the launcher (empty `BaselineMembers`): may a save create the per-slug file
+   from the chosen changes, rechecked at commit? Recommended: yes. With a drop-in a new snippet would displace it: save
+   the whole effect only when nothing is left out, else refuse and name the source.
 
 ## Not verified
 
 - Nothing was run; this rests on reading the code, the specs and the issues.
 - What codex and opencode2 write into their config by themselves at the reviewed releases.
-- That `encodeTransferTOML` round-trips what codex writes.
-- Whether the PR 1 refusals can all be attributed to a part (a removal the digest baseline cannot name cannot; it stays
-  a unit refusal).
-- Whether a strict install without a host config leaves any per-slug snippet; decision 5 assumes it does not.
+- That the TOML codec round-trips everything codex writes.
+- Which refusals carry a structural path as the code stands (PR 3 adds it).
