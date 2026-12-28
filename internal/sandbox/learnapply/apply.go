@@ -79,6 +79,9 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// RememberDeclinesOnlyIfAccepted records the declines only when a finding
+	// was applied, so a review that is kept to be repeated asks them again.
+	RememberDeclinesOnlyIfAccepted bool
 	// HoldComparison, when set, holds the comparison a finding's managed-config
 	// writes were derived from while they are planned and written, and returns
 	// its release: it fails with ErrComparisonChanged once that comparison no
@@ -113,6 +116,10 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
 		results = append(results, applyFinding(finding, opts, batch))
+	}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="recording is idempotent, so without the first term an immediate record is only repeated"
+	if opts.RememberDeclinesOnlyIfAccepted && accepted(results) {
+		rememberDeclines(results, opts.Slug)
 	}
 	if opts.AcceptAll {
 		warnOfSavedSecrets(results, opts)
@@ -251,8 +258,8 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 	}
 	if !accepted {
 		result.Outcome = OutcomeDeclined
-		if recordErr := recordDecline(opts.Slug, finding.EvidenceHash); recordErr != nil {
-			result.Err = recordErr.Error()
+		if !opts.RememberDeclinesOnlyIfAccepted {
+			rememberDecline(&result, opts.Slug)
 		}
 		return result
 	}
@@ -411,6 +418,22 @@ func writesManagedConfig(finding analyser.Finding) bool {
 		}
 	}
 	return false
+}
+
+// rememberDeclines records every declined finding of results.
+func rememberDeclines(results []ApplyResult, slug string) {
+	for index := range results {
+		if results[index].Outcome == OutcomeDeclined {
+			rememberDecline(&results[index], slug)
+		}
+	}
+}
+
+// rememberDecline records result's declined finding, and notes a failure on it.
+func rememberDecline(result *ApplyResult, slug string) {
+	if err := recordDecline(slug, result.Finding.EvidenceHash); err != nil {
+		result.Err = err.Error()
+	}
 }
 
 // recordDecline remembers a declined finding. An empty evidence hash has no

@@ -628,7 +628,8 @@ agents-sandbox config home
 
 #### config learn
 
-Review a saved learning session for this checkout.
+Review a saved learning session for this checkout, such as one you left with **Later** at the learn exit question. See
+[what a run before the review changes]({% link learn-your-setup.md %}#run-the-agent-before-you-review).
 
 ```console
 agents-sandbox config learn
@@ -643,7 +644,8 @@ that launcher. Without a terminal the command saves nothing; for a reviewable se
 command that reviews it instead. If the review's home volume is unresolved or missing, the command keeps the session and
 tells you how to resolve the home in a normal run before retrying. The pending session suppresses first-run setup while the
 normal run resolves the home. A review is available again when its home is restored as the project's current home.
-A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
+The review ends the session, even if you
+accept nothing. A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
 is gone, the review covers the agent's home only.
 
 This command is experimental and needs no setting. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
