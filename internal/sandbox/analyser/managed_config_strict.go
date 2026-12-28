@@ -570,8 +570,8 @@ func (f ManagedConfigFacts) mergedSnippets(
 	if !merged.HasSnippets {
 		return nil, true
 	}
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, merged.Content, readback.MaxHashedBytes)
-	if err != nil {
+	document, parsed := parseManagedConfig(managedName, merged.Content)
+	if !parsed {
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
 		return nil, false
 	}
@@ -680,7 +680,7 @@ func (f ManagedConfigFacts) survivingChanges(
 func (f ManagedConfigFacts) provisionedWith(layers *snippetLayers, content string) *configdecode.TransferDocument {
 	merged, err := mergeProvisioned(layers.managedName, layers.pattern, layers.dirs, "",
 		map[string][]byte{layers.perSlugFile: []byte(content)})
-	provisioned, isObject := jsonObjectWithinCap(merged.Content)
+	provisioned, isObject := managedConfigObjectWithinCap(layers.managedName, merged.Content)
 	if err != nil || len(merged.Skipped) > 0 || !isObject {
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
 		return nil
@@ -755,7 +755,7 @@ func (f ManagedConfigFacts) integrationProvisioning(
 		f.warnf("Did not add the integration to the managed config: the next agent config could not be verified.")
 		return nil, ""
 	}
-	document, ok := jsonObjectWithinCap(planned.Merged)
+	document, ok := managedConfigObjectWithinCap(layers.managedName, planned.Merged)
 	if !ok {
 		f.warnf("Did not add the integration to the managed config: the next agent config could not be verified.")
 		return nil, ""
@@ -905,11 +905,16 @@ func removeTransferPath(document *configdecode.TransferDocument, keyPath []strin
 }
 
 // perSlugConfig parses the per-slug managed config file, or an empty one when
-// it does not exist; false after reporting when it is not a JSON object
-// within the cap, and an error when it cannot be read.
+// it does not exist; false after reporting when it is not an object in its
+// named format within the cap, and an error when it cannot be read.
 func (f ManagedConfigFacts) perSlugConfig(file string) (*configdecode.TransferDocument, string, bool, error) {
+	format, supported := configdecode.FormatFor(file)
+	if !supported {
+		f.warnf("Did not update the managed `%s`: it has an unsupported config format.", file)
+		return nil, "", false, nil
+	}
 	if !fileExists(file) {
-		return &configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: newTransferObject()},
+		return &configdecode.TransferDocument{Format: format, Root: newTransferObject()},
 			ManagedConfigAbsent, true, nil
 	}
 	content, _, err := ReadManagedFile(file)
@@ -917,20 +922,44 @@ func (f ManagedConfigFacts) perSlugConfig(file string) (*configdecode.TransferDo
 		return nil, "", false, fmt.Errorf("read the managed agent config %s: %w", file, err)
 	}
 	// An entry read without content parses as no object.
-	document, isObject := jsonObjectWithinCap(content)
+	document, isObject := managedConfigObjectWithinCap(file, content)
 	if !isObject {
-		f.warnf("Did not update the managed `%s`: it is not a JSON object within the %d-byte cap the "+
-			"write-back can update.", file, readback.MaxHashedBytes)
+		f.warnf("Did not update the managed `%s`: it is not a %s object within the %d-byte cap the "+
+			"write-back can update.", file, managedConfigFormatName(format), readback.MaxHashedBytes)
 		return nil, "", false, nil
 	}
 	return document, ManagedConfigDigest(content), true, nil
 }
 
-// jsonObjectWithinCap parses content as a JSON object within the cap the
-// write-back reads, and reports whether it is one.
-func jsonObjectWithinCap(content []byte) (*configdecode.TransferDocument, bool) {
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, content, readback.MaxHashedBytes)
-	return document, err == nil && document.Root.Kind == configdecode.TransferObject
+// parseManagedConfig parses content in the format its managed file name calls
+// for, within the cap the write-back reads.
+func parseManagedConfig(name string, content []byte) (*configdecode.TransferDocument, bool) {
+	format, supported := configdecode.FormatFor(name)
+	if !supported {
+		return nil, false
+	}
+	document, err := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
+	return document, err == nil
+}
+
+// managedConfigObjectWithinCap parses a managed file as an object in the format
+// its name calls for, within the cap the write-back reads.
+func managedConfigObjectWithinCap(name string, content []byte) (*configdecode.TransferDocument, bool) {
+	document, parsed := parseManagedConfig(name, content)
+	return document, parsed && document.Root.Kind == configdecode.TransferObject
+}
+
+func managedConfigFormatName(format configdecode.Format) string {
+	switch format {
+	case configdecode.FormatJSON:
+		return "JSON"
+	case configdecode.FormatTOML:
+		return "TOML"
+	case configdecode.FormatYAML:
+		return "YAML"
+	default:
+		return "config"
+	}
 }
 
 // describeConsents names the additions that require an explicit decision.
