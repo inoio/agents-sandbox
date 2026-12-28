@@ -88,6 +88,27 @@ func TestLookupWorkspaceRootCachesTheLocatorResult(t *testing.T) {
 	}
 }
 
+func TestLookupWorkspaceRootCachesFailure(t *testing.T) {
+	previous := GetWorkspaceRootLocator()
+	t.Cleanup(func() { UseWorkspaceRootLocator(previous) })
+	cwd := canonicalTestDir(t, t.TempDir())
+	calls := 0
+	UseWorkspaceRootLocator(func(string) (string, bool) {
+		calls++
+		return "/ignored", false
+	})
+	t.Chdir(cwd)
+
+	for range 2 {
+		if got := NewRealConfigPaths().WorkspaceRoot(); got != "" {
+			t.Errorf("WorkspaceRoot() = %q, want empty failure", got)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("locator calls = %d, want 1 cached failure", calls)
+	}
+}
+
 func TestUseWorkspaceRootLocatorClearsWorkspaceRootCache(t *testing.T) {
 	previous := GetWorkspaceRootLocator()
 	t.Cleanup(func() { UseWorkspaceRootLocator(previous) })
@@ -146,8 +167,8 @@ func TestCanonicalAndWorkspacePathsFailOnRemovedCWD(t *testing.T) {
 	if got := NewRealConfigPaths().WorkspaceRoot(); got != "" {
 		t.Errorf("WorkspaceRoot() = %q, want empty when the CWD cannot be read", got)
 	}
-	if got, ok := canonicalGroupPath("relative"); ok || got != "" {
-		t.Errorf("canonicalGroupPath(relative) = (%q, %v), want empty failure", got, ok)
+	if got := canonicalGroupPath("relative"); got != "" {
+		t.Errorf("canonicalGroupPath(relative) = %q, want empty failure", got)
 	}
 	if got, ok := canonicalWorkspaceRoot("relative"); ok || got != "" {
 		t.Errorf("canonicalWorkspaceRoot(relative) = (%q, %v), want empty failure", got, ok)

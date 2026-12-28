@@ -132,11 +132,11 @@ func TestDeclaredForTransferRecordsAnAnyHostSecretApartFromTheAuthorizedOnes(t *
 	require.Contains(t, declared.Hosts, "PINNED")
 }
 
-// TestDeclaredForTransferUsesGroupScopes pins that strict write-back validates
-// references against the launch-equivalent declaration view: a project group
-// declaration wins over a generic user declaration of the same name, and a
-// group-only name is visible to the transfer.
-func TestDeclaredForTransferUsesGroupScopes(t *testing.T) {
+// TestDeclaredForTransferTreatsGroupWinnersAsUnauthorizing pins the
+// launch-equivalent declaration view: a group winner contributes no reference
+// authorization to the shared per-slug target, a group-only name is undeclared,
+// and an overridden generic declaration is not revived.
+func TestDeclaredForTransferTreatsGroupWinnersAsUnauthorizing(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -162,12 +162,16 @@ func TestDeclaredForTransferUsesGroupScopes(t *testing.T) {
 		SecretSpec{Value: "v", Hosts: []string{"group.example"}}))
 	require.NoError(t, WriteSecretSpec(groupConfig, "GROUP_ONLY",
 		SecretSpec{Value: "v", Hosts: []string{"only.example"}}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "GROUP_ANY",
+		SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+	require.NoError(t, WriteSecretSpec(groupConfig, "SLUG_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"group.example"}}))
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "SLUG_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"slug.example"}}))
 	writeLegacySecrets(t, paths.UserSlugConfigDir("widget-abc"), "SHARED=v@legacy.example\n")
 
 	declared := DeclaredForTransfer(paths, "widget-abc")
 
-	require.Equal(t, map[string][]string{
-		"SHARED":     {"group.example"},
-		"GROUP_ONLY": {"only.example"},
-	}, declared.Hosts)
+	require.Equal(t, map[string][]string{"SLUG_WINS": {"slug.example"}}, declared.Hosts)
+	require.Equal(t, map[string]bool{"GROUP_ANY": true}, declared.AnyHost)
 }

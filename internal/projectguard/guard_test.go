@@ -162,6 +162,48 @@ func TestAbsoluteWithoutAWorkingDirectoryIsEmpty(t *testing.T) {
 	if got := absolute("relative/path"); got != "" {
 		t.Errorf("absolute(relative, no working directory) = %q, want the empty path", got)
 	}
+	if got := lexical("relative/path"); got != "" {
+		t.Errorf("lexical(relative, no working directory) = %q, want the empty path", got)
+	}
+	if got := rootForms("relative/path"); got != nil {
+		t.Errorf("rootForms(relative, no working directory) = %q, want nil", got)
+	}
+}
+
+// TestRootForms covers the root spellings: a symlink adds its resolved target,
+// while a missing path whose parent is missing or a symlink loop keeps only the
+// spelled form.
+func TestRootForms(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(physical, "link")
+	if err := os.Symlink(filepath.Join(physical, "target"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(physical, "target"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(physical, "missing", "child")
+	loopA := filepath.Join(physical, "loop-a")
+	loopB := filepath.Join(physical, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := rootForms(link); len(got) != 2 || got[0] != link || got[1] != filepath.Join(physical, "target") {
+		t.Errorf("rootForms(symlink) = %q, want spelled and resolved", got)
+	}
+	if got := rootForms(missing); len(got) != 1 || got[0] != missing {
+		t.Errorf("rootForms(missing parent) = %q, want [%s]", got, missing)
+	}
+	if got := rootForms(loopA); len(got) != 1 || got[0] != loopA {
+		t.Errorf("rootForms(symlink loop) = %q, want [%s]", got, loopA)
+	}
 }
 
 func TestReadFileOutsideTheRootsReadsThrough(t *testing.T) {
@@ -379,5 +421,56 @@ func TestAdoptApprovesAFileTheApprovalDidNotHold(t *testing.T) {
 
 	if err != nil || string(data) != "x" {
 		t.Errorf("ReadFile = %q, %v", data, err)
+	}
+}
+
+// TestReadFileGuardsOnlyNamedFiles pins that a single-file root guards that
+// path and its subtree, not unrelated files in the same directory. A group
+// config dir may also be the generic user config dir, whose config.yaml the
+// group projection never consumed.
+func TestReadFileGuardsOnlyNamedFiles(t *testing.T) {
+	root := t.TempDir()
+	env := filepath.Join(root, "env")
+	config := filepath.Join(root, "config.yaml")
+	write(t, env, "A=1\n")
+	write(t, config, "memory: 8G\n")
+	t.Cleanup(Install([]string{env}, map[string]Approval{env: ApprovalOf([]byte("A=1\n"))}))
+
+	if data, err := ReadFile(config, os.ReadFile); err != nil || string(data) != "memory: 8G\n" {
+		t.Errorf("ReadFile(unrelated sibling) = %q, %v", data, err)
+	}
+	write(t, env, "A=2\n")
+	if _, err := ReadFile(env, os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile(changed guarded file) = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestReadFileRefusesAFileWhoseGuardedDirectoryWasReplaced pins the canonical
+// identity check: replacing an approved directory with a symlink to different
+// content must not read through unguarded.
+func TestReadFileRefusesAFileWhoseGuardedDirectoryWasReplaced(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "group")
+	env := filepath.Join(root, "env")
+	write(t, env, "A=approved\n")
+	other := filepath.Join(t.TempDir(), "other")
+	write(t, filepath.Join(other, "env"), "A=unapproved\n")
+	t.Cleanup(Install([]string{env}, map[string]Approval{env: ApprovalOf([]byte("A=approved\n"))}))
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, root); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ReadFile(env, os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile(replaced directory) = %v, want ErrNotApproved", err)
+	}
+	if !errors.Is(Violation(), ErrNotApproved) {
+		t.Errorf("Violation() = %v, want ErrNotApproved", Violation())
+	}
+	if err := Missing(env); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("Missing(replaced directory) = %v, want ErrNotApproved", err)
 	}
 }

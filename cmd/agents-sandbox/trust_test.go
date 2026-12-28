@@ -494,8 +494,8 @@ func TestGateDryRunReportsUnapprovedGroupAndLeavesItOut(t *testing.T) {
 	}
 }
 
-func TestGateSurfacesAGroupProjectionError(t *testing.T) {
-	f, groupConfig := newGroupGateFixture(t)
+func writeOversizedGroupEnv(t *testing.T, groupConfig string) {
+	t.Helper()
 	file, err := os.Create(filepath.Join(groupConfig, configpaths.EnvFileName))
 	if err != nil {
 		t.Fatal(err)
@@ -506,8 +506,80 @@ func TestGateSurfacesAGroupProjectionError(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestGateSurfacesAGroupProjectionError(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
 	if err := f.gate(t, cmdRun); !errors.Is(err, configread.ErrTooLarge) {
 		t.Errorf("gate = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestGateIgnoresAGroupProjectionErrorForOtherCommands(t *testing.T) {
+	f, groupConfig := newGroupGateFixture(t)
+	writeOversizedGroupEnv(t, groupConfig)
+	if err := f.gate(t, cmdStop); err != nil {
+		t.Fatalf("stop gate = %v, want nil", err)
+	}
+	if len(groupDirsInEffect()) != 0 {
+		t.Errorf("unreadable group stayed in effect: %v", groupDirsInEffect())
+	}
+	warning := strings.Join(f.ui.WarnCalls, "\n")
+	for _, want := range []string{groupConfig, "could not be read", "ignored for this command"} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("warning %q missing %q", warning, want)
+		}
+	}
+	if err := f.gate(t, cmdRun); !errors.Is(err, configread.ErrTooLarge) {
+		t.Errorf("run gate = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestGateGroupGuardLeavesGenericUserConfigReadable(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, t.TempDir())
+	}
+	genericConfig := filepath.Join(home, "xdg", "agents-sandbox")
+	groupRoot := filepath.Join(home, "group")
+	projectRoot := filepath.Join(groupRoot, "proj")
+	for _, dir := range []string{genericConfig, groupRoot, projectRoot} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(genericConfig, "config.yaml"), []byte("memory: 8G\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(genericConfig, configpaths.EnvFileName),
+		[]byte("GROUP=1\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(genericConfig, filepath.Join(groupRoot, configpaths.ProjectConfigDir)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	configpathstest.WithRealConfigPaths(t)
+	t.Chdir(projectRoot)
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return projectRoot, true })
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "a", nil }
+	f := gateFixture{root: buildRootCmd(ui), ui: ui}
+	t.Cleanup(projectguard.Install(nil, nil))
+
+	if err := f.gate(t, cmdRun); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if _, err := launcherconfig.NewResolver(nil, configpaths.Get(), ""); err != nil {
+		t.Errorf("NewResolver after group approval = %v, want generic config readable", err)
 	}
 }
 

@@ -15,8 +15,8 @@ import (
 // workspaceRoot, so a project cannot redirect its group's config into its own
 // checkout or out of home.
 func discoverGroupConfigDirs(workspaceRoot, home string) []string {
-	canonicalRoot, _ := canonicalGroupPath(workspaceRoot)
-	canonicalHome, _ := canonicalGroupPath(home)
+	canonicalRoot := canonicalGroupPath(workspaceRoot)
+	canonicalHome := canonicalGroupPath(home)
 	key := groupDiscoveryKey{workspaceRoot: canonicalRoot, home: canonicalHome}
 	workspaceRootMutex.Lock()
 	if cached, ok := groupConfigDirCache[key]; ok {
@@ -96,19 +96,19 @@ func isBareGitDirMarker(dir string) bool {
 	return true
 }
 
-func canonicalGroupPath(path string) (string, bool) {
+func canonicalGroupPath(path string) string {
 	if path == "" {
-		return "", false
+		return ""
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
-		return "", false
+		return ""
 	}
 	resolved, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
-		return "", false
+		return ""
 	}
-	return resolved, true
+	return resolved
 }
 
 func pathWithin(parent, child string) bool {

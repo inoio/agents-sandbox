@@ -133,8 +133,9 @@ func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
 	require.NoError(t, err)
 	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
 
-	_, _, err = LoadGroupApproval(groupDir)
+	foundBefore, _, err := LoadGroupApproval(groupDir)
 	require.ErrorIs(t, err, state.ErrStateUnparsable)
+	require.Zero(t, foundBefore)
 	require.ErrorIs(t, RecordGroupApproval(groupDir, projection), state.ErrStateUnparsable)
 }
 
@@ -180,13 +181,45 @@ func TestGroupApprovalIsKeyedByCanonicalGroupDir(t *testing.T) {
 	}
 }
 
+func TestGroupApprovalRemedyNamesAProjectInsideTheParent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	decision := Evaluate(projection, state.ApprovedProjectLayer{})
+
+	err = ApproveGroup(&termiotest.Mock{}, groupDir, decision)
+	require.ErrorIs(t, err, ErrGroupApprovalRequired)
+	require.Contains(t, err.Error(), "in a project inside "+filepath.Dir(groupDir))
+	require.NotContains(t, err.Error(), "interactively under "+groupDir)
+}
+
+func TestGuardLayersRejectsAReplacedGroupDirectory(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	projection, err := ComputeGroup(groupDir)
+	require.NoError(t, err)
+	other := filepath.Join(t.TempDir(), "other")
+	writeGroupFile(t, other, configpaths.EnvFileName, "GROUP=2\n")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, projection))
+
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+	_, err = projectguard.ReadFile(filepath.Join(groupDir, configpaths.EnvFileName), os.ReadFile)
+
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
 func TestGuardLayersVerifiesGroupReads(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
 	projection, err := ComputeGroup(groupDir)
 	require.NoError(t, err)
 	t.Cleanup(projectguard.Install(nil, nil))
-	GuardLayers(GuardLayer{Projection: projection, Root: groupDir})
+	GuardLayers(GroupGuardLayer(groupDir, projection))
 
 	path := filepath.Join(groupDir, configpaths.EnvFileName)
 	data, err := projectguard.ReadFile(path, os.ReadFile)

@@ -292,7 +292,7 @@ func (run seedRun) seedStrict(
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
 	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
-	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
+	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(run.paths, run.slug))
 	existingCopy := decl.existingCopy
 	if copies := run.existingCopies(policy); len(copies) > 0 {
 		existingCopy = copies[0]

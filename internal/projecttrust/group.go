@@ -14,17 +14,30 @@ func ComputeGroup(groupDir string) (Projection, error) {
 	if groupDir == "" {
 		return Projection{}, nil
 	}
-	dir := resolvedPath(groupDir)
 	collector := inputCollector{byKey: map[string]Input{}, reads: map[string]projectguard.Approval{}}
-	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: dir}
-	for path, add := range map[string]func(string, []byte){
-		scope.EnvFile():           collector.addEnv,
-		scope.EnvSecretFile():     collector.addSecrets(legacySecretSpecs),
-		scope.EnvSecretYAMLFile(): collector.addSecrets(yamlSecretSpecs),
-	} {
-		if err := collector.addParsedFile(path, add); err != nil {
+	paths := groupInputPaths(groupDir)
+	adders := map[string]func(string, []byte){
+		paths[0]: collector.addEnv,
+		paths[1]: collector.addSecrets(legacySecretSpecs),
+		paths[2]: collector.addSecrets(yamlSecretSpecs),
+	}
+	for _, path := range paths {
+		if err := collector.addParsedFile(path, adders[path]); err != nil {
 			return Projection{}, err
 		}
 	}
 	return collector.projection(), nil
+}
+
+// groupInputPaths returns the three files a project group contributes in this
+// slice, under its canonical config dir.
+func groupInputPaths(groupDir string) []string {
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: resolvedPath(groupDir)}
+	return []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()}
+}
+
+// GroupGuardLayer guards only the group files ComputeGroup consumes, so another
+// scope sharing the directory is not guarded as a group input.
+func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
+	return GuardLayer{Projection: projection, Roots: groupInputPaths(groupDir)}
 }

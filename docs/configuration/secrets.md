@@ -115,10 +115,12 @@ Group rules:
   per-slug user and project values override group values, while a group `env.secret.yaml` entry still outranks a
   project or per-slug `env.secret` entry (see [Precedence](#precedence)).
 - Group scopes are approved by content per group directory, separately from project-config approval. The first run or
-  shell under a group lists its shared inputs and asks you to approve them; any later change to a group file asks again,
-  and the approved inputs are read only as approved. Without a terminal an applying command refuses, `--dry-run` reports
-  the change and leaves the group out, and other commands warn and ignore it. An unapproved project config layer is left
-  out while an approved group scope stays.
+  shell under a group lists its shared inputs and asks you to approve them; a change to an approved group's `env`
+  values, its secret names, hosts, header fields, or dangerous flag asks again, while a secret `value` change does not,
+  as with project secrets (see [launcher.md]({% link configuration/launcher.md %})). Edits that leave these recorded
+  entries unchanged do not ask again, and the approved inputs are read only as approved. Without a terminal an applying
+  command refuses, `--dry-run` reports the change and leaves the group out, and other commands warn and ignore it. An
+  unapproved project config layer is left out while an approved group scope stays.
 - Project groups are currently read for `env`, `env.secret`, and `env.secret.yaml` only; other config files in a group
   directory are not read yet.
 

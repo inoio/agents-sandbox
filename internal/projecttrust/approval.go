@@ -141,19 +141,21 @@ func IgnoredGroupWarning(decision Decision, groupDir string) string {
 // since the last one, naming the canonical folder the group config comes from.
 func groupWordingFor(firstApproval bool, groupDir string) approvalWording {
 	name := termio.EscapeControl(groupDir)
+	remedy := "Run agents-sandbox interactively in a project inside " +
+		termio.EscapeControl(filepath.Dir(groupDir)) + " to review and approve " + name
 	if firstApproval {
 		return approvalWording{
 			headline: "The project group config (" + name + ") is not approved yet. Approve this shared configuration:",
 			trailer:  "Approve this shared configuration only if you expect it.",
 			reason:   "the project group config is not approved yet",
-			remedy:   "Run agents-sandbox interactively under " + name + " to review and approve it",
+			remedy:   remedy,
 		}
 	}
 	return approvalWording{
 		headline: "The project group config (" + name + ") changed since you last approved it:",
 		trailer:  "Approve them only if you expect these changes.",
 		reason:   "the project group config changed and is not approved",
-		remedy:   "Run agents-sandbox interactively under " + name + " to review and approve it",
+		remedy:   remedy,
 	}
 }
 

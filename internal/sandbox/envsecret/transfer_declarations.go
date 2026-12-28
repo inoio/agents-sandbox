@@ -33,18 +33,20 @@ type HeaderScope struct {
 	Fields []string
 }
 
-// DeclaredForTransfer maps each secret the user scopes declare (including
-// project-group scopes) to its host scopes, resolved the way the runtime
-// resolves it: every scope's legacy env.secret loads before every scope's
-// env.secret.yaml, and a later one wins.
-// A winner from the project scope or one that allows any host authorizes no
-// reference, so its name is left out. One limited to named header fields is
+// DeclaredForTransfer maps each secret the user scopes declare to its host
+// scopes, resolved the way the runtime resolves it: every scope's legacy
+// env.secret loads before every scope's env.secret.yaml, and a later one wins.
+// A winner from the project or a project-group scope, or one that allows any
+// host, authorizes no reference: the per-slug target is shared more broadly
+// than either scope, so its name is left out (a group winner does not fall back
+// to a generic declaration it overrode). One limited to named header fields is
 // reported apart: which header a provider sends its key in is not known to the
 // transfer.
 func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDeclarations {
 	type declaration struct {
 		spec    SecretSpec
 		project bool
+		group   bool
 		legacy  bool
 	}
 	effective := map[string]declaration{}
@@ -55,6 +57,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 				effective[name] = declaration{
 					spec:    spec,
 					project: scope.Kind == configpaths.ScopeProject,
+					group:   scope.Kind == configpaths.ScopeGroup,
 					legacy:  legacy,
 				}
 			}
@@ -75,6 +78,9 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 		}
 		if winner.spec.AllowAnyHostDangerous {
 			declared.AnyHost[name] = true
+			continue
+		}
+		if winner.group {
 			continue
 		}
 		hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),

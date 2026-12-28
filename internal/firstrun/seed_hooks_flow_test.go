@@ -537,6 +537,54 @@ type groupHookPaths struct {
 
 func (p groupHookPaths) WorkspaceRoot() string { return p.root }
 
+// groupWorkspaceFixture returns mock paths wrapped with a workspace root in a
+// home-directory group whose config dir holds a malformed secret file.
+func groupWorkspaceFixture(t *testing.T) configpaths.ConfigPaths {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	writeHostFile(t, groupConfig, "env.secret.yaml", "a: [\n")
+	return groupHookPaths{ConfigPaths: paths, root: projectRoot}
+}
+
+// TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid pins that the seed
+// gates on the same group secret files launch validates, so it never commits a
+// managed copy the next launch would reject.
+func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid(t *testing.T) {
+	paths := groupWorkspaceFixture(t)
+	hostHome := t.TempDir()
+	settings := `{"model":"claude-sonnet-4-5","env":{"ANTHROPIC_API_KEY":"sk-ant-api03-` +
+		strings.Repeat("A", 40) + `"}}`
+	writeHostFile(t, hostHome, ".claude/settings.json", settings)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
+}
+
+func TestInstallPreconditionsRefuseAnInvalidGroupSecretFile(t *testing.T) {
+	paths := groupWorkspaceFixture(t)
+	policy, ok := transfer.PolicyFor("opencode2")
+	require.True(t, ok)
+	scopeDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, os.MkdirAll(scopeDir, 0o700))
+	run := seedRun{
+		agentName: "opencode2", paths: paths, slug: "widget-abc", scopeDir: scopeDir,
+		targetDir: filepath.Join(scopeDir, "opencode2"),
+	}
+
+	require.False(t, run.installPreconditionsHold(policy, nil))
+}
+
 func TestHookNeedsCountGroupProvidedVariables(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()

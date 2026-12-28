@@ -87,7 +87,7 @@ type Projection struct {
 	Inputs []Input
 	// reads holds the digest of every byte the projection was computed from,
 	// keyed by path, so the run's own reads can be verified against exactly what
-	// was approved (Guard). It is never persisted.
+	// was approved (GuardLayers). It is never persisted.
 	reads map[string]projectguard.Approval
 }
 
@@ -402,32 +402,27 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Guard makes the run verify every later read of the project layer against
-// the bytes this projection was computed from, with the project config dir as
-// the root under which no other file may be read.
-//
-// The guard's lifetime is the whole process: it is installed from a command's
-// PersistentPreRunE, before the command body performs the guarded reads, so a
-// caller cannot restore it around its own work. The reset is owned by execute
-// in cmd/agents-sandbox/cli.go.
-func Guard(projection Projection, projectConfigDir string) {
-	GuardLayers(GuardLayer{Projection: projection, Root: projectConfigDir})
-}
-
-// GuardLayer is one approved config layer whose reads must be verified.
+// GuardLayer is one approved config layer whose reads must be verified. Roots
+// are the dirs or exact file paths under which the layer may be read.
 type GuardLayer struct {
 	Projection Projection
-	Root       string
+	Roots      []string
 }
 
-// GuardLayers installs one guard covering every approved layer: each layer's
-// root is guarded and every read it recorded must return the approved bytes.
+// GuardLayers makes the run verify every later read of the approved layers
+// against the bytes their projections were computed from. The guard's lifetime
+// is the whole process: it is installed from a command's PersistentPreRunE,
+// before the command body performs the guarded reads, so a caller cannot
+// restore it around its own work. The reset is owned by execute in
+// cmd/agents-sandbox/cli.go.
 func GuardLayers(layers ...GuardLayer) {
 	var roots []string
 	reads := map[string]projectguard.Approval{}
 	for _, layer := range layers {
-		if layer.Root != "" {
-			roots = append(roots, withResolved(layer.Root)...)
+		for _, root := range layer.Roots {
+			if root != "" {
+				roots = append(roots, root)
+			}
 		}
 		maps.Copy(reads, layer.Projection.reads)
 	}

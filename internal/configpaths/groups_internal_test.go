@@ -253,12 +253,12 @@ func TestDiscoverGroupConfigDirsRejectsMissingOrNonDirectoryConfig(t *testing.T)
 }
 
 func TestDiscoverGroupConfigDirsAcceptsCanonicalPathsAndCaches(t *testing.T) {
-	if got, ok := canonicalGroupPath(""); ok || got != "" {
-		t.Errorf("canonicalGroupPath(\"\") = (%q, %v), want empty failure", got, ok)
+	if got := canonicalGroupPath(""); got != "" {
+		t.Errorf("canonicalGroupPath(\"\") = %q, want empty failure", got)
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
-	if got, ok := canonicalGroupPath(missing); ok || got != "" {
-		t.Errorf("canonicalGroupPath(missing) = (%q, %v), want empty failure", got, ok)
+	if got := canonicalGroupPath(missing); got != "" {
+		t.Errorf("canonicalGroupPath(missing) = %q, want empty failure", got)
 	}
 
 	home := canonicalTestDir(t, t.TempDir())
