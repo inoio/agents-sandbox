@@ -43,7 +43,7 @@ func runSSE(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return invalidHTTPRequest(stderr)
 	}
 
-	response, err := newHTTPClient().Do(request)
+	response, err := newHTTPClient("").Do(request)
 	if err != nil {
 		return reportRequestError(stderr, err)
 	}

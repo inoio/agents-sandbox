@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -306,6 +308,147 @@ func TestHTTPFailOnStatusSuppressesBodyAndExits5(t *testing.T) {
 	}
 }
 
+func TestHTTPJSONArrayCountWritesOnlyTheArrayLength(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantText string
+	}{
+		{
+			name:     "container summaries",
+			body:     `[{"Id":"a","Labels":{"secret":"value"}},{"Id":"b"}]`,
+			wantText: "2\n",
+		},
+		{name: "empty array", body: `[]`, wantText: "0\n"},
+		{name: "json whitespace around array", body: "\n\t[ ]\r\n", wantText: "0\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			code, stdout, stderr := runHTTPForTest(t, nil, "--json-array-count", server.URL)
+			if code != exitOK || stdout != tt.wantText || stderr != "" {
+				t.Fatalf("runHTTP() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout, stderr, exitOK, tt.wantText, "")
+			}
+		})
+	}
+}
+
+func TestHTTPJSONArrayCountRejectsNonArrayResponsesWithoutLeakingTheBody(t *testing.T) {
+	const secretBody = `{"Id":"secret-container"}`
+	for _, body := range []string{secretBody, `null`, `[{"Id":`, `not json`, "\v[{}]\v"} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			code, stdout, stderr := runHTTPForTest(t, nil, "--json-array-count", server.URL)
+			if code != exitFailure || stdout != "" || stderr != "invalid JSON array response\n" {
+				t.Fatalf("runHTTP() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout, stderr, exitFailure, "", "invalid JSON array response\n")
+			}
+			if strings.Contains(stderr, "secret-container") {
+				t.Fatalf("stderr = %q leaked the response body", stderr)
+			}
+		})
+	}
+}
+
+func TestWriteJSONArrayCountPropagatesReadAndWriteErrors(t *testing.T) {
+	readErr := errors.New("read boom")
+	if err := writeJSONArrayCount(io.Discard, erroringReader{err: readErr}); !errors.Is(err, readErr) {
+		t.Errorf("writeJSONArrayCount read error = %v, want %v", err, readErr)
+	}
+	writeErr := errors.New("write boom")
+	if err := writeJSONArrayCount(fullErrorWriter{err: writeErr}, strings.NewReader(`[]`)); !errors.Is(err, writeErr) {
+		t.Errorf("writeJSONArrayCount write error = %v, want %v", err, writeErr)
+	}
+}
+
+func TestWriteJSONArrayCountResponseClassifiesErrors(t *testing.T) {
+	readErr := errors.New("read boom")
+	writeErr := errors.New("write boom")
+	tests := []struct {
+		name         string
+		body         io.Reader
+		writeFailure bool
+		wantExit     int
+		wantStdout   string
+		wantStderr   string
+	}{
+		{
+			name:       "success",
+			body:       strings.NewReader(`[]`),
+			wantExit:   exitOK,
+			wantStdout: "0\n",
+		},
+		{
+			name:       "invalid JSON array",
+			body:       strings.NewReader(`null`),
+			wantExit:   exitFailure,
+			wantStderr: "invalid JSON array response\n",
+		},
+		{
+			name:       "read error",
+			body:       erroringReader{err: readErr},
+			wantExit:   exitFailure,
+			wantStderr: "request failed\n",
+		},
+		{
+			name:       "read timeout",
+			body:       erroringReader{err: context.DeadlineExceeded},
+			wantExit:   exitTimeout,
+			wantStderr: "timed out\n",
+		},
+		{
+			name:         "write error",
+			body:         strings.NewReader(`[]`),
+			writeFailure: true,
+			wantExit:     exitFailure,
+			wantStderr:   "request failed\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout bytes.Buffer
+			output := io.Writer(&stdout)
+			if tt.writeFailure {
+				output = fullErrorWriter{err: writeErr}
+			}
+			var stderr bytes.Buffer
+			code := writeJSONArrayCountResponse(output, &stderr, tt.body)
+			if code != tt.wantExit || stdout.String() != tt.wantStdout || stderr.String() != tt.wantStderr {
+				t.Fatalf("writeJSONArrayCountResponse() = (%d, %q, %q), want (%d, %q, %q)",
+					code, stdout.String(), stderr.String(), tt.wantExit, tt.wantStdout, tt.wantStderr)
+			}
+		})
+	}
+}
+
+func TestHTTPJSONArrayCountAppliesFailOnStatusAndRejectsInclude(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`[{"Id":"a"}]`))
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--fail-on-status", "--json-array-count", server.URL)
+	if code != exitHTTPStatus || stdout != "" || !strings.Contains(stderr, "HTTP status 503") {
+		t.Fatalf("status failure = (%d, %q, %q), want exit %d and HTTP status 503",
+			code, stdout, stderr, exitHTTPStatus)
+	}
+
+	code, stdout, stderr = runHTTPForTest(t, nil, "--include", "--json-array-count", server.URL)
+	if code != exitUsage || stdout != "" || stderr != "invalid request\n" {
+		t.Fatalf("include conflict = (%d, %q, %q), want usage error", code, stdout, stderr)
+	}
+}
+
 func TestHTTPTimeoutExits4WithoutLeakingURL(t *testing.T) {
 	const secretToken = "secret-oauth-code"
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -359,6 +502,37 @@ func TestHTTPTimeoutDuringBodyReadExits4WithoutLeakingURL(t *testing.T) {
 	}
 }
 
+func TestHTTPJSONArrayCountTimeoutDuringBodyReadExits4(t *testing.T) {
+	const secretToken = "secret-oauth-code"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			_, _ = w.Write([]byte("[{"))
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--json-array-count",
+		"--timeout", "100ms",
+		server.URL+"/callback?code="+secretToken,
+	)
+	if code != exitTimeout {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitTimeout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if strings.Contains(stderr, secretToken) || strings.Contains(stderr, server.URL) {
+		t.Fatalf("stderr = %q leaked request URL", stderr)
+	}
+	if !strings.Contains(stderr, "timed out") {
+		t.Fatalf("stderr = %q, want timed out", stderr)
+	}
+}
+
 func TestHTTPConnectFailureExits3WithoutLeakingURL(t *testing.T) {
 	const secretToken = "secret-oauth-code"
 	listener, err := net.Listen(
@@ -386,6 +560,130 @@ func TestHTTPConnectFailureExits3WithoutLeakingURL(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "could not connect") {
 		t.Fatalf("stderr = %q, want could not connect", stderr)
+	}
+}
+
+func shortUnixSocketPath(t *testing.T, name string) string {
+	t.Helper()
+	// A short /tmp directory keeps the socket path under the 103-byte Unix
+	// socket limit on macOS, where t.TempDir() is too long for this test name.
+	//nolint:usetesting // t.TempDir() is too long for the macOS Unix socket path limit
+	dir, err := os.MkdirTemp("/tmp", "agents-sandbox-http-")
+	if err != nil {
+		t.Fatalf("create short temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, name)
+}
+
+func startUnixSocketHTTPServer(
+	t *testing.T,
+	handler http.Handler,
+) string {
+	t.Helper()
+	socketPath := shortUnixSocketPath(t, "server.sock")
+	//testenv:allow creates the local Unix socket the HTTP client dials
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return socketPath
+}
+
+func TestHTTPUnixSocketReachesUnixSocketServer(t *testing.T) {
+	const targetHost = "docker.invalid"
+	receivedHost := make(chan string, 1)
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHost <- r.Host
+		_, _ = w.Write([]byte("OK"))
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"--fail-on-status",
+		"http://"+targetHost+"/_ping",
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stdout != "OK" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want OK and empty", stdout, stderr)
+	}
+	if host := <-receivedHost; host != targetHost {
+		t.Fatalf("request Host = %q, want %q", host, targetHost)
+	}
+}
+
+func TestHTTPUnixSocketMissingSocketExits3WithoutLeakingPath(t *testing.T) {
+	socketPath := shortUnixSocketPath(t, "absent.sock")
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"http://docker.invalid/info",
+	)
+	if code != exitConnect {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitConnect, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "could not connect") {
+		t.Fatalf("stderr = %q, want could not connect", stderr)
+	}
+	if strings.Contains(stderr, socketPath) || strings.Contains(stderr, "docker.invalid") {
+		t.Fatalf("stderr = %q leaked the request or socket path", stderr)
+	}
+}
+
+func TestHTTPUnixSocketTimeoutExits4(t *testing.T) {
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"--timeout", "100ms",
+		"http://docker.invalid/_ping",
+	)
+	if code != exitTimeout {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitTimeout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "timed out") {
+		t.Fatalf("stderr = %q, want timed out", stderr)
+	}
+}
+
+func TestHTTPUnixSocketDoesNotFollowRedirect(t *testing.T) {
+	var targetHits atomic.Int32
+	socketPath := startUnixSocketHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			targetHits.Add(1)
+			_, _ = w.Write([]byte("target"))
+			return
+		}
+		w.Header().Set("Location", "/target")
+		w.WriteHeader(http.StatusFound)
+		_, _ = w.Write([]byte("redirecting"))
+	}))
+
+	code, stdout, stderr := runHTTPForTest(t, nil,
+		"--unix-socket", socketPath,
+		"http://docker.invalid/start",
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stdout != "redirecting" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want redirecting and empty", stdout, stderr)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatal("client followed the redirect")
 	}
 }
 

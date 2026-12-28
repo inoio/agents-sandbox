@@ -13,6 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // narrowNone is a current policy that is already as narrow as a proposal can
@@ -43,6 +45,8 @@ func TestObservationLeavesTheSecretsOfAConfigUnitToTheStrictWriteBack(t *testing
 	facts := SessionFacts{
 		Agent: "opencode2", StrictTransfer: true,
 		ReadBack: readback.ReadBack{Static: []readback.Credential{credential}},
+		// The session added the provider, so its setting is the write-back's.
+		Home: t.TempDir(), Baseline: transfer.EffectFingerprint{},
 	}
 	require.Empty(t, ObservationFindings(facts))
 	facts.StrictTransfer = false
@@ -1848,4 +1852,88 @@ func TestSecretFindingsKeepTheCredentialsHeaderLimit(t *testing.T) {
 	require.Len(t, findings, 1)
 	require.Equal(t, headers, findings[0].Writes[0].Secret().HeaderFields)
 	require.Equal(t, headers, findings[0].Evidence.HeaderFields)
+}
+
+// Without the settings to compare, a config unit's key stays the write-back's.
+func TestObservationStoresNoUnitKeyOfSettingsItCannotCompare(t *testing.T) {
+	const directory, config = "", `{"providers":{"anthropic":{"settings":{"apiKey":"sk-config"}}}}`
+	for name, files := range map[string]map[string]string{
+		"a member that is no file": {"opencode.json": directory, "opencode.jsonc": config},
+		"members that overlap":     {"opencode.json": config, "opencode.jsonc": config},
+		"an entry that is missing": {"opencode.jsonc": `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			unit := filepath.Join(home, ".config/opencode")
+			require.NoError(t, os.MkdirAll(unit, 0o750))
+			for file, content := range files {
+				if content == directory {
+					require.NoError(t, os.Mkdir(filepath.Join(unit, file), 0o750))
+					continue
+				}
+				testutil.WriteFile(t, unit, file, content)
+			}
+
+			findings := ObservationFindings(SessionFacts{
+				Agent: "opencode2", StrictTransfer: true, Home: home, Baseline: transfer.EffectFingerprint{},
+				ReadBack: readback.ReadBack{Static: []readback.Credential{{
+					Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
+					EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
+					Path: []string{"providers", "anthropic", "settings", "apiKey"},
+				}}},
+			})
+
+			require.Empty(t, findings)
+		})
+	}
+}
+
+func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
+	const (
+		key      = `"settings":{"apiKey":"sk-config"}`
+		session  = `{"providers":{"anthropic":{` + key + `}}}`
+		repacked = `{"providers":{"anthropic":{"package":"other",` + key + `}}}`
+		widened  = `{"providers":{"anthropic":{` + key + `},"openai":{}}}`
+	)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	fingerprint := func(content string) transfer.EffectFingerprint {
+		effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{
+			{Path: ".config/opencode/opencode.jsonc", Content: []byte(content)},
+		})
+		require.Nil(t, refusal)
+		held, err := transfer.FingerprintEffect(policy, effect)
+		require.NoError(t, err)
+		return held
+	}
+	for name, test := range map[string]struct {
+		agent    string
+		baseline transfer.EffectFingerprint
+		home     string
+		stored   bool
+	}{
+		"an unchanged entry":     {agent: "opencode2", baseline: fingerprint(session), home: session, stored: true},
+		"another provider added": {agent: "opencode2", baseline: fingerprint(session), home: widened, stored: true},
+		"the entry changed":      {agent: "opencode2", baseline: fingerprint(session), home: repacked},
+		"no baseline":            {agent: "opencode2", home: repacked, stored: true},
+		"an agent with no rows":  {agent: "pi", baseline: fingerprint(session), home: repacked, stored: true},
+		"an entry newly added":   {agent: "opencode2", baseline: transfer.EffectFingerprint{}, home: session},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/opencode"), 0o750))
+			testutil.WriteFile(t, home, ".config/opencode/opencode.jsonc", test.home)
+
+			findings := ObservationFindings(SessionFacts{
+				Agent: test.agent, StrictTransfer: true, Home: home, Baseline: test.baseline,
+				ReadBack: readback.ReadBack{Static: []readback.Credential{{
+					Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
+					EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
+					Path: []string{"providers", "anthropic", "settings", "apiKey"},
+				}}},
+			})
+
+			require.Equal(t, test.stored, len(findings) == 1, "%v", findings)
+		})
+	}
 }

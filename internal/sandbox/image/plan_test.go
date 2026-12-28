@@ -161,6 +161,11 @@ func TestImageInfoFromInspectionReportsGuestHelperSupport(t *testing.T) {
 			want:   false,
 		},
 		{
+			name:   "helper image without unix-socket support",
+			labels: map[string]string{guestHelperLabelKey: "filesystem"},
+			want:   false,
+		},
+		{
 			name:   "nil labels",
 			labels: nil,
 			want:   false,

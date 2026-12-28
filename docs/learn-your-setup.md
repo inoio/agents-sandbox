@@ -15,10 +15,10 @@ session needed.
 > **Note:** A learning session observes your traffic to work out which services you reached and which keys carried the
 > requests. It runs only when you ask for it, and it saves nothing without your acceptance.
 
-> **Experimental:** Learn mode is experimental. `agents-sandbox run --learn` turns it on for that run, even with
-> `experimental.learn-mode: false` in your config, and `agents-sandbox config learn` and the offer to continue an
-> unfinished session work without any setting. The first-run menu described in [Your first run](#your-first-run) and
-> `agents-sandbox run --setup` are off by default. Enable them with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+> **Experimental:** Learn mode is experimental. `agents-sandbox run --learn` and `agents-sandbox run --setup` turn it on
+> for that run, even with `experimental.learn-mode: false` in your config, and `agents-sandbox config learn` and the
+> offer to continue an unfinished session work without any setting. The first-run menu described in
+> [Your first run](#your-first-run) is off by default. Enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
 > `experimental.learn-mode: true` in your config file.
 
 ## Quick reference
@@ -526,7 +526,7 @@ host agent config can bring the menu back.
 ## Reopen the setup menu
 
 To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
-interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
+interactive terminal. To select a specific agent, add `--agent <name>`.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
 Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
@@ -675,8 +675,9 @@ so every clone of it shares the same settings. It proposes:
   `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
   session to change it.
 
-  For both agents, a key written in the agent's config is stored as a secret only with the setting that holds it: one
-  question covers both, and a refused config, a setting that is left out or a declined question stores no key. If an
+  For both agents, a key the session added or changed in the agent's config is stored as a secret only with the setting
+  that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
+  no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.

@@ -54,12 +54,6 @@ const (
 // defaultAgentName is the fallback agent used when --agent is not provided.
 const defaultAgentName = agent.DefaultAgentName
 
-// LearnGateMessage is the refusal of the setup menu while experimental.learn-mode
-// is off. It names both the env var and the config key, so a user who typed
-// --setup knows how to opt in.
-const LearnGateMessage = "learn mode is experimental and off by default; " +
-	"set AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true or experimental.learn-mode: true"
-
 // notifyEnvVar is the environment variable override for --notify.
 const notifyEnvVar = viperconfig.EnvPrefix + "_NOTIFY"
 

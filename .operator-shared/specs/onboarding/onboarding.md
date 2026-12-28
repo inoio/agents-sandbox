@@ -24,7 +24,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
    it, learn from the host config when one exists, or configure it myself ([learn mode](learn-mode.md)). The host-first
    route seeds a learning session from the host config; it derives managed config rather than declaring it, and it never
    silently does nothing when config is missing or unclassifiable. The first-run flow sits behind the `experimental.learn-mode`
-   gate (off by default): with it off no menu is shown. `run --learn` needs no gate ([learn mode](learn-mode.md)).
+   gate (off by default): with it off a run shows no menu on its own. `run --learn` and `run --setup` need no gate
+   ([learn mode](learn-mode.md)).
 4. **Public egress by default, least privilege as an informed choice.** The default network profile is `public` (first
    run just works). Learn mode treats least privilege (`none` plus the hosts a real session reached) as the recommended
    posture, and agents-sandbox never silently broadens or narrows a user's chosen policy.
@@ -37,8 +38,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
 
 `internal/firstrun` owns the decision, the host-config probe, the menu, and the UC4 seed.
 
-**Offer predicate (`Offer`).** The menu is offered when the experimental `experimental.learn-mode` gate is on, no managed
-config layer exists for the agent, **and** either no
+**Offer predicate (`Offer`).** The menu is offered when the experimental `experimental.learn-mode` gate is on
+(`run --setup` is described under explicit setup below), no managed config layer exists for the agent, **and** either no
 decision is recorded or the recorded host-config source hash no longer matches the current one. A decided run whose host
 config is unchanged stays quiet; a host-config change re-arms it exactly once (the next decision records the new hash).
 `BuildFacts` assembles the facts: the agent, the repo slug, whether a managed config layer exists, the host config files
@@ -63,8 +64,8 @@ dir holding only the agent's top-level instruction files (and instruction trees,
 managed config layer: a seeded `CLAUDE.md` configures nothing, so the recorded decision, not those files, keeps later runs
 quiet.
 
-**Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
-regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
+**Explicit setup.** `run --setup` opens the same menu on an interactive attach, with or without the learn-mode setting
+and regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
 does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
 configuration is used and imports no config if the seed would overlap an existing agent config, including
 one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level

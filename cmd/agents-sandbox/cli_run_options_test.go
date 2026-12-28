@@ -700,7 +700,6 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
-		{name: "gate off", args: nil, gate: false, tty: true, want: "learn mode is experimental"},
 		{
 			name: "removed agent", args: []string{"--agent", "opencode"},
 			gate: true, tty: true, want: `agent "opencode" was removed`,
@@ -723,6 +722,28 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 				t.Fatalf("run error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+// TestRunSetupActivatesLearnModeForThatRun pins that asking for the setup menu
+// is enough: it opens and its learning choice starts a learning session while
+// experimental.learn-mode is explicitly off.
+func TestRunSetupActivatesLearnModeForThatRun(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "false")
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnByUsing), nil
+	}
+	captured := captureSessionRun(t)
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !captured().Learn {
+		t.Error("the setup menu's learning choice should start a learning session")
 	}
 }
 

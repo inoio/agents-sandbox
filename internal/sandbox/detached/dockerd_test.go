@@ -15,6 +15,75 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// dockerdReadyExecKey is the exact guest-helper invocation the dockerd
+// readiness probe makes: GET /_ping over the default Docker Unix socket with a
+// bounded timeout and non-2xx treated as failure.
+const dockerdReadyExecKey = "/opt/agents-sandbox/libexec/agents-sandbox-guest " +
+	"http --method GET --unix-socket /var/run/docker.sock --timeout 2s " +
+	"--fail-on-status http://localhost/_ping"
+
+func dockerdReadyExecKeyWithTimeout(timeout time.Duration) string {
+	return strings.Replace(dockerdReadyExecKey, "--timeout 2s", "--timeout "+timeout.String(), 1)
+}
+
+func TestProbeDockerdReadyUsesUnixSocketHTTPRequest(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     msb.ShellResult
+		wantDetail string
+	}{
+		{
+			name:   "2xx answered",
+			result: msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+		{
+			name:       "missing daemon is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			wantDetail: "could not connect",
+		},
+		{
+			name:       "timed out is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+			wantDetail: "timed out",
+		},
+		{
+			name:       "non-2xx is unhealthy",
+			result:     msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+			wantDetail: "HTTP status 503",
+		},
+	}
+	const probeTimeout = time.Second
+	readyKey := dockerdReadyExecKeyWithTimeout(probeTimeout)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var execCalls, shellCalls []string
+			sb := &msbtest.MockSandbox{
+				ExecCalls:  &execCalls,
+				ShellCalls: &shellCalls,
+				ExecOut:    map[string]msb.ShellResult{readyKey: tt.result},
+			}
+
+			healthy, detail := probeDockerdReady(context.Background(), sb, probeTimeout)
+			if healthy != (tt.wantDetail == "") {
+				t.Fatalf("healthy = %v (detail %q), want detail %q", healthy, detail, tt.wantDetail)
+			}
+			if tt.wantDetail == "" {
+				if detail != "" {
+					t.Errorf("detail = %q, want empty", detail)
+				}
+			} else if !strings.Contains(detail, tt.wantDetail) {
+				t.Errorf("detail = %q, want it to contain %q", detail, tt.wantDetail)
+			}
+			if !slices.Equal(execCalls, []string{readyKey}) {
+				t.Errorf("Exec calls = %v, want the dockerd readiness request", execCalls)
+			}
+			if len(shellCalls) != 0 {
+				t.Errorf("Shell calls = %v, want none for the readiness probe", shellCalls)
+			}
+		})
+	}
+}
+
 // TestDockerdArgsSelectsTheStorageDriver pins the storage driver dockerd is
 // started with. Without a driver in the image's daemon.json it is
 // fuse-overlayfs when the guest supports it (its copy-on-write layers beat
@@ -278,7 +347,11 @@ func TestStartDockerdStopsWhenCancelled(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(true, 0, "", "", nil),
-			dockerdReadyCmd:       msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+				false, guest.ExitConnect, "", "could not connect", nil,
+			),
 		},
 	}
 
@@ -541,7 +614,11 @@ func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &userRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil)},
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKeyWithTimeout(time.Millisecond): msbtest.NewTestResult(
+				false, guest.ExitConnect, "", "could not connect", nil,
+			),
+		},
 	}}
 	origTimeout, origInterval := dockerdReadyTimeout, dockerdPollInterval
 	t.Cleanup(func() { dockerdReadyTimeout, dockerdPollInterval = origTimeout, origInterval })
@@ -578,11 +655,14 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 		{"chmod", "0700", dockerdRuntimeDir},
 		{"ln", dockerdRuntimeDir + "/docker.sock", dockerdDefaultSocket},
 	}
-	if len(sb.execCalls) != len(wantExecs) {
-		t.Fatalf("helper exec calls = %+v, want %d prepare calls", sb.execCalls, len(wantExecs))
+	prepareCalls := slices.DeleteFunc(slices.Clone(sb.execCalls), func(call recordedExec) bool {
+		return call.command == guest.HelperPath && len(call.args) > 0 && call.args[0] == "http"
+	})
+	if len(prepareCalls) != len(wantExecs) {
+		t.Fatalf("helper exec calls = %+v, want %d prepare calls", prepareCalls, len(wantExecs))
 	}
 	for index, want := range wantExecs {
-		call := sb.execCalls[index]
+		call := prepareCalls[index]
 		if call.command != guest.HelperPath {
 			t.Errorf("exec %d command = %q, want %q", index, call.command, guest.HelperPath)
 		}
@@ -603,8 +683,12 @@ func TestStartDockerdFailsWhenThePrepareStepFails(t *testing.T) {
 	detached := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		ExecDetachedCalls: detached,
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+				false, guest.ExitConnect, "", "could not connect", nil,
+			),
+		},
 		ShellOut: map[string]msb.ShellResult{
-			dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 			dockerdTunCheckCmd: msbtest.NewTestResult(
 				false,
 				1,
@@ -640,8 +724,14 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 			sb := &commandErrorSandbox{
 				MockSandbox: &msbtest.MockSandbox{
 					ExecDetachedCalls: detached,
-					ShellOut: map[string]msb.ShellResult{
-						dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+					ExecOut: map[string]msb.ShellResult{
+						dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+							false,
+							guest.ExitConnect,
+							"",
+							"could not connect",
+							nil,
+						),
 					},
 				},
 				failing: failing,
@@ -668,9 +758,6 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 		sb := &msbtest.MockSandbox{
 			ExecDetachedCalls: detached,
 			ExecErr:           sentinel,
-			ShellOut: map[string]msb.ShellResult{
-				dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-			},
 		}
 
 		present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
@@ -722,10 +809,10 @@ func TestStartDockerdWrapsARootlessPrepareCommandFailure(t *testing.T) {
 			sb := &msbtest.MockSandbox{
 				ExecDetachedCalls: detached,
 				ExecOut: map[string]msb.ShellResult{
+					dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+						false, guest.ExitConnect, "", "could not connect", nil,
+					),
 					tc.command: msbtest.NewTestResult(false, 1, "", tc.detail+"\n", nil),
-				},
-				ShellOut: map[string]msb.ShellResult{
-					dockerdReadyCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 				},
 			}
 
@@ -755,8 +842,12 @@ func TestStartDockerdRequiresTheRootlessEntrypoint(t *testing.T) {
 	detached := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
 		ExecDetachedCalls: detached,
+		ExecOut: map[string]msb.ShellResult{
+			dockerdReadyExecKeyWithTimeout(dockerdReadyTimeout): msbtest.NewTestResult(
+				false, guest.ExitConnect, "", "could not connect", nil,
+			),
+		},
 		ShellOut: map[string]msb.ShellResult{
-			dockerdReadyCmd:         msbtest.NewTestResult(false, 1, "", "", nil),
 			dockerdRootlessCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
 	}
@@ -839,6 +930,561 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "dockerd not ready:") {
 		t.Errorf("expected a verbose not-ready probe detail, got %v", ui.VerboseCalls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail pins that a
+// connection or HTTP-status failure confirms the engine is unhealthy at once
+// and keeps its diagnostic detail.
+func TestProbeDockerdReadyForReuseReturnsNonTimeoutFailureDetail(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     msb.ShellResult
+		wantDetail string
+	}{
+		{
+			name:       "connection failure",
+			result:     msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			wantDetail: "could not connect",
+		},
+		{
+			name:       "HTTP status failure",
+			result:     msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
+			wantDetail: "HTTP status 503",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{},
+				results:     []msb.ShellResult{tt.result},
+			}
+
+			healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
+			if err != nil {
+				t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+			}
+			if healthy {
+				t.Error("healthy = true, want unhealthy")
+			}
+			if !strings.Contains(detail, tt.wantDetail) {
+				t.Errorf("detail = %q, want it to contain %q", detail, tt.wantDetail)
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe", sb.calls)
+			}
+		})
+	}
+}
+
+// TestProbeDockerdReadyForReuseTreatsUnclassifiedFailuresAsInconclusive pins
+// that observer failures do not confirm the engine is unhealthy: a helper exit
+// such as 137 or an Exec error returns an error wrapping the cause, preserves
+// the detail, and never describes the failure as a timeout.
+func TestProbeDockerdReadyForReuseTreatsUnclassifiedFailuresAsInconclusive(t *testing.T) {
+	execErr := errors.New("exec boom")
+	tests := []struct {
+		name      string
+		result    msb.ShellResult
+		execErr   error
+		wantCause error
+	}{
+		{
+			name:      "helper exit 137",
+			result:    msbtest.NewTestResult(false, 137, "", "killed", nil),
+			wantCause: guesthelper.ErrFailed,
+		},
+		{
+			name:      "exec error",
+			result:    msbtest.NewTestResult(false, guest.ExitOK, "", "", nil),
+			execErr:   execErr,
+			wantCause: execErr,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{},
+				results:     []msb.ShellResult{tt.result},
+				errs:        []error{tt.execErr},
+			}
+
+			healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
+			if healthy {
+				t.Error("healthy = true, want false on an inconclusive probe failure")
+			}
+			if err == nil || !errors.Is(err, tt.wantCause) {
+				t.Fatalf("probeDockerdReadyForReuse() error = %v, want cause %v", err, tt.wantCause)
+			}
+			if !strings.Contains(err.Error(), "leaving the running engine untouched") {
+				t.Errorf("error = %v, want the engine-untouched refusal", err)
+			}
+			if strings.Contains(err.Error(), "timed out") {
+				t.Errorf("error = %v, must not describe an observer failure as a timeout", err)
+			}
+			if detail == "" {
+				t.Error("detail is empty, want the probe failure detail")
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe", sb.calls)
+			}
+		})
+	}
+}
+
+// TestProbeDockerdReadyForReuseRefusesUsageError pins that a retained VM's
+// helper rejecting --unix-socket refuses the pre-check rather than reporting
+// the engine healthy or replacing it.
+func TestProbeDockerdReadyForReuseRefusesUsageError(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, time.Second)
+	if !errors.Is(err, guesthelper.ErrUsage) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want ErrUsage", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want false on a helper usage error")
+	}
+	if detail != "" {
+		t.Errorf("detail = %q, want empty", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket pins that a retained
+// VM whose guest helper rejects --unix-socket fails with recreation guidance
+// before its dockerd job is stopped or replaced.
+func TestStartDockerdIfPresentRefusesHelperWithoutUnixSocket(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			ExecDetachedCalls: calls,
+			Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+			GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+		},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+	}
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if !errors.Is(err, guesthelper.ErrUsage) {
+		t.Fatalf("StartDockerdIfPresent() error = %v, want ErrUsage", err)
+	}
+	if !strings.Contains(err.Error(), "recreate the VM") {
+		t.Errorf("error = %v, want recreation guidance", err)
+	}
+	if stale.DidKill {
+		t.Error("an incompatible helper must not stop the running dockerd job")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want no replacement launch", *calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseRefusesReplacementOnTimeout pins that a timeout
+// stays inconclusive: the pre-check keeps the diagnostic detail, returns an
+// error instead of unhealthy, and never reports healthy.
+func TestProbeDockerdReadyForReuseRefusesReplacementWhenWindowExpiresWithTimeouts(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive timeout refusal", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on an inconclusive timeout")
+	}
+	if !strings.Contains(detail, "timed out") {
+		t.Errorf("detail = %q, want the timed-out detail preserved", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one timed-out probe", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow pins that no probe
+// starts once the readiness window has already expired, and the timeout is
+// still refused as inconclusive.
+func TestProbeDockerdReadyForReuseSkipsProbeAfterExpiredWindow(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 0)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive timeout refusal", err)
+	}
+	if healthy || detail != "" {
+		t.Errorf("probe = (%v, %q), want unhealthy with no detail", healthy, detail)
+	}
+	if sb.calls != 0 {
+		t.Errorf("probes = %d, want none after the window expired", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentReadinessProbesGetTheWholeWindow pins that both the
+// reuse pre-check and the fresh-start probe requests are budgeted to the
+// configured readiness window.
+func TestStartDockerdIfPresentReadinessProbesGetTheWholeWindow(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitConnect, "", "could not connect", nil),
+			msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+	}
+	const window = 17 * time.Second
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, window)
+	if err != nil {
+		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if len(sb.readyArgs) != 2 {
+		t.Fatalf("readiness requests = %d, want one pre-check and one fresh probe", len(sb.readyArgs))
+	}
+	assertTimeoutArg := func(index int, want string) {
+		t.Helper()
+		args := sb.readyArgs[index]
+		at := slices.Index(args, "--timeout")
+		if at < 0 || at+1 >= len(args) || args[at+1] != want {
+			t.Errorf("request %d args = %v, want --timeout %s", index, args, want)
+		}
+	}
+	assertTimeoutArg(0, "17s")
+	assertTimeoutArg(1, "17s")
+}
+
+// TestProbeDockerdReadyForReuseBudgetsRequestToReadinessWindow pins that the
+// reuse pre-check sends one probe whose request timeout is the readiness window,
+// so an engine slower than two seconds can still answer and be reused.
+func TestProbeDockerdReadyForReuseBudgetsRequestToReadinessWindow(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(true, guest.ExitOK, "OK", "", nil),
+		},
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(context.Background(), sb, 17*time.Second)
+	if err != nil {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want none", err)
+	}
+	if !healthy || detail != "" {
+		t.Errorf("probe = (%v, %q), want healthy", healthy, detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe", sb.calls)
+	}
+	if len(sb.readyArgs) != 1 {
+		t.Fatalf("readiness requests = %d, want one", len(sb.readyArgs))
+	}
+	args := sb.readyArgs[0]
+	at := slices.Index(args, "--timeout")
+	if at < 0 || at+1 >= len(args) || args[at+1] != "17s" {
+		t.Errorf("args = %v, want --timeout 17s", args)
+	}
+}
+
+// TestProbeDockerdReadyForReuseCanceledContextReturnsContextError pins that a
+// canceled context surfaces the cancellation instead of classifying the engine.
+func TestProbeDockerdReadyForReuseCanceledContextReturnsContextError(t *testing.T) {
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy after caller cancellation")
+	}
+	if !strings.Contains(detail, "timed out") {
+		t.Errorf("detail = %q, want the timed-out probe detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseDeadlineExpiryDuringProbeIsInconclusive pins
+// that a probe cut off by the readiness deadline is inconclusive rather than
+// unhealthy, so the running engine is left untouched.
+func TestProbeDockerdReadyForReuseDeadlineExpiryDuringProbeIsInconclusive(t *testing.T) {
+	sb := &contextReadySandbox{MockSandbox: &msbtest.MockSandbox{}}
+
+	healthy, detail, err := probeDockerdReadyForReuse(
+		context.Background(),
+		sb,
+		20*time.Millisecond,
+	)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want an inconclusive deadline refusal", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want an inconclusive refusal, not the raw deadline error", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on an inconclusive deadline")
+	}
+	if !strings.Contains(detail, "context deadline exceeded") {
+		t.Errorf("detail = %q, want the context deadline detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe cut off by the deadline", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseCancellationBeatsUsageGuidance pins that a
+// caller canceled while the helper returns exit 2 gets the context error
+// rather than recreation guidance from the helper-usage branch.
+func TestProbeDockerdReadyForReuseCancellationBeatsUsageGuidance(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitUsage, "", "flag provided but not defined: -unix-socket", nil),
+		},
+		onExec: func(context.Context) { cancel() },
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
+	}
+	if errors.Is(err, guesthelper.ErrUsage) {
+		t.Errorf("probeDockerdReadyForReuse() error = %v, must not carry helper-usage guidance", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on caller cancellation")
+	}
+	if !strings.Contains(detail, "flag provided but not defined") {
+		t.Errorf("detail = %q, want the helper usage detail preserved", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe before cancellation", sb.calls)
+	}
+}
+
+// TestProbeDockerdReadyForReuseCallerCancellationDuringProbeReturnsContextError
+// pins that caller cancellation during the probe surfaces the context error
+// rather than classifying the engine unhealthy.
+func TestProbeDockerdReadyForReuseCallerCancellationDuringProbeReturnsContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &contextReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{},
+		onExec:      func(context.Context) { cancel() },
+	}
+
+	healthy, detail, err := probeDockerdReadyForReuse(ctx, sb, time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeDockerdReadyForReuse() error = %v, want context.Canceled", err)
+	}
+	if healthy {
+		t.Error("healthy = true, want unhealthy on caller cancellation")
+	}
+	if !strings.Contains(detail, "context canceled") {
+		t.Errorf("detail = %q, want the cancellation detail", detail)
+	}
+	if sb.calls != 1 {
+		t.Errorf("probes = %d, want one probe before cancellation", sb.calls)
+	}
+}
+
+// TestStartDockerdIfPresentPreservesEngineWhenPreCheckContextEnds pins that
+// deadline expiry and caller cancellation during the reuse probe both refuse
+// the pre-check before killing or replacing the running engine.
+func TestStartDockerdIfPresentPreservesEngineWhenPreCheckContextEnds(t *testing.T) {
+	tests := []struct {
+		name         string
+		readyTimeout time.Duration
+		cancelDuring bool
+		wantErr      func(error) bool
+	}{
+		{
+			name:         "deadline expiry",
+			readyTimeout: 20 * time.Millisecond,
+			wantErr: func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "leaving the running engine untouched")
+			},
+		},
+		{
+			name:         "caller cancellation",
+			readyTimeout: time.Second,
+			cancelDuring: true,
+			wantErr:      func(err error) bool { return errors.Is(err, context.Canceled) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			calls := &[]msbtest.MockDetachedCall{}
+			stale := &msbtest.MockJob{}
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			var onExec func(context.Context)
+			if tt.cancelDuring {
+				ctx, cancel = context.WithCancel(context.Background())
+				defer cancel()
+				onExec = func(context.Context) { cancel() }
+			}
+			sb := &contextReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{
+					ExecDetachedCalls: calls,
+					Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{dockerdRootlessBinary}}},
+					GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+				},
+				onExec: onExec,
+			}
+
+			present, err := StartDockerdIfPresent(ctx, sb, &ui, tt.readyTimeout)
+			if !tt.wantErr(err) {
+				t.Fatalf("StartDockerdIfPresent() error = %v, want the pre-check refusal", err)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
+			}
+			if stale.DidKill {
+				t.Error("an ended pre-check must not stop the running dockerd job")
+			}
+			if len(*calls) != 0 {
+				t.Errorf("detached calls = %+v, want none", *calls)
+			}
+			if sb.calls != 1 {
+				t.Errorf("probes = %d, want one probe ended by the context", sb.calls)
+			}
+		})
+	}
+}
+
+// TestDockerdReuseInconclusiveError pins the inconclusive refusal message and
+// that the underlying probe failure stays wrapped for errors.Is.
+func TestDockerdReuseInconclusiveError(t *testing.T) {
+	cause := errors.New("probe detail")
+	err := dockerdReuseInconclusiveError(cause)
+	want := "dockerd readiness probe inconclusive; leaving the running engine untouched: probe detail"
+	if got := err.Error(); got != want {
+		t.Errorf("dockerdReuseInconclusiveError() = %q, want %q", got, want)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("dockerdReuseInconclusiveError() = %v, want it to wrap the cause", err)
+	}
+}
+
+// TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut pins that
+// a pre-check timeout is an inconclusive error, leaving the running engine and
+// its job untouched rather than replacing it.
+func TestStartDockerdIfPresentPreservesEngineWhenPreCheckTimesOut(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
+	sb := &scriptedReadySandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			ExecDetachedCalls: calls,
+			Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+			GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+		},
+		results: []msb.ShellResult{
+			msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 20*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+		t.Fatalf("error = %v, want an inconclusive timeout refusal", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
+	}
+	if stale.DidKill {
+		t.Error("a timed-out pre-check must not stop the running dockerd job")
+	}
+	if sb.execCalls != 0 || len(*calls) != 0 {
+		t.Errorf("detached launches = %d (%+v), want none", sb.execCalls, *calls)
+	}
+}
+
+// TestStartDockerdIfPresentPreservesEngineOnUnclassifiedProbeFailure pins that
+// a helper failure such as exit 137 or an Exec error does not stop the running
+// dockerd job or launch a replacement.
+func TestStartDockerdIfPresentPreservesEngineOnUnclassifiedProbeFailure(t *testing.T) {
+	execErr := errors.New("exec boom")
+	tests := []struct {
+		name    string
+		result  msb.ShellResult
+		execErr error
+	}{
+		{
+			name:   "helper exit 137",
+			result: msbtest.NewTestResult(false, 137, "", "killed", nil),
+		},
+		{
+			name:    "exec error",
+			result:  msbtest.NewTestResult(false, guest.ExitOK, "", "", nil),
+			execErr: execErr,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			calls := &[]msbtest.MockDetachedCall{}
+			stale := &msbtest.MockJob{}
+			sb := &scriptedReadySandbox{
+				MockSandbox: &msbtest.MockSandbox{
+					ExecDetachedCalls: calls,
+					Jobs:              []msb.JobInfo{{ID: "dockerd", Command: []string{"dockerd-rootless.sh"}}},
+					GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+				},
+				results: []msb.ShellResult{tt.result},
+				errs:    []error{tt.execErr},
+			}
+
+			present, err := StartDockerdIfPresent(context.Background(), sb, &ui, time.Second)
+			if err == nil || !strings.Contains(err.Error(), "leaving the running engine untouched") {
+				t.Fatalf("error = %v, want an inconclusive probe refusal", err)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
+			}
+			if stale.DidKill {
+				t.Error("an unclassified probe failure must not stop the running dockerd job")
+			}
+			if sb.execCalls != 0 || len(*calls) != 0 {
+				t.Errorf("detached launches = %d (%+v), want none", sb.execCalls, *calls)
+			}
+		})
 	}
 }
 
@@ -1126,4 +1772,77 @@ func newCountingSandbox(readyCallsBeforeHealthy int) *countingSandbox {
 		MockSandbox:             &msbtest.MockSandbox{},
 		readyCallsBeforeHealthy: readyCallsBeforeHealthy,
 	}
+}
+
+// scriptedReadySandbox replays a sequence of guest-helper readiness results,
+// repeating the last one after the script ends.
+type scriptedReadySandbox struct {
+	*msbtest.MockSandbox
+
+	results   []msb.ShellResult
+	errs      []error
+	readyArgs [][]string
+	calls     int
+	execCalls int
+	onExec    func(context.Context)
+}
+
+func (s *scriptedReadySandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.calls++
+		s.readyArgs = append(s.readyArgs, slices.Clone(args))
+		if s.onExec != nil {
+			s.onExec(ctx)
+		}
+		index := s.calls - 1
+		if index < len(s.errs) && s.errs[index] != nil {
+			return nil, s.errs[index]
+		}
+		if index >= len(s.results) {
+			index = len(s.results) - 1
+		}
+		return s.results[index], nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+func (s *scriptedReadySandbox) ExecDetached(
+	ctx context.Context,
+	cmd string,
+	args []string,
+	spec msb.JobSpec,
+) (msb.Job, error) {
+	s.execCalls++
+	return s.MockSandbox.ExecDetached(ctx, cmd, args, spec)
+}
+
+// contextReadySandbox models an SDK Exec that stays blocked until its context
+// ends, returning the context error rather than a helper exit code.
+type contextReadySandbox struct {
+	*msbtest.MockSandbox
+
+	calls  int
+	onExec func(context.Context)
+}
+
+func (s *contextReadySandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" {
+		s.calls++
+		if s.onExec != nil {
+			s.onExec(ctx)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
