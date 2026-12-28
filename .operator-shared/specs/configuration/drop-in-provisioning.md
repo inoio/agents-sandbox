@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the host→VM drop-in copy - which provision-rule selections are config and credential files and which are user content, the record of what the copy wrote and how switching it off takes that back, and the first-run host probe and seed that reuse the rules.'
-read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.HostCopy`/`hostCopyLedger`/`provisionDestinations`/`ConfigFiles.MountTargets`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM file or setting removed, or a copied one left, when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent''s real config.'
+read_if: 'Changing `agent.ProvisionRule`/`ProvisionRules`, `agent.IsContentTreePattern`/`IsBroadGlobPattern`/`ProvisionRulesWithoutContentTrees`/`SelectManagedProvisionFile`/`EvalManagedProvisionRules`, `reprovision.HostCopy`/`hostCopyLedger`/`provisionDestinations`/`readHomeMounts`/`ConfigFiles.Retired`/`agent.ProvisionRetirer`/`Provision`/`removeStalePaths`, or `firstrun.HostFiles`/`SeedFromHost`; or diagnosing an in-VM file or setting removed, or a copied one left, when `provision-host-config` is off, or a config-named file inside a skill tree seeding over the agent''s real config.'
 ---
 
 # Drop-in provisioning file scope
@@ -38,23 +38,35 @@ lost. So the launcher records what the copy wrote, in `~/.local/state/agents-san
 (mode 0600: like the main config's base, it holds copied config), and the first provisioning with the switch off takes
 exactly that back:
 
-- **Recorded before copied.** The record is stored before the first file is written, and a run that cannot read or store
-  it copies nothing. A file since deleted on the host stays recorded.
-- **Config and credential files** are recorded with their content and reconciled like the
-  [main config](main-config-ownership.md): every key the copy wrote goes, also one the agent changed, and the agent's own
-  keys stay. A file left without keys is removed. When the file or the recorded content does not parse, the host's keys
-  cannot be told apart, so the file is removed and named. This also holds when snippets take over the main config.
-- **Every other file** is recorded as a digest. It is removed when unchanged; a changed one is kept and named once. The
-  directories stay.
+- **Recorded before copied, and the record only grows** while the copy is on. It is stored before the first file is
+  written, and a run that cannot read or store it copies nothing. So it covers every version an interrupted run may have
+  left, and files since deleted on the host.
+- **Config and credential files** are recorded as one document per file with every key the copy ever wrote
+  (`configmerge.UnionKeys`; a key keeps its first value). They are reconciled like the
+  [main config](main-config-ownership.md), whose base is added to the record's keys: every key the copy wrote goes, also
+  one the agent changed, and the agent's own keys stay. A file left without keys is removed. When the file or a version
+  the copy wrote does not parse, the host's keys cannot be told apart, so the file is removed and named. This also holds
+  when snippets take over the main config.
+- **Every other file** is recorded by the digests of the copied versions. It is removed when it is one of them; a changed
+  one is kept and named once. The directories stay.
 - **Once.** A file taken back leaves the record, and the empty record stays, so later runs do not touch what the agent
   writes at these paths. A file that could not be read, written or removed stays recorded and the next run tries again.
-- **Not from a mount.** Files in a bind mount are the host's own, so a copy into one is not recorded and nothing is
-  removed from one, nor is the main config retracted there. The mounts are the configured ones and those the existing VM
-  was created with, since a declined recreation keeps the latter.
-- **Not from another source.** A path a `home:` entry or the mirror writes belongs to that source and is only forgotten.
-- **A volume without a record** (from before it existed, or with a damaged one) gets one removal of the config and
-  credential files the copy would take from the host now, all but the main config. Files since deleted on the host, and
-  copied instructions and skills, stay. A fresh volume passes through this with nothing to remove.
+- **Not from a mount.** Files in a bind mount are the host's own, so nothing is removed from one, the main config is not
+  retracted there, and its stale siblings and retired copies stay. `Provision` reads the mounts from the VM's
+  `/proc/mounts` and stops when it cannot. The record and the main config's base stay until the mount is gone, because it
+  can hide a copy in the home volume. Until then they hold copied config, like the mount itself.
+- **Not before a `home:` entry is applied.** A `home:` file is written once per VM start. An entry added since then has not
+  replaced the copy yet, so the path stays recorded, and the copy stays in the VM, until the next start. That start takes
+  the copy back before it writes the `home:` file, so `keep-login` does not preserve a copied login.
+- **A volume without a record** (from before it existed, or with a damaged one) gets one removal, named, of the config and
+  credential files the copy would take from the host now, except the main config and the paths a `home:` entry or the
+  mirror supplies. Each is recorded as a file with unknown keys, so only a failed removal is tried again. Files since
+  deleted on the host, and copied instructions and skills, stay. A fresh volume passes through this with nothing to
+  remove.
+
+Two limits: the stale siblings of the main config (`ConfigFiles.Remove`) are removed on every run, copy or not, so keys
+the agent added to a copied `opencode.json` do not survive. And every run with the copy on overwrites the copied files
+beside the main config, so the keys that are kept there are those the agent wrote since the last such run.
 
 The record is writable in the VM, so entries that leave the home are ignored. A copy the agent stored elsewhere is out of
 reach.

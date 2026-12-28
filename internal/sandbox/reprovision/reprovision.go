@@ -62,12 +62,15 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 			return err
 		}
 	}
-	// Remove stale config first so it cannot shadow the files written below.
-	// Best-effort: a stale sibling of the main config only shadows it, so a
-	// failed removal is non-fatal.
-	removeStalePaths(ctx, fs, slices.Concat(cf.Remove, cf.Retired), ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
 	var mainConfigErr error
+	if cf.homeMounts, mainConfigErr = readHomeMounts(store); mainConfigErr != nil {
+		return mainConfigErr
+	}
+	// Remove stale config first so it cannot shadow the files written below.
+	// Best-effort: a stale sibling of the main config only shadows it, so a
+	// failed removal is non-fatal. In a mount it is the host's own file.
+	removeStalePaths(ctx, fs, slices.DeleteFunc(slices.Concat(cf.Remove, cf.Retired), cf.isMounted), ui)
 	reconciled, mainConfigErr = provisionMainConfig(store, cf, ui)
 	if mainConfigErr != nil {
 		return mainConfigErr
@@ -99,7 +102,7 @@ func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui 
 // storing that record.
 func provisionMainConfig(store mainConfigStore, cf *ConfigFiles, ui termio.Logger) (bool, error) {
 	var ledger *hostCopyLedger
-	var formerCopy []byte
+	var former *formerCopy
 	if cf.HostCopy != nil {
 		var err error
 		if ledger, err = openHostCopyLedger(store, cf, ui); err != nil {
@@ -108,9 +111,9 @@ func provisionMainConfig(store mainConfigStore, cf *ConfigFiles, ui termio.Logge
 		if err = ledger.begin(); err != nil {
 			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
 		}
-		formerCopy = ledger.formerMainConfig()
+		former = ledger.formerMainConfig()
 	}
-	reconciled, err := reconcileMainConfig(store, cf, formerCopy, ui)
+	reconciled, err := reconcileMainConfig(store, cf, former, ui)
 	if err != nil {
 		err = fmt.Errorf("write the agent's main config: %w", err)
 	} else if ledger != nil {

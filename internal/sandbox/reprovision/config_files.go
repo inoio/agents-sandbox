@@ -253,9 +253,6 @@ type ConfigFiles struct {
 	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
 	// HostCopy describes the drop-in copy, nil for an agent without one.
 	HostCopy *HostCopy
-	// MountTargets are the VM paths of the bind mounts. What the drop-in copy
-	// wrote is never taken back from one, because the files there are the host's.
-	MountTargets []string
 	// HostHome is the host home the drop-in copies from. Materialize never
 	// deletes a file in it.
 	HostHome string
@@ -272,6 +269,8 @@ type ConfigFiles struct {
 	// homeProvisioned is set by Provision: it wrote every file into the
 	// sandbox and reconciled the main config.
 	homeProvisioned bool
+	// homeMounts is set by Provision: the targets of the mounts below the VM home.
+	homeMounts []string
 }
 
 // configSubject materializes the agent facts the config pipeline needs, derived
@@ -424,13 +423,13 @@ func LoadConfigFilesForHost(
 		Retired:             subject.retiredDestinations(homeFiles, mirror),
 		Hooks:               hooks,
 		HostCopy:            subject.hostCopy(hostHome, provisionHostConfig),
-		MountTargets:        nil,
 		HostHome:            hostHome,
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
 		unappliedHomeFiles:  nil,
 		homeProvisioned:     false,
+		homeMounts:          nil,
 	}, nil
 }
 

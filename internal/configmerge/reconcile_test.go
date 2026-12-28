@@ -8,38 +8,52 @@ import (
 	"testing"
 )
 
-func TestTakeBack(t *testing.T) {
+func TestUnionKeys(t *testing.T) {
 	cases := map[string]struct {
-		written, live, launcher string
-		want                    ReconcileAction
-		wantContent             string
-		wantErr                 bool
+		path, recorded, written, want string
 	}{
-		"written keys go, others stay": {
-			written: `{"a":1,"b":{"c":1}}`, live: `{"a":2,"b":{"c":1,"d":1},"e":1}`,
-			want: ReconcileWrite, wantContent: `{"b":{"d":1},"e":1}`,
+		"keeps recorded values, adds new keys": {
+			"a.json", `{"a":1,"t":{"b":1}}`, `{"t":{"c":2,"b":2},"a":2,"d":3}`, `{"a":1,"t":{"b":1,"c":2},"d":3}`,
 		},
-		"nothing else in the file":       {written: `{"a":1}`, live: `{"a":1}`, want: ReconcileRemove},
-		"no file left":                   {written: `{"a":`, live: "", want: ReconcileKeep},
-		"what was written is not known":  {written: `{"a":`, live: `{"a":1}`, wantErr: true},
-		"the file cannot be read as one": {written: `{"a":1}`, live: `{"a":`, wantErr: true},
-		"another source supplies it now": {
-			written: `{"a":1}`, live: `{"a":1}`, launcher: `{"b":1}`, want: ReconcileWrite, wantContent: `{"b":1}`,
-		},
+		"a value replaces a table":    {"a.json", `{"a":{"b":1}}`, `{"a":2}`, `{"a":2}`},
+		"a table replaces no value":   {"a.json", `{"a":2}`, `{"a":{"b":1}}`, `{"a":2}`},
+		"nothing recorded":            {"a.json", "", `{"a":1}`, `{"a":1}`},
+		"nothing written":             {"a.json", `{"a":1}`, "", `{"a":1}`},
+		"no keys at all in JSON":      {"a.json", "", "", `{}`},
+		"no keys at all in TOML":      {"a.toml", "", "", ``},
+		"the format follows the path": {"a.toml", "a = 1\n", "b = 2\n", "a = 1\nb = 2\n"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := TakeBack("settings.json", []byte(tc.written), []byte(tc.live), []byte(tc.launcher))
-			if (err != nil) != tc.wantErr || got.Action != tc.want {
-				t.Fatalf("TakeBack = %v, %v; want action %v, error %v", got.Action, err, tc.want, tc.wantErr)
+			union, err := UnionKeys(tc.path, []byte(tc.recorded), []byte(tc.written))
+			if err != nil || union == nil {
+				t.Fatalf("UnionKeys = %v, %v; want a document", union, err)
 			}
-			if err != nil && errors.Unwrap(err) == nil {
-				t.Errorf("error %v does not wrap its cause", err)
+			got := string(union)
+			if strings.HasSuffix(tc.path, ".json") {
+				got = compactJSON(t, union)
 			}
-			if tc.wantContent != "" && compactJSON(t, got.Content) != tc.wantContent {
-				t.Errorf("content = %s, want %s", got.Content, tc.wantContent)
+			if got != tc.want {
+				t.Errorf("UnionKeys = %s, want %s", got, tc.want)
 			}
 		})
+	}
+	for name, documents := range map[string][2]string{
+		"recorded": {`{"a":`, `{"a":1}`}, "written": {`{"a":1}`, `{"a":`},
+	} {
+		t.Run(name+" does not decode", func(t *testing.T) {
+			union, err := UnionKeys("a.json", []byte(documents[0]), []byte(documents[1]))
+			if union != nil || errors.Unwrap(err) == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("UnionKeys = %s, %v; want no document and an error naming the %s one", union, err, name)
+			}
+		})
+	}
+}
+
+func TestUnionKeysFailsOnAValueItCannotEncode(t *testing.T) {
+	union, err := UnionKeys("a.json5", nil, []byte(`{a: Infinity}`))
+	if union != nil || errors.Unwrap(err) == nil || !strings.Contains(err.Error(), "encode") {
+		t.Errorf("UnionKeys = %s, %v; want no document and the encoding error", union, err)
 	}
 }
 

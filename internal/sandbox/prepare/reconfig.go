@@ -9,7 +9,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
-	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
@@ -106,22 +105,6 @@ type liveProjectVM struct {
 	// agentConfigFiles holds the agent config files read from the running VM,
 	// keyed by guest path; nil when the VM could not be connected.
 	agentConfigFiles map[string][]byte
-}
-
-// guestMountTargets returns the VM paths of the bind mounts this run configures
-// and of those the existing VM was created with, which it may keep.
-func guestMountTargets(configured mounts.Mounts, live liveProjectVM) []string {
-	targets := mounts.MountTargets(configured)
-	if live.handle == nil {
-		return targets
-	}
-	created, _ := live.handle.ConfigMounts() // an unreadable config leaves the configured ones
-	for target, mount := range created {
-		if mount.Kind == msb.MountKindBind {
-			targets = append(targets, target)
-		}
-	}
-	return targets
 }
 
 // readLiveProjectVM reads the facts the reconfiguration decision compares

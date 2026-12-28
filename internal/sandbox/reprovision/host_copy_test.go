@@ -79,8 +79,6 @@ type agentHost struct {
 	agent string
 	home  string
 	fs    *persistentFS
-	// mounts are the VM's bind mounts.
-	mounts []string
 	// configFiles is what the last run provisioned from.
 	configFiles *ConfigFiles
 }
@@ -117,9 +115,17 @@ func (h *agentHost) run(provisionHostConfig bool) (*termiotest.Mock, error) {
 	ui := testLogger(h.t)
 	cf, err := LoadConfigFilesForHost(agent.Resolve(profile), "", h.home, VMHomeDir, ui, provisionHostConfig)
 	require.NoError(h.t, err)
-	cf.MountTargets = h.mounts
 	h.configFiles = cf
 	return ui, Provision(h.t.Context(), &msbtest.MockSandbox{FSValue_: h.fs}, cf, ui)
+}
+
+// mount puts the VM paths into its mount table, beside the home volume.
+func (h *agentHost) mount(targets ...string) {
+	var table strings.Builder
+	for _, target := range append([]string{VMHomeDir}, targets...) {
+		table.WriteString("host " + target + " virtiofs rw 0 0\n")
+	}
+	h.fs.Contents[mountTablePath] = []byte(table.String())
 }
 
 func (h *agentHost) mustRun(provisionHostConfig bool) *termiotest.Mock {
@@ -276,7 +282,7 @@ func TestAVolumeWithoutARecordLosesTheHostsConfigFilesOnce(t *testing.T) {
 			ui := host.mustRun(false)
 
 			host.requireGone(piKeybindings)
-			require.Contains(t, strings.Join(ui.VerboseCalls, "\n"), "removed "+piKeybindings)
+			require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "removed the content of "+piKeybindings)
 			require.Contains(t, host.fs.Contents, piAgents)
 			require.JSONEq(t, emptyHostCopyRecord, string(host.fs.Contents[hostCopyPath]))
 
@@ -285,22 +291,6 @@ func TestAVolumeWithoutARecordLosesTheHostsConfigFilesOnce(t *testing.T) {
 			require.Contains(t, host.fs.Contents, piKeybindings)
 		})
 	}
-}
-
-func TestAFailedRemovalWithoutARecordIsRetried(t *testing.T) {
-	host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"q"}`})
-	host.fs = newPersistentFS(map[string]string{piKeybindings: `{"old":"copy"}`})
-	host.fs.failRemove = piKeybindings
-
-	ui := host.mustRun(false)
-
-	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "remove boom")
-	require.NotContains(t, host.fs.Contents, hostCopyPath)
-
-	host.fs.failRemove = ""
-	host.mustRun(false)
-	host.requireGone(piKeybindings)
 }
 
 func TestATakeBackThatFailsIsRetried(t *testing.T) {
@@ -342,22 +332,19 @@ func TestAnUnreadableMainConfigStaysRecorded(t *testing.T) {
 	host.requireGone(piSettings)
 }
 
-// The files in a bind mount are the host's own: neither a recorded nor an
-// unrecorded copy may be removed there.
+// The files in a bind mount are the host's own, so nothing is removed there. The
+// record stays for the copy in the home volume that the mount may hide.
 func TestTheHostCopyIsNeverTakenBackFromAMount(t *testing.T) {
 	files := map[string]string{piSettings: `{"theme":"dark"}`, piKeybindings: `{"quit":"q"}`, piSkill: "Review.\n"}
-	for name, tc := range map[string]struct {
-		copiedBefore, mountedWhileCopying bool
-	}{
+	for name, tc := range map[string]struct{ copiedBefore, mountedWhileCopying bool }{
 		"mounted while copying": {true, true},
 		"mounted later":         {true, false},
 		"never copied":          {false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := newPiHost(t, files)
-			mounted := []string{"/home/dev/.pi/agent"}
 			if tc.mountedWhileCopying {
-				host.mounts = mounted
+				host.mount("/home/dev/.pi/agent")
 			}
 			if tc.copiedBefore {
 				host.mustRun(true)
@@ -365,50 +352,182 @@ func TestTheHostCopyIsNeverTakenBackFromAMount(t *testing.T) {
 			for path, content := range files {
 				host.fs.Contents[path] = []byte(content)
 			}
-			host.mounts = mounted
+			host.mount("/home/dev/.pi/agent")
 
-			host.mustRun(false)
+			require.Empty(t, host.mustRun(false).WarnCalls)
 
 			for path, content := range files {
 				require.Equal(t, content, string(host.fs.Contents[path]), path)
 			}
-			host.mounts = nil
+			host.mount()
 			host.mustRun(false)
-			_, stillThere := host.fs.Contents[piSkill]
-			require.Equal(t, tc.mountedWhileCopying || !tc.copiedBefore, stillThere,
-				"only a copy made into the home volume is taken back once the mount is gone")
+			host.requireGone(piKeybindings)
+			if tc.copiedBefore {
+				host.requireGone(piSettings, piSkill, mainConfigBasePath(VMHomeDir, piSettings))
+				host.requireNoTrace("dark")
+			}
 		})
 	}
 }
 
-func TestATargetAnotherSourceSuppliesIsNotTakenBack(t *testing.T) {
-	for name, copiedBefore := range map[string]bool{"recorded": true, "unrecorded": false} {
+func TestStaleConfigIsNotRemovedFromAMount(t *testing.T) {
+	const sibling = "/home/dev/.config/opencode/opencode.json"
+	host := newAgentHost(t, "opencode2", nil)
+	host.fs.Contents[sibling] = []byte(`{"a":1}`)
+	host.mount("/home/dev/.config/opencode")
+	host.mustRun(false)
+	require.Contains(t, host.fs.Contents, sibling)
+
+	host.mount()
+	host.mustRun(false)
+
+	host.requireGone(sibling)
+}
+
+func TestNothingIsProvisionedWithoutTheMountTable(t *testing.T) {
+	host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"q"}`})
+	host.fs.Contents[mountTablePath] = nil
+	host.fs.failRead = mountTablePath
+
+	_, err := host.run(true)
+
+	require.ErrorContains(t, err, mountTablePath)
+	host.requireGone(piKeybindings, hostCopyPath)
+}
+
+// The record covers every version a run may have left in place, because a run
+// can stop between storing the record and writing the file.
+func TestAnInterruptedCopyLosesNoKey(t *testing.T) {
+	for name, path := range map[string]string{"main config": piSettings, "config file": piKeybindings, "skill": piSkill} {
 		t.Run(name, func(t *testing.T) {
-			host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"q"}`})
-			if copiedBefore {
-				host.mustRun(true)
-			}
-			source := filepath.Join(t.TempDir(), "keys.json")
-			testutil.WritePath(t, source, `{"quit":"q"}`)
-			testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml",
-				map[string]any{"home": map[string]any{".pi/agent/keybindings.json": source}})
+			host := newPiHost(t, map[string]string{path: `{"old":"host-secret"}`})
+			host.mustRun(true)
+			host.write(path, `{"new":"x"}`)
+			host.fs.failWrite = path
+			_, err := host.run(true)
+			require.ErrorIs(t, err, errWriteBoom)
+			host.fs.failWrite = ""
 
 			host.mustRun(false)
-			host.mustRun(false)
 
-			require.JSONEq(t, `{"quit":"q"}`, string(host.fs.Contents[piKeybindings]))
-			require.NotContains(t, host.fs.Removed, piKeybindings)
-			require.JSONEq(t, emptyHostCopyRecord, string(host.fs.Contents[hostCopyPath]))
+			host.requireGone(path)
+			host.requireNoTrace("host-secret")
 		})
 	}
+}
+
+func TestAMainConfigNewerThanItsBaseIsTakenBack(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"old":1}`})
+	host.mustRun(true)
+	host.write(piSettings, `{"new":"host-secret"}`)
+	host.fs.failWrite = mainConfigBasePath(VMHomeDir, piSettings)
+	_, err := host.run(true)
+	require.ErrorIs(t, err, errWriteBoom)
+	host.fs.failWrite = ""
+
+	host.mustRun(false)
+
+	host.requireGone(piSettings)
+	host.requireNoTrace("host-secret")
+}
+
+// A base from before the record can hold keys that the record does not.
+func TestTheMainConfigIsAlsoTakenBackByItsBase(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"new":1}`})
+	host.mustRun(true)
+	host.fs.Contents[mainConfigBasePath(VMHomeDir, piSettings)] = []byte(`{"old":1}`)
+	host.fs.Contents[piSettings] = []byte(`{"old":1,"new":1,"agent":1}`)
+
+	host.mustRun(false)
+
+	require.JSONEq(t, `{"agent":1}`, string(host.fs.Contents[piSettings]))
+}
+
+// Keys once unknown stay unknown, although the host's file was repaired.
+func TestACopyThatDidNotParseIsRemovedWhole(t *testing.T) {
+	host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"host-secret",`})
+	host.mustRun(true)
+	host.write(piKeybindings, `{"quit":"q"}`)
+	host.mustRun(true)
+	host.fs.Contents[piKeybindings] = []byte(`{"open":"o"}`)
+
+	ui := host.mustRun(false)
+
+	host.requireGone(piKeybindings)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], piKeybindings)
+}
+
+// writeHomeEntry maps the VM paths to a host file with content.
+func writeHomeEntry(t *testing.T, content string, paths ...string) {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "source")
+	testutil.WritePath(t, source, content)
+	entries := map[string]any{}
+	for _, path := range paths {
+		entries[strings.TrimPrefix(path, VMHomeDir+"/")] = source
+	}
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"home": entries})
+}
+
+func TestAnUnrecordedTargetOfAHomeEntryIsNotTakenBack(t *testing.T) {
+	host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"q"}`})
+	writeHomeEntry(t, `{"quit":"q"}`, piKeybindings)
+
+	host.mustRun(false)
+	host.mustRun(false)
+
+	require.JSONEq(t, `{"quit":"q"}`, string(host.fs.Contents[piKeybindings]))
+	require.NotContains(t, host.fs.Removed, piKeybindings)
+	require.JSONEq(t, emptyHostCopyRecord, string(host.fs.Contents[hostCopyPath]))
+}
+
+// A home: entry added while the VM runs is not written before its next start,
+// so until then the copy is still in place and must stay recorded.
+func TestACopyThatAHomeEntryWillReplaceStaysRecorded(t *testing.T) {
+	for name, vmRestarts := range map[string]bool{"the VM restarts": true, "the entry is removed again": false} {
+		t.Run(name, func(t *testing.T) {
+			host := newPiHost(t, map[string]string{piKeybindings: `{"quit":"host-secret"}`, piSkill: "host-secret"})
+			host.mustRun(true)
+			writeHomeEntry(t, `{"mapped":1}`, piKeybindings, piSkill)
+
+			host.mustRun(false)
+
+			require.Contains(t, string(host.fs.Contents[piKeybindings]), "host-secret")
+			if vmRestarts {
+				delete(host.fs.Contents, writtenHomeFilesPath)
+			} else {
+				testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{})
+			}
+			require.Empty(t, host.mustRun(false).WarnCalls)
+			host.requireNoTrace("host-secret")
+			if vmRestarts {
+				require.JSONEq(t, `{"mapped":1}`, string(host.fs.Contents[piKeybindings]))
+				require.JSONEq(t, `{"mapped":1}`, string(host.fs.Contents[piSkill]))
+			}
+		})
+	}
+}
+
+// The agent changed the copied skill, but the home: entry replaces it anyway.
+func TestAChangedCopyThatAHomeEntryReplacesIsNotNamed(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSkill: "Review.\n"})
+	host.mustRun(true)
+	host.fs.Contents[piSkill] = []byte("changed")
+	writeHomeEntry(t, "mapped", piSkill)
+	delete(host.fs.Contents, writtenHomeFilesPath)
+
+	require.Empty(t, host.mustRun(false).WarnCalls)
+
+	require.Equal(t, "mapped", string(host.fs.Contents[piSkill]))
 }
 
 func TestTheRecordCannotNameAPathOutsideTheHome(t *testing.T) {
 	host := newPiHost(t, nil)
 	host.fs = newPersistentFS(map[string]string{
 		"/etc/app.json": `{"a":1}`, "/etc/motd": "hi",
-		hostCopyPath: `{"config":{"../../etc/app.json":"eyJhIjoxfQ=="},"content":{"../../etc/motd":"` +
-			contentDigest([]byte("hi")) + `"}}`,
+		hostCopyPath: `{"config":{"../../etc/app.json":"eyJhIjoxfQ=="},"content":{"../../etc/motd":["` +
+			contentDigest([]byte("hi")) + `"]}}`,
 	})
 
 	host.mustRun(false)
@@ -495,15 +614,22 @@ func TestSwitchingOffTakesBackConfigInEveryDirectory(t *testing.T) {
 	host.requireNoTrace("host-secret")
 }
 
-func TestAFailedRemovalWithoutARecordDoesNotStopTheOthers(t *testing.T) {
+func TestAFailedRemovalWithoutARecordIsRetriedAlone(t *testing.T) {
 	host := newAgentHost(t, "opencode2", map[string]string{opencodeExtra: `{"a":1}`, opencodeAuth: `{"b":1}`})
 	host.fs = newPersistentFS(map[string]string{opencodeExtra: `{"a":1}`, opencodeAuth: `{"b":1}`})
 	host.fs.failRemove = opencodeExtra
 
-	host.mustRun(false)
+	ui := host.mustRun(false)
 
 	host.requireGone(opencodeAuth)
-	require.Contains(t, host.fs.Contents, opencodeExtra)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "remove boom")
+	host.fs.failRemove = ""
+	host.fs.Contents[opencodeAuth] = []byte(`{"agent":"login"}`)
+
+	host.mustRun(false)
+
+	host.requireGone(opencodeExtra)
+	require.Contains(t, host.fs.Contents, opencodeAuth, "a file the agent wrote after its removal stays")
 }
 
 // The order of members counts in opencode's config, so a key the snippets now
@@ -523,7 +649,7 @@ func TestSwitchingOffWithSnippetsKeepsTheMemberOrder(t *testing.T) {
 
 func TestSnippetsStillReachAMountedMainConfig(t *testing.T) {
 	host := newPiHost(t, nil)
-	host.mounts = []string{"/home/dev/.pi"}
+	host.mount("/home/dev/.pi")
 	host.mustRun(false)
 	_, provisioned := host.configFiles.LauncherHomeFiles()
 	require.True(t, provisioned, "a mounted main config the launcher has nothing for counts as reconciled")
@@ -539,7 +665,7 @@ func TestAMountProtectsOnlyWhatLiesInIt(t *testing.T) {
 		t,
 		map[string]string{piKeybindings: `{"quit":"q"}`, piAgents: "Be brief.\n", piSkill: "Review.\n"},
 	)
-	host.mounts = []string{"/home/dev/.pi/agent/skills"}
+	host.mount("/home/dev/.pi/agent/skills")
 	host.mustRun(true)
 
 	host.mustRun(false)
@@ -579,4 +705,54 @@ func TestProvisionNamesWhichMainConfigStepFailed(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestADamagedBaseDoesNotHideWhatTheCopyWrote(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"new":"x"}`})
+	host.mustRun(true)
+	host.fs.Contents[mainConfigBasePath(VMHomeDir, piSettings)] = []byte(`{"old":`)
+	host.fs.Contents[piSettings] = []byte(`{"old":"host-secret","new":"x"}`)
+
+	ui := host.mustRun(false)
+
+	host.requireGone(piSettings)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], piSettings)
+}
+
+func TestAMainConfigTheAgentDeletedNeedsNoTakingBack(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"apiKey":"host-secret",`})
+	host.mustRun(true)
+	delete(host.fs.Contents, piSettings)
+
+	require.Empty(t, host.mustRun(false).WarnCalls)
+
+	host.requireNoTrace("host-secret")
+}
+
+func TestSnippetsInAMountDoNotForgetTheHiddenMainConfig(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"apiKey":"k"}`})
+	host.mustRun(true)
+	host.mount("/home/dev/.pi")
+	writePiSnippet(t)
+	host.mustRun(false)
+	host.mount()
+	host.fs.Contents[piSettings] = []byte(`{"apiKey":"k","model":"m"}`)
+
+	host.mustRun(false)
+
+	require.JSONEq(t, `{"model":"m"}`, string(host.fs.Contents[piSettings]))
+}
+
+func TestARecordThatCannotForgetTheMainConfigFailsTheRun(t *testing.T) {
+	host := newPiHost(t, map[string]string{piSettings: `{"apiKey":"k"}`})
+	host.mustRun(true)
+	host.fs.failWrite = hostCopyPath
+
+	_, err := host.run(false)
+
+	require.ErrorIs(t, err, errWriteBoom)
+	host.fs.failWrite = ""
+	host.mustRun(false)
+	require.JSONEq(t, emptyHostCopyRecord, string(host.fs.Contents[hostCopyPath]))
 }

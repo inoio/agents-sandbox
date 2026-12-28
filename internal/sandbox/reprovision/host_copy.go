@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -28,18 +29,42 @@ type HostCopy struct {
 }
 
 // hostCopyRecord is what the copy wrote and no run has taken back, keyed by
-// home-relative path. A file since deleted on the host stays in it.
+// home-relative path. While the copy is on it only grows, so it covers every
+// version of a file that an interrupted run may have left behind.
 type hostCopyRecord struct {
-	// Config holds the content of each config and credential file, whose keys
-	// are taken back one by one.
+	// Config holds a document with every key the copy wrote to a config or
+	// credential file, or nil when the keys are not known, so that the file can
+	// only be removed as a whole.
 	Config map[string][]byte `json:"config"`
-	// Content holds a digest of every other file, which is taken back only
-	// while it is unchanged.
-	Content map[string]string `json:"content"`
+	// Content holds the digests of what the copy wrote to every other file, which
+	// is taken back only while it is unchanged.
+	Content map[string][]string `json:"content"`
 }
 
 func contentDigest(content []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(content))
+}
+
+// formerCopy is what the copy wrote to a config file: a document with its keys,
+// or nil when they are not known.
+type formerCopy struct{ keys []byte }
+
+var errUnknownKeys = errors.New("the keys copied from the host are not known")
+
+// takeBack is configmerge.Reconcile against what the copy wrote and base wrote.
+// It fails when the keys in live cannot be told from the copy's.
+func (f formerCopy) takeBack(path string, base, live, launcher []byte) (config.Reconciliation, error) {
+	if len(live) == 0 {
+		return config.Reconcile(path, nil, nil, launcher)
+	}
+	if f.keys == nil {
+		return config.Reconciliation{}, errUnknownKeys
+	}
+	written, err := config.UnionKeys(path, f.keys, base)
+	if err != nil {
+		return config.Reconciliation{}, err
+	}
+	return config.Reconcile(path, written, live, launcher)
 }
 
 // hostCopyLedger keeps the record in the store in step with the home.
@@ -50,9 +75,9 @@ type hostCopyLedger struct {
 	path   string
 	stored []byte
 	record hostCopyRecord
-	// unfinished is set when a removal failed on a volume without a record,
-	// which then stays without one so the next run tries again.
-	unfinished bool
+	// homeFilesWritten is whether this VM start already wrote the home files, so
+	// this run does not write them.
+	homeFilesWritten bool
 }
 
 // openHostCopyLedger reads the record. It fails when a record exists that cannot
@@ -65,9 +90,10 @@ func openHostCopyLedger(store mainConfigStore, cf *ConfigFiles, ui termio.Logger
 	}
 	ledger := &hostCopyLedger{
 		store: store, cf: cf, ui: ui, path: path, stored: stored,
-		record:     hostCopyRecord{Config: map[string][]byte{}, Content: map[string]string{}},
-		unfinished: false,
+		record:           hostCopyRecord{Config: map[string][]byte{}, Content: map[string][]string{}},
+		homeFilesWritten: false,
 	}
+	_, ledger.homeFilesWritten = readWrittenHomeFiles(store.read)
 	decoded := decodeHostCopyRecord(stored)
 	if decoded == nil {
 		// As for a home volume from before the record.
@@ -78,7 +104,10 @@ func openHostCopyLedger(store mainConfigStore, cf *ConfigFiles, ui termio.Logger
 	maps.Copy(ledger.record.Content, decoded.Content)
 	// The record is writable in the VM, so it must not name a path outside the home.
 	maps.DeleteFunc(ledger.record.Config, func(relative string, _ []byte) bool { return !filepath.IsLocal(relative) })
-	maps.DeleteFunc(ledger.record.Content, func(relative, _ string) bool { return !filepath.IsLocal(relative) })
+	maps.DeleteFunc(
+		ledger.record.Content,
+		func(relative string, _ []string) bool { return !filepath.IsLocal(relative) },
+	)
 	return ledger, nil
 }
 
@@ -100,7 +129,6 @@ func (l *hostCopyLedger) save() error {
 	if err := l.store.write(l.path, encoded, baseFileMode); err != nil {
 		return fmt.Errorf("record the copied host files: %w", err)
 	}
-	l.stored = encoded
 	return nil
 }
 
@@ -114,39 +142,35 @@ func (l *hostCopyLedger) begin() error {
 		return l.save()
 	}
 	if l.stored == nil {
-		l.removeUnrecordedCopy()
-		return nil
+		for _, path := range l.cf.unrecordedHostConfig() {
+			l.record.Config[homeRelative(path)] = nil
+		}
 	}
 	l.takeBackConfig()
 	l.takeBackContent()
-	return nil
+	return l.save()
 }
 
 func (l *hostCopyLedger) recordCopy() {
 	for path, content := range l.cf.Provisioned {
-		switch {
-		case l.cf.isMounted(path):
-			// What is written into a mount lands on the host, not in the home volume.
-		case slices.Contains(l.cf.HostCopy.ConfigPaths, path):
-			l.record.Config[homeRelative(path)] = content
-		default:
-			l.record.Content[homeRelative(path)] = contentDigest(content)
+		relative := homeRelative(path)
+		if slices.Contains(l.cf.HostCopy.ConfigPaths, path) {
+			l.recordConfig(path, relative, content)
+			continue
+		}
+		if digest := contentDigest(content); !slices.Contains(l.record.Content[relative], digest) {
+			l.record.Content[relative] = append(l.record.Content[relative], digest)
 		}
 	}
 }
 
-// removeUnrecordedCopy removes the files the copy would have written to a home
-// volume without a record. The record stored afterwards keeps later runs from
-// removing what the agent writes there.
-func (l *hostCopyLedger) removeUnrecordedCopy() {
-	for _, path := range l.cf.unrecordedHostConfig() {
-		if err := l.store.remove(path); err != nil {
-			l.unfinished = true
-			warnRetriedTakeBack(l.ui, err)
-			continue
-		}
-		l.ui.Verbosef("removed %s, which may be a copy of the host's config", path)
+func (l *hostCopyLedger) recordConfig(path, relative string, content []byte) {
+	keys, recorded := l.record.Config[relative]
+	if recorded && keys == nil {
+		return
 	}
+	// Content that does not decode leaves the keys unknown.
+	l.record.Config[relative], _ = config.UnionKeys(path, keys, content)
 }
 
 func warnRetriedTakeBack(ui termio.Logger, err error) {
@@ -162,7 +186,7 @@ func (l *hostCopyLedger) takeBackConfig() {
 			continue
 		}
 		l.takeBack(path, func() { delete(l.record.Config, relative) }, func(live []byte) error {
-			outcome, err := config.TakeBack(path, l.record.Config[relative], live, nil)
+			outcome, err := formerCopy{l.record.Config[relative]}.takeBack(path, nil, live, nil)
 			if err != nil {
 				warnUnreconcilableCopy(l.ui, path)
 				return l.store.remove(path)
@@ -177,7 +201,10 @@ func (l *hostCopyLedger) takeBackContent() {
 	for _, relative := range slices.Sorted(maps.Keys(l.record.Content)) {
 		path := filepath.Join(VMHomeDir, relative)
 		l.takeBack(path, func() { delete(l.record.Content, relative) }, func(live []byte) error {
-			if contentDigest(live) != l.record.Content[relative] {
+			if l.cf.isSuppliedElsewhere(path) {
+				return nil
+			}
+			if !slices.Contains(l.record.Content[relative], contentDigest(live)) {
 				l.ui.Warnf("kept %s: it was copied from the host and changed in the sandbox since; "+
 					"delete it there if you no longer want it", path)
 				return nil
@@ -188,15 +215,11 @@ func (l *hostCopyLedger) takeBackContent() {
 }
 
 // takeBack applies retract to a recorded file's content and then forgets the
-// file. A file that a home: entry or the mirror supplies now, or that is gone, is
-// only forgotten. One hidden by a mount, or that fails, stays recorded for the
-// next run.
+// file. A file that is gone is only forgotten. One hidden by a mount, one that a
+// home: entry supplies but this run does not write, and one that fails stay
+// recorded for a later run.
 func (l *hostCopyLedger) takeBack(path string, forget func(), retract func(live []byte) error) {
-	if l.cf.isMounted(path) {
-		return
-	}
-	if isExplicitTarget(path, []map[string][]byte{l.cf.HomeFiles, l.cf.Mirror}) {
-		forget()
+	if _, isHomeFile := l.cf.HomeFiles[path]; l.cf.isMounted(path) || (isHomeFile && l.homeFilesWritten) {
 		return
 	}
 	live, readable := l.store.read(path)
@@ -214,27 +237,28 @@ func (l *hostCopyLedger) takeBack(path string, forget func(), retract func(live 
 }
 
 // formerMainConfig returns what the copy wrote to the main config when it no
-// longer supplies it: it was switched off, or snippets supply it now.
-func (l *hostCopyLedger) formerMainConfig() []byte {
-	if _, copied := l.cf.Provisioned[l.cf.MergedPath]; copied {
+// longer supplies it: it was switched off, or snippets supply it now. In a mount
+// the file is the host's own, so there is nothing to take back.
+func (l *hostCopyLedger) formerMainConfig() *formerCopy {
+	_, copied := l.cf.Provisioned[l.cf.MergedPath]
+	keys, recorded := l.record.Config[homeRelative(l.cf.MergedPath)]
+	if copied || !recorded || l.cf.isMounted(l.cf.MergedPath) {
 		return nil
 	}
-	return l.record.Config[homeRelative(l.cf.MergedPath)]
+	return &formerCopy{keys}
 }
 
 // finish stores the record after the main config was reconciled, without the
 // main config when the copy no longer supplies it.
 func (l *hostCopyLedger) finish(mainConfigReconciled bool) error {
-	if l.formerMainConfig() != nil {
-		if mainConfigReconciled {
-			delete(l.record.Config, homeRelative(l.cf.MergedPath))
-		} else {
-			warnRetriedTakeBack(l.ui, fmt.Errorf("read %s", l.cf.MergedPath))
-		}
-	}
-	if l.unfinished {
+	if l.formerMainConfig() == nil {
 		return nil
 	}
+	if !mainConfigReconciled {
+		warnRetriedTakeBack(l.ui, fmt.Errorf("read %s", l.cf.MergedPath))
+		return nil
+	}
+	delete(l.record.Config, homeRelative(l.cf.MergedPath))
 	return l.save()
 }
 
@@ -251,15 +275,13 @@ func (cf *ConfigFiles) unrecordedHostConfig() []string {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(cf.HostCopy.ConfigPaths), func(path string) bool {
-		return path == cf.MergedPath || cf.isMounted(path) ||
-			isExplicitTarget(path, []map[string][]byte{cf.HomeFiles, cf.Mirror})
+		return path == cf.MergedPath || cf.isSuppliedElsewhere(path)
 	})
 }
 
-// isMounted reports whether path lies in a bind mount, where the files are the
-// host's own.
-func (cf *ConfigFiles) isMounted(path string) bool {
-	return slices.ContainsFunc(cf.MountTargets, func(target string) bool { return isWithin(path, target) })
+// isSuppliedElsewhere reports whether a home: entry or the mirror supplies path.
+func (cf *ConfigFiles) isSuppliedElsewhere(path string) bool {
+	return isExplicitTarget(path, []map[string][]byte{cf.HomeFiles, cf.Mirror})
 }
 
 // homeRelative returns path relative to the VM home; every provisioned path is

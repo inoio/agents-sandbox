@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,5 +65,42 @@ func TestRealClientFileRoundTrip(t *testing.T) {
 	roundTripped, err := os.ReadFile(hostOut)
 	if err != nil || string(roundTripped) != string(want) {
 		t.Fatalf("round-tripped host file = (%q, %v), want %q", roundTripped, err, want)
+	}
+}
+
+// TestRealClientReadsTheGuestMountTable covers what provisioning relies on to
+// keep out of bind mounts: the transfer API reads /proc/mounts, whose size is
+// reported as zero, and it names a mount below another one.
+func TestRealClientReadsTheGuestMountTable(t *testing.T) {
+	runtime.EnsureIsolatedRuntime(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	client := realMsbClient{}
+	name := "agents-sandbox-msb-mounts-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), runtime.DestroyTimeout)
+		defer cleanupCancel()
+		if handle, err := client.GetSandbox(cleanupCtx, name); err == nil {
+			_ = handle.Destroy(cleanupCtx, LifecycleOptions{})
+		}
+	})
+
+	sb, err := client.CreateSandbox(ctx, name, SandboxSpec{
+		Image:       "alpine:3.20",
+		Detached:    true,
+		IdleTimeout: runtime.TestIdleTimeout,
+		Mounts: map[string]MountConfig{
+			"/home/dev/.config/open code": {Kind: MountKindBind, Bind: t.TempDir()},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	mounts, err := sb.FS().ReadString(ctx, "/proc/mounts")
+	if err != nil || !strings.Contains(mounts, ` /home/dev/.config/open\040code `) {
+		t.Fatalf("ReadString(/proc/mounts) = (%q, %v), want the bind mount", mounts, err)
+	}
+	if exists, err := sb.FS().Exists(ctx, "/proc/mounts"); err != nil || !exists {
+		t.Fatalf("Exists(/proc/mounts) = (%v, %v), want true", exists, err)
 	}
 }

@@ -94,16 +94,45 @@ func Reconcile(configPath string, base, live, launcher []byte) (Reconciliation, 
 	return Reconciliation{Action: ReconcileWrite, Content: content}, err
 }
 
-// TakeBack is Reconcile for a file that a former source wrote whole and no
-// longer supplies: written is what it wrote. Unlike Reconcile, it fails also when
-// written does not decode, because then no key of live can be told from it.
-func TakeBack(configPath string, written, live, launcher []byte) (Reconciliation, error) {
-	if !isEmptyDocument(live) {
-		if _, err := decodeOrEmpty(configPath, written); err != nil {
-			return Reconciliation{}, fmt.Errorf("decode what was written to %s: %w", configPath, err)
+// UnionKeys returns a document with every key of recorded and written, for use as
+// the base of a Reconcile that removes what either of them wrote. The value of a
+// key both hold is recorded's, unless only written's is no table: then the key is
+// not the agent's at any depth. It fails when a document does not decode or the
+// union cannot be encoded, because then the keys are unknown. The result is never nil.
+func UnionKeys(configPath string, recorded, written []byte) ([]byte, error) {
+	recordedDocument, err := decodeOrEmpty(configPath, recorded)
+	if err != nil {
+		return nil, fmt.Errorf("decode the recorded content of %s: %w", configPath, err)
+	}
+	writtenDocument, err := decodeOrEmpty(configPath, written)
+	if err != nil {
+		return nil, fmt.Errorf("decode what was written to %s: %w", configPath, err)
+	}
+	union, err := marshalConfig(configPath, unionKeys(recordedDocument, writtenDocument))
+	if err != nil {
+		return nil, fmt.Errorf("encode the keys written to %s: %w", configPath, err)
+	}
+	return append([]byte{}, union...), nil
+}
+
+func unionKeys(recorded, written *object) *object {
+	union := newObject()
+	for _, key := range recorded.orderedKeys() {
+		union.set(key, recorded.values[key])
+	}
+	for _, key := range written.orderedKeys() {
+		value := written.values[key]
+		recordedValue, isRecorded := recorded.get(key)
+		recordedTable, isRecordedTable := recordedValue.(*object)
+		writtenTable, isWrittenTable := value.(*object)
+		switch {
+		case isRecordedTable && isWrittenTable:
+			union.set(key, unionKeys(recordedTable, writtenTable))
+		case !isRecorded || isRecordedTable:
+			union.set(key, value)
 		}
 	}
-	return Reconcile(configPath, written, live, launcher)
+	return union
 }
 
 func isEmptyDocument(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 }

@@ -321,9 +321,10 @@ When you turn the copy off again, the next run takes back what it wrote and keep
 - Copied instructions, skills, and other files are removed if they are unchanged. A changed file stays, and the run names
   it, so you can check it for host content and delete it.
 - Files under one of your [mounts]({% link configuration/mounts.md %}) are your host's own files and stay as they are.
+- A file that a new `home:` entry replaces stays until the entry is applied at the next VM start.
 
 This covers what the launcher recorded while copying. A sandbox home created by an older version has no such record: the
-first run removes the config and credential files that still exist on your host, except the agent's main config, where
+first run removes and names the config and credential files that still exist on your host, except the agent's main config, where
 only the copied settings go. It cannot find copies of files you have since deleted, or copies the agent stored elsewhere.
 To be certain that no host credential is left, start with a new home volume
 (see [`volume remove`]({% link commands.md %}#volume)).

@@ -171,11 +171,11 @@ func TestProvisionLeavesAMainConfigWhoseExistenceCannotBeChecked(t *testing.T) {
 	}
 }
 
-// existsFailingFS cannot tell whether a file exists.
+// existsFailingFS cannot tell whether a file in the home exists.
 type existsFailingFS struct{ *msbtest.TestFS }
 
 func (f existsFailingFS) Exists(ctx context.Context, path string) (bool, error) {
-	if path == guest.HelperPath {
+	if path == guest.HelperPath || path == mountTablePath {
 		return f.TestFS.Exists(ctx, path)
 	}
 	return false, errors.New("exists boom")
