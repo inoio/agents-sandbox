@@ -71,7 +71,7 @@ sequenceDiagram
     L->>C: Settings, instructions, skills, keys
     opt Host copy was switched on (plan, issue 1525)
         L->>You: Switch the host copy off? (plan, issue 1525)
-        L->>You: Start with a new home volume? (wip, issue 1524)
+        L->>You: Start with a new home volume?
     end
     C->>V: Start: config and instructions
     C-->>V: Keys as placeholders only
@@ -81,7 +81,6 @@ sequenceDiagram
 Not built yet:
 
 - Offer to switch the host copy off after an import (planned): [#1525](https://github.com/inoio/agents-sandbox/issues/1525)
-- New home volume when the host copy is switched off (in progress): [#1524](https://github.com/inoio/agents-sandbox/issues/1524)
 
 A skill with scripts is copied only after a separate yes. Sign-ins are not copied: you sign in again inside the sandbox.
 The old home volume may still hold host credentials, which is why a new one is offered.
@@ -207,9 +206,6 @@ flowchart LR
     H ~~~ V
 ```
 
-Not built yet:
-
-- If the home volume may hold host files from an earlier host copy, agents-sandbox asks to start with a new one (in
-  progress): [#1524](https://github.com/inoio/agents-sandbox/issues/1524)
+If the home volume may hold host files from an earlier host copy, agents-sandbox asks to start with a new one.
 
 `agents-sandbox run --learn` starts a new learning session at any time. It follows way B.
