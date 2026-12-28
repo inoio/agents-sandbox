@@ -190,7 +190,9 @@ structural and secrecy checks.
   will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
   managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
-  one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
+  one leaf, and a changed one is written only while the snippets, merged as provisioning merges them, still hold what
+  the baseline records at its path; otherwise it is reported by path and left out, so a rule added or removed since
+  the session started is not discarded. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
   checked effect instead, less the other members' settings: there a removed uncompared setting is removed too,
   and a removal alone is a write while the managed file is the unit's only copied member (the baseline does not
   say which member held a removed setting). A leaf patched in under one spelling of a pair (opencode2's

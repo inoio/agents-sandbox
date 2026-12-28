@@ -1642,7 +1642,8 @@ func TestStrictWriteBackPatchesAClaudeCodeSettingIntoTheSnippet(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: facts.Paths.UserSlugConfigDir(strictSlug)}
 	dir := scope.AgentConfigDir("claude")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"),
+		[]byte(`{"theme":"dark","permissions":{"allow":["Bash(ls)"]}}`), 0o600))
 
 	findings := managedConfigFindings(t, facts)
 
@@ -1694,6 +1695,80 @@ func TestStrictWriteBackRefusesAClaudeCodeSessionThatDroppedARestriction(t *test
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "(at `permissions.deny`)")
+}
+
+func writeClaudeSnippet(t *testing.T, kind configpaths.ScopeKind, dir, content string) {
+	t.Helper()
+	snippetDir := configpaths.ConfigScope{Kind: kind, Dir: dir}.AgentConfigDir("claude")
+	require.NoError(t, os.MkdirAll(snippetDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(snippetDir, "settings.json"), []byte(content), 0o600))
+}
+
+// TestStrictWriteBackKeepsAListChangedSinceTheSessionStarted pins that a list
+// is saved as one value only while the snippets still hold the one the session
+// started with: a rule added meanwhile would otherwise be dropped.
+func TestStrictWriteBackKeepsAListChangedSinceTheSessionStarted(t *testing.T) {
+	const (
+		baseline  = `{"model":"sonnet","permissions":{"deny":["Read(.env)"]}}`
+		candidate = `{"model":"opus","permissions":{"deny":["Read(.env)","Read(session)"]}}`
+		added     = `{"permissions":{"deny":["Read(.env)","Read(host)"]}}`
+	)
+	for name, tc := range map[string]struct {
+		addRule func(t *testing.T, paths configpaths.ConfigPaths)
+		saved   string
+	}{
+		"in the per-slug file": {
+			addRule: func(t *testing.T, paths configpaths.ConfigPaths) {
+				t.Helper()
+				writeClaudeSnippet(t, configpaths.ScopePerSlugUser, paths.UserSlugConfigDir(strictSlug), added)
+			},
+			saved: `{"model":"opus","permissions":{"deny":["Read(.env)","Read(host)"]}}`,
+		},
+		"in another snippet": {
+			addRule: func(t *testing.T, paths configpaths.ConfigPaths) {
+				t.Helper()
+				writeClaudeSnippet(t, configpaths.ScopeGenericUser, paths.UserConfigDir(), added)
+			},
+			saved: `{"model":"opus"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := claudeStrictFacts(t, baseline, candidate)
+			tc.addRule(t, facts.Paths)
+
+			findings := managedConfigFindings(t, facts)
+
+			require.JSONEq(t, tc.saved, claudeManagedContent(t, findings))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "`permissions.deny`")
+			require.Contains(t, ui.WarnCalls[0], "Start a new learning session")
+			require.NotContains(t, ui.WarnCalls[0], "Read(")
+		})
+	}
+}
+
+func TestStrictWriteBackSavesNoListWhenTheSnippetsCannotBeMerged(t *testing.T) {
+	facts, ui := claudeStrictFacts(t, `{}`, `{"permissions":{"deny":["Read(session)"]}}`)
+	writeClaudeSnippet(t, configpaths.ScopeGenericUser, facts.Paths.UserConfigDir(), `{"theme":"dark"}`)
+	substituteProvisionedMerge(t, configmerge.MergedConfig{}, errors.New("merge failed"))
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "cannot be read")
+}
+
+func TestStrictWriteBackSavesAListTheSnippetsStillHoldAsTheSessionStarted(t *testing.T) {
+	facts, ui := claudeStrictFacts(t,
+		`{"permissions":{"deny":["Read(.env)"]}}`,
+		`{"permissions":{"deny":["Read(.env)","Read(session)"]}}`)
+	writeClaudeSnippet(t, configpaths.ScopePerSlugUser, facts.Paths.UserSlugConfigDir(strictSlug),
+		`{"permissions":{"deny":["Read(.env)"]}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"permissions":{"deny":["Read(.env)","Read(session)"]}}`,
+		claudeManagedContent(t, findings))
+	require.Empty(t, ui.WarnCalls)
 }
 
 func TestHeuristicWriteBackNeverCopiesClaudeCodeSettings(t *testing.T) {

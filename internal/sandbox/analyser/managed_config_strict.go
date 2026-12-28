@@ -189,6 +189,7 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
+	changes = f.withoutListsChangedSinceBaseline(layers, existing, result.Effect, changes)
 	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
@@ -673,6 +674,42 @@ func snippetAfter(perSlugDir, managedName, pattern string) (string, bool) {
 // per-slug config in place. A seam: the snippets were read once already, so a
 // test substitutes a merge that fails now.
 var mergeProvisioned = configmerge.BuildMergedOverriding
+
+// withoutListsChangedSinceBaseline drops, after reporting it, each changed list
+// the snippets, existing being the per-slug one, no longer hold as the baseline
+// does: a list is written as one value, which would discard what was added to it
+// or removed from it since the session started. None after reporting when the
+// merge cannot be read.
+func (f ManagedConfigFacts) withoutListsChangedSinceBaseline(
+	layers *snippetLayers, existing, effect *configdecode.TransferDocument, changes [][]string,
+) [][]string {
+	isList := func(change []string) bool {
+		return lookupTransferPath(effect, change).Kind == configdecode.TransferArray
+	}
+	if !slices.ContainsFunc(changes, isList) {
+		return changes
+	}
+	// A document the merge parsed always encodes.
+	encoded, _ := configdecode.Encode(existing)
+	current := f.provisionedWith(layers, string(encoded))
+	if current == nil {
+		return nil
+	}
+	var kept, outdated [][]string
+	for _, change := range changes {
+		comparison, _ := f.Baseline.Compare(change, lookupTransferPath(current, change))
+		if isList(change) && comparison != transfer.NodeEqual {
+			outdated = append(outdated, change)
+		} else {
+			kept = append(kept, change)
+		}
+	}
+	if len(outdated) > 0 {
+		f.warnf("Did not save %d changed list(s) your agents-sandbox config no longer holds as when the session "+
+			"started: %s. Start a new learning session to change them.", len(outdated), joinedPaths(outdated))
+	}
+	return kept
+}
 
 // survivingChanges returns the changes whose value the next provisioning keeps:
 // the snippets of every scope merge in order with the patched per-slug config
