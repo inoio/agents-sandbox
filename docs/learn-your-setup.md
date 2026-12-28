@@ -540,8 +540,12 @@ agents-sandbox run --learn
 
 During the session, agents-sandbox routes the sandbox's network traffic through a proxy it owns and reads the sandbox
 home back afterwards. The proxy sees which destinations the session reached and which credential each request carried.
-The read-back finds the config files the session changed and the secrets in the sandbox home. The proxy verifies the
-upstream TLS certificate; if a private CA intercepts your host's egress, see the
+The observation proxy uses `http.Transport.Proxy` for a configured `http-connect` or `socks5` proxy, including its
+credentials; without one, it dials HTTP(S) upstream directly. Plain `http://` requests go to an `http-connect` proxy in
+absolute form, so a CONNECT-only proxy refuses them; they are never dialled directly. Raw non-HTTP CONNECT tunnels are
+refused rather than dialled directly. Learning refuses to start with `socks4`. The read-back
+finds the config files the session changed and the secrets in the sandbox home. The proxy verifies the upstream TLS
+certificate; if a private CA intercepts your host's egress, see the
 [Observation channel]({% link configuration/networking.md %}#observation-channel) settings.
 
 Set up your agent as you normally would — sign in to a provider, add an API key, reach a private endpoint — and use it.

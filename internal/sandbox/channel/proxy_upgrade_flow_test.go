@@ -51,7 +51,7 @@ func assertStopWaitsForADirectUpgradeResetWarning(t *testing.T, protocol string)
 	defer upstream.Close()
 	defer triggerReset()
 	logPath := filepath.Join(t.TempDir(), "proxy.log")
-	handle, err := Start("127.0.0.1", false, func() (*os.File, error) {
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, func() (*os.File, error) {
 		return os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY, 0o600)
 	})
 	if err != nil {
@@ -139,7 +139,7 @@ func assertDirectUpgradeRelaysTheReplyAfterTheClientHalfCloses(t *testing.T, pro
 		_, _ = connection.Write(append([]byte("reply to "), request...))
 	}))
 	defer upstream.Close()
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestStopClosesADirectUpgrade(t *testing.T) {
 		_, _ = io.Copy(connection, buffered)
 	}))
 	defer upstream.Close()
-	handle, err := Start("127.0.0.1", false, nil)
+	handle, err := startUnconfiguredProxyForTest("127.0.0.1", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
