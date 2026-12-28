@@ -45,8 +45,8 @@ The user sees three first-run choices, a flag, and a command — never the word 
 "discovery", "capture", or "telemetry".
 
 **Activation.** The experimental `experimental.learn-mode` setting (off by default) governs what agents-sandbox offers
-on its own: the first-run menu, and `run --setup` which reopens it. The `--learn` flag is the user asking, so it turns
-learn mode on for that run whatever the setting says, an explicit `false` included. `config learn` and the offer to
+on its own: the first-run menu. The `--learn` and `--setup` flags are the user asking, so each turns learn mode on for
+that run whatever the setting says, an explicit `false` included. `config learn` and the offer to
 continue an unfinished session act on a recorded session and need no setting. `experimental.strict-config-transfer`
 applies to all of these.
 

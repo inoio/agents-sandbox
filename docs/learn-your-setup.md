@@ -15,10 +15,10 @@ session needed.
 > **Note:** A learning session observes your traffic to work out which services you reached and which keys carried the
 > requests. It runs only when you ask for it, and it saves nothing without your acceptance.
 
-> **Experimental:** Learn mode is experimental. `agents-sandbox run --learn` turns it on for that run, even with
-> `experimental.learn-mode: false` in your config, and `agents-sandbox config learn` and the offer to continue an
-> unfinished session work without any setting. The first-run menu described in [Your first run](#your-first-run) and
-> `agents-sandbox run --setup` are off by default. Enable them with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
+> **Experimental:** Learn mode is experimental. `agents-sandbox run --learn` and `agents-sandbox run --setup` turn it on
+> for that run, even with `experimental.learn-mode: false` in your config, and `agents-sandbox config learn` and the
+> offer to continue an unfinished session work without any setting. The first-run menu described in
+> [Your first run](#your-first-run) is off by default. Enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
 > `experimental.learn-mode: true` in your config file.
 
 ## Quick reference
@@ -526,7 +526,7 @@ host agent config can bring the menu back.
 ## Reopen the setup menu
 
 To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
-interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
+interactive terminal. To select a specific agent, add `--agent <name>`.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
 Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
