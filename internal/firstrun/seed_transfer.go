@@ -46,6 +46,9 @@ type SeedOptions struct {
 	// SelectPlugin asks whether to import or leave out one plugin entry. nil is
 	// non-interactive: plugin lists are not split.
 	SelectPlugin func(PluginOffer) PluginDecision
+	// ImportSkill asks whether to copy one skill that holds more than Markdown.
+	// nil is non-interactive: no such skill is copied.
+	ImportSkill func(SkillOffer) bool
 	// LookupEnv reads a host environment variable; nil reads the process's.
 	LookupEnv func(name string) (string, bool)
 }

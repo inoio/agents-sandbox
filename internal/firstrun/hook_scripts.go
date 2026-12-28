@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -260,7 +259,7 @@ func (s *hookScripts) readScript(path string) hookScript {
 	switch {
 	case !ok:
 		return refused("the script cannot be read, or it is too large")
-	case !utf8.Valid(content) || bytes.ContainsRune(content, 0):
+	case !isText(content):
 		return refused("the script is not a text file")
 	}
 	return hookScript{content: content, problem: ""}

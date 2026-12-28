@@ -494,13 +494,23 @@ agent reads itself, such as `opencode.json`, `.mcp.json`, `.claude/settings.json
 searched.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
-`prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
-whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
-and so is a file with a line such as `export OPENAI_API_KEY=...`. For opencode2, Claude Code, and Codex, a file or
+`prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied without asking. For a skill that also holds scripts
+or other files, agents-sandbox lists its files and asks whether to copy it; the default is no. After a yes it copies the
+whole skill with its file permissions, and the agent can run the scripts in the sandbox. It does not review them. A skill
+with scripts is skipped when it holds a symlink or a dotfile such as `.env` or `.netrc`, and so is anything that changes
+while setup asks.
+`.git`, `node_modules`, `__pycache__`, and `.DS_Store` are never copied, so a script that needs installed packages needs
+them installed again in the sandbox.
+
+A file with a line such as `export OPENAI_API_KEY=...` is skipped, and a skill holding one is skipped whole. So is a
+skill with a file other than Markdown that is not text, such as an image, because it cannot be checked for secrets. To
+use a skipped skill, copy it yourself or use
+[drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in). For opencode2, Claude Code, and Codex, a file or
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
-checkout, is followed; one pointing outside it is skipped. A Claude Code skill, subagent, or command can declare
+checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
+that already has a managed copy is kept. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
 reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
 directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
@@ -523,7 +533,8 @@ Opening the menu keeps your existing launcher configuration. If a config import 
 (including config supplied by `home:`) or displace a legacy agent config directory, the menu names the conflict and
 imports no config. A conflict detected later also prevents it.
 
-The host import then still copies your instruction files and skills, also when your host has nothing else. It copies a
+The host import then still copies your instruction files and skills, also when your host has nothing else, and asks
+again about each skill with scripts. It copies a
 file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
 keeps. A file inside a symlinked subdirectory of your agent config dir is not written and is named as kept too. A copy is
 mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created

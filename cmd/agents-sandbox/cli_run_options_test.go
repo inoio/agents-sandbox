@@ -762,6 +762,103 @@ func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
 	}
 }
 
+func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
+	for name, extraArgs := range map[string][]string{"first run": nil, "reopened setup": {"--setup"}} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			captureSessionRun(t)
+			args := append([]string{cmdRun, "--agent", "claude-code"}, extraArgs...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			ui.ConfirmFn = func(prompt string) bool { return strings.Contains(prompt, "skills/deploy") }
+			for _, skill := range []string{"deploy", "release"} {
+				writeFirstRunHostConfig(t, "claude/skills/"+skill, "SKILL.md", "# skill\n")
+				writeFirstRunHostConfig(t, "claude/skills/"+skill+"/scripts", "run.sh", "#!/bin/sh\n")
+			}
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+			skillsDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude", "skills")
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			want := "Copy the skill \"skills/deploy\" from your host? It holds more than Markdown:\n" +
+				"  \"SKILL.md\"\n  \"scripts/run.sh\"\n" +
+				"The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. " +
+				"No leaves the skill on your host."
+			if len(ui.ConfirmCalls) != 2 || ui.ConfirmCalls[0] != want {
+				t.Errorf("questions = %q, want one per skill, first %q", ui.ConfirmCalls, want)
+			}
+			if _, err := os.Stat(filepath.Join(skillsDir, "deploy", "scripts", "run.sh")); err != nil {
+				t.Errorf("the accepted skill was not copied: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(skillsDir, "release")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the declined skill was copied: %v", err)
+			}
+			leftOut := "first-run setup: left out the skill `skills/release`; it stays on your host"
+			if !slices.Contains(ui.InfoCalls, leftOut) {
+				t.Errorf("info messages = %q, want %q", ui.InfoCalls, leftOut)
+			}
+		})
+	}
+}
+
+func TestRunWithoutATerminalAsksAboutNoSkill(t *testing.T) {
+	for name, extraArgs := range map[string][]string{"attach": nil, "yes": {"--yes"}, "preview": {"--dry-run"}} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			captureSessionRun(t)
+			args := append([]string{cmdRun, "--agent", "claude-code"}, extraArgs...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.ConfirmResult = true
+			writeFirstRunHostConfig(t, "claude/skills/deploy", "run.sh", "#!/bin/sh\n")
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			managed := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+			if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a run without a terminal imported from the host: %v", err)
+			}
+		})
+	}
+}
+
+func TestSeedOptionsOffersSkillsOnlyInteractively(t *testing.T) {
+	initTestProjectDir(t)
+	setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+	paths := configpaths.Get()
+	if seedOptions(&termiotest.Mock{}, paths, "slug", "claude-code", newNodeAddition(paths)).ImportSkill != nil {
+		t.Error("a non-interactive seed must not offer skills")
+	}
+}
+
+func TestImportSkillNeedsAnAnswerAndEscapesNames(t *testing.T) {
+	offer := firstrun.SkillOffer{Name: "skills/a\n", Files: []string{"b\x1b[2J", "c\n", `c\n`}}
+	if importSkill(
+		&termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("no answer")},
+		offer,
+	) {
+		t.Error("a failed question must not count as a yes")
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	if !importSkill(ui, offer) {
+		t.Error("a yes must import the skill")
+	}
+	for _, want := range []string{`"skills/a\n"`, "\n  \"b\\x1b[2J\"\n  \"c\\n\"\n  \"c\\\\n\"\n"} {
+		if prompt := ui.ConfirmCalls[0]; !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
 func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	initTestProjectDir(t)
 	enableLearnMode(t)

@@ -7,14 +7,14 @@ read_if: 'Working on #1227, #1459, #1461 or the host import; releasing or defaul
 
 The [goal](../specs/onboarding/learn-mode.md#intent) is that `provision-host-config: false` is enough. Safe means that no
 host credential is in the VM. Until the criterion below holds, the user activates learn mode: with
-`experimental.learn-mode`, or for one run with `run --learn` (I1). The first-run menu needs the setting.
+`experimental.learn-mode`, or for one run with `run --learn`. The first-run menu needs the setting.
 
 ## Criterion for the default
 
 For claude-code, codex and opencode2, with `provision-host-config` off and the strict transfer on:
 
 1. **Set up.** The import takes over the host's settings, instruction files and skills, or names what it leaves out
-   and how to add it. Logins are not imported: the user signs in inside the sandbox. I1 to I5.
+   and how to add it. Logins are not imported: the user signs in inside the sandbox. I4, I5.
 2. **Keep.** What a session sets up is there in a fresh home volume: models, preferences, unknown settings the user
    chose, a new provider with its key. Programs, codex's and claude-code's MCP servers, and a changed endpoint are named
    and added by hand. Save PRs 1 to 9 and 11, with a journey per harness.
@@ -49,27 +49,10 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
-| I1 (#1521) `run --learn` activates learn mode | S | low | - |
-| I2 (#1522) `--setup` copies instruction files | S | medium | - |
-| I3 (#1523) Skills with scripts | M | high | I2 |
 | I4 (#1524) Clean switch-off | M | high | - |
-| I5 (#1525) Offer to switch the host copy off | M | high | I2, I3, I4 |
-| I6 (#1526) Import again after host edits | L | high | save 5 and 7, I2 |
-| I7 (#1527) Import for all repositories | M | high | I3; after I6 |
-
-**I1.** `runoptions` refuses `--learn` without the setting today. The flag alone is enough for that run. `config learn` and
-the offer to continue an unfinished session then also work without the setting when a session is recorded, else an
-interrupted run could not be reviewed. `--setup`, the only way to a later import, keeps needing the setting; messages that
-point to it say so.
-
-**I2.** A reopened setup copies no instruction files today, and offers no import when the host has only those or the
-config conflicts. It then copies each file or skill that has no managed copy, names the ones it keeps, and does so also
-when the config conflicts with a managed one. A config that cannot be read still withholds them all, as on the first
-run, since they cannot be checked for its credentials.
-
-**I3.** A skill holding anything but Markdown is skipped whole today. It is offered with one yes or no per skill, default no,
-that lists its files and says that its scripts run in the sandbox. Copied whole with its file modes, under the same
-size limits and secret checks. A skill with a recognised secret or a link out of the home is still left out.
+| I5 (#1525) Offer to switch the host copy off | M | high | I4 |
+| I6 (#1526) Import again after host edits | L | high | save 5 and 7 |
+| I7 (#1527) Import for all repositories | M | high | after I6 |
 
 **I4.** With the switch off, every start deletes from the VM the config-format files that exist on the host, even if the
 agent wrote them (pi's `keybindings.json`, opencode2's top-level files). A copied file since deleted on the host, and copied
@@ -110,11 +93,11 @@ says that other checkouts were not checked.
 - **Import before switching off.** Switching off first removes the copied settings from the VM's config at the next start.
   Until I5, messages name both steps in this order.
 - **Import before the first save**, until I6.
-- Save 1, 2, 4, 5 and I1, I2, I4 are independent. Run one PR per strand at a time: save 8 and I3, I5 to I7 share the
-  import dialog's files, I2 and I3 the instruction copy.
+- Save 1, 2, 4, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
+  dialog's files.
 - The opt-in release needs save PR 1. Everything else can follow it.
 
-Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I3 to I7 need a safety review.
+Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I4 to I7 need a safety review.
 
 ## Changing the defaults
 
