@@ -153,7 +153,6 @@ func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	require.Empty(t, result.Refusals)
 	require.Empty(t, result.Changes)
 	require.Empty(t, result.Consents)
-	require.False(t, result.RemovesSettings)
 }
 
 func TestWriteBackReviewedIntegrations(t *testing.T) {
@@ -347,19 +346,7 @@ func TestReviewedAdditionsCheckTheCurrentIntegrationSlots(t *testing.T) {
 	}
 }
 
-func TestHasConfiguredIntegrations(t *testing.T) {
-	t.Parallel()
-	for _, content := range []string{`{}`, `{"plugins":[]}`, `{"mcp":{}}`, `{"mcp":{"servers":{}}}`} {
-		require.False(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
-	}
-	for _, content := range []string{
-		`{"mcp":{"servers":{"context7":{}}}}`, `{"plugin":["one@1"]}`, `{"plugins":["one@1"]}`,
-	} {
-		require.True(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
-	}
-}
-
-func TestWriteBackReportsARemovalOnly(t *testing.T) {
+func TestWriteBackAcceptsARemovalWithoutAChange(t *testing.T) {
 	t.Parallel()
 	for name, candidate := range map[string]string{
 		"a removed leaf":      `{"share":"manual","compaction":{"buffer":"1%"}}`,
@@ -371,7 +358,6 @@ func TestWriteBackReportsARemovalOnly(t *testing.T) {
 
 			require.Empty(t, result.Refusals)
 			require.Empty(t, result.Changes)
-			require.True(t, result.RemovesSettings)
 		})
 	}
 }

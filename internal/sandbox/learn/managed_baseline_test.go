@@ -846,15 +846,24 @@ func TestRunRecordsTheProvisionedMembersWithTheBaseline(t *testing.T) {
 		[]string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, sidecar.Members)
 }
 
-func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
+// A recorded empty unit and a sidecar that records no members differ: only the
+// first says that the launcher provisioned none.
+func TestManagedBaselineSidecarTellsNoProvisionedMemberFromNoRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+	//exhaustruct:ignore // a run that has not continued a session
+	run := &Run{}
+	require.NoError(t, run.RecordManagedBaseline(k, nil, true, drawGeneration(t, k), opencode2WriteBack(t), nil))
 
 	sidecar, err := readManagedBaselineSidecar(k)
-
 	require.NoError(t, err)
+	require.NotNil(t, sidecar.Members)
 	require.Empty(t, sidecar.Members)
+
+	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+	sidecar, err = readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.Nil(t, sidecar.Members)
 }
 
 func TestManagedBaselineSidecarRefusesAMissingBaselineWithItsMembers(t *testing.T) {

@@ -1,5 +1,5 @@
 ---
-description: 'Common save model for opencode2, claude-code and codex and its PR cut (#1459): row rules, one secret source, one write path, one selection.'
+description: 'Common save model for opencode2, claude-code and codex and its PR cut (#1459): row rules, one secret source, one selection.'
 read_if: 'Implementing #1459 or #1518; changing `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt''s config save; letting codex save; adding a harness policy.'
 ---
 
@@ -37,8 +37,6 @@ Defects, checked with throwaway tests against `Analysis.Findings`:
 - opencode2: a new key for a catalogue provider without a `baseURL` is refused, because the scan finds no host.
 - claude-code: an unchanged literal key without a snippet refuses every save, because `settings.json` is never scanned.
   The case #1518 describes did not occur: a key typed into `settings.json` yields no secret finding.
-- A `deny` rule added to the host config since the launch is dropped when the session's list is saved: the patch replaces the
-  whole list, and "Save all" does not ask.
 
 ## The model
 
@@ -109,16 +107,6 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## PRs
 
-1. **Keep rules added since the launch (S, bug fix, risk low, #1520, in progress).** A changed list is saved only if the currently merged list
-   still equals the baseline's, else it is named and the user starts a new session. Checked again at commit by the existing
-   digests. Files: `analyser/managed_config_strict.go`. Tests: rule added in the per-slug file and in another snippet.
-2. **One way to write (M, removes code, risk medium).** Drop `wholeEffectWrite` and its special cases. Without a snippet, the
-   save creates the per-slug file from the changes only if nothing is displaced: the baseline names no managed file or copied
-   sibling, and `reprovision.UnchangedHostConfig` lists none now, asked again before the write. Otherwise, also when the
-   member record is missing, it saves nothing and names the file to create, or for a host config copied by
-   `provision-host-config` the import and the switch-off, as decided above.
-   Files: `analyser/{managed_config_strict,unreviewed_settings}.go`, `transfer/writeback.go`, `learnapply/apply.go`.
-   Tests: empty start; raw main file; raw opencode2 sibling, also one appearing after the launch; the next start keeps all.
 3. **One secret source (M, risk high, settles #1518).** The managed-config finding writes the secrets of the settings that
    survive in it (`strictWrite.credentials`), each with the value read at that setting, never looked up by name. The scan's
    write for a config file goes; its claim still counts for conflicts. A dotenv or login key of the same name is reused only
@@ -126,7 +114,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    dependency declared on disk or planned by the same finding, compared exactly. If the config write fails, the secret stays
    and is reported; a retry reuses it.
    Files: `analyser/{observation,managed_config_strict}.go`, `learn/analyse.go`, `learnapply/apply.go`. Tests: the defects
-   above, decline, "Save all", same name with equal and different values, failed write and retry. Needs 2.
+   above, decline, "Save all", same name with equal and different values, failed write and retry.
 4. **Fixed by default (S, refactor, risk low).** A deciding row without a rule is fixed; what is saved today says so. The
    comparison modes stay. Files: `transfer/{policy_rows,transfer}.go`, the policies. Tests: a table test pins every row;
    fingerprints stay byte-identical; a sidecar from before still replays.
@@ -166,7 +154,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
     through patch and checks. Moving a model to another existing provider is asked for opencode2 too. Tests: secret and
     setting are planned and written as one finding, header limit, decline, existing provider refuses; journey. Needs 8.
 
-1, 2, 4 and 5 can start now.
+3, 4 and 5 can start now.
 
 ## Not verified
 

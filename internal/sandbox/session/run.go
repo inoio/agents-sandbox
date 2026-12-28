@@ -437,6 +437,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI)
 
 			BeforePrompt:   guard.release,
 			StrictTransfer: opts.StrictConfigTransferEnabled,
+
+			ProvisionHostConfig: opts.ProvisionsHostConfig(),
 		})
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)

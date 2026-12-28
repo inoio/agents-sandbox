@@ -195,6 +195,12 @@ type WorktreeSpec struct {
 	Base string
 }
 
+// ProvisionsHostConfig reports whether the agent's host config files are
+// copied into the VM: ProvisionHostConfig, or true when it is nil.
+func (o RunOptions) ProvisionsHostConfig() bool {
+	return o.ProvisionHostConfig == nil || *o.ProvisionHostConfig
+}
+
 // SetByFlag reports whether an explicit CLI flag set the limit setting key on
 // this invocation.
 func (o RunOptions) SetByFlag(key string) bool {

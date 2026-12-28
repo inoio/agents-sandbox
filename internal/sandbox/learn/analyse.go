@@ -59,6 +59,9 @@ type Analysis struct {
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
+	// ProvisionHostConfig is whether provisioning copies the agent's host
+	// config files into the VM, which limits what the strict write-back saves.
+	ProvisionHostConfig bool
 }
 
 // Findings derives every finding the analysis supports (network, secrets, and
@@ -89,6 +92,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		StrictTransfer:  a.StrictTransfer,
 		Baseline:        a.ManagedBaseline,
 		BaselineMembers: a.ManagedBaselineMembers, BaselineHeld: a.ManagedBaselineHeld,
+		ProvisionHostConfig: a.ProvisionHostConfig,
 	})
 	if err != nil {
 		return nil, err

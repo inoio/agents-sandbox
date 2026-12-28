@@ -39,9 +39,6 @@ type WriteBackResult struct {
 	// Changes are the decoded paths of the values the session added or
 	// changed, in effect order; a new object is reported by its leaves.
 	Changes [][]string
-	// RemovesSettings reports that the session removed a setting the baseline
-	// held; a removal has no path left to list in Changes.
-	RemovesSettings bool
 	// Consents are the individual consents the changes need.
 	Consents    []Consent
 	Credentials []readback.Credential
@@ -145,14 +142,6 @@ func (addition consentAt) conflict(document *configdecode.TransferDocument) stri
 	return ""
 }
 
-// HasConfiguredIntegrations reports whether copying the document would carry
-// an MCP configuration or plugin list with an entry, even an unchanged one.
-func HasConfiguredIntegrations(document *configdecode.TransferDocument) bool {
-	mcp := lookupMember(document, keyMCP)
-	return mcp != nil && !EmptyMCP(mcp) ||
-		configuredPluginList(document, keyPlugin) || configuredPluginList(document, keyPlugins)
-}
-
 func configuredPluginList(document *configdecode.TransferDocument, key string) bool {
 	list := lookupMember(document, key)
 	return list != nil && (list.Kind != configdecode.TransferArray || len(list.Elements) > 0)
@@ -195,7 +184,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
 	result := WriteBackResult{
 		Effect: installed, Changes: changes,
-		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
+		Consents:    nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),
 		Dependent: walked.displayNames(dependent), consentPaths: comparison.consents, request: req,

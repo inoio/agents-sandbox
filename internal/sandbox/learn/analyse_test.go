@@ -748,3 +748,33 @@ func TestAppliedSecretCountCountsOnlyAppliedStaticSecretWrites(t *testing.T) {
 
 	require.Equal(t, 1, appliedSecretCount(results))
 }
+
+func TestFindingsCarryTheHostConfigSwitchToTheManagedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	hostDir := filepath.Join(hostHome, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	testutil.WriteFile(t, hostDir, "opencode.json", `{"share":"manual"}`)
+	home := t.TempDir()
+	vmDir := filepath.Join(home, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(vmDir, 0o700))
+	testutil.WriteFile(t, vmDir, "opencode.jsonc", `{"compaction":{"buffer":"2%"}}`)
+	for _, provision := range []bool{true, false} {
+		ui := &termiotest.Mock{}
+		//exhaustruct:ignore // only the managed config is derived
+		findings, err := Analysis{
+			Agent: "opencode2", Paths: paths, Slug: "proj", Home: home, StrictTransfer: true,
+			ManagedBaseline: testBaseline(t, `{}`), ManagedBaselineMembers: []string{},
+			ProvisionHostConfig: provision,
+		}.Findings(ui)
+
+		require.NoError(t, err)
+		require.Equal(t, !provision, slices.ContainsFunc(findings, func(finding analyser.Finding) bool {
+			return slices.ContainsFunc(finding.Writes, func(write analyser.Write) bool {
+				return write.ManagedConfig() != nil
+			})
+		}), "provision-host-config=%v: %v", provision, ui.WarnCalls)
+	}
+}

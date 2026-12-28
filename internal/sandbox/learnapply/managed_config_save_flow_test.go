@@ -1,6 +1,7 @@
 package learnapply
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -58,4 +61,41 @@ func TestManagedConfigSaveReadsAnUnreadableLegacySecretFileAsDeclaringNothing(t 
 			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
 		require.NoError(t, os.MkdirAll(filepath.Join(paths.UserConfigDir(), configpaths.EnvSecretFileName), 0o750))
 	})
+}
+
+// A host file that appears while the proposal is open would be displaced by the
+// first snippet, so the host is asked again before the write.
+func TestManagedConfigSaveRefusesAFirstSnippetOnceAHostFileIsCopied(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+	facts.ProvisionHostConfig = true
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1)
+	hostHome, err := facts.Paths.UserHomeDir()
+	require.NoError(t, err)
+	hostDir := filepath.Join(hostHome, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	testutil.WriteFile(t, hostDir, "opencode.json", `{"share":"manual"}`)
+
+	ui, _ := interactiveUI()
+	results := Apply(findings, ApplyOptions{
+		Paths: facts.Paths, Slug: strictSlug, Agent: "opencode2", UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "would replace")
+	require.NoFileExists(t, filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+}
+
+// Only a first snippet depends on the host, so any other write is applied even
+// while the host cannot be checked.
+func TestManagedConfigSaveChecksTheHostOnlyForAFirstSnippet(t *testing.T) {
+	configpathstest.WithMockConfigPathsHomeError(t, errors.New("home unavailable"))
+	paths := configpaths.Get()
+	ui, _ := interactiveUI()
+
+	results := Apply([]analyser.Finding{managedConfigFinding("opencode.jsonc", `{}`)}, ApplyOptions{
+		Paths: paths, Slug: strictSlug, Agent: "opencode2", UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 }

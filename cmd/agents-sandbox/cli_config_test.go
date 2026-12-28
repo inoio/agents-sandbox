@@ -1326,6 +1326,34 @@ func TestConfigLearnDefersMissingOrPendingHomeReferences(t *testing.T) {
 	}
 }
 
+// TestConfigLearnCarriesTheHostConfigSwitch pins that the replay decides with
+// the configured provision-host-config whether a first snippet may be saved.
+func TestConfigLearnCarriesTheHostConfigSwitch(t *testing.T) {
+	for _, provision := range []bool{false, true} {
+		t.Run(strconv.FormatBool(provision), func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", strconv.FormatBool(provision))
+			cmd, _ := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			key := learnTestKey(t)
+			artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+			if err != nil {
+				t.Fatalf("save artefact: %v", err)
+			}
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+			stubLearnHomeVolume(t, "/home/vol")
+			captured := stubLearnAnalyse(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if captured.analysis.ProvisionHostConfig != provision {
+				t.Errorf("analysis.ProvisionHostConfig = %v, want %v", captured.analysis.ProvisionHostConfig, provision)
+			}
+		})
+	}
+}
+
 // TestConfigLearnCarriesTheStrictTransferSwitch pins that the replay compares
 // the agent's config through the strict write-back exactly when the switch is on.
 func TestConfigLearnCarriesTheStrictTransferSwitch(t *testing.T) {

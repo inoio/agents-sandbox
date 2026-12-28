@@ -621,8 +621,7 @@ so every clone of it shares the same settings. It proposes:
   when the session started, and only the settings the session added or changed in opencode2's `opencode.jsonc` are
   saved, into the per-slug `opencode.jsonc`. A setting an earlier session left in the sandbox home and that was not
   saved then counts as a change too. The file's other settings stay, but it is rewritten: comments and
-  formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
-  config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
+  formatting are not kept.
 
   Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
   or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
@@ -633,20 +632,18 @@ so every clone of it shares the same settings. It proposes:
   because another snippet can supply its endpoint in the final merged config. API-key consent still names its checked
   host. Adding a reviewed MCP server (Context7 or GitHub) or Fro Bot plugin to a group that was absent or empty at the
   start and still is in your managed config and its snippets also requires consent.
-  These additions require a launcher snippet and no config sibling such as an `opencode.json` supplied by `home:`
+  These additions require that there is no config sibling such as an `opencode.json` supplied by `home:`
   or eligible for direct host provisioning, even when direct host provisioning is off. Write-back also skips these
   additions, and still offers the session's other settings, if a launcher `env` or secret file sets `HOME`,
   `XDG_CONFIG_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, or `OPENCODE_CONFIG_CONTENT`. In those cases, configure
   the integration manually in the config you use, or remove the override and start a fresh learning session. This
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
-  deciding, it saves nothing from the proposal. Without any launcher snippet, the
-  launcher would save a full copy of the session config, so it refuses that write if the copy contains an MCP server
-  or plugin, even if the session left it unchanged. An empty native `mcp.servers` map counts as empty.
+  deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
   One question names the additions even under **Save all** and defaults
   to **Skip**. The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
-  config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. Otherwise a
+  config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
@@ -671,9 +668,13 @@ so every clone of it shares the same settings. It proposes:
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
   one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
-  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself. If
-  you have no agents-sandbox config for the agent yet, nothing is saved while the session's config holds such a setting,
-  and the warning names the file to create.
+  for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself.
+
+  If you have no agents-sandbox config for the agent yet, the changes go into a new file, unless it would replace
+  config the sandbox gets without it, such as a file from a `home:` mapping. Then nothing is saved and the warning
+  names the file to create yourself. With `provision-host-config: true` and a host config that is copied into the
+  sandbox, nothing is saved either: import your host config with `agents-sandbox run --agent <agent> --setup`, then
+  set `provision-host-config: false`.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a

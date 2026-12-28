@@ -71,3 +71,24 @@ func TestSetByFlag(t *testing.T) {
 		)
 	}
 }
+
+func TestProvisionsHostConfig(t *testing.T) {
+	enabled, disabled := true, false
+	for name, test := range map[string]struct {
+		setting *bool
+		want    bool
+	}{
+		"nil enables by default": {setting: nil, want: true},
+		"explicit true":          {setting: &enabled, want: true},
+		"explicit false":         {setting: &disabled, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			//exhaustruct:ignore // only the switch is read
+			got := RunOptions{ProvisionHostConfig: test.setting}.ProvisionsHostConfig()
+
+			if got != test.want {
+				t.Errorf("ProvisionsHostConfig() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

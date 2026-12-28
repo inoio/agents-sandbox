@@ -26,7 +26,9 @@ import (
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
 // the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was. An
+// per-slug managed config, leaving every other setting there as it was.
+// Without any config snippet that file is created only if it displaces no
+// config the sandbox gets now. An
 // unreviewed setting is never written, and named when the session changed it. A
 // refused unit, a missing baseline, or a credential that will not become a
 // secret is reported, by file and location and never by value, and yields no
@@ -73,30 +75,14 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	changes := withoutLayerOwned(f, layers.project, result.Changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
 	missing := missingMembers(f.BaselineMembers, files)
-	if f.refusesMissingMembers(missing, layers) {
-		return nil, nil
-	}
 	changes = withoutMissingMemberSettings(f, missing, changes)
-	// Without a snippet the whole effect is written, so a removal alone is a
-	// write too; a snippet is patched leaf by leaf and keeps what it holds. The
-	// baseline does not tell which member held a removed setting, so with
-	// another member a removal alone writes nothing: it may not be the managed
-	// file's.
-	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0) {
+	if len(changes) == 0 || !layers.snippets && f.refusesFirstSnippet(policy, layers.perSlugFile) ||
+		f.refusesRestoredProvider(policy, result, missing, changes) {
 		return nil, nil
 	}
-	if f.refusesRestoredProvider(policy, result, missing, changes) || f.refusesWholeEffect(result, layers, others) {
-		return nil, nil
-	}
-	var write *strictWrite
-	var err error
-	if layers.snippets {
-		write, err = f.snippetWrite(layers, result, changes, policy.SpellingPairs())
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		write = f.wholeEffectWrite(result, others)
+	write, err := f.snippetWrite(layers, result, changes, policy.SpellingPairs())
+	if err != nil {
+		return nil, err
 	}
 	write, provisioning, err := f.provisionIntegrations(layers, result, write, policy.SpellingPairs())
 	if err != nil {
@@ -118,6 +104,8 @@ func (f ManagedConfigFacts) strictConfigFinding(
 	requires = sortedUnique(append(requires, referencedNames(write.written)...))
 	finding := newManagedConfigFinding(managedFile, write.content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = write.replaces
+	finding.Writes[0].ManagedConfig().CreatesFirstSnippet = !layers.snippets
+	finding.Writes[0].ManagedConfig().ProvisionHostConfig = f.ProvisionHostConfig
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
@@ -209,7 +197,6 @@ func (f ManagedConfigFacts) snippetWrite(
 // provisionIntegrations returns write with the digest of the launch its
 // integration additions were verified for. When that launch cannot be verified,
 // it returns the write without them, or nil when nothing else is left.
-// Integrations are written to a snippet only.
 func (f ManagedConfigFacts) provisionIntegrations(
 	layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite, spellingPairs [][2]string,
 ) (*strictWrite, string, error) {
@@ -226,36 +213,6 @@ func (f ManagedConfigFacts) provisionIntegrations(
 	}
 	remaining, err := f.snippetWrite(layers, result, rest, spellingPairs)
 	return remaining, "", err
-}
-
-// wholeEffectWrite writes the whole checked effect: without a snippet the
-// launcher provisioned the drop-in copy, which the written snippet replaces on
-// the next run. It leaves out the settings the unit's other files hold.
-func (f ManagedConfigFacts) wholeEffectWrite(
-	result transfer.WriteBackResult, others []memberDocument,
-) *strictWrite {
-	effect := withoutMemberSettings(result.Effect, others)
-	if transfer.HasConfiguredIntegrations(effect) {
-		f.warnf("Did not update the managed config: without a launcher config snippet, saving these settings would " +
-			"copy an MCP server or plugin from the session into the managed config. Configure it in a launcher snippet, " +
-			"then start a new learning session.")
-		return nil
-	}
-	content, ok := encodedConfig(f, effect)
-	if !ok {
-		return nil
-	}
-	// Consent follows the changes actually serialized, including any paths the
-	// full-effect write retains despite earlier filtering of proposed changes.
-	changes := slices.DeleteFunc(slices.Clone(result.Changes), func(change []string) bool {
-		return lookupTransferPath(effect, change) == nil
-	})
-	return &strictWrite{
-		content: content, replaces: ManagedConfigAbsent, changes: changes,
-		written:     []*configdecode.TransferValue{effect.Root},
-		credentials: outsideMembers(result.Credentials, credentialPath, others),
-		references:  outsideMembers(result.References, referencePath, others),
-	}
 }
 
 // effectAt returns the effect's value at each changed path.
@@ -422,19 +379,6 @@ func missingMembers(provisioned []string, files []transfer.UnitFile) []string {
 	})
 }
 
-// refusesMissingMembers reports, after saying why, that the write-back must not
-// write whole: without a snippet the config written here replaces the drop-in
-// and would set again what a deleted provisioned member holds.
-func (f ManagedConfigFacts) refusesMissingMembers(missing []string, layers *snippetLayers) bool {
-	if len(missing) == 0 || layers.snippets {
-		return false
-	}
-	f.warnf("Did not update the managed config: the session deleted %s, which the launcher provisions and "+
-		"which may set settings the whole config written here would set again. Restore it, then start a new "+
-		"learning session.", strings.Join(missing, ", "))
-	return true
-}
-
 // withoutMissingMemberSettings drops, after reporting it, each change at a
 // setting the launcher provisioned. A provisioned member the session deleted
 // holds its settings no more, and the baseline does not tell which of them it
@@ -494,43 +438,6 @@ func withoutOtherMembers(
 	return kept
 }
 
-// withoutMemberSettings returns a copy of the effect without the settings the
-// members hold, dropping a container left empty by their removal. The members
-// are disjoint from the rest of the effect, which the unit merge checked.
-func withoutMemberSettings(
-	effect *configdecode.TransferDocument, members []memberDocument,
-) *configdecode.TransferDocument {
-	root := cloneTransferValue(effect.Root)
-	for _, member := range members {
-		removeSettings(root, member.document.Root)
-	}
-	return &configdecode.TransferDocument{Format: effect.Format, Root: root}
-}
-
-// removeSettings removes from target every leaf the source object holds,
-// descending into objects both hold.
-func removeSettings(target, source *configdecode.TransferValue) {
-	for _, sourceMember := range source.Members {
-		index := slices.IndexFunc(target.Members, func(member configdecode.TransferMember) bool {
-			return member.Key == sourceMember.Key
-		})
-		if index < 0 {
-			continue
-		}
-		child := target.Members[index].Value
-		// The unit merge refused any other overlap, so a source object's
-		// counterpart is an object too.
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a source scalar's counterpart is a scalar, which has no members to remove and is deleted either way"
-		if sourceMember.Value.Kind == configdecode.TransferObject {
-			removeSettings(child, sourceMember.Value)
-			if len(child.Members) > 0 {
-				continue
-			}
-		}
-		target.Members = slices.Delete(target.Members, index, index+1)
-	}
-}
-
 // cloneTransferValue deep-copies a transfer tree.
 func cloneTransferValue(value *configdecode.TransferValue) *configdecode.TransferValue {
 	clone := *value
@@ -545,19 +452,6 @@ func cloneTransferValue(value *configdecode.TransferValue) *configdecode.Transfe
 		clone.Elements = append(clone.Elements, cloneTransferValue(element))
 	}
 	return &clone
-}
-
-// outsideMembers keeps the credentials or references no other member holds.
-func outsideMembers[T any](items []T, pathOf func(T) []string, members []memberDocument) []T {
-	var kept []T
-	for _, item := range items {
-		if !slices.ContainsFunc(members, func(member memberDocument) bool {
-			return lookupTransferPath(member.document, pathOf(item)) != nil
-		}) {
-			kept = append(kept, item)
-		}
-	}
-	return kept
 }
 
 // snippetLayers is what the host's snippet directories hold for the agent,

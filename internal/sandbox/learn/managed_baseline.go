@@ -44,8 +44,8 @@ type managedBaselineSidecar struct {
 	Generation uint64                      `json:"generation"`
 	Effect     *transfer.EffectFingerprint `json:"effect"`
 	// Members are the unit members the launcher provisioned, by home-relative
-	// path. A sidecar without them records none.
-	Members []string `json:"members,omitempty"`
+	// path: empty when it provisioned none, nil in a sidecar that records none.
+	Members []string `json:"members"`
 	// Held are the path digests the user patterns covered (transfer.HeldPaths):
 	// the digest baseline holds no names, so a removal below a pattern is told
 	// only by these.
