@@ -356,6 +356,42 @@ func TestEnvelope(t *testing.T) {
 	})
 }
 
+// TestEnvelopeFailureDiagnostic covers the one-line context contract and status
+// preservation when the diagnostic stream is closed.
+func TestEnvelopeFailureDiagnostic(t *testing.T) {
+	t.Parallel()
+	t.Run("multiline command diagnostic stays one line", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		fixture := envelopeFixture(t, filepath.Join(root, "base"))
+
+		result := runEnvelope(t, root, nil,
+			"--source", fixture, "--", "bash", "-c", "printf 'boom\n'; exit 5")
+
+		assertStatus(t, result, 5)
+		want := "test-envelope: command failed: bash -c printf 'boom\\n'; exit 5" +
+			" (source " + fixture + ", netns=no, sentinel=no)\n"
+		if result.Stderr != want {
+			t.Errorf("stderr = %q, want one line %q", result.Stderr, want)
+		}
+	})
+
+	t.Run("closed stderr preserves the command status", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		fixture := envelopeFixture(t, filepath.Join(root, "base"))
+		wrapperDir := t.TempDir()
+		wrapper := filepath.Join(wrapperDir, "closed-stderr.sh")
+		testutil.WriteFile(t, wrapperDir, "closed-stderr.sh",
+			"#!/usr/bin/env bash\nexec 2>&-\nexec bash \"$@\"\n")
+
+		result := RunScript(t, root, nil, wrapper,
+			repositoryScript(t, "hermetic-envelope.sh"), "--source", fixture, "--", "bash", "-c", "exit 7")
+
+		assertStatus(t, result, 7)
+	})
+}
+
 // TestEnvelopeSentinelEnv pins that the sentinel env var reaches the child only
 // when --sentinel is passed: the sentinel pass pins the host-figure seams, and a
 // scrubbed run must not inherit the pin.

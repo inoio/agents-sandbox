@@ -9,7 +9,7 @@
 # A zero exit prints `PASS <label> <n>s`; a non-zero exit prints
 # `FAIL <label> <n>s`, replays the captured output, and exits with the
 # command's status. VERBOSE=1 streams the command directly with no wrapper
-# line. See .operator-shared/plans/2026-12-28-quiet-make-output.md.
+# line. See .operator-shared/specs/ci/quality-gates.md.
 
 set -euo pipefail
 
@@ -33,10 +33,12 @@ status=0
 "$@" >"$log" 2>&1 || status=$?
 elapsed=$((SECONDS - started))
 
+# Summary and replay are best-effort: a closed stdout must not replace the
+# wrapped command's status.
 if [[ "$status" -eq 0 ]]; then
-  printf 'PASS %s %ss\n' "$label" "$elapsed"
+  printf 'PASS %s %ss\n' "$label" "$elapsed" || :
 else
-  printf 'FAIL %s %ss\n' "$label" "$elapsed"
-  cat "$log"
+  printf 'FAIL %s %ss\n' "$label" "$elapsed" || :
+  cat "$log" || :
 fi
 exit "$status"

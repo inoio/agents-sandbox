@@ -80,6 +80,8 @@ if [[ ! "$check_log_lines" =~ ^[0-9]+$ ]]; then
   printf 'check: CHECK_LOG_LINES must be a non-negative integer\n' >&2
   exit 2
 fi
+# Decimal-normalize leading zeros (08 is invalid octal in arithmetic).
+check_log_lines=$((10#$check_log_lines))
 check_detail="${CHECK_DETAIL:-0}"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")"

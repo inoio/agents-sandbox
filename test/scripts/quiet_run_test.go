@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // TestQuietRun drives scripts/quiet-run.sh: one command wrapped so a passing
@@ -16,7 +18,7 @@ func TestQuietRun(t *testing.T) {
 
 	t.Run("success prints only the pass line", func(t *testing.T) {
 		t.Parallel()
-		result := RunScript(t, t.TempDir(), nil, script, "alpha",
+		result := RunScript(t, t.TempDir(), map[string]string{"VERBOSE": "0"}, script, "alpha",
 			"bash", "-c", `printf 'out-line\n'; printf 'err-line\n' >&2`)
 
 		assertStatus(t, result, 0)
@@ -30,7 +32,7 @@ func TestQuietRun(t *testing.T) {
 
 	t.Run("failure replays output and preserves the exit status", func(t *testing.T) {
 		t.Parallel()
-		result := RunScript(t, t.TempDir(), nil, script, "beta",
+		result := RunScript(t, t.TempDir(), map[string]string{"VERBOSE": "0"}, script, "beta",
 			"bash", "-c", `printf 'out-line\n'; printf 'err-line\n' >&2; exit 3`)
 
 		assertStatus(t, result, 3)
@@ -74,6 +76,31 @@ func TestQuietRun(t *testing.T) {
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "usage:")
 	})
+
+	t.Run("closed stdout preserves a passing status", func(t *testing.T) {
+		t.Parallel()
+		result := runQuietRunWithClosedStdout(t, script, "alpha", "bash", "-c", "exit 0")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("closed stdout preserves a failing status", func(t *testing.T) {
+		t.Parallel()
+		result := runQuietRunWithClosedStdout(t, script, "beta",
+			"bash", "-c", `printf 'out-line\n'; exit 7`)
+
+		assertStatus(t, result, 7)
+	})
+}
+
+// runQuietRunWithClosedStdout runs quiet-run.sh through a wrapper that closes
+// stdout before exec, so its summary and replay writes fail.
+func runQuietRunWithClosedStdout(t *testing.T, script string, args ...string) ScriptResult {
+	t.Helper()
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "closed-stdout.sh")
+	testutil.WriteFile(t, dir, "closed-stdout.sh", "#!/usr/bin/env bash\nexec 1>&-\nexec bash \"$@\"\n")
+	return RunScript(t, dir, map[string]string{"VERBOSE": "0"}, wrapper, append([]string{script}, args...)...)
 }
 
 // TestQuietRunRecipeWiring pins that the go-test recipes the spec names route

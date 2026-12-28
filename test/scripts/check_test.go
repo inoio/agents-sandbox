@@ -719,6 +719,29 @@ func TestCheckOutput(t *testing.T) {
 		assertNotContains(t, "stdout", result.Stdout, "lines omitted")
 	})
 
+	t.Run("CHECK_LOG_LINES=00 disables truncation", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "250", checkLogLines: "00"}, "beta")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "line 250 beta")
+		assertNotContains(t, "stdout", result.Stdout, "lines omitted")
+	})
+
+	t.Run("CHECK_LOG_LINES=08 is read as decimal", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		// Ten stub lines plus stdout+stderr make 12 lines, so a cap of 8
+		// elides 4.
+		result := h.run(checkRun{heavy: "", jobs: "2", lines: "10", checkLogLines: "08"}, "beta")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "... 4 lines omitted; full log: ")
+	})
+
 	t.Run("failure log defaults to 200 lines", func(t *testing.T) {
 		t.Parallel()
 		h := newCheckHarness(t)

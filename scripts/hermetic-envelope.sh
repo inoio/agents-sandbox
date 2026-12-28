@@ -180,7 +180,14 @@ if [[ "$status" -ne 0 ]]; then
   if (( sentinel )); then sentinel_text=yes; fi
   work_text=""
   if (( keep )); then work_text=", work_dir $work_dir"; fi
+  # escape_newlines keeps the diagnostic to one line.
+  escape_newlines() {
+    local text="$1"
+    printf '%s' "${text//$'\n'/\\n}"
+  }
   printf 'test-envelope: command failed: %s (source %s, netns=%s, sentinel=%s%s)\n' \
-    "${run_command[*]}" "$source_dir" "$netns_text" "$sentinel_text" "$work_text" >&2
+    "$(escape_newlines "${run_command[*]}")" "$(escape_newlines "$source_dir")" \
+    "$(escape_newlines "$netns_text")" "$(escape_newlines "$sentinel_text")" \
+    "$(escape_newlines "$work_text")" >&2 || :
   exit "$status"
 fi
