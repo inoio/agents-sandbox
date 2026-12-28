@@ -148,6 +148,12 @@ type ProjectVMCreation struct {
 	// HasDaemon reports whether the agent runs a serve daemon that a live env
 	// modification must restart on a running VM.
 	HasDaemon bool
+	// CheckLiveModifyBasis runs under the exclusive project lock before a live
+	// modification starts. It must confirm that the persisted state still
+	// matches the snapshot the live-modify decision was planned from; a nil
+	// error lets the modification proceed, and any other error aborts the run
+	// fail-closed before a pending record is written or the VM is changed.
+	CheckLiveModifyBasis func() error
 	// BeginLiveModify persists the durable pending live-modify record for kind
 	// with a fresh ownership token before a live Modify or owed follow-up runs.
 	// resumed reports whether a record of the same kind was already present

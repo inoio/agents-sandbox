@@ -69,6 +69,16 @@ func applyLiveModify(
 	}
 	defer release()
 
+	if creation.CheckLiveModifyBasis != nil {
+		if err := creation.CheckLiveModifyBasis(); err != nil {
+			return liveModifyResult{}, fmt.Errorf(
+				"live %s modify is based on stale state: %w",
+				creation.LiveModify.label(),
+				err,
+			)
+		}
+	}
+
 	fresh, err := freshProjectVMHandle(ctx, creation, name)
 	if err != nil {
 		return liveFailure(ctx, creation, name, err)

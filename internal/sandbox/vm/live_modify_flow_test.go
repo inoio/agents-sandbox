@@ -1782,3 +1782,49 @@ func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
 		t.Fatalf("deferLiveModify error = %v, want connect failure %v", err, connectErr)
 	}
 }
+
+// TestEnsureProjectVMLiveModifyStaleBasisAbortsBeforeMutation pins that a
+// failing live-modify basis check aborts the run fail-closed under the project
+// lock before a pending record is written, the VM is modified, or a recreate
+// fallback is used.
+func TestEnsureProjectVMLiveModifyStaleBasisAbortsBeforeMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind LiveModifyKind
+	}{
+		{name: "env", kind: LiveModifyEnv},
+		{name: "mounts", kind: LiveModifyMounts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
+			f.connect(f.post)
+			f.creation.CheckLiveModifyBasis = func() error {
+				return errors.New("state changed since planning")
+			}
+
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
+			if err == nil {
+				t.Fatalf("EnsureProjectVM = %v, %v, nil; want a fail-closed error", sb, boot)
+			}
+			if !strings.Contains(err.Error(), "stale state") ||
+				!strings.Contains(err.Error(), "state changed since planning") {
+				t.Errorf("error = %v, want the stale-state basis failure", err)
+			}
+			if sb != nil {
+				t.Errorf("sandbox = %v, want nil on a fail-closed error", sb)
+			}
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a stale-basis failure", f.pre.ModifiedOptions)
+			}
+			if len(f.recorder.begins) != 0 {
+				t.Errorf("BeginLiveModify calls = %v, want none after a stale-basis failure", f.recorder.begins)
+			}
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none after a stale-basis failure", f.recorder.completes)
+			}
+			if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() || f.pre.DidDestroy() {
+				t.Error("the stale live modify recreated or destroyed the existing VM")
+			}
+		})
+	}
+}

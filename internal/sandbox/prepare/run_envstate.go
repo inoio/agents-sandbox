@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
@@ -107,4 +108,61 @@ func ownsPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind, token 
 	return cur.PendingLiveModify != nil &&
 		cur.PendingLiveModify.Kind == kind &&
 		cur.PendingLiveModify.Token == token, nil
+}
+
+// liveModifyBasis is the planning-time snapshot of the persisted state a live
+// env or mount modification is decided from: the env and mount fingerprints
+// and the pending live-modify record. Planning captures it from the home state
+// it reads, and the live apply compares it again under the exclusive project
+// lock so a newer state commit from another launch cannot be overwritten by
+// stale desired values.
+type liveModifyBasis struct {
+	env     state.EnvState
+	mount   state.MountState
+	pending *state.PendingLiveModifyState
+}
+
+// liveModifyBasisOf takes the snapshot of the live-modify-relevant fields from
+// a home state.
+func liveModifyBasisOf(hs state.HomeState) liveModifyBasis {
+	basis := liveModifyBasis{env: hs.EnvState, mount: hs.MountState}
+	if hs.PendingLiveModify != nil {
+		pending := *hs.PendingLiveModify
+		basis.pending = &pending
+	}
+	return basis
+}
+
+// matches reports whether hs still carries the snapshotted env and mount
+// fingerprints and the same pending live-modify record.
+func (basis liveModifyBasis) matches(hs state.HomeState) bool {
+	current := liveModifyBasisOf(hs)
+	if basis.env.Hash != current.env.Hash ||
+		!slices.Equal(basis.env.Entries, current.env.Entries) ||
+		basis.mount.Hash != current.mount.Hash ||
+		!slices.Equal(basis.mount.Entries, current.mount.Entries) {
+		return false
+	}
+	if basis.pending == nil || current.pending == nil {
+		return basis.pending == nil && current.pending == nil
+	}
+	return *basis.pending == *current.pending
+}
+
+// checkLiveModifyBasis re-reads the persisted state under the live-apply lock
+// and fails closed when it no longer matches the planning snapshot. A newer
+// commit from another launch, or a pending record it owns, means this launch's
+// desired env or mounts were planned from stale state: the run must re-plan
+// against the current state instead of minting a token over the newer commit.
+func checkLiveModifyBasis(k state.Key, planned liveModifyBasis) error {
+	cur, err := state.ReadState(k)
+	if err != nil {
+		return fmt.Errorf("re-read state before live modify: %w", err)
+	}
+	if !planned.matches(*cur) {
+		return fmt.Errorf(
+			"persisted state changed since planning; re-run to plan the live modification against the current state",
+		)
+	}
+	return nil
 }

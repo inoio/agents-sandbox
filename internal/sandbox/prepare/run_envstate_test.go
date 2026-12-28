@@ -471,3 +471,83 @@ func TestOwnsPendingLiveModifyChecksKindAndToken(t *testing.T) {
 		t.Errorf("owns missing state = (%v, %v), want (false, error)", owned, err)
 	}
 }
+
+// TestLiveModifyBasisMatchesPersistedState pins the planning-time snapshot
+// comparison: equal env/mount fingerprints and pending record match, and any
+// env, mount or pending-record change since planning is rejected.
+func TestLiveModifyBasisMatchesPersistedState(t *testing.T) {
+	base := state.HomeState{
+		EnvState:   state.EnvState{Hash: "env-1", Entries: []string{"A", "B"}},
+		MountState: state.MountState{Hash: "mount-1", Entries: []string{"/data"}},
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "token-a",
+		},
+	}
+	basis := liveModifyBasisOf(base)
+	if !basis.matches(base) {
+		t.Fatal("basis does not match the state it was taken from")
+	}
+	for name, mutate := range map[string]func(*state.HomeState){
+		"env hash":        func(hs *state.HomeState) { hs.EnvState.Hash = "env-2" },
+		"env entries":     func(hs *state.HomeState) { hs.EnvState.Entries = []string{"A", "C"} },
+		"mount hash":      func(hs *state.HomeState) { hs.MountState.Hash = "mount-2" },
+		"mount entries":   func(hs *state.HomeState) { hs.MountState.Entries = []string{"/other"} },
+		"pending cleared": func(hs *state.HomeState) { hs.PendingLiveModify = nil },
+		"pending token":   func(hs *state.HomeState) { hs.PendingLiveModify.Token = "token-b" },
+		"pending kind":    func(hs *state.HomeState) { hs.PendingLiveModify.Kind = state.PendingLiveModifyMount },
+	} {
+		changed := base
+		pending := *base.PendingLiveModify
+		changed.PendingLiveModify = &pending
+		mutate(&changed)
+		if basis.matches(changed) {
+			t.Errorf("basis matched state after %s changed", name)
+		}
+	}
+	withoutPending := base
+	withoutPending.PendingLiveModify = nil
+	noPendingBasis := liveModifyBasisOf(withoutPending)
+	if !noPendingBasis.matches(withoutPending) {
+		t.Error("basis without a pending record does not match the same state")
+	}
+	if noPendingBasis.matches(base) {
+		t.Error("basis without a pending record matched a state with a pending record")
+	}
+}
+
+// TestCheckLiveModifyBasisFailsClosedOnChangedOrMissingState pins the lock-time
+// re-read: unchanged state passes, a newer env commit or missing state fails
+// closed with an error naming the stale planning state.
+func TestCheckLiveModifyBasisFailsClosedOnChangedOrMissingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "live-basis", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume: "vol",
+		EnvState:   state.EnvState{Hash: "env-1", Entries: []string{"A"}},
+		MountState: state.MountState{Hash: "mount-1", Entries: []string{"/data"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	basis := liveModifyBasisOf(seeded)
+	if err := checkLiveModifyBasis(k, basis); err != nil {
+		t.Errorf("checkLiveModifyBasis on unchanged state = %v, want nil", err)
+	}
+	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.EnvState = state.EnvState{Hash: "env-2", Entries: []string{"A", "B"}}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("WithHomeState: %v", err)
+	}
+	if err := checkLiveModifyBasis(k, basis); err == nil ||
+		!strings.Contains(err.Error(), "changed since planning") {
+		t.Errorf("checkLiveModifyBasis after state change = %v, want a changed-since-planning error", err)
+	}
+	missing := state.Key{Slug: "live-basis-missing", Agent: "opencode2"}
+	if err := checkLiveModifyBasis(missing, basis); err == nil {
+		t.Error("checkLiveModifyBasis on missing state = nil, want an error")
+	}
+}
