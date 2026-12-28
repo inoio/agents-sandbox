@@ -1,9 +1,12 @@
 package firstrun
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,7 +15,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -54,7 +56,7 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
 	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "Host instructions\n")
-	writeHostFile(t, hostHome, ".config/opencode/commands/guest-only.md", "Do not displace a guest-owned file\n")
+	writeHostFile(t, hostHome, ".config/opencode/commands/review.md", "Host command\n")
 	const slug = "widget-abc"
 	slugDir := paths.UserSlugConfigDir(slug)
 	const instructions = "opencode2/AGENTS.md"
@@ -75,10 +77,11 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	require.NoError(t, facts.seedConflict)
 	requireSetupChoices(t, facts, ChoiceLearnFromHost, ChoiceLearnByUsing, ChoiceLearnFromHost, ChoiceManual)
 
-	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
-	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "commands", "guest-only.md"))
+	require.FileExists(t, filepath.Join(slugDir, "opencode2", "commands", "review.md"))
+	require.Equal(t, []string{filepath.Join(slugDir, instructions)}, result.KeptInstructions)
 	kept, err := os.ReadFile(filepath.Join(slugDir, instructions))
 	require.NoError(t, err)
 	require.Equal(t, keptContent, string(kept))
@@ -89,19 +92,248 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	require.JSONEq(t, `{"snapshot":false,"share":"disabled"}`, string(merged.Content))
 }
 
-func TestReopenSetupWithoutHostConfigDoesNotOfferInstructionsOnlySeed(t *testing.T) {
-	facts := Facts{
-		LearnEnabled:     true,
-		Agent:            "opencode2",
-		InstructionFiles: []string{"AGENTS.md"},
-		Prior:            state.FirstRunRecord{Choice: state.FirstRunLearned, SourceHash: "unchanged"},
-		HostSourceHash:   "unchanged",
+func TestReopenSetupCopiesInstructionsWithoutAManagedCopy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "Host rules\n")
+	writeHostFile(t, hostHome, ".claude/commands/review.md", "Host review\n")
+	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "Host deploy\n")
+	writeHostFile(t, hostHome, ".claude/skills/release/SKILL.md", "Host release\n")
+	const slug = "widget-abc"
+	slugDir := paths.UserSlugConfigDir(slug)
+	// A managed skill is kept as a whole, also without the host's files in it,
+	// and so is a copy in another scope.
+	writeHostFile(t, slugDir, "claude/skills/deploy/notes.md", "Managed deploy\n")
+	writeHostFile(t, paths.UserConfigDir(), "claude/CLAUDE.md", "Managed rules\n")
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true}, paths)
+	require.NoError(t, err)
+	facts.ReopenSetup(paths, hostHome, false)
+	requireSetupChoices(t, facts, ChoiceLearnFromHost, ChoiceLearnByUsing, ChoiceLearnFromHost, ChoiceManual)
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 2, result.InstructionFiles)
+	require.Equal(t, []string{
+		filepath.Join(paths.UserConfigDir(), "claude/CLAUDE.md"),
+		filepath.Join(slugDir, "claude/skills/deploy"),
+	}, result.KeptInstructions)
+	require.FileExists(t, filepath.Join(slugDir, "claude/commands/review.md"))
+	require.FileExists(t, filepath.Join(slugDir, "claude/skills/release/SKILL.md"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude/CLAUDE.md"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude/skills/deploy/SKILL.md"))
+}
+
+func TestReopenSetupCopiesOnlyInstructionsBesideAConfigConflict(t *testing.T) {
+	for _, strict := range []bool{true, false} {
+		t.Run(fmt.Sprintf("strict=%t", strict), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+			writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "Host instructions\n")
+			const slug = "widget-abc"
+			existing := filepath.Join(paths.UserConfigDir(), "opencode2/opencode-extra.jsonc")
+			writeHostFile(t, paths.UserConfigDir(), "opencode2/opencode-extra.jsonc", `{"share":"manual"}`)
+			facts, err := BuildFacts("opencode2", slug, hostHome, Gates{Learn: true, StrictTransfer: strict}, paths)
+			require.NoError(t, err)
+			facts.ReopenSetup(paths, hostHome, false)
+			require.ErrorContains(t, facts.seedConflict, "would overlap")
+			requireSetupChoices(t, facts, ChoiceLearnFromHost, ChoiceLearnByUsing, ChoiceLearnFromHost, ChoiceManual)
+
+			writeHostFile(t, hostHome, ".config/opencode/commands/leak.md",
+				"export OPENAI_API_KEY=sk-proj-"+strings.Repeat("A", 40)+"\n")
+
+			result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+			require.ErrorContains(t, err, existing)
+			require.ErrorContains(t, err, "look like they hold a secret")
+			require.ErrorIs(t, err, facts.seedConflict)
+			require.Equal(t, 1, result.InstructionFiles)
+			managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2")
+			require.FileExists(t, filepath.Join(managedDir, "AGENTS.md"))
+			require.NoFileExists(t, filepath.Join(managedDir, "opencode.jsonc"))
+		})
 	}
-	require.False(t, Offer(facts))
-	facts.ReopenSetup(nil, "", false)
-	requireSetupChoices(t, facts, ChoiceLearnByUsing, ChoiceLearnByUsing, ChoiceManual)
-	facts.LearnEnabled = false
-	require.False(t, Offer(facts))
+}
+
+func TestReopenSetupScreensInstructionsBesideAConfigConflict(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"share":"disabled","provider":{"x":{"options":{"apiKey":"{env:MY_TOKEN}"}}}}`)
+	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "Use abcdefgh12345678 here\n")
+	writeHostFile(t, paths.UserConfigDir(), "opencode2/opencode-extra.jsonc", `{"share":"manual"}`)
+	facts, err := BuildFacts("opencode2", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	facts.ReopenSetup(paths, hostHome, false)
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{
+		LookupEnv: func(string) (string, bool) { return "abcdefgh12345678", true },
+	})
+
+	require.ErrorContains(t, err, "MY_TOKEN")
+	require.Zero(t, result.InstructionFiles)
+}
+
+func TestReopenSetupWithholdsInstructions(t *testing.T) {
+	for name, test := range map[string]struct {
+		prepare func(t *testing.T, paths configpaths.ConfigPaths, hostHome string)
+		message string
+	}{
+		"beside a config that cannot be read": {
+			prepare: func(t *testing.T, _ configpaths.ConfigPaths, hostHome string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Join(hostHome, ".config/opencode/opencode.jsonc"), 0o755))
+			},
+			message: "could not be read",
+		},
+		"through a symlinked agent config directory": {
+			prepare: func(t *testing.T, paths configpaths.ConfigPaths, _ string) {
+				t.Helper()
+				slugDir := paths.UserSlugConfigDir("widget-abc")
+				require.NoError(t, os.MkdirAll(slugDir, 0o755))
+				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(slugDir, "opencode2")))
+			},
+			message: "symlinked agent config directory",
+		},
+		"that would displace the legacy config directory of this repository": {
+			prepare: func(t *testing.T, paths configpaths.ConfigPaths, _ string) {
+				t.Helper()
+				writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "opencode/AGENTS.md", "Legacy\n")
+			},
+			message: filepath.Join("widget-abc", "opencode") + `"`,
+		},
+		"beside a config directory that cannot be checked": {
+			prepare: func(t *testing.T, paths configpaths.ConfigPaths, _ string) {
+				t.Helper()
+				dir := filepath.Join(paths.UserConfigDir(), "opencode2")
+				require.NoError(t, os.Symlink(dir, dir))
+			},
+			message: "cannot check the existing agent configuration",
+		},
+		"that would displace a legacy config directory": {
+			prepare: func(t *testing.T, paths configpaths.ConfigPaths, _ string) {
+				t.Helper()
+				writeHostFile(t, paths.UserConfigDir(), "opencode/opencode.jsonc", `{"share":"manual"}`)
+			},
+			message: "would displace the active legacy config directory",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			hostHome := t.TempDir()
+			writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "Host instructions\n")
+			test.prepare(t, paths, hostHome)
+			const slug = "widget-abc"
+			facts, err := BuildFacts("opencode2", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+			require.NoError(t, err)
+			facts.ReopenSetup(paths, hostHome, false)
+
+			result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+			require.ErrorContains(t, err, test.message)
+			// Only the seed reads the host config, so only that case is still offered.
+			require.Equal(t, name == "beside a config that cannot be read", facts.canOfferHostSeed())
+			if name == "beside a config directory that cannot be checked" {
+				require.ErrorAs(t, err, new(*fs.PathError))
+			}
+			require.Zero(t, result.InstructionFiles)
+			require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "AGENTS.md"))
+		})
+	}
+}
+
+func TestReopenSetupMenuSaysWhatTheHostImportTakes(t *testing.T) {
+	const (
+		seeds    = "recommended: seed from your existing host config first"
+		copies   = "recommended: copy your host instruction files first"
+		only     = "Learn from my host setup copies only your instruction files."
+		conflict = "Host import is unavailable: "
+	)
+	configConflict, blocked := errors.New("config conflict"), errors.New("instructions blocked")
+	config, instructions := []string{"config.json"}, []string{"AGENTS.md"}
+	for name, test := range map[string]struct {
+		facts           Facts
+		description     string
+		notices, absent []string
+	}{
+		"first run with instructions only": {
+			facts: Facts{InstructionFiles: instructions}, description: seeds, absent: []string{conflict, only},
+		},
+		"importable config": {
+			facts:       Facts{reopenSetup: true, HostFiles: config, InstructionFiles: instructions},
+			description: seeds, absent: []string{conflict, only},
+		},
+		"instructions only": {
+			facts:       Facts{reopenSetup: true, InstructionFiles: instructions},
+			description: copies, absent: []string{conflict, only},
+		},
+		"conflicting config": {
+			facts: Facts{
+				reopenSetup: true, HostFiles: config, InstructionFiles: instructions, seedConflict: configConflict,
+			},
+			description: copies, notices: []string{conflict + "config conflict.", only},
+		},
+		"conflicting config without instructions": {
+			facts:   Facts{reopenSetup: true, HostFiles: config, seedConflict: configConflict},
+			notices: []string{conflict + "config conflict."}, absent: []string{only},
+		},
+		"blocked instructions only": {
+			facts:   Facts{reopenSetup: true, InstructionFiles: instructions, instructionConflict: blocked},
+			notices: []string{conflict + "instructions blocked."}, absent: []string{only},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			test.facts.LearnEnabled = true
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(prompt string, choices []termio.Choice, recommended string) (string, error) {
+				for _, notice := range test.notices {
+					require.Contains(t, prompt, notice)
+				}
+				for _, notice := range test.absent {
+					require.NotContains(t, prompt, notice)
+				}
+				var description string
+				for _, choice := range choices {
+					if Choice(choice.Key) == ChoiceLearnFromHost {
+						description = choice.Description
+					}
+				}
+				require.Equal(t, test.description, description)
+				return recommended, nil
+			}
+
+			_, offered := Prompt(ui, test.facts)
+
+			require.True(t, offered)
+		})
+	}
+}
+
+func TestReopenSetupAsksNothingAboutAConfigItFoundConflicting(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled","theme":"nord"}`)
+	existing := filepath.Join(paths.UserConfigDir(), "opencode2/opencode-extra.jsonc")
+	writeHostFile(t, paths.UserConfigDir(), "opencode2/opencode-extra.jsonc", `{"share":"manual"}`)
+	facts, err := BuildFacts("opencode2", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	facts.ReopenSetup(paths, hostHome, false)
+	require.NoError(t, os.Remove(existing))
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			t.Error("asked about a config that is not imported")
+			return SummaryAnswer{ImportNothing: true}
+		},
+	})
+
+	require.ErrorIs(t, err, facts.seedConflict)
 }
 
 func requireSetupChoices(t *testing.T, facts Facts, wantDefault Choice, wantChoices ...Choice) {
@@ -199,9 +431,13 @@ func TestReopenSetupKeepsTransferDiagnosticsForInvalidHostFiles(t *testing.T) {
 }
 
 func TestReopenSetupRefusesAnUnknownProfile(t *testing.T) {
-	facts := Facts{Agent: "unknown-agent", LearnEnabled: true, HostFiles: []string{"host.json"}}
+	facts := Facts{
+		Agent: "unknown-agent", LearnEnabled: true,
+		HostFiles: []string{"host.json"}, InstructionFiles: []string{"AGENTS.md"},
+	}
 	facts.ReopenSetup(nil, "", false)
 	require.ErrorContains(t, facts.seedConflict, `unknown agent "unknown-agent"`)
+	require.ErrorContains(t, facts.instructionConflict, `unknown agent "unknown-agent"`)
 	requireSetupChoices(t, facts, ChoiceLearnByUsing, ChoiceLearnByUsing, ChoiceManual)
 }
 

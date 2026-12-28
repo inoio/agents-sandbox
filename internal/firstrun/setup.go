@@ -25,6 +25,71 @@ func (f *Facts) ReopenSetup(paths configpaths.ConfigPaths, hostHome string, rawP
 	f.reopenSetup = true
 	f.rawProvisioning = rawProvisioning
 	f.seedConflict = f.checkSetupSeed(paths, hostHome)
+	f.instructionConflict = f.checkSetupInstructions(paths)
+}
+
+func (f Facts) checkSetupInstructions(paths configpaths.ConfigPaths) error {
+	if len(f.InstructionFiles) == 0 {
+		return nil
+	}
+	profile, found := agent.Lookup(f.Agent)
+	if !found {
+		return fmt.Errorf("firstrun: unknown agent %q", f.Agent)
+	}
+	return setupInstructionConflict(profile, configpaths.ConfigScopes(paths, f.Slug))
+}
+
+// setupInstructionConflict reports why a reopened setup must not copy
+// instruction files: their directory is a link that leads elsewhere, or
+// creating it would displace an active legacy config directory.
+func setupInstructionConflict(profile agent.Agent, scopes []configpaths.ConfigScope) error {
+	source, err := reprovision.ResolveConfigSource(profile, scopes)
+	if err != nil {
+		return fmt.Errorf("cannot check the existing agent configuration: %w", err)
+	}
+	for _, scope := range scopes {
+		if scope.Kind == configpaths.ScopePerSlugUser {
+			if err := symlinkedDestination(profile, scope); err != nil {
+				return err
+			}
+		}
+		if source.Fallback == "" {
+			continue
+		}
+		legacy := scope.AgentConfigDir(source.Fallback)
+		if _, err := os.Stat(legacy); err == nil {
+			return displacedLegacyDirectory(legacy)
+		}
+	}
+	return nil
+}
+
+func symlinkedDestination(profile agent.Agent, scope configpaths.ConfigScope) error {
+	target := scope.AgentConfigDir(profile.ConfigDirName())
+	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("a host import cannot use the symlinked agent config directory %q", target)
+	}
+	return nil
+}
+
+func displacedLegacyDirectory(dir string) error {
+	return fmt.Errorf("a host import would displace the active legacy config directory %q", dir)
+}
+
+// managedInstructionCopy returns the lookup of the managed copy of an
+// instruction file or skill in any scope, or "" when there is none.
+func managedInstructionCopy(dirNames []string, scopes []configpaths.ConfigScope) func(string) string {
+	return func(unitName string) string {
+		for _, scope := range scopes {
+			for _, dirName := range dirNames {
+				path := filepath.Join(scope.AgentConfigDir(dirName), unitName)
+				if _, err := os.Lstat(path); err == nil {
+					return path
+				}
+			}
+		}
+		return ""
+	}
 }
 
 func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) error {
@@ -80,9 +145,8 @@ func setupSeedSnippets(
 	for _, scope := range scopes {
 		destination := scope.Kind == configpaths.ScopePerSlugUser
 		if destination {
-			target := scope.AgentConfigDir(profile.ConfigDirName())
-			if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("a host import cannot use the symlinked agent config directory %q", target)
+			if err := symlinkedDestination(profile, scope); err != nil {
+				return nil, err
 			}
 		}
 		dir := scope.AgentConfigDir(dirName)
@@ -133,7 +197,7 @@ func setupSeedDirectorySnippets(
 		return nil, fmt.Errorf("cannot check the existing agent configuration: %w", err)
 	}
 	if legacy {
-		return nil, fmt.Errorf("a host import would displace the active legacy config directory %q", dir)
+		return nil, displacedLegacyDirectory(dir)
 	}
 	var snippets []string
 	for _, entry := range entries {

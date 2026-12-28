@@ -66,11 +66,15 @@ quiet.
 **Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
 regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
 does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
-configuration is used and omits the host-import choice if the seed would overlap an existing agent config, including
+configuration is used and imports no config if the seed would overlap an existing agent config, including
 one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
-The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
-instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
+The seed rechecks its actual output against the snippets under the per-slug lock.
+A retry copies [instruction files](#first-run-flow) like the first run, also when the config import conflicts or the
+host has nothing else, but keeps every file or skill that has a managed copy in any scope, and names it. It copies none
+where creating the agent directory would displace the active legacy one or the directory is a symlink. The host-import
+choice is offered when either the config or the instruction files can be taken over. A copy without a managed
+predecessor still replaces a file of the same path created in the sandbox, through the mirror. Other launcher settings, and a previously refused import of unchanged source
 files, do not disable the explicit menu. If a pending session's home is unresolved, an ordinary run resolves the home
 first. Review any session the run preserved before reopening setup, which can import or provision config.
 Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary

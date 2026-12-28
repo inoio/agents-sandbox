@@ -519,11 +519,18 @@ To revisit setup or retry a refused host import after a launcher update, run `ag
 interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
-Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config
+Opening the menu keeps your existing launcher configuration. If a config import would overlap with managed agent config
 (including config supplied by `home:`) or displace a legacy agent config directory, the menu names the conflict and
-leaves out the host-import choice. A conflict detected later also prevents the import. A retry imports config files
-only, so it leaves instruction files in
-the sandbox alone. It uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
+imports no config. A conflict detected later also prevents it.
+
+The host import then still copies your instruction files and skills, also when your host has nothing else. It copies a
+file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
+keeps. A copy is mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the
+agent created there. Nothing is copied where that would displace a legacy agent config directory or go through a
+symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of
+yours on the host cannot be read, because it could not be checked for your secrets.
+
+The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
 review after the session. Both learning choices keep your existing
 `provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
 for this run; answering no disables raw provisioning for this run even if you enabled it in your config.

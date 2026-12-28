@@ -726,6 +726,42 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 	}
 }
 
+func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "claude-code", "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	writeFirstRunHostConfig(t, "claude", "CLAUDE.md", "# rules\n")
+	writeFirstRunHostConfig(t, "claude/skills/deploy", "SKILL.md", "# deploy\n")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, managedDir, "CLAUDE.md", "# managed\n")
+	sessionErr := errors.New("test session finished")
+	originalRun := sessionRun
+	sessionRun = func(context.Context, options.RunOptions, options.Mode, session.UI) error { return sessionErr }
+	t.Cleanup(func() { sessionRun = originalRun })
+
+	if err := root.Execute(); !errors.Is(err, sessionErr) {
+		t.Fatalf("run error = %v, want the session result", err)
+	}
+
+	for _, want := range []string{
+		"first-run setup: copied 1 instruction file(s) into " + managedDir,
+		"first-run setup: kept your managed " + filepath.Join(managedDir, "CLAUDE.md") + " instead of the host copy",
+	} {
+		if !slices.Contains(ui.InfoCalls, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+}
+
 func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	initTestProjectDir(t)
 	enableLearnMode(t)
