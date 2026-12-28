@@ -1,12 +1,24 @@
 ---
-description: 'Common save model for opencode2, claude-code and codex and its PR cut (#1459): row rules, one secret source, one write path, one selection, open decisions.'
+description: 'Common save model for opencode2, claude-code and codex and its PR cut (#1459): row rules, one secret source, one write path, one selection.'
 read_if: 'Implementing #1459 or #1518; changing `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt''s config save; letting codex save; adding a harness policy.'
 ---
 
 # Save a session's config the same way for every harness (#1459)
 
-Design background: [per-setting selection](2026-12-26-per-setting-selection.md). This plan replaces its steps 6 to 9 and
-deviates where the decisions at the end say so. #1227 is not part of it.
+This is the save strand of the [readiness plan](2026-12-25-strict-default-readiness.md), which orders it against the import
+strand and names what the default needs. The import's selection, whose dialog this reuses, is described in
+[per-setting selection](2026-12-26-per-setting-selection.md).
+
+## Decisions
+
+- Programs (hooks, `notify`, status line, MCP commands) are not saved from a session; the user adds them by hand.
+- All three harnesses save a new provider with its key. A changed endpoint or key of an existing provider is edited by hand.
+- Unknown settings are offered one by one, never preselected.
+- A changed or removed security setting blocks the whole save. Only reviewed independent settings are skipped alone. Such
+  a session saves nothing until the user undoes the change.
+- With `provision-host-config` on and no agents-sandbox file for the agent, nothing is saved. The message points to the
+  import (`run --setup`) and to switching `provision-host-config` off afterwards, in this order.
+- MCP servers and plugins are saved for opencode2 only, until a second harness has a reviewed list.
 
 ## What is shared today
 
@@ -58,6 +70,10 @@ with its setting, before it. No setting saved, no secret stored.
 **One selection.** Import and save share the setting lines, their redaction and the numbered switching. Each keeps its own
 short dialog loop, since import alone has undecided settings, programs and hooks.
 
+**The agent wrote what the dialog shows.** Text is escaped, and what cannot be shown whole cannot be chosen. Recognised
+secrets stay hidden, also on request. Above a limit in lines and bytes nothing is offered. Logs and refusals carry no
+values. The bytes shown are the ones saved.
+
 ### What stays per harness
 
 | Special case | Why it stays |
@@ -92,14 +108,14 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## PRs
 
-1. **Keep rules added since the launch (S, bug fix, risk low).** A changed list is saved only if the currently merged list
+1. **Keep rules added since the launch (S, bug fix, risk low, #1520, in progress).** A changed list is saved only if the currently merged list
    still equals the baseline's, else it is named and the user starts a new session. Checked again at commit by the existing
    digests. Files: `analyser/managed_config_strict.go`. Tests: rule added in the per-slug file and in another snippet.
 2. **One way to write (M, removes code, risk medium).** Drop `wholeEffectWrite` and its special cases. Without a snippet, the
    save creates the per-slug file from the changes only if nothing is displaced: the baseline names no managed file or copied
    sibling, and `reprovision.UnchangedHostConfig` lists none now, asked again before the write. Otherwise, also when the
-   member record is missing, it saves nothing and names the file to create; for a host config copied by
-   `provision-host-config` it says to edit the host file or import it into agents-sandbox, with no offer to copy it all.
+   member record is missing, it saves nothing and names the file to create, or for a host config copied by
+   `provision-host-config` the import and the switch-off, as decided above.
    Files: `analyser/{managed_config_strict,unreviewed_settings}.go`, `transfer/writeback.go`, `learnapply/apply.go`.
    Tests: empty start; raw main file; raw opencode2 sibling, also one appearing after the launch; the next start keeps all.
 3. **One secret source (M, risk high, settles #1518).** The managed-config finding writes the secrets of the settings that
@@ -136,8 +152,8 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    decline is keyed on the full proposal with each secret's name, hosts and headers. Files: in
    `cmd/agents-sandbox/` `{import_summary,commands_cli,commands_config}.go`, `learn/{analyse,prompt}.go`, `learnapply/apply.go`. Tests: dialog,
    `cli_*_test.go` for replay and no-write gates, one journey per harness. Needs 6, 7.
-9. **Unknown settings as chosen lines (S, risk high).** Each unreviewed setting is its own line with name and value, off by
-   default, never taken by "Save all". A literal credential is never saved: such a setting cannot be chosen, nor can a
+9. **Unknown settings as chosen lines (S, risk high).** Each unreviewed setting is its own line with name and type, its value
+   on request, off by default, never taken by "Save all". The question says that the agent wrote it. A literal credential is never saved: such a setting cannot be chosen, nor can a
    credential helper or a known program. Files: `transfer/writeback.go`, the dialog's files. Tests: each harness, secrets
    inside unknown tables, "Save all". Needs 8 and #1494.
 10. **codex security settings (S, risk high).** Asked: `sandbox_mode` with its three values, `approval_policy = "on-request"`,
@@ -150,21 +166,6 @@ pure data. A shared base type for the policies' repeated methods waits for the f
     setting land together, header limit, decline, existing provider refuses; journey. Needs 8.
 
 1, 2, 4 and 5 can start now.
-
-## Open decisions
-
-1. Programs (hooks, `notify`, status line, MCP commands) are not saved. Recommended: yes; #1459 asks for them.
-2. All three harnesses save a new provider with its key; a changed endpoint or key is edited by hand. Recommended: yes; #1459
-   asks for the endpoint change. Without PR 11 only opencode2 saves a new provider.
-3. **Decided:** unknown settings are offered one by one in the selection (PR 9).
-4. A changed or removed security setting still blocks the whole save, as today. Only a few independent settings are skipped
-   alone. Recommended: yes. It costs convenience: such a session saves nothing until the user undoes the change.
-5. **Decided:** with `provision-host-config` and no agents-sandbox file for the agent, the config is not saved; the message
-   names the two ways (PR 2).
-6. MCP servers and plugins are saved for opencode2 only. Recommended: yes, until a second harness has a reviewed list.
-
-Once decided, record 1 and 2 on #1459 and in the [readiness plan](2026-12-25-strict-default-readiness.md), which still names
-programs as part of it.
 
 ## Not verified
 

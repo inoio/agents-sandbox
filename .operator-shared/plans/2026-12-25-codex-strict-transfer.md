@@ -14,7 +14,7 @@ login is never read.
 
 1. **No strict write-back for codex yet.** With the switch on, a session's config changes are not saved; they stay in the
    project's home volume, and the review says so. #1459 adds the write-back before the strict transfer becomes the
-   default ([design](2026-12-26-per-setting-selection.md#codex)).
+   default ([plan](2026-12-28-save-selection.md#prs), PR 6).
 2. **codex's own state is dropped without asking**: `[projects]`, `[notice]`, `[tui.model_availability_nux]`. The
    report gets a line, and `config-transfer.md` states this exception to "no semantic setting is dropped". Dropping a
    trust entry widens nothing: codex asks for an unknown folder, and the launcher trusts only `/workspace`.
