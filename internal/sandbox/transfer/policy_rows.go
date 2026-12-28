@@ -74,17 +74,32 @@ type rowDecision func(
 // path needs.
 type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
 
+// saveRule is what a write-back does with a value the session changed at a
+// row's path; how a value is compared is the row's compare.
+type saveRule int
+
+const (
+	// saveFixed refuses the whole save for a change or a removal.
+	saveFixed saveRule = iota
+	// saveLeftOut holds the value at no baseline: the walk alone decides whether
+	// it is named and left out, or refuses the save.
+	saveLeftOut
+	// saveSaved saves a changed value, within what the row's compare allows.
+	saveSaved
+)
+
 // policyRow is one reviewed path of a policy. A row decides the path its
 // segments spell; a deeper row also decides every path below it. A nil decision
 // leaves the path unreviewed while naming its segments. The row also carries the
 // write-back rules for its path, so authorization, comparison, consent, and effect are
-// one definition: compare holds the path (and, for compareBelow, everything
+// one definition: rule says what a change does to the save, compare holds the path (and, for compareBelow, everything
 // below it) at the baseline's value, consent names what an addition at the path
 // needs, and effect says what the setting does for the user who chooses.
 type policyRow struct {
 	path    []segment
 	deeper  bool
 	decide  rowDecision
+	rule    saveRule
 	compare CompareMode
 	// compareBelow extends compare to every path below the row's.
 	compareBelow bool
@@ -111,6 +126,18 @@ func (r policyRow) comparing(mode CompareMode) policyRow {
 // everything below it.
 func (r policyRow) comparingBelow(mode CompareMode) policyRow {
 	r.compare, r.compareBelow = mode, true
+	return r
+}
+
+// saved returns the row with a value the write-back saves.
+func (r policyRow) saved() policyRow {
+	r.rule = saveSaved
+	return r
+}
+
+// leftOut returns the row with a value the write-back holds at no baseline.
+func (r policyRow) leftOut() policyRow {
+	r.rule = saveLeftOut
 	return r
 }
 
@@ -143,6 +170,7 @@ func row(decide rowDecision, path ...segment) policyRow {
 		path:         path,
 		deeper:       false,
 		decide:       decide,
+		rule:         saveFixed,
 		compare:      CompareNone,
 		compareBelow: false,
 		consent:      nil,
@@ -156,6 +184,7 @@ func rowAndBelow(decide rowDecision, path ...segment) policyRow {
 		path:         path,
 		deeper:       true,
 		decide:       decide,
+		rule:         saveFixed,
 		compare:      CompareNone,
 		compareBelow: false,
 		consent:      nil,
@@ -216,13 +245,8 @@ type rowTable struct {
 
 // decide runs the first matching row; a path no row matches is unreviewed.
 func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	for _, candidate := range t.rows {
-		if candidate.matches(keyPath) {
-			if candidate.decide == nil {
-				return unreviewed()
-			}
-			return candidate.decide(t.receiver, keyPath, node, ctx)
-		}
+	if deciding := t.decidingRow(keyPath); deciding.decide != nil {
+		return deciding.decide(t.receiver, keyPath, node, ctx)
 	}
 	return unreviewed()
 }
@@ -230,16 +254,12 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 // reviews reports whether the row that decides keyPath has a decision of its
 // own, rather than only naming it.
 func (t rowTable) reviews(keyPath []string) bool {
-	for _, candidate := range t.rows {
-		if candidate.matches(keyPath) {
-			return candidate.decide != nil
-		}
-	}
-	return false
+	return t.decidingRow(keyPath).decide != nil
 }
 
 // compareMode is the comparison of the first row that carries one and covers
 // keyPath: it spells keyPath, or a prefix of it for a row that compares below.
+// Without one, a path whose deciding row is fixed is compared exactly.
 func (t rowTable) compareMode(keyPath []string) CompareMode {
 	for _, candidate := range t.rows {
 		if candidate.compare == CompareNone || !candidate.spells(keyPath) {
@@ -249,7 +269,21 @@ func (t rowTable) compareMode(keyPath []string) CompareMode {
 			return candidate.compare
 		}
 	}
+	if deciding := t.decidingRow(keyPath); deciding.decide != nil && deciding.rule == saveFixed {
+		return CompareExact
+	}
 	return CompareNone
+}
+
+// decidingRow is the first row that matches keyPath, or the zero row, which
+// decides nothing, when none does.
+func (t rowTable) decidingRow(keyPath []string) policyRow {
+	for _, candidate := range t.rows {
+		if candidate.matches(keyPath) {
+			return candidate
+		}
+	}
+	return policyRow{}
 }
 
 // consentFor is the consent of the first row that matches keyPath and carries one.
