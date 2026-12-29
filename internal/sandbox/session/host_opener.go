@@ -19,6 +19,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
+// errGuestCallbackReplay is the one error a failed callback replay reports: the
+// URL carries the authorization code and must not end up in a log.
+var errGuestCallbackReplay = errors.New("replaying the login callback in the VM failed")
+
 // resolveHomeVolumePath returns the host directory backing a home volume. It is
 // a test seam; production asks microsandbox for the volume's path.
 var resolveHomeVolumePath = func(ctx context.Context, volumeName string) (string, error) {
@@ -83,11 +87,11 @@ func guestFetcher(sb msb.Sandbox) opener.GuestFetcher {
 			raw, err = fetch(ctx, strings.Replace(url, "://127.0.0.1:", "://[::1]:", 1))
 		}
 		if err != nil {
-			return opener.GuestResponse{}, errors.New("replaying the login callback in the VM failed")
+			return opener.GuestResponse{}, errGuestCallbackReplay
 		}
 		response, err := parseGuestResponse(raw)
 		if err != nil {
-			return opener.GuestResponse{}, errors.New("replaying the login callback in the VM failed")
+			return opener.GuestResponse{}, errGuestCallbackReplay
 		}
 		return response, nil
 	}

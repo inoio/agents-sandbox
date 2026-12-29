@@ -262,18 +262,16 @@ func (f *CallbackForwarder) callbackHandler(forward *activeForward, done context
 		fetchContext, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), guestCallbackTimeout)
 		defer cancel()
 		response, err := f.fetchInGuest(fetchContext, guestURL)
-		nextPath := ""
-		if err == nil {
-			nextPath, err = relayResponse(writer, response, redirect.Port)
-		}
 		if err != nil {
 			http.Error(
 				writer,
 				"agents-sandbox could not pass the login back to the agent in the VM",
 				http.StatusBadGateway,
 			)
+			f.endForward(forward, login, done)
+			return
 		}
-		if nextPath != "" {
+		if nextPath := relayResponse(writer, response, redirect.Port); nextPath != "" {
 			f.awaitFollowUp(forward, login, nextPath)
 			return
 		}
@@ -370,9 +368,7 @@ func ownPortFollowUpPath(location string, ownPort int) (string, bool) {
 // target is replaced with a local notice instead of being relayed, except a
 // redirect back to ownPort: it returns that redirect's path so the forward
 // serves the follow-up request.
-//
-//nolint:unparam // keeps the (path, error) result the callback handler's fetch-error path shares
-func relayResponse(writer http.ResponseWriter, response GuestResponse, ownPort int) (string, error) {
+func relayResponse(writer http.ResponseWriter, response GuestResponse, ownPort int) string {
 	followUpPath := ""
 	for _, location := range response.Header.Values("Location") {
 		if path, ok := ownPortFollowUpPath(location, ownPort); ok {
@@ -381,7 +377,7 @@ func relayResponse(writer http.ResponseWriter, response GuestResponse, ownPort i
 		}
 		if !isSafeRedirectLocation(location) {
 			writeBlockedRedirect(writer)
-			return "", nil
+			return ""
 		}
 	}
 	for _, name := range relayedHeaders {
@@ -393,7 +389,7 @@ func relayResponse(writer http.ResponseWriter, response GuestResponse, ownPort i
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.WriteHeader(response.Status)
 	_, _ = writer.Write(response.Body)
-	return followUpPath, nil
+	return followUpPath
 }
 
 // writeBlockedRedirect answers a guest redirect the host refuses to follow.

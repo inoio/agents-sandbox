@@ -618,9 +618,7 @@ func TestRelayResponseSetsSandboxHeaders(t *testing.T) {
 		Header: http.Header{"Content-Type": []string{"text/html"}},
 		Body:   []byte("hi"),
 	}
-	if _, err := relayResponse(recorder, response, 0); err != nil {
-		t.Fatalf("relayResponse: %v", err)
-	}
+	relayResponse(recorder, response, 0)
 	if got := recorder.Header().Get("Content-Security-Policy"); got != guestPagePolicy {
 		t.Fatalf("Content-Security-Policy = %q, want %q", got, guestPagePolicy)
 	}
@@ -643,10 +641,7 @@ func TestRelayResponseRejectsUnsafeRedirect(t *testing.T) {
 		Status: http.StatusFound,
 		Header: http.Header{"Location": []string{"http://127.0.0.1:9999/admin"}},
 	}
-	followUpPath, err := relayResponse(recorder, response, 1455)
-	if err != nil {
-		t.Fatalf("relayResponse: %v", err)
-	}
+	followUpPath := relayResponse(recorder, response, 1455)
 	if followUpPath != "" {
 		t.Fatalf("followUpPath = %q, want empty", followUpPath)
 	}
