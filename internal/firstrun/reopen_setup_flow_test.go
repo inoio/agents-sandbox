@@ -125,7 +125,7 @@ func TestReopenSetupCopiesInstructionsWithoutAManagedCopy(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(slugDir, "claude/skills/deploy/SKILL.md"))
 }
 
-func TestReopenSetupKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
+func TestReopenSetupReportsFilesBelowASymlinkedDirectory(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
@@ -146,10 +146,11 @@ func TestReopenSetupKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 1, result.InstructionFiles)
+	require.Empty(t, result.KeptInstructions)
 	require.ElementsMatch(t, []string{
 		filepath.Join(managedDir, "commands/team/review.md"),
 		filepath.Join(managedDir, "skills/deploy"),
-	}, result.KeptInstructions)
+	}, result.SymlinkedInstructions)
 	require.NoFileExists(t, filepath.Join(outsideCommands, "review.md"))
 	require.NoDirExists(t, filepath.Join(outsideSkills, "deploy"))
 }

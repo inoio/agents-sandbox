@@ -1003,13 +1003,6 @@ func TestEncodedConfigReportsAConfigItCannotEncode(t *testing.T) {
 	require.Equal(t, []string{"Did not update the managed config: it could not be encoded."}, ui.WarnCalls)
 }
 
-func TestLookupTransferPathStopsAtANonObject(t *testing.T) {
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":1}`), readback.MaxHashedBytes)
-	require.NoError(t, err)
-
-	require.Nil(t, lookupTransferPath(document, []string{"a", "b"}))
-}
-
 func TestStrictWriteBackKeepsTheSettingsOfAnObjectTheSessionEmptied(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"auto":true}}`, `{"compaction":{}}`)
 	writePerSlugConfig(t, facts.Paths, `{"compaction":{"auto":true}}`)
@@ -1346,7 +1339,7 @@ func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T
 
 	layers := facts.snippetLayers("opencode.jsonc")
 	provisioned := facts.provisionedWith(layers, managedContent(t, findings))
-	endpoint := lookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
+	endpoint := transfer.LookupTransferPath(provisioned, []string{"provider", "openrouter", "options", "baseURL"})
 	require.NotNil(t, endpoint)
 	require.Equal(t, "https://proxy.example/api/v1", endpoint.Scalar)
 	require.Contains(t, findings[0].Evidence.Summary, "the provider openrouter")
@@ -2155,8 +2148,8 @@ func TestManagedConfigPatchAndPreviewUseTheTOMLManagedFilename(t *testing.T) {
 	provisioned := facts.provisionedWith(layers, content)
 	require.NotNil(t, provisioned)
 	require.Equal(t, configdecode.FormatTOML, provisioned.Format)
-	require.Equal(t, "from-session", lookupTransferPath(provisioned, []string{"model"}).Scalar)
-	require.Equal(t, "generic-only", lookupTransferPath(provisioned, []string{"profile"}).Scalar)
+	require.Equal(t, "from-session", transfer.LookupTransferPath(provisioned, []string{"model"}).Scalar)
+	require.Equal(t, "generic-only", transfer.LookupTransferPath(provisioned, []string{"profile"}).Scalar)
 	require.Empty(t, logger.WarnCalls)
 }
 

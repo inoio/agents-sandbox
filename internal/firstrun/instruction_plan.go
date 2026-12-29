@@ -15,12 +15,17 @@ var skillTreeNames = []string{"skills", "skill"}
 
 // instructionSource is one host file the seed may copy: its path as the user
 // sees it (under the allowlist entry, through any symlink), the resolved path
-// it is read from, its path relative to the mirror root, and its permissions.
+// it is read from, its path relative to the managed config dir, and its permissions.
 type instructionSource struct {
 	hostPath string
 	readPath string
 	rel      string
 	mode     os.FileMode
+}
+
+type instructionDestination struct {
+	path      string
+	symlinked bool
 }
 
 // instructionUnit is what the seed admits or refuses as a whole: one
@@ -147,7 +152,7 @@ type instructionWalker struct {
 }
 
 // collect returns the regular files at hostPath (the file itself, or every file
-// in the tree below it) as sources relative to the mirror root. A rejected link
+// in the tree below it) as sources relative to the managed config dir. A rejected link
 // is returned with an empty readPath so a skill holding it is not taken whole.
 func (w *instructionWalker) collect(hostPath, rel string) []instructionSource {
 	readPath, info, result := w.resolve(hostPath)

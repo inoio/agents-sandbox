@@ -135,11 +135,38 @@ func TestHookScriptsRefuseASymlinkedHooksDirectory(t *testing.T) {
 	require.NoError(t, os.Symlink(outside, filepath.Join(target, "hooks")))
 	scripts := newHookScripts(home, target, nil)
 
-	require.Contains(t, scripts.check(hookcheck.ScriptCall{Path: "x.sh"}), "already holds")
+	require.Equal(t,
+		"the managed destination path goes through a symlink",
+		scripts.check(hookcheck.ScriptCall{Path: "x.sh"}),
+	)
 	created, err := scripts.install("x.sh")
 	require.ErrorIs(t, err, errScriptOccupied)
 	require.False(t, created)
 	require.NoFileExists(t, filepath.Join(outside, "x.sh"))
+}
+
+func TestHookScriptsRefuseASymlinkedFinalDestination(t *testing.T) {
+	home := scriptsHome(t, map[string]string{"x.sh": "host script\n"})
+	target := t.TempDir()
+	managedHooks := filepath.Join(target, "hooks")
+	require.NoError(t, os.MkdirAll(managedHooks, 0o700))
+	outside := filepath.Join(t.TempDir(), "x.sh")
+	require.NoError(t, os.WriteFile(outside, []byte("outside script\n"), 0o600))
+	destination := filepath.Join(managedHooks, "x.sh")
+	require.NoError(t, os.Symlink(outside, destination))
+	scripts := newHookScripts(home, target, nil)
+
+	require.Equal(t,
+		"the managed destination path goes through a symlink",
+		scripts.check(hookcheck.ScriptCall{Path: "x.sh"}),
+	)
+	created, err := scripts.install("x.sh")
+	require.ErrorIs(t, err, errScriptOccupied)
+	require.False(t, created)
+	require.True(t, symlinkAt(destination))
+	content, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	require.Equal(t, "outside script\n", string(content))
 }
 
 func TestHookScriptsInstallAnEmptyScript(t *testing.T) {
@@ -161,11 +188,17 @@ func TestHookScriptsTreatAnythingButTheSameRegularFileAsOccupied(t *testing.T) {
 	blocked := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(blocked, "hooks"), []byte("a file"), 0o600))
 
-	for name, target := range map[string]string{"a link to the same content": linked, "no directory": blocked} {
+	for name, test := range map[string]struct {
+		target string
+		note   string
+	}{
+		"a link to the same content": {target: linked, note: "symlink"},
+		"no directory":               {target: blocked, note: "already holds"},
+	} {
 		require.Contains(
 			t,
-			newHookScripts(home, target, nil).check(hookcheck.ScriptCall{Path: "x.sh"}),
-			"already holds",
+			newHookScripts(home, test.target, nil).check(hookcheck.ScriptCall{Path: "x.sh"}),
+			test.note,
 			name,
 		)
 	}

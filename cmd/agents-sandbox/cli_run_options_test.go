@@ -783,6 +783,51 @@ func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
 	}
 }
 
+func TestRunSetupReportsInstructionFilesWithSymlinkedDestinations(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "claude-code", "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	writeFirstRunHostConfig(t, "claude/commands/team", "review.md", "Host review\n")
+	writeFirstRunHostConfig(t, "claude/skills/deploy", "SKILL.md", "Host deploy\n")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commandsTarget, skillsTarget := t.TempDir(), t.TempDir()
+	if err := os.Symlink(commandsTarget, filepath.Join(managedDir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(skillsTarget, filepath.Join(managedDir, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	captureSessionRun(t)
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	infos := strings.Join(ui.InfoCalls, "\n")
+	for _, path := range []string{
+		filepath.Join(managedDir, "commands", "team", "review.md"),
+		filepath.Join(managedDir, "skills", "deploy"),
+	} {
+		want := "first-run setup: agents-sandbox did not copy the host instruction file or skill to " + path +
+			" because its managed destination path goes through a symlink"
+		if !strings.Contains(infos, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+	if strings.Contains(infos, "kept your managed") {
+		t.Errorf("info messages call a missing mirror copy kept: %q", ui.InfoCalls)
+	}
+}
+
 func TestRunSeedAsksPerSkillWithScripts(t *testing.T) {
 	for name, extraArgs := range map[string][]string{"first run": nil, "reopened setup": {"--setup"}} {
 		t.Run(name, func(t *testing.T) {
