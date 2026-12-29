@@ -1,6 +1,6 @@
 ---
 description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, the reviewer-round mechanics, and the rules for reviewing a behaviour flip.'
-read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/devtool.sh pr-review-gate; changing the reviewer setup or requesting a round; scheduling or tuning scripts/devtool.sh request-coderabbit-review; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/devtool.sh pr-review-gate; changing the reviewer setup or requesting a round; scheduling or tuning scripts/request-coderabbit-review.sh; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
 ---
 
 # AI code review
@@ -96,11 +96,11 @@ role; use `reviewer-senior`.
   instead of spinning.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
 - **One trigger path per decision.** The loop requests reviews and posts records; subagents neither request
-  nor record. `scripts/devtool.sh request-coderabbit-review` is the scheduled top-up below.
+  nor record. `scripts/request-coderabbit-review.sh` is the scheduled top-up below.
 
 ### Automated top-up
 
-`scripts/devtool.sh request-coderabbit-review` fills a free CodeRabbit hourly slot with one review on a PR that
+`scripts/request-coderabbit-review.sh` fills a free CodeRabbit hourly slot with one review on a PR that
 has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
@@ -120,20 +120,18 @@ head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping 
 comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
 every eligible PR in selection order without checking the allowance or writing.
-`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` tunes the settle window.
+`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
+and allowance script.
 
 Run it from cron as the maintainer's `gh` login (a GitHub Actions token triggers as `github-actions[bot]`
 and does not count against `scripts/devtool.sh coderabbit-allowance`'s account), for example:
 
 ```cron
-*/10 * * * * cd /path/to/agents-sandbox && scripts/devtool.sh request-coderabbit-review --once
+*/10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
 ```
 
-Cron's default `PATH=/usr/bin:/bin` does not include the host's Go bin directory, and the launcher
-builds `cmd/devtool` with `go build`; either set a crontab `PATH` containing it (for example
-`PATH=/usr/local/go/bin:/usr/bin:/bin`) or set `DEVTOOL` to a prebuilt executable. Without `--once`
-the same command can run as a single background process that sleeps through a spent window and fires
-when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
+Without `--once` the same script can run as a single background process that sleeps through a spent
+window and fires when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.
@@ -159,7 +157,7 @@ accepted source:
   until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its
   summary in an issue comment and submits an empty-bodied `APPROVED` review at the head, which is why the
   approval counts.
-- **Greptile** - wait for and adopt the summary with `scripts/devtool.sh wait-for-greptile <n> <sha> [--record]`
+- **Greptile** - wait for and adopt the summary with `scripts/wait-for-greptile.sh <n> <sha> [--record]`
   (or `--body-file <file>` to capture its body first): Greptile edits its existing
   `<!-- greptile_summary -->` comment in place, so the waiter matches the footer's full 40-character
   reviewed commit, prints the confidence score and findings, and builds the adoption body. `--record`
@@ -246,13 +244,13 @@ review-gate: PR #<n>: next: <action>
 Exit status is `0` pass, `1` fail, `2` usage. The optional `<sha>` is the revision the caller read:
 with it, a pass certifies that revision, and a head the gate reads that differs is refused as
 `review-read-failed`, so a caller never pairs its own read with a verdict about another push. The
-enqueue preflight omits it and takes the head the gate reads. The command writes nothing to GitHub and
+enqueue preflight omits it and takes the head the gate reads. The script writes nothing to GitHub and
 does not change the working tree; it may fetch the reviewed commit or the base branch into the local
 object database.
 
 A pull request may be enqueued when all of these hold:
 
-1. no standing `CHANGES_REQUESTED` review decision - `scripts/devtool.sh enqueue-pr` checks this itself, for
+1. no standing `CHANGES_REQUESTED` review decision - `scripts/enqueue-pr.sh` checks this itself, for
    trivial PRs too;
 2. it is trivial, or it carries a review at content from an accepted source;
 3. it is trivial, or every review thread on it is resolved;
@@ -266,7 +264,7 @@ definition the CI `changes` gate uses. There is no second definition of "not cod
 form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the
 list changes.
 
-`scripts/devtool.sh enqueue-pr` calls the gate after its review-decision preflight and, unless `--force` skips
+`scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and, unless `--force` skips
 the check watch, again after it, and refuses on a non-zero exit with the gate's lines. Both are
 preflights, not queue guarantees:
 a state change after the read is not covered. A required status check is the documented next step if the
@@ -305,7 +303,7 @@ posted as the delegated record. Otherwise the gate asks for a review of the push
 
 Rounds inside `handle-pr-feedback` follow the hosted/delegated mix above. The gate decides whether the
 PR has enough: a delegated record at content is enough for an ordinary PR, while a high-risk PR also
-needs a hosted review at content; `scripts/devtool.sh enqueue-pr` refuses the rest.
+needs a hosted review at content; `enqueue-pr.sh` refuses the rest.
 
 ## Review rounds
 
@@ -337,7 +335,7 @@ request. Reply on each addressed thread with the commit or test that closes it a
 next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
 one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
 `CHANGES_REQUESTED` can now only come from a human reviewer or another bot, and is cleared by an explicit
-approving review or a dismissal from someone authorized to dismiss it. `scripts/devtool.sh enqueue-pr` refuses an
+approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
 observed `CHANGES_REQUESTED`.
 
 **Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts,
@@ -371,7 +369,7 @@ fixes.
 
 `scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing. Its `checks` array is the
 full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
-`pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/devtool.sh enqueue-pr`'s
+`pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
 `gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
 latest non-empty CodeRabbit review body or reviewed summary issue comment with parsed `findings`,
 `failed_pre_merge_checks`, and `at_head` (whether the review is for the snapshot head; a push leaves the older

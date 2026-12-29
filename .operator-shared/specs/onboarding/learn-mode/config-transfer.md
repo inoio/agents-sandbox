@@ -148,9 +148,9 @@ structural and secrecy checks.
   path refuses. Members must not overlap — one value set in two members, one ordered group split across them, or
   the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
   files is not a reviewed fact. The merged members are the candidate effect.
-- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`; declared on the policy's row beside its authorization and consent, so the three cannot drift) whose value the session
-  added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for the explicitly
-   consented additions and the unreviewed settings below; so does a user-tier path whose
+- **Integrity.** A path the policy compares (`CompareExact`, `CompareEndpoint`, `CompareOrderedGroup`; declared on the policy's row beside its authorization and consent, so the three cannot drift) whose value the session
+  added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for explicitly
+   consented additions and unreviewed settings without a fixed comparison; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
   digest of every node a pattern covered (`transfer.HeldPaths`), so a leaf removed below a `.**` pattern refuses
   too, without a name. `enabled_providers` and `disabled_providers` are compared like the other fixed groups:
@@ -160,7 +160,8 @@ structural and secrecy checks.
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
   below. An addition a consent covers is admitted. Choosing a subset of parts does not bypass these whole-unit
   refusals.
-- **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
+- **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back unless a fixed
+  endpoint comparison covers it. It is set
   aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
   its own. A table that only held such settings goes with them. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
   secret, or holds a credential of the unit shows as `<key N>`. The rest of a compared group that holds one (`mcp`) stays fixed, and removing one there
@@ -357,8 +358,8 @@ that names the host, asked at every import, never preselected by a saved pattern
   API host, else the reviewed SDK default host. claude-code's provider is `anthropic`. The id is matched as spelled. A
   provider outside the catalogue, or one without a fixed host, has none, local hosts included. Ports are not compared.
 - A non-empty value whose host Go cannot read is treated alike, since a JavaScript harness may still find one there.
-- The write-back needs no such rule: it holds a base URL fixed, and a new provider is consented with its host, skipped
-  by default.
+- Write-back compares a base URL with the baseline even when its path is unreviewed. Changing or adding an endpoint for an
+  existing provider refuses the whole unit. A new provider is consented with its host, skipped by default.
 
 ### OpenCode 2 native providers
 
@@ -370,9 +371,9 @@ provider key, and each `env` name is a reference like `{env:NAME}`, offered when
 (`azure-cognitive-services` for `azure`, `google-vertex-anthropic` for `google-vertex`), refuses as
 `ambiguous-document`; two members doing so split it.
 
-These rows serve the seed. The write-back treats the whole `providers` table as unreviewed: it saves no native setting
-and asks for none, since its consent, secret and baseline checks cover `provider.<id>` only. A model of a provider the
-table names is withheld, and removing a provisioned native path the policy compares refuses.
+These rows serve the seed. The write-back leaves the whole `providers` table out and saves no native setting or consent.
+Its `settings.baseURL` still has a fixed endpoint comparison: adding or changing it refuses the whole save, and removing a
+provisioned native path the policy compares refuses. A model of a provider the table names is withheld.
 
 ### Provider key headers
 

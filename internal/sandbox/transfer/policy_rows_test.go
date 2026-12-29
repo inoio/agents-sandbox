@@ -160,6 +160,30 @@ func TestRowTableLeavesOutThePolicyRowsMarksAsLeftOutDuringWriteBack(t *testing.
 	require.Equal(t, Unreviewed, writeBack.Disposition)
 }
 
+func TestRowTableOnlyComparesAnUnreviewedFixedEndpointDuringWriteBack(t *testing.T) {
+	t.Parallel()
+	unreviewedEndpoint := valueRow(func(*configdecode.TransferValue) Decision { return unreviewed() })
+	table := rowTable{rows: []policyRow{
+		row(unreviewedEndpoint, named("fixedEndpoint")).comparingEndpoint(),
+		row(unreviewedEndpoint, named("savedEndpoint")).comparingEndpoint().saved(),
+		row(unreviewedEndpoint, named("leftOutEndpoint")).comparingEndpoint().leftOut(),
+	}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "https://endpoint.example/x/y"}
+	context := &PolicyContext{Direction: TransferWriteBack}
+
+	for path, want := range map[string]Disposition{
+		"fixedEndpoint":   Allow,
+		"savedEndpoint":   Unreviewed,
+		"leftOutEndpoint": Unreviewed,
+	} {
+		decision := table.decide([]string{path}, node, context)
+		require.Equal(t, want, decision.Disposition, path)
+	}
+
+	seedDecision := table.decide([]string{"fixedEndpoint"}, node, &PolicyContext{Direction: TransferSeed})
+	require.Equal(t, Unreviewed, seedDecision.Disposition)
+}
+
 func TestRowTableLeavesASettingOutWithoutTransferContext(t *testing.T) {
 	table := rowTable{rows: []policyRow{row(boolRow, named("setting")).leftOut()}}
 	node := &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"}
@@ -211,8 +235,8 @@ func pinnedRow(candidate policyRow) string {
 		return pinned
 	}
 	pinned += ", " + map[CompareMode]string{
-		CompareExact: "exact", CompareOrderedGroup: "ordered group", CompareAppend: "append",
-		CompareHeld: "held", CompareElements: "elements", CompareNone: "",
+		CompareExact: "exact", CompareEndpoint: "endpoint", CompareOrderedGroup: "ordered group",
+		CompareAppend: "append", CompareHeld: "held", CompareElements: "elements", CompareNone: "",
 	}[candidate.compare]
 	if candidate.compareBelow {
 		pinned += " below"
@@ -258,7 +282,7 @@ var pinnedRows = map[string][]string{
 		"env: saved",
 		"env.ANTHROPIC_API_KEY: fixed, exact",
 		"env.ANTHROPIC_AUTH_TOKEN: fixed, exact",
-		"env.ANTHROPIC_BASE_URL: fixed, exact",
+		"env.ANTHROPIC_BASE_URL: fixed, endpoint",
 		"env.ANTHROPIC_CUSTOM_HEADERS: left out",
 		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|customHeadersHelper|proxyAuthHelper: left out",
 		"mcpServers.*.headersHelper: left out",
@@ -294,7 +318,7 @@ var pinnedRows = map[string][]string{
 		"model_providers: fixed",
 		"model_providers.*: fixed",
 		"model_providers.*.name: fixed",
-		"model_providers.*.base_url: fixed",
+		"model_providers.*.base_url: fixed, endpoint",
 		"model_providers.*.wire_api: fixed",
 		"model_providers.*.requires_openai_auth|supports_websockets: fixed",
 		"model_providers.*.request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms: fixed",
@@ -327,7 +351,7 @@ var pinnedRows = map[string][]string{
 		"provider.*.npm: fixed, exact",
 		"provider.*.name: saved",
 		"provider.*.options: saved",
-		"provider.*.options.baseURL: fixed, exact",
+		"provider.*.options.baseURL: fixed, endpoint",
 		"provider.*.options.apiKey: fixed, exact",
 		"provider.*.options.setCacheKey: saved",
 		"provider.*.options.headers: left out",
@@ -404,7 +428,7 @@ var pinnedRows = map[string][]string{
 		"providers.*.name: left out",
 		"providers.*.env: fixed, exact",
 		"providers.*.settings: left out",
-		"providers.*.settings.baseURL: fixed, exact",
+		"providers.*.settings.baseURL: fixed, endpoint",
 		"providers.*.settings.apiKey: fixed, exact",
 		"providers.*.settings.timeout|headerTimeout|chunkTimeout: left out",
 		"providers.*.settings.encoding: left out",

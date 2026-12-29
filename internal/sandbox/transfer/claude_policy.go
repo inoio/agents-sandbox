@@ -206,7 +206,7 @@ var claudeCodeRows = []policyRow{
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
+		comparingEndpoint().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
 	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)).leftOut(),
 
 	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)).leftOut(),
