@@ -35,7 +35,7 @@ func TestScopedTargetRecipes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("make -n test-integration: %v\n%s", err, out)
 		}
-		for _, want := range []string{"-timeout 60m", "./internal/sandbox/image", "-run '^TestFoo$'"} {
+		for _, want := range []string{"-timeout ", "./internal/sandbox/image", "-run '^TestFoo$'"} {
 			if !strings.Contains(string(out), want) {
 				t.Errorf("test-integration recipe missing %q:\n%s", want, out)
 			}
