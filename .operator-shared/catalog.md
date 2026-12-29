@@ -9,31 +9,31 @@
   - Description: This catalog.
   - Read If: Auto-injected.
 - `README.md`
-  - Description: Operator Memory overview and install.
+  - Description: Operator Memory overview.
   - Read If: Onboarding to Operator / setting up the plugin.
 
 ### `adr/` - Architecture decision records
 
 - `adr/0001-yaml-handling.md`
-  - Description: YAML write path (`oneyaml.dev/go`, `yaml/v4`) and 16 MiB cap on untrusted config/secret/snippet reads (`internal/configread`).
+  - Description: The YAML write path (`oneyaml.dev/go`, `yaml/v4`) and the 16 MiB cap on untrusted config/secret/snippet reads (`internal/configread`).
   - Read If: Changing `viperconfig.WriteSetting`, the YAML edit path, or the `configread` bound; `go.mod`'s YAML dependency; a `FuzzParseState` stability failure.
 - `adr/0002-rootless-docker-engine.md`
-  - Description: Rootless in-VM Docker as `dev`; pinned prerequisites.
+  - Description: Rootless in-VM Docker as `dev` instead of the root-equivalent `docker` group, and the prerequisites it pins.
   - Read If: Changing how the in-VM engine is installed, started, or reached (`dockerAdoptionBlock`, `detached/dockerd.go`); weighing podman or an authz proxy.
 - `adr/0003-warm-start-snapshots.md`
   - Description: Why project VMs cold-boot instead of warm-starting from snapshots/fork (#915), the measured cold path, and what would reopen it.
   - Read If: Considering snapshot warm start, pause/resume, or a kept-VM hot path; explaining why VMs are not snapshotted.
 - `adr/0004-local-secret-store.md`
-  - Description: File-backed host secret store default instead of the OS keyring, so literal secrets work headless and in CI.
+  - Description: The file-backed host secret store as default instead of the OS keyring, so literal secrets work headless and in CI.
   - Read If: Changing the secret-store backend, `runtime.ApplyHome`, or `MSB_SECRET_STORE`; a create failing with a D-Bus/Keychain error after 0.8.5.
 - `adr/TEMPLATE.md`
-  - Description: ADR template (Context / Options / Decision / Consequences).
+  - Description: Template for an ADR (Context / Options / Decision / Consequences).
   - Read If: Writing a new ADR.
 
 ### `guides/` - How-to and reference notes for this partition
 
 - `guides/adding-an-agent-profile.md`
-  - Description: New built-in agent profile checklist: image/tool tree, provisioning, read-back, update/TLS switches, drop-experimental bar.
+  - Description: Checklist for a new built-in agent profile: image/tool tree, provisioning, read-back, update/TLS switches, and the drop-experimental bar.
   - Read If: Adding or reviewing a profile (`ImageSpec`, `ProvisionRules`, `ReadBackPaths`, `SessionResumer`, `driver.Specs`); a missing setting or unsubstituted placeholder.
 - `guides/agent-link-opening.md`
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
@@ -84,13 +84,13 @@
   - Description: How a secret placeholder reaches the model transport, why every secret forwards it unchanged, and the retired `allow-placeholder-for` key.
   - Read If: Changing `BuildSecretsFromSpecs`, `AllowPlaceholderFor`, or placeholder passthrough; a request reaching an upstream with `$MSB_...`; the retired `allow-placeholder-for` key.
 - `guides/shell-portability.md`
-  - Description: Why the bash scripts must stay bash-3.2/BSD-portable on macOS: the tool survey, the `ci/check-shell-portability.sh` rule list, the judgement rules, and allow markers.
+  - Description: Why scripts stay bash-3.2/BSD-portable: survey, rules, allow markers.
   - Read If: Writing or reviewing a `*.sh` script (`timeout`, `sed -i`, `stat -c`, `grep -P`, `date -d`, `mapfile`, `local -A`, `EPOCHSECONDS`); a `make shell-portability` or `make shellcheck` finding; a macOS portability review round; adding a checker rule or a `portability:allow` marker.
 - `guides/test-and-check-performance.md`
-  - Description: Where test wall time goes, build cache variants, target compilation, slow-run diagnosis.
+  - Description: Where test wall time goes, how the build cache keys variants, which targets compile what, and how to diagnose a slow run.
   - Read If: Speeding up `make test`/`make check`; adding a test seam; changing a target's tags or `GOCACHE`; reading per-target timing.
 - `guides/vm-oom-crash-resilience.md`
-  - Description: MicroVM memory/disk/CPU limits, invisible OOMs, detect-and-propose path.
+  - Description: How the microVM enforces memory/disk/CPU limits, why an OOM is invisible, and the detect-and-propose path.
   - Read If: Working on OOM/crash handling or a limit raise; a metrics slot that stays unavailable; terminal corruption after an in-VM kill.
 
 ### `specs/` - System contracts for this partition
@@ -232,8 +232,12 @@
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
   - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
+- `plans/2026-12-29-root-own-tool-bin.md`
+  - Description: #1395 tool-tree ownership.
+  - Read If: `OwnedToolPaths`.
 
 ### `research/` - Findings on external tools and services
+
 - `research/coderabbit-oss-plan-limits.md`
   - Description: What CodeRabbit publishes about OSS star thresholds and the evidence that no star-to-limit mapping exists.
   - Read If: Asking about CodeRabbit review allowance; changing CodeRabbit settings or plan assumptions.
@@ -258,6 +262,3 @@
 - `research/release-binary-hardening.md`
   - Description: Sourced survey of Go release-binary hardening: trimpath/buildvcs/ldflags, why Go ignores SOURCE_DATE_EPOCH, CGO/reproducibility, the glibc floor.
   - Read If: Changing release build flags or workflow jobs; adding attestation/SBOM/signing; deciding the Zig glibc target or whether a property is achievable.
-- `plans/2026-12-29-root-own-tool-bin.md`
-  - Description: Plan for #1395 tool-tree ownership.
-  - Read If: `OwnedToolPaths` or `agentToolTreeCopy`.

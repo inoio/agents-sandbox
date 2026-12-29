@@ -671,6 +671,40 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 	return joinBlocks(parts...)
 }
 
+// validateOwnedToolPaths rejects an agent whose OwnedToolPaths would make the
+// render drop non-owned files or hand launcher binaries to dev: each path must
+// be a clean absolute path strictly below toolDir, must not be toolBin or an
+// ancestor of it, and paths must not duplicate or nest. Owned paths are only
+// supported for agents that bring no node stage, whose extra top-level
+// directories the renderer does not copy.
+func validateOwnedToolPaths(a agent.Agent) error {
+	owned := a.ImageSpec().OwnedToolPaths
+	if len(owned) == 0 {
+		return nil
+	}
+	if a.ImageSpec().RequiresNode {
+		return fmt.Errorf("agent %s: OwnedToolPaths is not supported with RequiresNode", a.Name())
+	}
+	prefix := toolDir + "/"
+	for i, ownedPath := range owned {
+		if ownedPath != path.Clean(ownedPath) || !strings.HasPrefix(ownedPath, prefix) || ownedPath == toolBin {
+			return fmt.Errorf("agent %s: owned tool path %q must be a clean path strictly below %s other than %s",
+				a.Name(), ownedPath, toolDir, toolBin)
+		}
+		if strings.HasPrefix(ownedPath, toolBin+"/") {
+			return fmt.Errorf("agent %s: owned tool path %q is inside the root-owned %s",
+				a.Name(), ownedPath, toolBin)
+		}
+		for _, other := range owned[:i] {
+			if other == ownedPath || strings.HasPrefix(ownedPath, other+"/") ||
+				strings.HasPrefix(other, ownedPath+"/") {
+				return fmt.Errorf("agent %s: owned tool paths %q and %q overlap", a.Name(), other, ownedPath)
+			}
+		}
+	}
+	return nil
+}
+
 // agentToolTreeCopy copies the agent's tool tree into the runner as root-owned,
 // except the paths the agent declares in ImageSpec.OwnedToolPaths, which are
 // copied --chown=dev:dev. For an agent with owned paths the renderer copies
