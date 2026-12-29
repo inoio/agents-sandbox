@@ -585,6 +585,51 @@ func TestOfferHomeWithoutHostCopyDropsAnAnswerThatWentStale(t *testing.T) {
 	}
 }
 
+func TestOfferHomeWithoutHostCopyDoesNotOverwriteAResetVolumeAnswer(t *testing.T) {
+	const resetVolume = "volume-reset-in-another-terminal"
+
+	run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
+		run.mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+			changeHomeState(t, func(cur *state.HomeState) {
+				cur.HomeVolume = resetVolume
+				cur.HostCopySettledVolume = resetVolume
+			})
+			return nil, nil
+		}
+	})
+
+	require.NoError(t, run.err)
+	assert.False(t, run.replaced)
+	assert.Empty(t, run.ui.ConfirmCalls)
+	assert.Contains(
+		t,
+		strings.Join(run.ui.WarnCalls, "\n"),
+		"home volume changed or was already settled before the question could be asked",
+	)
+	got := homeState(t)
+	assert.Equal(t, resetVolume, got.HomeVolume)
+	assert.Equal(t, resetVolume, got.HostCopySettledVolume)
+}
+
+func TestOfferHomeWithoutHostCopyDoesNotReopenAConcurrentlySettledVolume(t *testing.T) {
+	run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
+		run.ui.ConfirmErr = errors.New("unexpected question")
+		run.mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+			require.NoError(t, settleHostCopyVolume(hostCopyKey, hostCopyOldVolume, func(*state.HomeState) error {
+				return nil
+			}))
+			return nil, nil
+		}
+	})
+
+	require.NoError(t, run.err)
+	assert.Empty(t, run.ui.ConfirmCalls)
+	assert.Contains(t, strings.Join(run.ui.WarnCalls, "\n"), "was already settled before the question could be asked")
+	got := homeState(t)
+	assert.Equal(t, hostCopyOldVolume, got.HomeVolume)
+	assert.Equal(t, hostCopyOldVolume, got.HostCopySettledVolume)
+}
+
 func TestOfferHomeWithoutHostCopyDoesNotReuseAnInvalidatedQuestion(t *testing.T) {
 	_, ui := setupVolumeOpsFixtures(t)
 	ui.IsInteractiveResult = true
@@ -641,7 +686,7 @@ func TestForgetHostCopyAnswerWithoutStateWritesNone(t *testing.T) {
 func TestRecordHostCopyAnswerWithoutStateWritesNone(t *testing.T) {
 	setupVolumeOpsFixtures(t)
 
-	require.NoError(t, recordHostCopyAnswer(hostCopyKey, hostCopyOldVolume))
+	require.NoError(t, recordHostCopyAnswer(hostCopyKey, hostCopyOldVolume, nil))
 
 	_, err := state.ReadState(hostCopyKey)
 	require.ErrorIs(t, err, state.ErrStateNotFound)

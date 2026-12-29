@@ -90,7 +90,12 @@ func OfferHomeWithoutHostCopy(
 	ui.Infof("A new home volume starts from the image alone, without the copied settings and logins. " +
 		"A stopped project VM is removed, with anything installed in it.")
 	pending := openQuestionPrefix + rand.Text()
-	if err = recordHostCopyAnswer(k, pending); err != nil {
+	if err = recordHostCopyAnswer(k, pending, &old); errors.Is(err, errHostCopyAnswerDropped) {
+		ui.Warnf(
+			"The home volume changed or was already settled before the question could be asked; run again to check the current volume.",
+		)
+		return HomeWithoutHostCopyResult{}, nil
+	} else if err != nil {
 		return HomeWithoutHostCopyResult{}, err
 	}
 	ui.DiscardTypeAhead()
@@ -235,11 +240,16 @@ func settleHostCopyVolume(k state.Key, volumeName string, guard func(*state.Home
 // ForgetHostCopyAnswer marks the project's home volume as one that may hold a
 // host copy. A run that copies host config calls it before it writes.
 func ForgetHostCopyAnswer(k state.Key) error {
-	return recordHostCopyAnswer(k, "")
+	return recordHostCopyAnswer(k, "", nil)
 }
 
-func recordHostCopyAnswer(k state.Key, settledVolume string) error {
+func recordHostCopyAnswer(k state.Key, settledVolume string, expectedHomeVolume *string) error {
 	if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if expectedHomeVolume != nil &&
+			(cur.HomeVolume != *expectedHomeVolume || cur.HostCopySettledVolume == *expectedHomeVolume) {
+			// gomutants:disable-next-line RETURN_TRUE reason="WithHomeState writes nothing when its callback returns an error"
+			return false, errHostCopyAnswerDropped
+		}
 		// gomutants:disable-next-line EXPRESSION_REMOVE reason="writing back an unchanged mark leaves the same state on disk"
 		if !exists || cur.HostCopySettledVolume == settledVolume {
 			return false, nil
