@@ -62,3 +62,29 @@ func TestStepAssertClaudeSettingsInNewHomeFailsWhenSettingsAreMissing(t *testing
 		})
 	}
 }
+
+func TestClearedLineTerminalEmptiesTheInputLineBeforeEachWrite(t *testing.T) {
+	recorder := &writeRecorder{}
+	terminal := clearedLineTerminal{recorder}
+
+	for range 2 {
+		if err := terminal.Write([]byte("/effort high")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	if got, want := recorder.written, "\x15/effort high\x15/effort high"; got != want {
+		t.Errorf("written = %q, want %q", got, want)
+	}
+}
+
+type writeRecorder struct {
+	echoTerminal
+
+	written string
+}
+
+func (recorder *writeRecorder) Write(input []byte) error {
+	recorder.written += string(input)
+	return nil
+}
