@@ -130,6 +130,8 @@ func (claudeCodePolicy) Consent(
 	return claudeCodeTable.consentFor(claudeCodeTable.receiver, keyPath, node, ctx)
 }
 
+func (claudeCodePolicy) Dependencies([]string) [][]string { return nil }
+
 // UnitFiles lists the files claude-code reads: settings.json.
 func (claudeCodePolicy) UnitFiles() []string { return claudeCodeConfigUnit().HomePaths() }
 
@@ -224,12 +226,12 @@ var claudeCodeRows = []policyRow{
 		credentialHelper,
 		named(claudeMarketplaces...), anyKey, named("source"), named("plugins"), named(keyHeadersHelper),
 	).leftOut(),
-	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
-	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
-	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
-	row(nil, named(claudeMCPServers)),
-	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
-	rowAndBelow(nil, named(claudeMCPServers), anyKey),
+	unreviewedRowAndBelow(named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
+	unreviewedRowAndBelow(named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
+	unreviewedRowAndBelow(named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
+	unreviewedRow(named(claudeMCPServers)),
+	unreviewedRow(named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
+	unreviewedRowAndBelow(named(claudeMCPServers), anyKey),
 }
 
 // reviewedSwitchRow admits an on/off value and leaves any other to the user

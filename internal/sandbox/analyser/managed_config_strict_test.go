@@ -204,6 +204,8 @@ base_url = "https://new.corp.example/v1"
 }
 
 func TestStrictCodexModelWriteBackRequiresProfileRoutingToStayAtBaseline(t *testing.T) {
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
 	const baseline = `model = "gpt-5"
 profile = "work"
 model_provider = "corp"
@@ -246,7 +248,9 @@ headers_helper = "/bin/profile-otel-token"
 			)
 			require.NoError(t, err)
 
-			require.False(t, facts.codexModelProviderHoldsBaseline(currentDocument, []string{"model"}))
+			require.False(t, facts.holdsDependenciesAtBaseline(
+				currentDocument, policy.Dependencies([]string{"model"}),
+			))
 		})
 	}
 }
@@ -368,7 +372,11 @@ model_provider = "openai"
 			)
 			require.NoError(t, err)
 
-			require.Equal(t, test.want, facts.codexModelProviderHoldsBaseline(current, test.change))
+			policy, ok := transfer.WriteBackPolicyFor(test.agent)
+			require.True(t, ok)
+			require.Equal(t, test.want, facts.holdsDependenciesAtBaseline(
+				current, policy.Dependencies(test.change),
+			))
 		})
 	}
 }
