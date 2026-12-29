@@ -901,14 +901,38 @@ func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
 		{name: "nested", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes/sub"}},
 		{name: "with node", owned: []string{"/opt/agents-sandbox/hermes"}, node: true},
 	}
-	for _, tc := range tests {
+}
+
+// TestRenderDockerfileRejectsInvalidOwnedToolPaths guards the ownership
+// contract on OwnedToolPaths at the render entry point.
+func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
+	for _, tc := range invalidOwnedToolPathsTestCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
 			if _, err := RenderDockerfile(stub, testAgentVersion, nil, dockerOff); err == nil {
 				t.Errorf("RenderDockerfile accepted OwnedToolPaths %v; want an error", tc.owned)
 			}
-			if got := PlanImageError(t, stub); got == nil {
-				t.Errorf("PlanImage accepted OwnedToolPaths %v; want an error", tc.owned)
+		})
+	}
+}
+
+// renderBuildPlanError runs renderBuildPlan and returns its error, so the
+// build-plan path's validation can be compared with RenderDockerfile's.
+func renderBuildPlanError(t *testing.T, a agent.Agent) error {
+	t.Helper()
+	_, err := renderBuildPlan(a, parseProjectDockerfile(nil), dockerOff, testAgentVersion, testAgentVersion)
+	return err
+}
+
+// TestRenderBuildPlanRejectsInvalidOwnedToolPaths guards the ownership contract
+// on OwnedToolPaths at the build-plan entry point: the same invalid shapes the
+// render refuses must fail the build plan too.
+func TestRenderBuildPlanRejectsInvalidOwnedToolPaths(t *testing.T) {
+	for _, tc := range invalidOwnedToolPathsTestCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
+			if got := renderBuildPlanError(t, stub); got == nil {
+				t.Errorf("renderBuildPlan accepted OwnedToolPaths %v; want an error", tc.owned)
 			}
 		})
 	}
