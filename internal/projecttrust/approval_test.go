@@ -850,9 +850,10 @@ func TestGroupApprovalSurfacesRootStateErrors(t *testing.T) {
 	require.NoError(t, err)
 	testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "schema: [not-valid")
 
-	foundBefore, _, err := LoadGroupApproval(groupDir)
+	approvalBefore, foundBefore, err := LoadGroupApproval(groupDir)
 	require.ErrorIs(t, err, state.ErrStateUnparsable)
-	require.Zero(t, foundBefore)
+	require.False(t, foundBefore)
+	require.Empty(t, approvalBefore.Digest)
 	require.ErrorIs(t, RecordGroupApproval(groupDir, projection), state.ErrStateUnparsable)
 }
 
@@ -878,6 +879,18 @@ func TestApproveGroupRefusesWithoutTerminalOrOnDecline(t *testing.T) {
 	_, found, loadErr = LoadGroupApproval(groupDir)
 	require.NoError(t, loadErr)
 	require.False(t, found)
+}
+
+func TestLoadGroupApprovalWithoutARecordedApprovalReportsNotFound(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+
+	approval, found, err := LoadGroupApproval(groupDir)
+
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, approval.Digest)
 }
 
 func TestGroupApprovalIsKeyedByCanonicalGroupDir(t *testing.T) {

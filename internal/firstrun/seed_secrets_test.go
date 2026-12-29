@@ -115,3 +115,31 @@ func TestOfferableSecretsSkipsANameAProjectGroupOwns(t *testing.T) {
 
 	require.Empty(t, offer)
 }
+
+// Every ownership or scope declaration keeps a matching name from being
+// offered as a created secret.
+func TestOfferableSecretsSkipsANameADeclarationForbids(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	//exhaustruct:ignore // the offer filter reads only the paths and the environment
+	run := seedRun{
+		paths: configpaths.Get(), slug: "widget-abc",
+		lookupEnv: hostEnvironment(map[string]string{"SHARED": hostSecretValue}),
+	}
+	secret := transfer.MissingSecret{
+		EnvVar: "SHARED", Host: "a.example.com", HeaderFields: nil, Path: nil,
+	}
+	for name, declared := range map[string]envsecret.TransferDeclarations{
+		"header bound": {
+			HeaderBound: map[string]envsecret.HeaderScope{
+				"SHARED": {Hosts: []string{"a.example.com"}, Fields: []string{"authorization"}},
+			},
+		},
+		"project owned": {ProjectOwned: map[string]bool{"SHARED": true}},
+		"group owned":   {GroupOwned: map[string]bool{"SHARED": true}},
+		"any host":      {AnyHost: map[string]bool{"SHARED": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Empty(t, run.offerableSecrets([]transfer.MissingSecret{secret}, declared))
+		})
+	}
+}
