@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+)
+
+func completionUI(t *testing.T) *termiotest.Mock {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	return &ui
+}
+
+func parseCompletionOutput(t *testing.T, out string) ([]string, cobra.ShellCompDirective) {
+	t.Helper()
+	trimmed := strings.TrimSuffix(out, "\n")
+	if trimmed == "" {
+		t.Fatal("empty completion output")
+	}
+	lines := strings.Split(trimmed, "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, ":") {
+		t.Fatalf("completion output last line = %q, want :<directive>", last)
+	}
+	value, err := strconv.Atoi(strings.TrimPrefix(last, ":"))
+	if err != nil {
+		t.Fatalf("parse completion directive %q: %v", last, err)
+	}
+	candidates := lines[:len(lines)-1]
+	return candidates, cobra.ShellCompDirective(value)
+}
+
+func runCompletionWithUI(
+	t *testing.T,
+	ui *termiotest.Mock,
+	args ...string,
+) ([]string, cobra.ShellCompDirective, error) {
+	t.Helper()
+	root := buildRootCmd(ui)
+	root.SetArgs(append([]string{cobra.ShellCompRequestCmd}, args...))
+	err := root.Execute()
+	candidates, directive := parseCompletionOutput(t, ui.StdOutBuffer.String())
+	return candidates, directive, err
+}
+
+func runCompletion(t *testing.T, args ...string) ([]string, cobra.ShellCompDirective) {
+	t.Helper()
+	ui := completionUI(t)
+	candidates, directive, err := runCompletionWithUI(t, ui, args...)
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	return candidates, directive
+}
+
+func assertCompletions(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	gotSorted := slices.Clone(got)
+	wantSorted := slices.Clone(want)
+	slices.Sort(gotSorted)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotSorted, wantSorted) {
+		t.Errorf("completions = %v, want %v", got, want)
+	}
+}
+
+func TestCompletionPreflightIsolation(t *testing.T) {
+	stubPrepare := func(t *testing.T) {
+		t.Helper()
+		old := prepareMSBRuntime
+		prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+			t.Fatal("completion must not prepare the msb runtime")
+			return nil
+		}
+		t.Cleanup(func() { prepareMSBRuntime = old })
+	}
+
+	t.Run("__complete works outside a git checkout", func(t *testing.T) {
+		ui := completionUI(t)
+		t.Chdir(t.TempDir())
+		stubPrepare(t)
+
+		candidates, directive, err := runCompletionWithUI(t, ui, "--log-level", "")
+		if err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		assertCompletions(t, candidates, "error", "warning", "info", "verbose")
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("directive = %v, want NoFileComp", directive)
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run("completion "+shell, func(t *testing.T) {
+			ui := completionUI(t)
+			t.Chdir(t.TempDir())
+			stubPrepare(t)
+
+			root := buildRootCmd(ui)
+			root.SetArgs([]string{"completion", shell})
+			if err := root.Execute(); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if !strings.Contains(ui.StdOutBuffer.String(), cobra.ShellCompRequestCmd) {
+				t.Error("rendered completion script must reference __complete")
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+func TestCompletionEnumFlags(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "root log level",
+			args: []string{"--log-level", ""},
+			want: []string{"error", "warning", "info", "verbose"},
+		},
+		{
+			name: "run inherited log level",
+			args: []string{"run", "--log-level", ""},
+			want: []string{"error", "warning", "info", "verbose"},
+		},
+		{
+			name: "sandbox run inherited log level",
+			args: []string{"sandbox", "run", "--log-level", ""},
+			want: []string{"error", "warning", "info", "verbose"},
+		},
+		{
+			name: "format json",
+			args: []string{"list", "--format", ""},
+			want: []string{"json"},
+		},
+		{
+			name: "network values",
+			args: []string{"run", "--network", ""},
+			want: []string{"public", "private", "host", "none"},
+		},
+		{
+			name: "network comma continuation",
+			args: []string{"run", "--network", "public,pr"},
+			want: []string{"public,private"},
+		},
+		{
+			name: "network repeated excludes selected",
+			args: []string{"run", "--network", "public", "--network", ""},
+			want: []string{"private", "host", "none"},
+		},
+		{
+			name: "notify values",
+			args: []string{"run", "--notify="},
+			want: []string{"on", "off", "desktop", "audio"},
+		},
+		{
+			name: "upgrade channel values",
+			args: []string{"upgrade", "--channel", ""},
+			want: []string{"stable", "canary"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidates, directive := runCompletion(t, test.args...)
+			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+}

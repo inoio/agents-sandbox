@@ -137,6 +137,9 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 	projectPaths := func() configpaths.ConfigPaths { return configpaths.Get() }
 
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if isCompletionCommand(cmd) {
+			return nil
+		}
 		// Config stays on the repo slug: the per-slug user config dir is shared by
 		// every clone of one origin, so it must not follow the checkout slug. A
 		// bare root before its config migration is the one exception, resolved by
@@ -198,6 +201,8 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 	rootCmd.AddCommand(buildDFCmd(ui))
 	rootCmd.AddCommand(buildStorageCmd(ui))
 	rootCmd.AddCommand(buildStateCmd(ui))
+
+	registerCompletionFunctions(rootCmd)
 
 	rootCmd.SetOut(ui.StdOut())
 	rootCmd.SetErr(ui.StdErr())
