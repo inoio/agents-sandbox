@@ -5,6 +5,11 @@ import (
 	"fmt"
 )
 
+// ErrHomeStateRead marks a transaction that failed while reading the persisted
+// home state, before fn ran. Callers can distinguish it from errors returned by
+// fn or by the state write.
+var ErrHomeStateRead = errors.New("read state for transaction")
+
 // WithHomeState holds the (slug, agent) home lock across read -> fn -> one
 // write, so no caller can pick the wrong lock or forget it. It is the single
 // locked transaction primitive for a project's HomeState; every mutation goes
@@ -43,7 +48,7 @@ func homeStateTxn(k Key, fn func(cur *HomeState, exists bool) (write bool, err e
 	if err != nil {
 		repairable := errors.Is(err, ErrStateNotFound) || (repair && errors.Is(err, ErrStateUnparsable))
 		if !repairable {
-			return fmt.Errorf("read state for transaction: %w", err)
+			return fmt.Errorf("%w: %w", ErrHomeStateRead, err)
 		}
 		cur, exists = new(HomeState), false
 	}

@@ -3,6 +3,7 @@ package prepare
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -75,10 +76,23 @@ func beginPendingLiveModify(
 		return true, nil
 	})
 	if err != nil {
+		if errors.Is(err, state.ErrHomeStateRead) {
+			return "", false, fmt.Errorf(
+				"pending live %s modify: %w: %w; re-run to plan the live modification against the current state",
+				kind,
+				vm.ErrLiveModifyBasisChanged,
+				err,
+			)
+		}
 		return "", false, err
 	}
 	if !wrote {
-		return "", false, fmt.Errorf("pending live %s modify: %w", kind, state.ErrStateNotFound)
+		return "", false, fmt.Errorf(
+			"pending live %s modify: %w: %w; re-run to plan the live modification against the current state",
+			kind,
+			vm.ErrLiveModifyBasisChanged,
+			state.ErrStateNotFound,
+		)
 	}
 	return token, resumed, nil
 }
