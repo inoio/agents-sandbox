@@ -20,7 +20,7 @@ var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: false, Heade
 // agent config where the harness has a reviewed transfer policy. A harness
 // without one has the default copy, which may write it.
 func StepAssertNoStrictManagedConfig() Step {
-	return AsCheck(Step{Name: "a strict replay writes no managed config", Run: func(c *Context) error {
+	return AsCheck(Step{Name: "the per-slug scope holds no managed agent config", Run: func(c *Context) error {
 		if _, reviewed := transfer.PolicyFor(c.Agent); !reviewed {
 			return nil
 		}
@@ -40,7 +40,8 @@ func StepAssertNoStrictManagedConfig() Step {
 }
 
 // configLearnJourney is the `config learn` journey: it replays a recorded
-// learning session whose owning process is gone.
+// learning session whose owning process is gone. opencode2's real Later session
+// replay is covered by laterConfigLearnJourney instead.
 //
 // There is no `volume create`, and `volume reset`/`migrate`/`edit` all replace an
 // existing home volume, so the only way to obtain the real home volume the
@@ -53,7 +54,7 @@ func StepAssertNoStrictManagedConfig() Step {
 // StepSeedLearnSession to copy.
 var configLearnJourney = Journey{
 	Name:      "config-learn-replay",
-	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("replay")),

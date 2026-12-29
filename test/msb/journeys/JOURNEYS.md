@@ -118,12 +118,13 @@ Scenario: strict-upgrade-from-default-copy
 
 ## config-learn-replay
 
-Runs on: opencode2, pi, oh-my-pi, codex
+Runs on: pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
+- opencode2: opencode2's real Later session replay is driven by later-config-learn
 
 ```gherkin
 Scenario: config-learn-replay
@@ -144,7 +145,61 @@ Scenario: config-learn-replay
   # check
   Then the per-slug scope holds the learned credential
   # check
-  And a strict replay writes no managed config
+  And the per-slug scope holds no managed agent config
+  # check
+  And the learn artefact is deleted
+  # check
+  And the learn session record is cleared
+```
+
+## later-config-learn
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the Later-then-`config learn` journey drives opencode2; the other harnesses replay through config-learn-replay
+
+```gherkin
+Scenario: later-config-learn
+  Given a harness that writes its provider config gets a project of its own (later)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the provider is configured inside the VM
+  And the per-slug scope is recorded before the run
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  Then a learning session with its capture is recorded for review
+  When the user answers the exit prompt with Discard
+  # check
+  Then the learn session record is cleared
+  # check
+  And the learn artefact is deleted
+  # check
+  And the per-slug scope holds no learned credential
+  # check
+  And the per-slug scope holds no managed agent config
+  # check
+  And the per-slug scope is unchanged
+  When the user runs `agents-sandbox config learn`
+  # check
+  Then config learn reports no learning session to review
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Later
+  Then a learning session with its capture is recorded for review
+  When the user runs `agents-sandbox config learn`
+  And the user applies every proposal
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug scope holds no managed agent config
   # check
   And the learn artefact is deleted
   # check

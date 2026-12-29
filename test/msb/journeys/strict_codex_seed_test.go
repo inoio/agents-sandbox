@@ -261,8 +261,8 @@ func TestStepAssertCodexKeySecretReadsTheScope(t *testing.T) {
 	if err = os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	testutil.WriteFile(t, dir, "env.secret.yaml", codexSeedKeyVariable+":\n  value: v\n  host: "+
-		codexSeedGatewayHost+"\n  header_fields: [authorization]\n")
+	testutil.WriteFile(t, dir, "env.secret.yaml", codexSeedKeyVariable+":\n  value: "+
+		codexSeedKeyValue+"\n  host: "+codexSeedGatewayHost+"\n  header_fields: [authorization]\n")
 	if err = step.Run(c); err != nil {
 		t.Errorf("scoped secret: %v", err)
 	}

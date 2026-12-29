@@ -322,6 +322,7 @@ func StepAssertStrictSeedScope() Step {
 				}
 				return assertSecretScope(dir, scopeExpectation{
 					envVar:       strictSeedTokenEnvVar,
+					value:        strictSeedTokenValue,
 					hosts:        []string{strictSeedGitHubHost},
 					headerFields: []string{"authorization"},
 					configKeys:   nil,
