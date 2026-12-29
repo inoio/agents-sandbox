@@ -1904,6 +1904,25 @@ func TestPairingOrdersEqualTimestampEventsByKind(t *testing.T) {
 		}
 	})
 
+	t.Run("head move at the trigger's timestamp records the new head", func(t *testing.T) {
+		charged, pending, err := pairChargedTriggers(
+			[]trigger{{at: at, url: "a"}},
+			[]gh.Review{coderabbitReview("COMMENTED", "body", at, diffB)},
+			nil,
+			[]timelineEvent{
+				coderabbitHeadMoveEvent("committed", at.Add(-10*time.Minute), diffA),
+				coderabbitHeadMoveEvent("committed", at, diffB),
+			},
+			cutoff,
+		)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "a" || len(pending) != 0 {
+			t.Errorf("charged = %+v, pending = %+v, want trigger a charged", charged, pending)
+		}
+	})
+
 	t.Run("notice at the trigger's timestamp clears it", func(t *testing.T) {
 		charged, pending, err := pairChargedTriggers(
 			[]trigger{{at: at, url: "a"}},

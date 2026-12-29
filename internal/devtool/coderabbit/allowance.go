@@ -349,8 +349,8 @@ func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (
 type pullRequestEventKind int
 
 const (
-	pullRequestEventTrigger pullRequestEventKind = iota
-	pullRequestEventMove
+	pullRequestEventMove pullRequestEventKind = iota
+	pullRequestEventTrigger
 	pullRequestEventNotice
 	pullRequestEventReview
 	pullRequestEventReviewedNotice
