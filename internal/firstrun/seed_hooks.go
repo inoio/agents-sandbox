@@ -1,7 +1,6 @@
 package firstrun
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -23,9 +22,10 @@ type HookOffer struct {
 	// Needs names, per runnable hook, what it uses that the sandbox will not
 	// have. A hook without an entry is not thereby known to work.
 	Needs map[transfer.Hook]hookcheck.Needs
-	// GroupOnlyVariables name variables only an approved project group
-	// supplies, which the shared per-slug hooks do not see outside that group.
-	GroupOnlyVariables []string
+	// GroupOnlyVariables name, per runnable hook, the variables only an
+	// approved project group supplies, which the shared per-slug hooks do not
+	// see outside that group. Sorted; a hook reading none has no entry.
+	GroupOnlyVariables map[transfer.Hook][]string
 	// NeedsNode are the runnable hooks that need node, which the default image
 	// lacks.
 	NeedsNode []transfer.Hook
@@ -77,7 +77,7 @@ func (run seedRun) offerMemberHooks(
 		Runnable:           review.Runnable,
 		Blocked:            review.Blocked,
 		Needs:              needs,
-		GroupOnlyVariables: slices.Sorted(maps.Keys(groupOnly)),
+		GroupOnlyVariables: groupOnly,
 		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
 		TurnedOffOnHost:    false,
 	}

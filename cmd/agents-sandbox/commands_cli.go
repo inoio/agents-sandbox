@@ -435,7 +435,6 @@ func selectRunnableHooks(ui termio.Prompter, offer firstrun.HookOffer) ([]transf
 		}
 	}
 	lines = append(lines, needHints(needs)...)
-	lines = append(lines, groupOnlyVariableLines(offer.GroupOnlyVariables)...)
 	if scripts {
 		lines = append(lines, "The scripts they call are copied from ~/"+texts.scriptsDir+"/. "+
 			"Their content is not shown, and only common needs of shell scripts are checked: "+
@@ -517,9 +516,7 @@ func chooseEachHook(ui termio.Confirmer, offer firstrun.HookOffer) []transfer.Ho
 // runnableHookLines name a hook that can run and what it will miss.
 func runnableHookLines(offer firstrun.HookOffer, hook transfer.Hook) []string {
 	lines := []string{"  " + hookLine(hook)}
-	if len(offer.GroupOnlyVariables) > 0 {
-		lines = append(lines, groupOnlyVariableLines(offer.GroupOnlyVariables)...)
-	}
+	lines = append(lines, groupOnlyVariableLines(offer.GroupOnlyVariables[hook])...)
 	if needed, found := offer.Needs[hook]; found {
 		lines = append(lines, needLines(hook, needed, hookTextsOf(offer.Agent))...)
 	}

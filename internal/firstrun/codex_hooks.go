@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,7 +137,7 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		Runnable:           review.Runnable,
 		Blocked:            review.Blocked,
 		Needs:              needs,
-		GroupOnlyVariables: slices.Sorted(maps.Keys(groupOnly)),
+		GroupOnlyVariables: groupOnly,
 		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
 		TurnedOffOnHost:    sources.turnedOff,
 	}, opts)

@@ -12,16 +12,16 @@ import (
 )
 
 // hookNeeds names, per hook, what it uses that neither the image nor the
-// configured environment provides. The second map holds the variables the
-// hook uses that only an approved project group supplies: the installed hooks
-// live in the per-slug scope every clone of this repo slug reads, while the
-// group belongs to the initiating clone.
+// configured environment provides. The second map holds, per hook, the
+// variables it uses that only an approved project group supplies: the
+// installed hooks live in the per-slug scope every clone of this repo slug
+// reads, while the group belongs to the initiating clone.
 func (run seedRun) hookNeeds(
 	document *configdecode.TransferDocument, hooks []transfer.Hook,
-) (map[transfer.Hook]hookcheck.Needs, map[string]bool) {
+) (map[transfer.Hook]hookcheck.Needs, map[transfer.Hook][]string) {
 	provided, groupOnly := run.providedVariables(document)
 	needed := map[transfer.Hook]hookcheck.Needs{}
-	groupVars := map[string]bool{}
+	groupVars := map[transfer.Hook][]string{}
 	for _, hook := range hooks {
 		var needs hookcheck.Needs
 		// The command of a script call holds literal words only.
@@ -30,10 +30,14 @@ func (run seedRun) hookNeeds(
 		} else {
 			needs = run.hookScripts.agent.CommandNeeds(hook.Command)
 		}
+		var names []string
 		for _, name := range needs.Variables {
 			if groupOnly[name] {
-				groupVars[name] = true
+				names = append(names, name)
 			}
+		}
+		if len(names) > 0 {
+			groupVars[hook] = names
 		}
 		needs.Variables = slices.DeleteFunc(needs.Variables, func(name string) bool {
 			return provided[name]
@@ -47,46 +51,48 @@ func (run seedRun) hookNeeds(
 
 // providedVariables are the names the sandbox gets from the env and secret
 // files of every scope (including project groups) and from the env table of
-// the imported settings. The second set holds names that an approved project
-// group supplies and no other scope does.
+// the imported settings. Both sets come from merged loads so cross-scope
+// precedence matches the launch loader: provided is the full scope chain, and
+// groupOnly is what only that chain supplies beyond the non-group scopes and
+// the imported env table.
 func (run seedRun) providedVariables(document *configdecode.TransferDocument) (map[string]bool, map[string]bool) {
-	provided := map[string]bool{}
-	groupOnly := map[string]bool{}
-	for _, scope := range configpaths.ConfigScopesWithGroups(run.paths, run.slug) {
-		names := run.scopeVariableNames(scope)
-		for _, name := range names {
-			provided[name] = true
-			if scope.Kind == configpaths.ScopeGroup {
-				groupOnly[name] = true
-			}
-		}
-		if scope.Kind != configpaths.ScopeGroup {
-			for _, name := range names {
-				delete(groupOnly, name)
-			}
-		}
-	}
+	all, _ := envsecret.LoadEnvAndSecrets(
+		termio.DiscardLogger(),
+		configpaths.ConfigScopesWithGroups(run.paths, run.slug),
+		nil,
+	)
+	nonGroup, _ := envsecret.LoadEnvAndSecrets(
+		termio.DiscardLogger(),
+		configpaths.ConfigScopes(run.paths, run.slug),
+		nil,
+	)
+	provided := variableNames(all)
+	nonGroupNames := variableNames(nonGroup)
 	for _, member := range document.Root.Members {
 		if member.Key == "env" {
 			for _, variable := range member.Value.Members {
 				provided[variable.Key] = true
-				delete(groupOnly, variable.Key)
+				nonGroupNames[variable.Key] = true
 			}
+		}
+	}
+	groupOnly := map[string]bool{}
+	for name := range provided {
+		if !nonGroupNames[name] {
+			groupOnly[name] = true
 		}
 	}
 	return provided, groupOnly
 }
 
-// scopeVariableNames are the env and secret variable names one scope provides.
-// A file that does not load provides nothing, and the seed reports it.
-func (run seedRun) scopeVariableNames(scope configpaths.ConfigScope) []string {
-	loaded, _ := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), []configpaths.ConfigScope{scope}, nil)
-	names := make([]string, 0, len(loaded.Vars)+len(loaded.Secrets))
+// variableNames are the env and secret variable names a merged load provides.
+func variableNames(loaded envsecret.EnvSecrets) map[string]bool {
+	names := make(map[string]bool, len(loaded.Vars)+len(loaded.Secrets))
 	for name := range loaded.Vars {
-		names = append(names, name)
+		names[name] = true
 	}
 	for _, secret := range loaded.Secrets {
-		names = append(names, secret.EnvVar)
+		names[secret.EnvVar] = true
 	}
 	return names
 }
