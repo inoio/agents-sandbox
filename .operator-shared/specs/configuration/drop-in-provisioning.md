@@ -48,6 +48,9 @@ under `--dry-run-vm`):
   startup, then clears it again when VM ensure succeeds and before setup writes config (`volume.ForgetHostCopyAnswer`).
   The first clear fails before VM startup when it cannot be written; the second prevents a concurrent switch-off decline
   during VM startup from settling the volume before this run copies host config.
+- Before the question opens, the `asked:<token>` marker is written under the home-state lock only if the current
+  `HomeVolume` still matches the volume captured for the offer and `HostCopySettledVolume` does not already name that
+  volume; otherwise the offer is dropped without prompting.
 - The question is asked only while no VM of the project is active; a stopped VM has no clients. A running VM, one whose
   status cannot be read, a missing operator (`IsInteractive`, so `--yes` does not answer), and a learning session in the
   state, which a reset would discard, leave a warning, and nothing is recorded.
