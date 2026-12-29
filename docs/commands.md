@@ -717,6 +717,10 @@ agents-sandbox completion powershell
 agents-sandbox completion zsh
 ```
 
+Completion also completes argument and flag values: agent profiles, sandbox, volume, and
+image names, project targets, enumerated flag values, and path values. Completion works
+from any directory and does not run the project preflight.
+
 ---
 
 ### image
