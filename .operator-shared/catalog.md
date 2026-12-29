@@ -238,9 +238,6 @@
   - Read If: Executing or resuming #1123; re-verifying or extending an agent's `LoginHosts`; running the manual forced-refresh test under a learned lock.
 
 
-- `plans/2026-12-29-root-own-tool-bin.md`
-  - Description: #1395 tool-tree ownership.
-  - Read If: `OwnedToolPaths`.
 
 ### `research/` - Findings on external tools and services
 

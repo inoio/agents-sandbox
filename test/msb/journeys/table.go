@@ -23,6 +23,7 @@ var Journeys = []Journey{
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
 	notifyJourney,
+	hermesToolOwnershipJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -132,6 +133,11 @@ var Exemptions = map[string]map[string]string{
 		map[string]string{
 			opencodeAgentName: "opencode exposes a session event stream too; the journey drives opencode2 first (#791)",
 		},
+	),
+	hermesToolOwnershipJourney.Name: exemptionsFor(
+		hermesToolOwnershipJourney,
+		"the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests",
+		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(
 		exposedLoginKeyJourney, exposedLoginKeyReason, nil,

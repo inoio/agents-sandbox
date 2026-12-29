@@ -223,6 +223,9 @@ func renderBuildPlan(
 	if err := project.reservedError(); err != nil {
 		return buildPlan{}, err
 	}
+	if err := validateOwnedToolPaths(a); err != nil {
+		return buildPlan{}, err
+	}
 	return validBuildPlan(a, project, docker, agentVersion, identityVersion), nil
 }
 
