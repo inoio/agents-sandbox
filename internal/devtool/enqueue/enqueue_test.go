@@ -1444,6 +1444,23 @@ func TestRunManualStack(t *testing.T) {
 		}
 	})
 
+	t.Run("merged PR head branch read failure refuses", func(t *testing.T) {
+		fake := newMulti([]int{41},
+			stateRoute(41, "MERGED"),
+			newRoute(
+				containsArgs("pr view 41 --json headRefName"),
+				failResult(7, "gh: branch failed after merge\n"),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: branch failed after merge")
+		assertNotContains(t, "stdout", result.stdout, "stack landed: 41")
+	})
+
 	t.Run("already merged PR is skipped without a queue wait", func(t *testing.T) {
 		fake := newMulti([]int{41, 42},
 			stateRoute(41, "MERGED"),
@@ -1538,6 +1555,7 @@ func TestRunManualStack(t *testing.T) {
 			headRoute(41, "a41"),
 			headRoute(42, "b42"),
 			queueRoute(41, queuedOpen, mergedQueue),
+			queueRoute(42, mergedQueue),
 			newRoute(
 				containsArgs("/pulls/42/merge-async"),
 				failResult(1, "gh: merge refused\n"),
@@ -1557,6 +1575,9 @@ func TestRunManualStack(t *testing.T) {
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
 			t.Errorf("retargeted base was not restored: %v", fake.joinedCalls())
+		}
+		if fake.hasCall("-F n=42") {
+			t.Errorf("upper PR was polled after its failed enqueue: %v", fake.joinedCalls())
 		}
 	})
 
@@ -1775,8 +1796,9 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 			branchRoute(41, "feat-a"),
 			branchRoute(42, "feat-b"),
 			headRoute(41, "a41"),
-			// The post-retarget watch reads the head before and after, and the
-			// head moves between them; verification then reads it again.
+			// Both head reads happen after retargeting: the watch sees the head
+			// move between its before and after reads, rewatches, and returns the
+			// post-retarget commit. The pre-retarget preflight reads no head.
 			headRoute(42, "pre-retarget", "post-retarget", "post-retarget"),
 			queueRoute(41, queuedOpen, mergedQueue),
 			queueRoute(42, queuedOpen, mergedQueue),
@@ -1819,6 +1841,7 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 		if fake.hasCall("pulls/42/merge-async") {
 			t.Errorf("upper PR enqueued after its post-retarget watch failed")
 		}
+		assertNotContains(t, "stderr", result.stderr, "could not read its head commit")
 	})
 
 	t.Run("decision changed after the post-retarget wait restores the base", func(t *testing.T) {
@@ -1843,8 +1866,8 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
-		if count := fake.countWatchCalls(); count != 2 {
-			t.Errorf("PR 42 watches = %d, want 2 before the post-watch decision refusal", count)
+		if count := fake.countExact("pr", "checks", "42", "--required", "--watch", "--fail-fast"); count != 1 {
+			t.Errorf("PR 42 watches = %d, want 1 before the post-watch decision refusal", count)
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
 			t.Errorf("base was not restored after the post-watch decision refusal: %v", fake.joinedCalls())
@@ -1870,9 +1893,10 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 		gate := &gateStub{
 			calls: nil,
 			results: func(call int, options prreview.GateOptions) (int, string) {
-				// The pre-retarget preflight reads once; the post-retarget
-				// recheck reads before its watch (twice) and once after it.
-				if options.PullRequest == 42 && call >= 4 {
+				// PR #41 makes two calls, and PR #42 reads once before the
+				// retarget and once before its post-retarget watch, so its
+				// post-watch read is call 5.
+				if options.PullRequest == 42 && call >= 5 {
 					return 1, "review-gate: PR #42: fail (no-review)\n"
 				}
 				return 0, ""
@@ -1882,7 +1906,7 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.stderr, "review-gate: PR #42: fail (no-review)")
-		if count := fake.countWatchCalls(); count != 1 {
+		if count := fake.countExact("pr", "checks", "42", "--required", "--watch", "--fail-fast"); count != 1 {
 			t.Errorf("PR 42 watches = %d, want 1 before the post-wait gate refusal", count)
 		}
 		if !fake.hasCall("pr edit 42 --base feat-a") {
@@ -1990,7 +2014,7 @@ func TestRunManualStackRetargetLifecycle(t *testing.T) {
 				containsArgs("pr view 42 --json mergeable,mergeStateStatus"),
 				okResult(`{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`),
 				okResult(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`),
-				okResult(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}`),
+				okResult(`{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`),
 			),
 			queueRoute(41, queuedOpen, mergedQueue),
 			newRoute(
