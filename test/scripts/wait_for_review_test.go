@@ -509,7 +509,7 @@ func (h *waitForReviewHarness) start(args ...string) (*exec.Cmd, string, string)
 	)
 	cmd.Dir = h.repo.Dir()
 	cmd.Env = withRaceExitSleepDisabled(
-		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), h.environment()),
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), isolatedConfigOverlay(h.environment())),
 	) //testenv:allow devtool runs against the same isolated environment as RunDevtool
 	cmd.Stdout = stdoutFile
 	cmd.Stderr = stderrFile

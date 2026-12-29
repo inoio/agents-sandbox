@@ -171,8 +171,9 @@ func withRaceExitSleepDisabled(environ []string) []string {
 
 // isolatedConfigOverlay keeps GitIsolationEnvironment's core.attributesFile
 // neutralization in place when a caller adds its own GIT_CONFIG_COUNT triplets:
-// it appends the attributes entry after the caller's entries so the isolation
-// holds, and shifts any caller key/value without rewriting it.
+// it appends the attributes entry at the caller's count, so the caller's entries
+// keep their indices and values, and count is taken from the caller's own
+// GIT_CONFIG_COUNT (0 when absent or unparsable).
 func isolatedConfigOverlay(overlay map[string]string) map[string]string {
 	result := make(map[string]string, len(overlay)+3)
 	for name, value := range overlay {
@@ -181,7 +182,10 @@ func isolatedConfigOverlay(overlay map[string]string) map[string]string {
 		}
 		result[name] = value
 	}
-	count, _ := strconv.Atoi(overlay["GIT_CONFIG_COUNT"])
+	count, err := strconv.Atoi(overlay["GIT_CONFIG_COUNT"])
+	if err != nil || count < 0 {
+		count = 0
+	}
 	result["GIT_CONFIG_COUNT"] = strconv.Itoa(count + 1)
 	result["GIT_CONFIG_KEY_"+strconv.Itoa(count)] = "core.attributesFile"
 	result["GIT_CONFIG_VALUE_"+strconv.Itoa(count)] = os.DevNull

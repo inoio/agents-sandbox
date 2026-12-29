@@ -29,8 +29,9 @@ import (
 //
 // The attribute sources are neutralized here as well: core.attributesFile is a
 // separate knob from the global and system config, so a host that maps a file
-// there (a merge driver for every path) would otherwise reach the fixtures.
-// The count includes both it and any GIT_CONFIG_* triplets the caller passed.
+// there (a merge driver for every path) would otherwise reach the fixtures. It
+// takes the single GIT_CONFIG_* slot; any ambient caller triplets were dropped
+// above by isAmbientGitSetting.
 func GitIsolationEnvironment(environ []string) []string {
 	var isolated []string
 	for _, entry := range environ {
