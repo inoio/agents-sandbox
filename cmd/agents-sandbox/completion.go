@@ -53,15 +53,23 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 			registerFlagCompletion(cmd, flagAgent, completer)
 		}
 		switch commandPath(cmd) {
-		case "config agent", "config provision":
+		case "config agent":
 			cmd.ValidArgsFunction = completeAgentProfiles
+		case "config provision":
+			cmd.ValidArgsFunction = completeAgentProfiles
+			registerFlagCompletion(cmd, flagTarget, completeDirectoryValue)
 		case "prune":
 			registerFlagCompletion(cmd, flagPurge, completeProjectTargets)
 			cmd.ValidArgsFunction = completePruneTarget
-		case "sandbox inspect", "sandbox compact":
+		case "sandbox inspect":
 			cmd.ValidArgsFunction = completeSandboxNames
+		case "sandbox compact":
+			cmd.ValidArgsFunction = completeSandboxNames
+			registerFlagCompletion(cmd, flagDisk, completeCompactDisk)
 		case "sandbox remove":
 			cmd.ValidArgsFunction = completeSandboxRemoveArg
+		case "copy", "sandbox copy":
+			cmd.ValidArgsFunction = completeCopyOperand
 		case "volume inspect", "volume remove", "volume migrate", "volume reset", "volume edit":
 			cmd.ValidArgsFunction = completeVolumeNames
 		case "image inspect", "image remove":
@@ -201,6 +209,39 @@ func completeSandboxRemoveArg(
 		return completeProjectTargets(cmd, args, toComplete)
 	}
 	return completeSandboxNames(cmd, args, toComplete)
+}
+
+func completeDirectoryValue(
+	_ *cobra.Command,
+	_ []string,
+	_ string,
+) ([]string, cobra.ShellCompDirective) {
+	return nil, cobra.ShellCompDirectiveFilterDirs
+}
+
+func completeCopyOperand(
+	_ *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	if strings.HasPrefix(toComplete, copyVMOperandPrefix) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	if len(args) == 0 {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	if strings.HasPrefix(args[0], copyVMOperandPrefix) {
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	return nil, cobra.ShellCompDirectiveNoFileComp
+}
+
+func completeCompactDisk(
+	_ *cobra.Command,
+	_ []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	return completeNames([]string{"/"}, nil, toComplete)
 }
 
 func completeNames(names, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

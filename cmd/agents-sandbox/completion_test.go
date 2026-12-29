@@ -393,3 +393,73 @@ func TestCompletionProjectTargets(t *testing.T) {
 		}
 	})
 }
+
+func TestCompletionPathValues(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		want      []string
+		directive cobra.ShellCompDirective
+	}{
+		{
+			name:      "config provision target directory",
+			args:      []string{"config", "provision", "--target", ""},
+			directive: cobra.ShellCompDirectiveFilterDirs,
+		},
+		{
+			name:      "copy first operand host path",
+			args:      []string{"copy", ""},
+			directive: cobra.ShellCompDirectiveDefault,
+		},
+		{
+			name:      "copy second operand guest path after host",
+			args:      []string{"copy", "existing-host-path", ""},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:      "copy second operand host path after vm",
+			args:      []string{"copy", "vm:/inside/sandbox", ""},
+			directive: cobra.ShellCompDirectiveDefault,
+		},
+		{
+			name:      "copy vm prefix suppresses host files",
+			args:      []string{"copy", "vm:"},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:      "sandbox compact disk",
+			args:      []string{"sandbox", "compact", "--disk", ""},
+			want:      []string{"/"},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:      "sandbox copy first operand host path",
+			args:      []string{"sandbox", "copy", ""},
+			directive: cobra.ShellCompDirectiveDefault,
+		},
+		{
+			name:      "sandbox copy second operand guest path after host",
+			args:      []string{"sandbox", "copy", "existing-host-path", ""},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:      "sandbox copy second operand host path after vm",
+			args:      []string{"sandbox", "copy", "vm:/inside/sandbox", ""},
+			directive: cobra.ShellCompDirectiveDefault,
+		},
+		{
+			name:      "sandbox copy vm prefix suppresses host files",
+			args:      []string{"sandbox", "copy", "vm:"},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidates, directive := runCompletion(t, test.args...)
+			assertCompletions(t, candidates, test.want...)
+			if directive != test.directive {
+				t.Errorf("directive = %v, want %v", directive, test.directive)
+			}
+		})
+	}
+}
