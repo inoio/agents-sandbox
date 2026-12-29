@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -504,8 +505,8 @@ func TestExactTargetGroups(t *testing.T) {
 			slices.Sort(want)
 			want = slices.Compact(want)
 			got := MapTargets([]string{path}, []string{"fallback-only"})
-			if !slices.Equal(got, want) {
-				t.Fatalf("MapTargets(%q) = %v, want %v", path, got, want)
+			if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("MapTargets(%q) = %v, want %v (-want +got):\n%s", path, got, want, diff)
 			}
 		})
 	}
@@ -618,8 +619,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./internal/foo"}) {
-			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		if diff := cmp.Diff([]string{"./internal/foo"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/foo (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -731,8 +732,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./nested"}) {
-			t.Fatalf("Packages = %v, want ./nested", got)
+		if diff := cmp.Diff([]string{"./nested"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./nested (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -744,8 +745,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./internal/foo"}) {
-			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		if diff := cmp.Diff([]string{"./internal/foo"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/foo (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -771,8 +772,8 @@ func TestPackagesModuleInputs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Packages: %v", err)
 			}
-			if !slices.Equal(got, []string{"./..."}) {
-				t.Fatalf("Packages = %v, want ./...", got)
+			if diff := cmp.Diff([]string{"./..."}, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("Packages = %v, want ./... (-want +got):\n%s", got, diff)
 			}
 		})
 	}
@@ -791,8 +792,8 @@ func TestPackagesErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./..."}) {
-			t.Fatalf("Packages = %v, want ./...", got)
+		if diff := cmp.Diff([]string{"./..."}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./... (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -1025,8 +1026,8 @@ func TestDefaultRunMake(t *testing.T) {
 		if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{"agents-sandbox-test-make", "-s", "print-check-targets"}) {
 			t.Fatalf("Args = %v", cmd.Args)
 		}
-		if !slices.Equal(cmd.Env, []string{"MAKEFLAGS="}) {
-			t.Fatalf("Env = %v, want MAKEFLAGS=", cmd.Env)
+		if diff := cmp.Diff([]string{"MAKEFLAGS="}, cmd.Env, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Env = %v, want MAKEFLAGS= (-want +got):\n%s", cmd.Env, diff)
 		}
 	})
 }
@@ -1120,7 +1121,7 @@ func assertLines(t *testing.T, got []string, want ...string) {
 	sortedWant := slices.Clone(want)
 	slices.Sort(sortedGot)
 	slices.Sort(sortedWant)
-	if !slices.Equal(sortedGot, sortedWant) {
-		t.Fatalf("lines = %v, want %v", got, want)
+	if diff := cmp.Diff(sortedWant, sortedGot, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("lines = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }

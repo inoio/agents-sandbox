@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -328,8 +329,8 @@ func TestBuildAllowPlaceholderForFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !slices.Equal(opts.AllowPlaceholderFor, []string{"model.example"}) {
-		t.Errorf("AllowPlaceholderFor = %v, want [model.example]", opts.AllowPlaceholderFor)
+	if diff := cmp.Diff([]string{"model.example"}, opts.AllowPlaceholderFor, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AllowPlaceholderFor = %v, want [model.example] (-want +got):\n%s", opts.AllowPlaceholderFor, diff)
 	}
 }
 
@@ -405,11 +406,27 @@ func TestBuildCarriesImageCacheKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !slices.Equal(opts.CacheFrom, []string{"type=gha,scope=runner-image,mode=max"}) {
-		t.Errorf("CacheFrom = %v, want the configured image-cache-from spec as one entry", opts.CacheFrom)
+	if diff := cmp.Diff(
+		[]string{"type=gha,scope=runner-image,mode=max"},
+		opts.CacheFrom,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"CacheFrom = %v, want the configured image-cache-from spec as one entry (-want +got):\n%s",
+			opts.CacheFrom,
+			diff,
+		)
 	}
-	if !slices.Equal(opts.CacheTo, []string{"type=registry,ref=example.com/cache:main"}) {
-		t.Errorf("CacheTo = %v, want the configured image-cache-to spec as one entry", opts.CacheTo)
+	if diff := cmp.Diff(
+		[]string{"type=registry,ref=example.com/cache:main"},
+		opts.CacheTo,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"CacheTo = %v, want the configured image-cache-to spec as one entry (-want +got):\n%s",
+			opts.CacheTo,
+			diff,
+		)
 	}
 }
 
@@ -1367,8 +1384,8 @@ func TestBuildPortsFlagOverridesEnv(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	wantOnlyFlag := []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}
-	if !slices.Equal(opts.Ports, wantOnlyFlag) {
-		t.Fatalf("Ports = %+v, want only the flag's 3000 mapping", opts.Ports)
+	if diff := cmp.Diff(wantOnlyFlag, opts.Ports, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("Ports = %+v, want only the flag's 3000 mapping (-want +got):\n%s", opts.Ports, diff)
 	}
 }
 
@@ -2844,8 +2861,8 @@ func TestDockerSourceWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := dockerSourceWarnings(tc.sources)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("dockerSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("dockerSourceWarnings(%+v) = %v, want %v (-want +got):\n%s", tc.sources, got, tc.want, diff)
 			}
 		})
 	}
@@ -2902,8 +2919,8 @@ func TestComposeSourceWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := composeSourceWarnings(tc.sources)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("composeSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("composeSourceWarnings(%+v) = %v, want %v (-want +got):\n%s", tc.sources, got, tc.want, diff)
 			}
 		})
 	}

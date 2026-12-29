@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // fixtureFamily builds a family for the isolation fixtures with its installer
@@ -526,8 +527,8 @@ func TestAcyclicSeamFamilies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := acyclicSeamFamilies(tt.pkgDir, transitive, fixtureFamilies, tt.externalTestMain)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("acyclicSeamFamilies(%q) = %v, want %v", tt.pkgDir, got, tt.want)
+			if diff := cmp.Diff(tt.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("acyclicSeamFamilies(%q) = %v, want %v (-want +got):\n%s", tt.pkgDir, got, tt.want, diff)
 			}
 		})
 	}

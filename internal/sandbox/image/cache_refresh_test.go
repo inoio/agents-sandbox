@@ -6,12 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/moby/moby/client"
 
 	configpathstest "github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -172,11 +172,11 @@ func TestRefreshSkipsNonRunnerRefs(t *testing.T) {
 	if len(removedRefs) != 0 {
 		t.Errorf("a non-runner ref must not be removed: %v", removedRefs)
 	}
-	if !slices.Equal(loadedRefs, []string{runnerRef}) {
-		t.Errorf("loaded refs = %v, want the runner ref after the skipped one", loadedRefs)
+	if diff := cmp.Diff([]string{runnerRef}, loadedRefs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("loaded refs = %v, want the runner ref after the skipped one (-want +got):\n%s", loadedRefs, diff)
 	}
-	if !slices.Equal(report.Reloaded, []string{runnerRef}) {
-		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, runnerRef)
+	if diff := cmp.Diff([]string{runnerRef}, report.Reloaded, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Reloaded = %v, want [%s] (-want +got):\n%s", report.Reloaded, runnerRef, diff)
 	}
 }
 
@@ -216,11 +216,11 @@ func TestRefreshContinuesPastUnmappableRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(loadedRefs, []string{runnerRef}) {
-		t.Errorf("loaded refs = %v, want the mappable ref after the skipped one", loadedRefs)
+	if diff := cmp.Diff([]string{runnerRef}, loadedRefs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("loaded refs = %v, want the mappable ref after the skipped one (-want +got):\n%s", loadedRefs, diff)
 	}
-	if !slices.Equal(report.Reloaded, []string{runnerRef}) {
-		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, runnerRef)
+	if diff := cmp.Diff([]string{runnerRef}, report.Reloaded, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Reloaded = %v, want [%s] (-want +got):\n%s", report.Reloaded, runnerRef, diff)
 	}
 }
 
@@ -300,14 +300,23 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(loadedRefs, []string{contentRef, nameRef}) {
-		t.Errorf("reloaded refs = %v, want both cached refs for the one Docker image", loadedRefs)
+	if diff := cmp.Diff([]string{contentRef, nameRef}, loadedRefs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"reloaded refs = %v, want both cached refs for the one Docker image (-want +got):\n%s",
+			loadedRefs,
+			diff,
+		)
 	}
-	if !slices.Equal(inspectedTags, []string{wantTag, wantTag}) {
-		t.Errorf("inspected Docker tags = %v, want %q per ref", inspectedTags, wantTag)
+	if diff := cmp.Diff([]string{wantTag, wantTag}, inspectedTags, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("inspected Docker tags = %v, want %q per ref (-want +got):\n%s", inspectedTags, wantTag, diff)
 	}
-	if !slices.Equal(savedImageIDs, []string{wantImageID, wantImageID}) {
-		t.Errorf("saved Docker images = %v, want the inspected image id %q per ref", savedImageIDs, wantImageID)
+	if diff := cmp.Diff([]string{wantImageID, wantImageID}, savedImageIDs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"saved Docker images = %v, want the inspected image id %q per ref (-want +got):\n%s",
+			savedImageIDs,
+			wantImageID,
+			diff,
+		)
 	}
 	if diff := cmp.Diff([]string{contentRef, nameRef}, report.Reloaded); diff != "" {
 		t.Errorf("report.Reloaded (-want +got):\n%s", diff)
@@ -395,8 +404,8 @@ func TestRefreshKeepOnTransientInspectError(t *testing.T) {
 	if loaded || removed {
 		t.Errorf("a transient inspect error must keep the entry (loaded=%v removed=%v)", loaded, removed)
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) {
-		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Failed = %v, want [%s] (-want +got):\n%s", report.Failed, ref, diff)
 	}
 	if cause := failureCause(report, ref); cause != "daemon down" {
 		t.Errorf("failure cause = %q, want the inspect error %q", cause, "daemon down")
@@ -723,11 +732,11 @@ func TestRefreshReloadsOnlyStaleRunnerImageManifests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(loadedRefs, []string{staleRef}) {
-		t.Errorf("loaded refs = %v, want only the stale ref [%s]", loadedRefs, staleRef)
+	if diff := cmp.Diff([]string{staleRef}, loadedRefs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("loaded refs = %v, want only the stale ref [%s] (-want +got):\n%s", loadedRefs, staleRef, diff)
 	}
-	if !slices.Equal(report.Reloaded, []string{staleRef}) {
-		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, staleRef)
+	if diff := cmp.Diff([]string{staleRef}, report.Reloaded, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Reloaded = %v, want [%s] (-want +got):\n%s", report.Reloaded, staleRef, diff)
 	}
 }
 
@@ -841,8 +850,8 @@ func TestRefreshDoesNotStampOnFailure(t *testing.T) {
 	if !strings.Contains(err.Error(), "daemon down") {
 		t.Errorf("error %q must name the failure cause %q", err, "daemon down")
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) {
-		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Failed = %v, want [%s] (-want +got):\n%s", report.Failed, ref, diff)
 	}
 	if cause := failureCause(report, ref); cause != "daemon down" {
 		t.Errorf("failure cause = %q, want the inspect error %q", cause, "daemon down")
@@ -882,8 +891,8 @@ func TestRefreshErrorNamesLoadCause(t *testing.T) {
 	if !strings.Contains(err.Error(), ref) || !strings.Contains(err.Error(), "cannot load image") {
 		t.Errorf("error %q must name the ref %q and its cause", err, ref)
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) {
-		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Failed = %v, want [%s] (-want +got):\n%s", report.Failed, ref, diff)
 	}
 }
 
@@ -925,8 +934,8 @@ func TestRefreshStampsOnSuccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(report.Reloaded, []string{ref}) {
-		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, ref)
+	if diff := cmp.Diff([]string{ref}, report.Reloaded, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Reloaded = %v, want [%s] (-want +got):\n%s", report.Reloaded, ref, diff)
 	}
 	if !cacheFresh("0.8.3") {
 		t.Error("a fully successful refresh must stamp the marker")
@@ -963,8 +972,8 @@ func TestRefreshCancelledLeavesMarkerUnwritten(t *testing.T) {
 	if err == nil {
 		t.Fatal("a cancelled load must surface as an error")
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) {
-		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Failed = %v, want [%s] (-want +got):\n%s", report.Failed, ref, diff)
 	}
 	if cause := failureCause(report, ref); cause != context.Canceled.Error() {
 		t.Errorf("failure cause = %q, want %q", cause, context.Canceled.Error())
@@ -1182,8 +1191,8 @@ func TestRefreshRecordsFailedWhenOwnedRemoveFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) {
-		t.Errorf("report.Failed = %v, want [%s]", report.Failed, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Failed = %v, want [%s] (-want +got):\n%s", report.Failed, ref, diff)
 	}
 	if cause := failureCause(report, ref); cause != "image is in use" {
 		t.Errorf("failure cause = %q, want the remove error %q", cause, "image is in use")
@@ -1353,8 +1362,8 @@ func TestRefreshMarkerWriteErrorReturnsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("a failed marker write must surface as an error")
 	}
-	if !slices.Equal(report.Reloaded, []string{ref}) {
-		t.Errorf("report.Reloaded = %v, want the reloaded ref [%s]", report.Reloaded, ref)
+	if diff := cmp.Diff([]string{ref}, report.Reloaded, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("report.Reloaded = %v, want the reloaded ref [%s] (-want +got):\n%s", report.Reloaded, ref, diff)
 	}
 	if cacheFresh("0.8.3") {
 		t.Error("a failed marker write must leave the cache unstamped")

@@ -7,12 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -223,8 +223,12 @@ func TestSetCredentialsProjectsHeaderFieldsAndValues(t *testing.T) {
 	if identity.EnvVar != "TOKEN" || identity.Value != "real" || identity.Placeholder != "${TOKEN}" {
 		t.Fatalf("identity = %+v, want projected secret", identity)
 	}
-	if !slices.Equal(identity.HeaderFields, []string{"Authorization", "X-API-Key"}) {
-		t.Fatalf("header fields = %v, want the secret's fields", identity.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"Authorization", "X-API-Key"},
+		identity.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Fatalf("header fields = %v, want the secret's fields (-want +got):\n%s", identity.HeaderFields, diff)
 	}
 	want := analyser.ConfiguredSecret{Value: "real", Hosts: []string{"api.example"}}
 	if diff := cmp.Diff(want, run.secrets["TOKEN"]); diff != "" {

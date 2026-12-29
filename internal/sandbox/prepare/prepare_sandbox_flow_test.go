@@ -17,6 +17,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -582,8 +583,8 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	if len(spec.Secrets) != 1 || spec.Secrets[0].EnvVar != "TOKEN" || spec.Secrets[0].Value != "value-a" {
 		t.Errorf("created VM secrets = %#v, want the TOKEN secret from the host file", spec.Secrets)
 	}
-	if !reflect.DeepEqual(loaded, spec.Secrets) {
-		t.Errorf("handed-over secrets = %#v, want the ones the VM is created with", loaded)
+	if diff := cmp.Diff(spec.Secrets, loaded); diff != "" {
+		t.Errorf("handed-over secrets = %#v, want the ones the VM is created with (-want +got):\n%s", loaded, diff)
 	}
 
 	st, err := state.ReadState(key)
@@ -3667,8 +3668,14 @@ func backgroundAbsentVMAdoptionCase(t *testing.T) {
 			images = append(images, call.Spec.Image)
 		}
 	}
-	if !slices.Equal(images, []string{fixture.oldRef, fixture.newRef}) {
-		t.Errorf("created project VM images = %v, want [%s %s]", images, fixture.oldRef, fixture.newRef)
+	if diff := cmp.Diff([]string{fixture.oldRef, fixture.newRef}, images, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"created project VM images = %v, want [%s %s] (-want +got):\n%s",
+			images,
+			fixture.oldRef,
+			fixture.newRef,
+			diff,
+		)
 	}
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after adoption = %v, want cleared", err)

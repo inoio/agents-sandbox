@@ -464,8 +464,8 @@ func TestProxyRecordsDestinationAndCredentialHeaderName(t *testing.T) {
 	if attribution.Host != destination.Host || attribution.Path != "/v1/chat" {
 		t.Errorf("attribution = %+v, want host %q path /v1/chat", attribution, destination.Host)
 	}
-	if !reflect.DeepEqual(attribution.HeaderNames, []string{"authorization"}) {
-		t.Errorf("header names = %v, want [authorization]", attribution.HeaderNames)
+	if diff := gocmp.Diff([]string{"authorization"}, attribution.HeaderNames); diff != "" {
+		t.Errorf("header names = %v, want [authorization] (-want +got):\n%s", attribution.HeaderNames, diff)
 	}
 
 	encoded, err := json.Marshal(observation)

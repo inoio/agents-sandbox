@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -2191,8 +2192,12 @@ func TestExecuteLocksPlannedKeysWithoutLiveHandles(t *testing.T) {
 		if err := plan.Execute(ctx, false, false, ui); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if !slices.Equal(locked, []string{purgeVMName}) {
-			t.Errorf("locked = %v, want the planned VM's key locked despite no live handle", locked)
+		if diff := cmp.Diff([]string{purgeVMName}, locked, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf(
+				"locked = %v, want the planned VM's key locked despite no live handle (-want +got):\n%s",
+				locked,
+				diff,
+			)
 		}
 		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "was already removed") {
 			t.Errorf("VerboseCalls = %v, want the already-removed note", ui.VerboseCalls)
@@ -2540,11 +2545,12 @@ func TestExecuteKeepsPlannedProjectVMsOnTheLockedPath(t *testing.T) {
 		if !handle.DidRemove() {
 			t.Error("the planned project VM was not removed")
 		}
-		if !slices.Equal(locked, []state.Key{purgeVMKey}) {
+		if diff := cmp.Diff([]state.Key{purgeVMKey}, locked, cmpopts.EquateEmpty()); diff != "" {
 			t.Errorf(
-				"locked keys = %v, want the plan-time key %v, not a key re-derived from the unreadable runtime config",
+				"locked keys = %v, want the plan-time key %v, not a key re-derived from the unreadable runtime config (-want +got):\n%s",
 				locked,
 				purgeVMKey,
+				diff,
 			)
 		}
 	})
@@ -2602,8 +2608,8 @@ func TestExecuteFallsBackToTheResolvedHandleLabels(t *testing.T) {
 	if !handle.DidRemove() {
 		t.Error("the labeled project VM was not removed")
 	}
-	if !slices.Equal(locked, []state.Key{purgeVMKey}) {
-		t.Errorf("locked keys = %v, want the labels' key %v", locked, purgeVMKey)
+	if diff := cmp.Diff([]state.Key{purgeVMKey}, locked, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("locked keys = %v, want the labels' key %v (-want +got):\n%s", locked, purgeVMKey, diff)
 	}
 }
 
@@ -2954,8 +2960,8 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 		if len(errs) != 0 {
 			t.Fatalf("errs = %v, want none", errs)
 		}
-		if !slices.Equal(attempted, []string{"free"}) {
-			t.Errorf("attempted removals = %v, want only the unblocked volume", attempted)
+		if diff := cmp.Diff([]string{"free"}, attempted, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("attempted removals = %v, want only the unblocked volume (-want +got):\n%s", attempted, diff)
 		}
 		if _, ok := removed["free"]; !ok || len(removed) != 1 {
 			t.Errorf("removed = %v, want only free", removed)
@@ -2988,8 +2994,12 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 		if len(errs) != 1 || !errors.Is(errs[0], errBoom) {
 			t.Fatalf("errs = %v, want the joined removal failure", errs)
 		}
-		if !slices.Equal(removedCalls, []string{"good"}) {
-			t.Errorf("successful removals = %v, want the next volume still removed", removedCalls)
+		if diff := cmp.Diff([]string{"good"}, removedCalls, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf(
+				"successful removals = %v, want the next volume still removed (-want +got):\n%s",
+				removedCalls,
+				diff,
+			)
 		}
 		if _, ok := removed["good"]; !ok || len(removed) != 1 {
 			t.Errorf("removed = %v, want only good", removed)

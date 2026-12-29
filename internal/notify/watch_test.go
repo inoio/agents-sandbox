@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -1143,8 +1143,8 @@ func TestHandleEventReleasesClaimsOnlyForBusySessions(t *testing.T) {
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "message.part.updated"})
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "session.idle", SessionID: "ses_1"})
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "message.part.updated", SessionID: "ses_1"})
-	if !slices.Equal(sink.busy, []string{"ses_1"}) {
-		t.Errorf("busy sessions = %v, want only ses_1 from its busy event", sink.busy)
+	if diff := cmp.Diff([]string{"ses_1"}, sink.busy, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("busy sessions = %v, want only ses_1 from its busy event (-want +got):\n%s", sink.busy, diff)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -289,8 +288,8 @@ func TestPlanImageReportsMissingImageNeedsBuild(t *testing.T) {
 			diff,
 		)
 	}
-	if !reflect.DeepEqual(plan.Current, ImageInfo{}) {
-		t.Errorf("Current = %+v, want the zero ImageInfo", plan.Current)
+	if diff := cmp.Diff(ImageInfo{}, plan.Current); diff != "" {
+		t.Errorf("Current = %+v, want the zero ImageInfo (-want +got):\n%s", plan.Current, diff)
 	}
 }
 

@@ -7,13 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func stubLinuxChownSeams(
@@ -94,8 +94,8 @@ func TestChownRecursiveChangesDanglingSymlinkWithoutFollowing(t *testing.T) {
 	if err := chownTree(123, 456, true, root); err != nil {
 		t.Fatalf("chownTree error = %v, want nil", err)
 	}
-	if !slices.Equal(names, []string{"dangling"}) {
-		t.Errorf("entry chowns = %v, want dangling symlink only", names)
+	if diff := cmp.Diff([]string{"dangling"}, names, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("entry chowns = %v, want dangling symlink only (-want +got):\n%s", names, diff)
 	}
 }
 
@@ -448,8 +448,8 @@ func TestChownRecursiveFirstErrorCollectionAndErrors(t *testing.T) {
 		if !errors.Is(err, first) || errors.Is(err, second) {
 			t.Fatalf("chownTree error = %v, want first child error only", err)
 		}
-		if !slices.Equal(attempts, []string{"a", "b"}) {
-			t.Errorf("attempts = %v, want both children", attempts)
+		if diff := cmp.Diff([]string{"a", "b"}, attempts, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("attempts = %v, want both children (-want +got):\n%s", attempts, diff)
 		}
 	})
 }

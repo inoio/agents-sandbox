@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func TestParseAddedLinesQuotedPathAndMalformedHeader(t *testing.T) {
@@ -138,8 +139,8 @@ new file mode 100644
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 	if _, ok := got["README.md"]; ok {
@@ -186,8 +187,8 @@ func TestParseAddedLinesMultiFileWithoutDiffGitAndAddedPlusLines(t *testing.T) {
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }
@@ -353,8 +354,8 @@ func TestParseAddedLinesContextLineEndsHunkBeforeNextFileWithoutDiffHeader(t *te
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }
@@ -382,8 +383,8 @@ func TestParseAddedLinesHunkEndsBeforeNextFileWithoutDiffHeader(t *testing.T) {
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }

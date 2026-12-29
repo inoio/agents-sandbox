@@ -2,11 +2,11 @@ package view
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -34,8 +34,8 @@ func TestListHeadersMatchMsbOrder(t *testing.T) {
 		{"volume", VolumePrinter{}.Headers(), []string{"NAME", "KIND", "SIZE", "CREATED"}},
 	}
 	for _, tt := range tests {
-		if !slices.Equal(tt.got, tt.want) {
-			t.Errorf("%s headers = %v, want %v", tt.name, tt.got, tt.want)
+		if diff := cmp.Diff(tt.want, tt.got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s headers = %v, want %v (-want +got):\n%s", tt.name, tt.got, tt.want, diff)
 		}
 	}
 }

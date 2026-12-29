@@ -1,11 +1,11 @@
 package state
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -213,8 +213,12 @@ func TestBuildEnvState(t *testing.T) {
 	if st.Hash != EnvContentHash(map[string]string{"A": "1", "B": "2"}) {
 		t.Errorf("BuildEnvState.Hash mismatch")
 	}
-	if !slices.Equal(st.Entries, []string{"A", "B"}) {
-		t.Errorf("BuildEnvState.Entries = %v, want the sorted names [A B] without values", st.Entries)
+	if diff := cmp.Diff([]string{"A", "B"}, []string(st.Entries), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"BuildEnvState.Entries = %v, want the sorted names [A B] without values (-want +got):\n%s",
+			st.Entries,
+			diff,
+		)
 	}
 }
 
@@ -223,8 +227,8 @@ func TestBuildSecretState(t *testing.T) {
 	if st.Hash != SecretsContentHash([]msb.SecretEntry{{EnvVar: "A", Value: "1"}, {EnvVar: "B", Value: "2"}}) {
 		t.Errorf("BuildSecretState.Hash mismatch")
 	}
-	if !slices.Equal(st.Entries, []string{"A", "B"}) {
-		t.Errorf("BuildSecretState.Entries = %v, want sorted [A B]", st.Entries)
+	if diff := cmp.Diff([]string{"A", "B"}, []string(st.Entries), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("BuildSecretState.Entries = %v, want sorted [A B] (-want +got):\n%s", st.Entries, diff)
 	}
 }
 
@@ -302,8 +306,17 @@ func TestBuildNetworkState(t *testing.T) {
 // matches the policy the VM is created with.
 func TestBuildNetworkStateAppliesEffectiveDefault(t *testing.T) {
 	st := BuildNetworkState(network.Policy{})
-	if !slices.Equal(st.Entries, []string{"profile: " + network.DefaultProfile.String()}) {
-		t.Fatalf("BuildNetworkState(zero).Entries = %v, want the %s profile", st.Entries, network.DefaultProfile)
+	if diff := cmp.Diff(
+		[]string{"profile: " + network.DefaultProfile.String()},
+		[]string(st.Entries),
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Fatalf(
+			"BuildNetworkState(zero).Entries = %v, want the %s profile (-want +got):\n%s",
+			st.Entries,
+			network.DefaultProfile,
+			diff,
+		)
 	}
 	if st.Hash != (network.Policy{}).Fingerprint() {
 		t.Errorf(

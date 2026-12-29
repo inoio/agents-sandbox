@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -32,8 +34,8 @@ func TestPreviewImageNoRebuildReportsReuseWithSkippedReasons(t *testing.T) {
 	if preview.NeedsBuild {
 		t.Error("NeedsBuild = true, want reuse under --no-rebuild")
 	}
-	if !slices.Equal(preview.Reasons, []string{"base image updated"}) {
-		t.Errorf("Reasons = %v, want the skipped base-image reason", preview.Reasons)
+	if diff := cmp.Diff([]string{"base image updated"}, preview.Reasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Reasons = %v, want the skipped base-image reason (-want +got):\n%s", preview.Reasons, diff)
 	}
 }
 
@@ -168,8 +170,8 @@ func TestPreviewImageReportsComposeIdentityChange(t *testing.T) {
 	if !p.NeedsBuild {
 		t.Fatal("NeedsBuild = false, want true for a changed Compose identity")
 	}
-	if !slices.Equal(p.Reasons, []string{"docker-compose changed"}) {
-		t.Errorf("Reasons = %v, want [docker-compose changed]", p.Reasons)
+	if diff := cmp.Diff([]string{"docker-compose changed"}, p.Reasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Reasons = %v, want [docker-compose changed] (-want +got):\n%s", p.Reasons, diff)
 	}
 }
 

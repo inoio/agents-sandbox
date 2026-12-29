@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cmp "github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/titanous/json5"
@@ -394,8 +395,8 @@ func TestParseLayerSettingsReadsOneLayerAlone(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: ParseLayerSettings: %v", ext, err)
 		}
-		if !reflect.DeepEqual(settings, want) {
-			t.Errorf("%s: settings = %#v, want %#v", ext, settings, want)
+		if diff := cmp.Diff(want, settings); diff != "" {
+			t.Errorf("%s: settings = %#v, want %#v (-want +got):\n%s", ext, settings, want, diff)
 		}
 	}
 }
@@ -752,7 +753,7 @@ func TestSnapshotValueNormalisesNestedMapAnyAny(t *testing.T) {
 			"7": "seven",
 		},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("layerSnapshot(%#v) = %#v, want %#v", input, got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("layerSnapshot(%#v) = %#v, want %#v (-want +got):\n%s", input, got, want, diff)
 	}
 }

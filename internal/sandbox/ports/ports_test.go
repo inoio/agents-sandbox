@@ -2,10 +2,10 @@ package ports
 
 import (
 	"net"
-	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -58,8 +58,8 @@ func TestParsePortMappingsEmpty(t *testing.T) {
 
 func TestHostPorts(t *testing.T) {
 	got := HostPorts([]PortMapping{{HostPort: 3000, GuestPort: 3000}, {HostPort: 8080, GuestPort: 5173}})
-	if !slices.Equal(got, []int{3000, 8080}) {
-		t.Errorf("HostPorts = %v, want [3000 8080]", got)
+	if diff := cmp.Diff([]int{3000, 8080}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("HostPorts = %v, want [3000 8080] (-want +got):\n%s", got, diff)
 	}
 }
 

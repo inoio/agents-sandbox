@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -314,8 +315,8 @@ func TestLoadEnvAndSecretsForwardsEveryPlaceholder(t *testing.T) {
 	if len(loaded.Secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d: %#v", len(loaded.Secrets), loaded.Secrets)
 	}
-	if !slices.Equal(loaded.Secrets[0].Passthrough, []string{"*"}) {
-		t.Errorf("Passthrough = %v, want [*]", loaded.Secrets[0].Passthrough)
+	if diff := cmp.Diff([]string{"*"}, loaded.Secrets[0].Passthrough, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Passthrough = %v, want [*] (-want +got):\n%s", loaded.Secrets[0].Passthrough, diff)
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "allow-placeholder-for") {
 		t.Errorf("WarnCalls = %v, want the retired key's deprecation warning", ui.WarnCalls)

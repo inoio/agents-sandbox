@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -158,8 +159,8 @@ func TestFindingsSecretFromConfigEntryFallback(t *testing.T) {
 	if write.Secret() == nil {
 		t.Fatal("the finding carries no secret write")
 	}
-	if !slices.Equal(write.Secret().Hosts, []string{"api.openai.com"}) {
-		t.Errorf("secret hosts = %v, want [api.openai.com]", write.Secret().Hosts)
+	if diff := cmp.Diff([]string{"api.openai.com"}, write.Secret().Hosts, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("secret hosts = %v, want [api.openai.com] (-want +got):\n%s", write.Secret().Hosts, diff)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -184,8 +185,8 @@ func TestComputeEnvFileIsItsVariables(t *testing.T) {
 	f := newProjectFixture(t)
 	path := f.write(t, "env", "# comment\nB=2\nA=1\n")
 	got := inputAt(t, f.compute(t), path, KindEnv)
-	if !slices.Equal(got.Entries, []string{"A=1", "B=2"}) {
-		t.Errorf("env entries = %q, want the sorted variables", got.Entries)
+	if diff := cmp.Diff([]string{"A=1", "B=2"}, got.Entries, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("env entries = %q, want the sorted variables (-want +got):\n%s", got.Entries, diff)
 	}
 }
 

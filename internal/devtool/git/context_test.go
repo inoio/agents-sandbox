@@ -278,8 +278,8 @@ func TestDiffNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiffNames: %v", err)
 	}
-	if !reflect.DeepEqual(got, []string{"a.go", "b.go"}) {
-		t.Fatalf("DiffNames = %v, want a.go b.go", got)
+	if diff := cmp.Diff([]string{"a.go", "b.go"}, got); diff != "" {
+		t.Fatalf("DiffNames = %v, want a.go b.go (-want +got):\n%s", got, diff)
 	}
 }
 

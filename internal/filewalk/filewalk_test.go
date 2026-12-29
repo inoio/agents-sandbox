@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
@@ -62,8 +63,8 @@ func TestWalkPrunesUnselectedDirectory(t *testing.T) {
 		return !isDir || rel != "skip"
 	}
 	got := collectRels(t, root, filter)
-	if !slices.Equal(got, []string{"keep.txt"}) {
-		t.Errorf("visited %v, want [keep.txt]", got)
+	if diff := cmp.Diff([]string{"keep.txt"}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("visited %v, want [keep.txt] (-want +got):\n%s", got, diff)
 	}
 }
 
@@ -75,8 +76,8 @@ func TestWalkDoesNotConsultFilterForRoot(t *testing.T) {
 	// the root's "." relative path must not prune the whole tree.
 	filter := func(rel string, _ bool) bool { return rel != "." }
 	got := collectRels(t, root, filter)
-	if !slices.Equal(got, []string{"keep.txt"}) {
-		t.Errorf("visited %v, want [keep.txt]", got)
+	if diff := cmp.Diff([]string{"keep.txt"}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("visited %v, want [keep.txt] (-want +got):\n%s", got, diff)
 	}
 }
 
@@ -86,8 +87,8 @@ func TestWalkSkipsUnselectedFile(t *testing.T) {
 	writeFile(t, filepath.Join(root, "skip.txt"), "skip")
 
 	got := collectRels(t, root, func(rel string, _ bool) bool { return rel != "skip.txt" })
-	if !slices.Equal(got, []string{"keep.txt"}) {
-		t.Errorf("visited %v, want [keep.txt]", got)
+	if diff := cmp.Diff([]string{"keep.txt"}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("visited %v, want [keep.txt] (-want +got):\n%s", got, diff)
 	}
 }
 
@@ -172,8 +173,8 @@ func TestWalkSkipsUnreadableEntry(t *testing.T) {
 	}
 
 	got := collectRels(t, root, func(string, bool) bool { return true })
-	if !slices.Equal(got, []string{"ok.txt"}) {
-		t.Errorf("visited %v, want [ok.txt] (dangling symlink skipped)", got)
+	if diff := cmp.Diff([]string{"ok.txt"}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("visited %v, want [ok.txt] (dangling symlink skipped) (-want +got):\n%s", got, diff)
 	}
 }
 

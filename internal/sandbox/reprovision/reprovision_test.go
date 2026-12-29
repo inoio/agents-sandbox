@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
@@ -189,8 +192,8 @@ func TestProvisionBatchesChmodByMode(t *testing.T) {
 		wantSorted := append([]string(nil), want...)
 		slices.Sort(got)
 		slices.Sort(wantSorted)
-		if !slices.Equal(got, wantSorted) {
-			t.Errorf("chmod %s paths = %v, want %v", mode, got, want)
+		if diff := cmp.Diff(wantSorted, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("chmod %s paths = %v, want %v (-want +got):\n%s", mode, got, want, diff)
 		}
 		delete(wantByMode, mode)
 	}
@@ -354,8 +357,8 @@ func TestProvisionRemovesTheRetiredPathsFromTheVM(t *testing.T) {
 	if err := Provision(context.Background(), sb, cf, testLogger(t)); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if !slices.Equal(fs.Removed, []string{serviceFile}) {
-		t.Errorf("Removed = %v, want %s", fs.Removed, serviceFile)
+	if diff := cmp.Diff([]string{serviceFile}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Removed = %v, want %s (-want +got):\n%s", fs.Removed, serviceFile, diff)
 	}
 }
 
@@ -411,8 +414,8 @@ func TestProvisionLeavesCleanupPathsInBindMountsUntouched(t *testing.T) {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	if !slices.Equal(fs.Removed, []string{nearby}) {
-		t.Errorf("removed = %v, want only the path outside the bind mount", fs.Removed)
+	if diff := cmp.Diff([]string{nearby}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want only the path outside the bind mount (-want +got):\n%s", fs.Removed, diff)
 	}
 	for path, want := range map[string]string{
 		sibling: `{"host":"sibling"}`,
@@ -834,7 +837,7 @@ func TestProvisionKeepsRemovingAfterAFailedRemoval(t *testing.T) {
 	); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	if !slices.Equal(fs.Removed, []string{second}) {
-		t.Errorf("removed = %v, want the path after the failed one removed", fs.Removed)
+	if diff := cmp.Diff([]string{second}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want the path after the failed one removed (-want +got):\n%s", fs.Removed, diff)
 	}
 }

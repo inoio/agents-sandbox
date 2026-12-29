@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -376,8 +377,8 @@ func TestMergeSecretSpecsSingleMapReturnsCopy(t *testing.T) {
 	got := MergeSecretSpecs(arg)
 	delete(got, "K")
 
-	if !reflect.DeepEqual(arg, map[string]SecretSpec{"K": {Value: "only"}}) {
-		t.Errorf("mutating the result changed the argument: %#v", arg)
+	if diff := cmp.Diff(map[string]SecretSpec{"K": {Value: "only"}}, arg); diff != "" {
+		t.Errorf("mutating the result changed the argument: %#v (-want +got):\n%s", arg, diff)
 	}
 }
 
@@ -600,8 +601,8 @@ func TestBuildSecretsFromSpecsForwardsEverySecretPlaceholder(t *testing.T) {
 		t.Fatalf("expected 2 secrets, got %d", len(secrets))
 	}
 	for _, secret := range secrets {
-		if !slices.Equal(secret.Passthrough, []string{"*"}) {
-			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		if diff := cmp.Diff([]string{"*"}, secret.Passthrough, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s Passthrough = %v, want [*] (-want +got):\n%s", secret.EnvVar, secret.Passthrough, diff)
 		}
 	}
 }
@@ -620,8 +621,8 @@ func TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor(t *testing.T
 		t.Fatalf("expected 2 secrets, got %d", len(secrets))
 	}
 	for _, secret := range secrets {
-		if !slices.Equal(secret.Passthrough, []string{"*"}) {
-			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		if diff := cmp.Diff([]string{"*"}, secret.Passthrough, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s Passthrough = %v, want [*] (-want +got):\n%s", secret.EnvVar, secret.Passthrough, diff)
 		}
 	}
 	warnings := strings.Join(testUI.WarnCalls, "\n")
@@ -683,8 +684,16 @@ func TestBuildSecretsFromSpecsHeaderFieldsScoped(t *testing.T) {
 	if len(secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d", len(secrets))
 	}
-	if !slices.Equal(secrets[0].Substitution.HeaderFields, []string{"authorization", "x-api-key"}) {
-		t.Errorf("HeaderFields = %v, want [authorization x-api-key]", secrets[0].Substitution.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"authorization", "x-api-key"},
+		secrets[0].Substitution.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"HeaderFields = %v, want [authorization x-api-key] (-want +got):\n%s",
+			secrets[0].Substitution.HeaderFields,
+			diff,
+		)
 	}
 }
 
@@ -725,8 +734,16 @@ func TestBuildSecretsFromSpecsHeaderFieldsCanonical(t *testing.T) {
 	if len(secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d", len(secrets))
 	}
-	if !slices.Equal(secrets[0].Substitution.HeaderFields, []string{"authorization", "x-api-key"}) {
-		t.Errorf("HeaderFields = %v, want [authorization x-api-key]", secrets[0].Substitution.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"authorization", "x-api-key"},
+		secrets[0].Substitution.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"HeaderFields = %v, want [authorization x-api-key] (-want +got):\n%s",
+			secrets[0].Substitution.HeaderFields,
+			diff,
+		)
 	}
 }
 
@@ -757,8 +774,8 @@ func TestNormalizeHeaderFields(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := normalizeHeaderFields(tt.in)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("normalizeHeaderFields(%v) = %v, want %v", tt.in, got, tt.want)
+			if diff := cmp.Diff(tt.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("normalizeHeaderFields(%v) = %v, want %v (-want +got):\n%s", tt.in, got, tt.want, diff)
 			}
 			if tt.want == nil && got != nil {
 				t.Errorf("normalizeHeaderFields(%v) = %v, want nil (all-headers default)", tt.in, got)

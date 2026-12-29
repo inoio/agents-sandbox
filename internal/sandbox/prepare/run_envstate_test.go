@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -178,8 +177,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 			}
 			want := seeded
 			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token}
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state after begin %s = %+v, want %+v", kind, *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("state after begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 
 			token2, resumed, err := beginPendingLiveModify(k, kind)
@@ -194,8 +193,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 				t.Fatalf("ReadState: %v", err)
 			}
 			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token2}
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state after resumed begin %s = %+v, want %+v", kind, *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("state after resumed begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 		})
 	}

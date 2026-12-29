@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -888,8 +889,12 @@ func TestResolverDottedKeyUsesAgentsEnvPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if !slices.Equal(r.cfg.Network.Profiles, []network.Profile{network.ProfilePrivate}) {
-		t.Errorf("Network.Profiles = %v; want [private]", r.cfg.Network.Profiles)
+	if diff := cmp.Diff(
+		[]network.Profile{network.ProfilePrivate},
+		r.cfg.Network.Profiles,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf("Network.Profiles = %v; want [private] (-want +got):\n%s", r.cfg.Network.Profiles, diff)
 	}
 }
 
@@ -1908,8 +1913,8 @@ func TestPortsPublishFlagOverridesInvalidConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if !slices.Equal(r.cfg.Ports, []string{"3000"}) {
-		t.Errorf("Ports = %v, want [3000] from the --port flag", r.cfg.Ports)
+	if diff := cmp.Diff([]string{"3000"}, r.cfg.Ports, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Ports = %v, want [3000] from the --port flag (-want +got):\n%s", r.cfg.Ports, diff)
 	}
 }
 

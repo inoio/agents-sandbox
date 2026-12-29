@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -262,8 +263,8 @@ func TestSplitConfigScopesNoProject(t *testing.T) {
 	if project != (configpaths.ConfigScope{}) {
 		t.Errorf("projectScope = %+v, want the zero scope", project)
 	}
-	if !slices.Equal(users, scopes) {
-		t.Errorf("userScopes = %+v, want every scope in order", users)
+	if diff := cmp.Diff(scopes, users, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("userScopes = %+v, want every scope in order (-want +got):\n%s", users, diff)
 	}
 }
 
@@ -1820,8 +1821,8 @@ func TestDescribe(t *testing.T) {
 		),
 		VMPath: filepath.Join(vmHome, ".config", "opencode", "tui.json"),
 	}
-	if !slices.Equal(mirrorFiles, []MirrorFile{wantMirror}) {
-		t.Errorf("Describe mirror files = %+v, want exactly %+v", mirrorFiles, wantMirror)
+	if diff := cmp.Diff([]MirrorFile{wantMirror}, mirrorFiles, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Describe mirror files = %+v, want exactly %+v (-want +got):\n%s", mirrorFiles, wantMirror, diff)
 	}
 	if len(skipped) != 1 || skipped[0].Path != badSnippet || skipped[0].Err == nil {
 		t.Errorf("Describe skipped = %+v, want the unparsable %s", skipped, badSnippet)

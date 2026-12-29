@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
@@ -1048,8 +1049,8 @@ func TestMissingCommitCountFailureStatuses(t *testing.T) {
 			return "", nil
 		})
 		stubGitInput(t, func(_ string, input string, args ...string) (string, error) {
-			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
-				t.Fatalf("unexpected git input args: %v", args)
+			if diff := cmp.Diff([]string{"patch-id", "--stable"}, args, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("unexpected git input args: %v (-want +got):\n%s", args, diff)
 			}
 			switch input {
 			case "patch1\n":
@@ -1116,8 +1117,8 @@ func TestRunAuditContextThreadsContext(t *testing.T) {
 			args ...string,
 		) (string, error) {
 			inputContexts = append(inputContexts, callCtx)
-			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
-				t.Fatalf("unexpected git input args: %v", args)
+			if diff := cmp.Diff([]string{"patch-id", "--stable"}, args, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("unexpected git input args: %v (-want +got):\n%s", args, diff)
 			}
 			switch input {
 			case "diff\n", "patch-c1\n":

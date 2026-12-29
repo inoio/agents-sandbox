@@ -2,11 +2,11 @@ package notify
 
 import (
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -410,8 +410,8 @@ func TestDoneReasonsSubagents(t *testing.T) {
 	if n == nil || n.Trigger != TriggerDone {
 		t.Fatalf("root succeeded with a live child = %+v, want a done", n)
 	}
-	if !slices.Equal(n.DoneReasons, []DoneReason{DoneSubagentsRunning}) {
-		t.Fatalf("DoneReasons = %v, want [subagents]", n.DoneReasons)
+	if diff := cmp.Diff([]DoneReason{DoneSubagentsRunning}, n.DoneReasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("DoneReasons = %v, want [subagents] (-want +got):\n%s", n.DoneReasons, diff)
 	}
 	if n.Title != "agents-sandbox: agent done (1 subagent)" {
 		t.Fatalf("Title = %q, want the subagent reason appended", n.Title)
@@ -436,8 +436,8 @@ func TestDoneReasonsCommands(t *testing.T) {
 	tr.Handle(agent.StreamEvent{Type: shellStarted, SessionID: root, ShellID: "sh_1", ShellBackground: true})
 
 	n := tr.Handle(agent.StreamEvent{Type: execSucceeded, SessionID: root})
-	if !slices.Equal(n.DoneReasons, []DoneReason{DoneCommandsRunning}) {
-		t.Fatalf("DoneReasons = %v, want [commands]", n.DoneReasons)
+	if diff := cmp.Diff([]DoneReason{DoneCommandsRunning}, n.DoneReasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("DoneReasons = %v, want [commands] (-want +got):\n%s", n.DoneReasons, diff)
 	}
 	if n.Title != "agents-sandbox: agent done (1 command running)" {
 		t.Fatalf("Title = %q, want the command reason appended", n.Title)
@@ -509,8 +509,12 @@ func TestDoneReasonsBoth(t *testing.T) {
 	tr.Handle(agent.StreamEvent{Type: shellStarted, SessionID: root, ShellID: "sh_1", ShellBackground: true})
 
 	n := tr.Handle(agent.StreamEvent{Type: execSucceeded, SessionID: root})
-	if !slices.Equal(n.DoneReasons, []DoneReason{DoneSubagentsRunning, DoneCommandsRunning}) {
-		t.Fatalf("DoneReasons = %v, want [subagents commands]", n.DoneReasons)
+	if diff := cmp.Diff(
+		[]DoneReason{DoneSubagentsRunning, DoneCommandsRunning},
+		n.DoneReasons,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Fatalf("DoneReasons = %v, want [subagents commands] (-want +got):\n%s", n.DoneReasons, diff)
 	}
 	if n.Title != "agents-sandbox: agent done (2 subagents, 1 command running)" {
 		t.Fatalf("Title = %q, want both reasons, subagents first", n.Title)
@@ -570,8 +574,8 @@ func TestDoneReasonsGrandchild(t *testing.T) {
 	if n == nil || n.Trigger != TriggerDone {
 		t.Fatalf("root succeeded with a live grandchild = %+v, want a done", n)
 	}
-	if !slices.Equal(n.DoneReasons, []DoneReason{DoneSubagentsRunning}) {
-		t.Fatalf("DoneReasons = %v, want [subagents] from the grandchild", n.DoneReasons)
+	if diff := cmp.Diff([]DoneReason{DoneSubagentsRunning}, n.DoneReasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("DoneReasons = %v, want [subagents] from the grandchild (-want +got):\n%s", n.DoneReasons, diff)
 	}
 }
 

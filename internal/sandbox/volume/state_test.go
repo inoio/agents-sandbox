@@ -511,8 +511,8 @@ func TestResolveHomeVolumeRepairCorruptSeedsFingerprintsAndClearsUpgradeFields(t
 	if err != nil {
 		t.Fatalf("ReadState after recovery = %v, want the corrupt state repaired", err)
 	}
-	if !reflect.DeepEqual(onDisk.NetworkState, desired.Network) {
-		t.Errorf("persisted state not seeded: got %+v, want %+v", onDisk, desired)
+	if diff := cmp.Diff(desired.Network, onDisk.NetworkState); diff != "" {
+		t.Errorf("persisted state not seeded: got %+v, want %+v (-want +got):\n%s", onDisk, desired, diff)
 	}
 }
 
@@ -2124,8 +2124,8 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 		}
 		want := beforeValue.Field(i).Interface()
 		have := gotValue.Field(i).Interface()
-		if !reflect.DeepEqual(have, want) {
-			t.Errorf("%s = %#v, want preserved %#v", field.Name, have, want)
+		if diff := cmp.Diff(want, have); diff != "" {
+			t.Errorf("%s = %#v, want preserved %#v (-want +got):\n%s", field.Name, have, want, diff)
 		}
 	}
 }

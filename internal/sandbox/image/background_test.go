@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -553,8 +552,8 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	if secondErr == nil || !strings.Contains(secondErr.Error(), "job already running") {
 		t.Fatalf("second MaterializeBackground error = %v, want job-already-running error", secondErr)
 	}
-	if !reflect.DeepEqual(secondOutcome, BackgroundOutcome{}) {
-		t.Errorf("second outcome = %+v, want zero outcome", secondOutcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, secondOutcome); diff != "" {
+		t.Errorf("second outcome = %+v, want zero outcome (-want +got):\n%s", secondOutcome, diff)
 	}
 	markerDuringFirst := readPendingImage(t, key)
 	if !pendingImagesEqualForTest(markerDuringFirst, firstMarker) {
@@ -1043,8 +1042,8 @@ func TestMaterializeBackgroundUnreadableMarkerStopsBeforeWrite(t *testing.T) {
 	if !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("MaterializeBackground error = %v, want wrapped EISDIR", err)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	if info, statErr := os.Stat(state.PendingImagePath(key)); statErr != nil || !info.IsDir() {
 		t.Errorf(
@@ -1271,8 +1270,8 @@ func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
 	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "write pending image marker") {
 		t.Fatalf("MaterializeBackground error = %v, want wrapped marker write error %v", err, writeErr)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	if buildCalls != 0 {
 		t.Errorf("docker build calls = %d, want 0", buildCalls)
@@ -1413,8 +1412,8 @@ func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
 			clearErr,
 		)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	marker := readPendingImage(t, key)
 	if marker.Status != state.PendingImageStatusBuilding {
@@ -1674,8 +1673,8 @@ func TestMaterializeBackgroundJobLockAcquireFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "acquire background job lock") {
 		t.Fatalf("MaterializeBackground error = %v, want job-lock acquisition failure", err)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 }
 

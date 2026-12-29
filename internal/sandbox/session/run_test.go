@@ -18,6 +18,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -3596,8 +3597,8 @@ func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
 	if sb.AttachCmd != "/usr/bin/zsh" {
 		t.Errorf("AttachCmd = %q, want /usr/bin/zsh", sb.AttachCmd)
 	}
-	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
-		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
+	if diff := cmp.Diff([]string{"-l"}, sb.AttachArgs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AttachArgs = %v, want [-l] (-want +got):\n%s", sb.AttachArgs, diff)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 )
@@ -918,8 +919,8 @@ func TestWarningMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := parseProjectDockerfile(nil).warningMessages(tc.setting)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("warningMessages(%+v) = %v, want %v", tc.setting, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("warningMessages(%+v) = %v, want %v (-want +got):\n%s", tc.setting, got, tc.want, diff)
 			}
 		})
 	}

@@ -413,8 +413,8 @@ func TestOpenStreamBuildsSSEArgv(t *testing.T) {
 	if !equalStrings(call.args, wantArgs) {
 		t.Fatalf("ExecStream args = %#v, want %#v", call.args, wantArgs)
 	}
-	if !reflect.DeepEqual(call.req, msb.ExecRequest{}) {
-		t.Fatalf("ExecStream request = %+v, want zero", call.req)
+	if diff := cmp.Diff(msb.ExecRequest{}, call.req); diff != "" {
+		t.Fatalf("ExecStream request = %+v, want zero (-want +got):\n%s", call.req, diff)
 	}
 	if len(sandbox.execCalls) != 0 {
 		t.Fatalf("Exec calls = %d, want 0", len(sandbox.execCalls))
