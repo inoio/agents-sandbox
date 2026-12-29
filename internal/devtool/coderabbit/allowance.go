@@ -68,6 +68,7 @@ func Allowance(ctx context.Context, deps Deps, stdout, stderr io.Writer) (Allowa
 	deps = deps.withDefaults()
 	login, err := gh.AccountLogin(ctx, deps.GH)
 	if err != nil {
+		// gomutants:disable-next-line ERRORF_WRAP reason="failAllowance formats the error with %s and returns no chain, so %w and %v are indistinguishable"
 		return failAllowance(stderr, fmt.Errorf("cannot read the gh account: %w", err))
 	}
 	return allowanceForLogin(ctx, deps, login, stdout, stderr)
@@ -84,6 +85,7 @@ func AllowanceForPullRequest(
 	deps = deps.withDefaults()
 	login, err := pullRequestAuthor(ctx, deps.GH, pullRequest)
 	if err != nil {
+		// gomutants:disable-next-line ERRORF_WRAP reason="failAllowance formats the error with %s and returns no chain, so %w and %v are indistinguishable"
 		return failAllowance(stderr, fmt.Errorf("cannot read pull request #%d: %w", pullRequest, err))
 	}
 	return allowanceForLogin(ctx, deps, login, stdout, stderr)
@@ -508,6 +510,7 @@ func pullRequestCommentEvent(
 	}
 	at, err := commentTimestamp(comment)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the non-nil error makes callers discard the event and ok, so true and false are indistinguishable"
 		return pullRequestEvent{}, false, fmt.Errorf("comments timestamp: %w", err)
 	}
 	if at.Unix() <= cutoff {
@@ -641,8 +644,7 @@ func chargeReviewedNotice(
 ) {
 	candidates := matchingReviewCandidates(*pending, *cleared, commit)
 	newestActive := len(*pending) - 1
-	if newestActive >= 0 && len(candidates) > 1 &&
-		headMatches((*pending)[newestActive].head, commit) {
+	if newestActive >= 0 && len(candidates) > 1 {
 		candidates = slices.DeleteFunc(candidates, func(item pairingCandidate) bool {
 			return item.pendingIndex == newestActive
 		})

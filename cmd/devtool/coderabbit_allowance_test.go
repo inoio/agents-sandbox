@@ -127,22 +127,38 @@ func TestRunCoderabbitAllowance(t *testing.T) {
 	})
 
 	t.Run("evaluates one pull request's author pool", func(t *testing.T) {
-		var capture allowanceCapture
-		capture.status = 3
-		stubAllowanceForPullRequest(t, &capture)
-		var stdout, stderr bytes.Buffer
-		status := run([]string{"coderabbit-allowance", "42"}, &stdout, &stderr, envMap())
-		if status != 3 {
-			t.Fatalf("status = %d, want 3", status)
-		}
-		if !capture.called || capture.pullRequest != 42 {
-			t.Fatalf("called = %v pullRequest = %d, want 42", capture.called, capture.pullRequest)
-		}
-		if capture.deps.GH == nil || capture.deps.Clock == nil {
-			t.Errorf("deps = %+v, want default gh and clock", capture.deps)
-		}
-		if stdout.String() != "allowance-out\n" || stderr.String() != "allowance-err\n" {
-			t.Errorf("stdout/stderr = %q/%q", stdout.String(), stderr.String())
+		for _, tc := range []struct {
+			argument    string
+			pullRequest int
+		}{
+			{argument: "1", pullRequest: 1},
+			{argument: "42", pullRequest: 42},
+		} {
+			var capture allowanceCapture
+			capture.status = 3
+			stubAllowanceForPullRequest(t, &capture)
+			var accountCapture allowanceCapture
+			stubAllowance(t, &accountCapture)
+			var stdout, stderr bytes.Buffer
+			status := run([]string{"coderabbit-allowance", tc.argument}, &stdout, &stderr, envMap())
+			if status != 3 {
+				t.Fatalf("%s status = %d, want 3", tc.argument, status)
+			}
+			if !capture.called || capture.pullRequest != tc.pullRequest {
+				t.Fatalf(
+					"%s called = %v pullRequest = %d, want %d",
+					tc.argument,
+					capture.called,
+					capture.pullRequest,
+					tc.pullRequest,
+				)
+			}
+			if capture.deps.GH == nil || capture.deps.Clock == nil {
+				t.Errorf("%s deps = %+v, want default gh and clock", tc.argument, capture.deps)
+			}
+			if stdout.String() != "allowance-out\n" || stderr.String() != "allowance-err\n" {
+				t.Errorf("%s stdout/stderr = %q/%q", tc.argument, stdout.String(), stderr.String())
+			}
 		}
 	})
 }
