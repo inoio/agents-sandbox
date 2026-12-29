@@ -12,7 +12,8 @@ strand and names what the default needs. The import's selection, whose dialog th
 ## Decisions
 
 - Programs (hooks, `notify`, status line, MCP commands) are not saved from a session; the user adds them by hand.
-- All three harnesses save a new provider with its key. A changed endpoint or key of an existing provider is edited by hand.
+- All three harnesses save a new provider with its key. A changed endpoint or key of an existing provider is edited by hand;
+  an endpoint path the import leaves to choice still blocks the whole save when it changes.
 - Unknown settings are offered one by one, never preselected.
 - A changed or removed security setting blocks the whole save. Only reviewed independent settings are skipped alone. Such
   a session saves nothing until the user undoes the change.
@@ -26,7 +27,7 @@ strand and names what the default needs. The import's selection, whose dialog th
 |---|---|
 | Rows, effects, parts | Shared: all three policies decide through a `rowTable` |
 | Import | Shared: `WalkUnit`, `ReviewImport`, one summary dialog |
-| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; codex has a `WriteBackPolicy` |
+| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; `CompareEndpoint` keeps an unreviewed endpoint path in the whole-save check |
 | What may be saved | On the row (`rule`, `compare`, `consent`); a deciding row without a rule is fixed |
 | Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
 | Consent on save | One yes/no question for the whole proposal |
@@ -43,7 +44,8 @@ strand and names what the default needs. The import's selection, whose dialog th
 | asked | Is saved only when the user chooses it, never by "Save all" |
 
 - The rule is stated, not derived from the effect: import rightly calls codex's `danger-full-access` harmless.
-- How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block.
+- How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block,
+  or an endpoint that must match the baseline even when its path is unreviewed.
 - Unreviewed settings and values stay left out and named, as since #1450, until PR 9 offers them as asked lines.
 - Whole-save refusal stays for changed or removed security settings, user-declared paths, ordered blocks, and an existing
   provider's endpoint or key. `CheckSaved` proves that a result is authorized, not that it still restricts.

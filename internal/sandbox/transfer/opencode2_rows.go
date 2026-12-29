@@ -86,7 +86,7 @@ var opencode2Rows = func() []policyRow {
 		row(opencode2Policy.npmMatchesProvider, provider, anyKey, named(keyNPM)).comparingExactly().having(harmless),
 		row(pathRow(displayNameAllowed), provider, anyKey, named(keyName)).saved().having(harmless),
 		row(objectRow, options...).saved().having(harmless),
-		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingExactly().
+		row(opencode2Policy.pathedBaseURLAllowed, under(options, named(keyBaseURL))...).comparingEndpoint().
 			havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...).
 			comparingExactly().consenting(apiKeyConsent).having(harmless),
@@ -271,7 +271,7 @@ func opencode2NativeProviderRows() []policyRow {
 			comparingExactly().having(harmless),
 		row(objectRow, settings...).having(harmless),
 		row(opencode2Policy.pathedBaseURLAllowed, under(settings, named(keyBaseURL))...).
-			comparingExactly().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
+			comparingEndpoint().havingEffect(endpointEffect(entryProvider, cataloguedBasePath)),
 		row(opencode2Policy.apiKeyDecision, under(settings, named(keyAPIKey))...).
 			comparingExactly().having(harmless),
 		row(
