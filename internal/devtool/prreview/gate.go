@@ -145,6 +145,7 @@ func newGateRun(ctx context.Context, options GateOptions, deps Deps, includeWarn
 		changedFiles:    0,
 		permissions:     map[string]string{},
 		includeWarnings: includeWarnings,
+		coverageWarning: "",
 	}
 }
 
