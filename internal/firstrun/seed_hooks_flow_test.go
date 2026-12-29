@@ -14,6 +14,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
@@ -574,6 +576,46 @@ func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid(t *testing.T) {
 	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
 	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
+}
+
+// TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks pins that
+// a guarded group read refused while the hooks are offered refuses the transfer
+// unit instead of persisting a managed config the next launch would reject.
+func TestStrictSeedRefusesTheUnitWhenAGroupSecretFileChangesDuringHooks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	home, err := paths.UserHomeDir()
+	require.NoError(t, err)
+	groupConfig := filepath.Join(home, "group", configpaths.ProjectConfigDir)
+	projectRoot := filepath.Join(home, "group", "proj")
+	require.NoError(t, os.MkdirAll(groupConfig, 0o750))
+	require.NoError(t, os.MkdirAll(projectRoot, 0o750))
+	groupSecret := filepath.Join(groupConfig, configpaths.EnvSecretFileName+".yaml")
+	writeHostFile(t, groupConfig, configpaths.EnvSecretFileName+".yaml",
+		"GROUP_SECRET:\n  value: original\n  host: example.com\n")
+	projection, err := projecttrust.ComputeGroup(groupConfig)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	projecttrust.GuardLayers(projecttrust.GroupGuardLayer(groupConfig, projection))
+	paths = groupHookPaths{ConfigPaths: paths, root: projectRoot}
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	changed := false
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		ChooseSettings: takeEverySetting,
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			changed = true
+			require.NoError(t, os.WriteFile(groupSecret,
+				[]byte("GROUP_SECRET:\n  value: changed\n  host: example.com\n"), 0o600))
+			return importAllHooks(offer)
+		},
+	})
+	require.True(t, changed, "the hooks offer ran")
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
 	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "claude", "settings.json"))
 }
 

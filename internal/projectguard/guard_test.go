@@ -991,6 +991,30 @@ func TestInstallWithGroupsAddsExactFileRootsWithoutTheirSymlinkTarget(t *testing
 	}
 }
 
+// TestInstallWithGroupDirsRejectsAGroupReplacedAfterCapture pins that the
+// identity captured before installation is compared instead of sampling the
+// directory at installation, and that a zero group entry is ignored.
+func TestInstallWithGroupDirsRejectsAGroupReplacedAfterCapture(t *testing.T) {
+	base := t.TempDir()
+	outerDir := filepath.Join(base, "outer")
+	innerDir := filepath.Join(base, "inner")
+	write(t, filepath.Join(outerDir, "env"), "GROUP=outer\n")
+	require.NoError(t, os.MkdirAll(innerDir, 0o750))
+	captured := CaptureGroupDir(innerDir)
+	reads := map[string]Approval{
+		filepath.Join(outerDir, "env"): ApprovalOf([]byte("GROUP=outer\n")),
+	}
+	require.NoError(t, os.RemoveAll(innerDir))
+	require.NoError(t, os.Symlink(outerDir, innerDir))
+	t.Cleanup(InstallWithGroupDirs(nil, nil, []GroupDir{{}, captured}, reads))
+
+	if _, err := ReadFile(filepath.Join(outerDir, "env"), os.ReadFile); err != nil {
+		t.Errorf("ReadFile(outer) = %v, want approved bytes", err)
+	}
+	_, err := ReadFile(filepath.Join(innerDir, "env"), os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+}
+
 // TestInstallWithGroupsGuardsEveryExactFileRoot pins that every exact-file
 // root is installed, not only the first.
 func TestInstallWithGroupsGuardsEveryExactFileRoot(t *testing.T) {

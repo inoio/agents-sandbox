@@ -517,6 +517,32 @@ func TestGateSurfacesAGroupProjectionError(t *testing.T) {
 	}
 }
 
+// TestGatePropagatesAGroupStatError pins that an unsearchable group config dir
+// fails applying commands and is warned about and omitted by other commands.
+func TestGatePropagatesAGroupStatError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search a directory without search permission")
+	}
+	f, groupConfig := newGroupGateFixture(t)
+	if err := os.Chmod(groupConfig, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(groupConfig, 0o750) })
+
+	if err := f.gate(t, cmdRun); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("run gate = %v, want permission error", err)
+	}
+	if err := f.gate(t, cmdStop); err != nil {
+		t.Fatalf("stop gate = %v, want nil", err)
+	}
+	if len(groupDirsInEffect()) != 0 {
+		t.Errorf("unreadable group stayed in effect: %v", groupDirsInEffect())
+	}
+	if len(f.ui.WarnCalls) != 1 || !strings.Contains(f.ui.WarnCalls[0], "could not be read") {
+		t.Errorf("warnings = %q, want one unreadable-group warning", f.ui.WarnCalls)
+	}
+}
+
 func TestGateIgnoresAGroupProjectionErrorForOtherCommands(t *testing.T) {
 	f, groupConfig := newGroupGateFixture(t)
 	writeOversizedGroupEnv(t, groupConfig)

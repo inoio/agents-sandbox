@@ -14,6 +14,7 @@ func ComputeGroup(groupDir string) (Projection, error) {
 	if groupDir == "" {
 		return Projection{}, nil
 	}
+	identity := projectguard.CaptureGroupDir(groupDir)
 	collector := inputCollector{byKey: map[string]Input{}, reads: map[string]projectguard.Approval{}}
 	paths := groupInputPaths(groupDir)
 	adders := map[string]func(string, []byte){
@@ -26,7 +27,9 @@ func ComputeGroup(groupDir string) (Projection, error) {
 			return Projection{}, err
 		}
 	}
-	return collector.projection(), nil
+	projection := collector.projection()
+	projection.groupDirIdentity = &identity
+	return projection, nil
 }
 
 // groupInputPaths returns the three files a project group contributes in this
@@ -42,10 +45,20 @@ func groupInputPaths(groupDir string) []string {
 // Install adds the symlink-resolved form beside it.
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
+	var groupLocations []projectguard.GroupDir
+	if groupDir != "" {
+		identity := projection.groupDirIdentity
+		if identity == nil {
+			captured := projectguard.CaptureGroupDir(groupDir)
+			identity = &captured
+		}
+		groupLocations = []projectguard.GroupDir{*identity}
+	}
 	return GuardLayer{
 		Projection:     projection,
 		Roots:          nil,
 		ExactFileRoots: []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()},
-		GroupDirs:      []string{groupDir},
+		GroupDirs:      nil,
+		GroupLocations: groupLocations,
 	}
 }

@@ -43,13 +43,25 @@ type guard struct {
 	// directories with no input yet, so replacing an empty group with a link
 	// to another approved group is refused before a later read can borrow the
 	// outer approval at inner-group precedence.
-	groups    []groupLocation
+	groups    []GroupDir
 	violation error
 }
 
-type groupLocation struct {
+// GroupDir is an approved group configuration directory paired with its
+// identity captured when the group's projection was computed. The guard checks
+// later reads against that recorded identity instead of sampling the directory
+// again at installation, so a directory replaced between projection and
+// installation is refused.
+type GroupDir struct {
 	dir      string
 	location rootLocation
+}
+
+// CaptureGroupDir records dir's identity now, for InstallWithGroupDirs. Capture
+// it while computing the group's projection, before approval can be followed by
+// a replacement.
+func CaptureGroupDir(dir string) GroupDir {
+	return GroupDir{dir: lexical(dir), location: locationOf(dir)}
 }
 
 var (
@@ -76,6 +88,22 @@ func Install(roots []string, reads map[string]Approval) func() {
 func InstallWithGroups(
 	roots, exactFileRoots, groupDirs []string, reads map[string]Approval,
 ) func() {
+	groups := make([]GroupDir, 0, len(groupDirs))
+	for _, dir := range groupDirs {
+		if dir != "" {
+			groups = append(groups, CaptureGroupDir(dir))
+		}
+	}
+	return InstallWithGroupDirs(roots, exactFileRoots, groups, reads)
+}
+
+// InstallWithGroupDirs is InstallWithGroups with group directory identities
+// captured earlier by CaptureGroupDir. A group replaced between its projection
+// and this installation is refused against the captured identity rather than
+// accepted with the replacement's identity.
+func InstallWithGroupDirs(
+	roots, exactFileRoots []string, groupDirs []GroupDir, reads map[string]Approval,
+) func() {
 	normalized := make(map[string]Approval, len(reads))
 	for path, approval := range reads {
 		normalized[absolute(path)] = approval
@@ -87,10 +115,10 @@ func InstallWithGroups(
 	for _, root := range exactFileRoots {
 		expanded = append(expanded, exactFileRootForms(root)...)
 	}
-	groups := make([]groupLocation, 0, len(groupDirs))
-	for _, dir := range groupDirs {
-		if dir != "" {
-			groups = append(groups, groupLocation{dir: lexical(dir), location: locationOf(dir)})
+	groups := make([]GroupDir, 0, len(groupDirs))
+	for _, group := range groupDirs {
+		if group.dir != "" {
+			groups = append(groups, group)
 		}
 	}
 	mutex.Lock()

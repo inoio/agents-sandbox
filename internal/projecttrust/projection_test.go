@@ -1011,6 +1011,34 @@ func TestGuardLayersRejectsAnEmptyGroupRelinkedToTheOuterGroup(t *testing.T) {
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }
 
+// TestGuardLayersRejectsAnEmptyGroupReplacedBetweenProjectionAndInstall pins
+// that the group directory identity captured by ComputeGroup is compared after
+// guard installation: replacing the empty inner group with a link to the
+// approved outer group between projection and installation is refused rather
+// than accepted with the replacement identity.
+func TestGuardLayersRejectsAnEmptyGroupReplacedBetweenProjectionAndInstall(t *testing.T) {
+	base := t.TempDir()
+	outerDir := filepath.Join(base, "outer", configpaths.ProjectConfigDir)
+	innerDir := filepath.Join(base, "inner", configpaths.ProjectConfigDir)
+	writeGroupFile(t, outerDir, configpaths.EnvFileName, "GROUP=outer\n")
+	require.NoError(t, os.MkdirAll(innerDir, 0o750))
+	outer, err := ComputeGroup(outerDir)
+	require.NoError(t, err)
+	inner, err := ComputeGroup(innerDir)
+	require.NoError(t, err)
+	require.True(t, inner.Empty())
+	require.NoError(t, os.RemoveAll(innerDir))
+	require.NoError(t, os.Symlink(outerDir, innerDir))
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(outerDir, outer), GroupGuardLayer(innerDir, inner))
+
+	_, err = projectguard.ReadFile(filepath.Join(innerDir, configpaths.EnvFileName), os.ReadFile)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
+	err = projectguard.Missing(filepath.Join(innerDir, configpaths.EnvFileName))
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
 // TestGuardLayersKeepsAGroupInputSymlinkedToADirectoryExactFileScoped pins the
 // exact-file scoping of group inputs: an env file that links to a dotfiles
 // directory must guard only that one path, not the whole target directory, so
@@ -1034,6 +1062,29 @@ func TestGuardLayersKeepsAGroupInputSymlinkedToADirectoryExactFileScoped(t *test
 	require.NoError(t, projectguard.Violation())
 }
 
+// TestGuardLayersGuardsRawGroupDirs pins the legacy GroupDirs field: an empty
+// entry is ignored and a non-empty one still guards its directory identity.
+func TestGuardLayersGuardsRawGroupDirs(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	other := filepath.Join(base, "other")
+	writeGroupFile(t, other, configpaths.EnvFileName, "GROUP=1\n")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GuardLayer{
+		Projection:     Projection{},
+		Roots:          nil,
+		ExactFileRoots: nil,
+		GroupDirs:      []string{"", groupDir},
+		GroupLocations: nil,
+	})
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+
+	err := projectguard.Missing(filepath.Join(groupDir, configpaths.EnvFileName))
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
 // TestGuardLayersPreservesEveryExactFileRoot pins that all non-empty exact-file
 // roots reach the guard.
 func TestGuardLayersPreservesEveryExactFileRoot(t *testing.T) {
@@ -1049,6 +1100,7 @@ func TestGuardLayersPreservesEveryExactFileRoot(t *testing.T) {
 		Roots:          nil,
 		ExactFileRoots: []string{"", first, second},
 		GroupDirs:      nil,
+		GroupLocations: nil,
 	})
 
 	for _, path := range []string{first, second} {

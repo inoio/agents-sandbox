@@ -1,6 +1,7 @@
 package projecttrust
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configread"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
 
 func writeGroupFile(t *testing.T, groupDir, name, content string) {
@@ -68,4 +70,62 @@ func TestComputeGroupHandlesEmptyAndOversizedInputs(t *testing.T) {
 	require.NoError(t, file.Close())
 	_, err = ComputeGroup(groupDir)
 	require.ErrorIs(t, err, configread.ErrTooLarge)
+}
+
+// TestComputeGroupPropagatesStatErrors pins that an unsearchable group config
+// dir is an error rather than an empty projection.
+func TestComputeGroupPropagatesStatErrors(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search a directory without search permission")
+	}
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	require.NoError(t, os.Chmod(groupDir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(groupDir, 0o750) })
+
+	_, err := ComputeGroup(groupDir)
+	require.ErrorIs(t, err, fs.ErrPermission)
+}
+
+// TestComputeGroupKeepsMissingAndNonRegularInputsAbsent pins that missing and
+// non-regular inputs still project as absent; only other stat failures error.
+func TestComputeGroupKeepsMissingAndNonRegularInputsAbsent(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	projection, err := ComputeGroup(missing)
+	require.NoError(t, err)
+	require.True(t, projection.Empty())
+
+	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(groupDir, configpaths.EnvFileName), 0o750))
+	projection, err = ComputeGroup(groupDir)
+	require.NoError(t, err)
+	require.True(t, projection.Empty())
+
+	loopDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
+	require.NoError(t, os.MkdirAll(loopDir, 0o750))
+	require.NoError(t, os.Symlink(
+		filepath.Join(loopDir, configpaths.EnvFileName),
+		filepath.Join(loopDir, configpaths.EnvFileName),
+	))
+	_, err = ComputeGroup(loopDir)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, fs.ErrNotExist)
+}
+
+// TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone pins the
+// fallback for a manually built projection: the identity is still recorded so
+// replacing the group directory afterwards is refused.
+func TestGroupGuardLayerCapturesAnIdentityWhenTheProjectionHasNone(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group", configpaths.ProjectConfigDir)
+	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
+	other := filepath.Join(base, "other")
+	writeGroupFile(t, other, configpaths.EnvFileName, "GROUP=1\n")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(groupDir, Projection{}))
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+
+	err := projectguard.Missing(filepath.Join(groupDir, configpaths.EnvFileName))
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }

@@ -81,6 +81,7 @@ func gateProjectConfig(
 			Roots:          []string{withProject().ProjectConfigDirAbs()},
 			ExactFileRoots: nil,
 			GroupDirs:      nil,
+			GroupLocations: nil,
 		})
 	}
 	for _, layer := range groupLayers {
