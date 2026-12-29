@@ -115,9 +115,13 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at   time.Time
-	url  string
-	head string
+	at          time.Time
+	url         string
+	head        string
+	commit      string
+	pullRequest int
+	pending     bool
+	anchor      time.Time
 }
 
 type timelineEvent struct {

@@ -1,0 +1,354 @@
+package coderabbit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/gh"
+)
+
+var checkRunsPathPattern = regexp.MustCompile(
+	`^repos/\{owner\}/\{repo\}/commits/([^/]+)/check-runs\?.*page=([0-9]+)$`,
+)
+
+type slotFakeGH struct {
+	runs       map[string][]gh.CheckRun
+	heads      map[int]string
+	runErr     error
+	headErr    map[int]error
+	runCalls   map[string]int
+	headCalls  map[int]int
+	unexpected []string
+}
+
+func newSlotFakeGH() *slotFakeGH {
+	return &slotFakeGH{
+		runs:      map[string][]gh.CheckRun{},
+		heads:     map[int]string{},
+		headErr:   map[int]error{},
+		runCalls:  map[string]int{},
+		headCalls: map[int]int{},
+	}
+}
+
+func (f *slotFakeGH) runner() gh.Runner {
+	return gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		if len(args) >= 2 && args[0] == "api" {
+			match := checkRunsPathPattern.FindStringSubmatch(args[1])
+			if match != nil {
+				commit := match[1]
+				page, _ := strconv.Atoi(match[2])
+				f.runCalls[commit]++
+				if f.runErr != nil {
+					return "", f.runErr
+				}
+				runs := []gh.CheckRun{}
+				if page == 1 {
+					runs = f.runs[commit]
+				}
+				data, err := json.Marshal(map[string]any{
+					"total_count": len(f.runs[commit]),
+					"check_runs":  runs,
+				})
+				return string(data), err
+			}
+		}
+		if len(args) == 5 && args[0] == "pr" && args[1] == "view" && args[3] == "--json" && args[4] == "headRefOid" {
+			pr, _ := strconv.Atoi(args[2])
+			f.headCalls[pr]++
+			if err := f.headErr[pr]; err != nil {
+				return "", err
+			}
+			data, err := json.Marshal(map[string]string{"headRefOid": f.heads[pr]})
+			return string(data), err
+		}
+		f.unexpected = append(f.unexpected, strings.Join(args, " "))
+		return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
+	})
+}
+
+func slotRun(
+	id int64,
+	name, appSlug, status, title string,
+	started *time.Time,
+) gh.CheckRun {
+	run := gh.CheckRun{ID: id, Name: name, Status: status}
+	run.App.Slug = appSlug
+	run.Output.Title = title
+	if started != nil {
+		value := started.UTC().Format(time.RFC3339)
+		run.StartedAt = &value
+	}
+	return run
+}
+
+func testRun(id int64, status, title string, started *time.Time) gh.CheckRun {
+	return slotRun(id, "CodeRabbit", "coderabbitai", status, title, started)
+}
+
+func atPtr(at time.Time) *time.Time { return &at }
+
+func assertAnchor(t *testing.T, got, want time.Time) {
+	t.Helper()
+	if !got.Equal(want) {
+		t.Fatalf("anchor = %s, want %s", got, want)
+	}
+}
+
+func TestResolveSlotAnchorsCharged(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	triggerAt := now.Add(-20 * time.Minute)
+	started := triggerAt.Add(43 * time.Second)
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	t.Run("matching check run wins", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "completed", "Finished", &started)}
+		slots := []trigger{{at: triggerAt, url: "https://example.test/pull/1", commit: commit}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		if len(resolved) != 1 {
+			t.Fatalf("len(resolved) = %d, want 1", len(resolved))
+		}
+		assertAnchor(t, resolved[0].anchor, started)
+		if resolved[0].url != slots[0].url {
+			t.Fatalf("url = %q, want %q", resolved[0].url, slots[0].url)
+		}
+	})
+
+	t.Run("no matching check run falls back to trigger time", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		slots := []trigger{{at: triggerAt, url: "https://example.test/pull/1", commit: commit}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+	})
+
+	t.Run("boundaries at trigger and now are accepted", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.runs[commit] = []gh.CheckRun{
+			testRun(1, "completed", "Finished", &triggerAt),
+			testRun(2, "completed", "Finished", &now),
+		}
+		slots := []trigger{
+			{at: triggerAt, url: "a", commit: commit},
+			{at: triggerAt, url: "b", commit: commit},
+		}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+		assertAnchor(t, resolved[1].anchor, now)
+	})
+}
+
+func TestResolveSlotAnchorsOneToOne(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	const commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	first := now.Add(-30 * time.Minute)
+	second := now.Add(-20 * time.Minute)
+	third := now.Add(-10 * time.Minute)
+	firstRun := first.Add(10 * time.Second)
+	secondRun := second.Add(20 * time.Second)
+	fake := newSlotFakeGH()
+	fake.runs[commit] = []gh.CheckRun{
+		testRun(2, "completed", "Finished", &secondRun),
+		testRun(1, "completed", "Finished", &firstRun),
+	}
+	slots := []trigger{
+		{at: second, url: "second", commit: commit},
+		{at: third, url: "third", commit: commit},
+		{at: first, url: "first", commit: commit},
+	}
+
+	resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+	if err != nil {
+		t.Fatalf("resolveSlotAnchors: %v", err)
+	}
+	byURL := map[string]trigger{}
+	for _, slot := range resolved {
+		byURL[slot.url] = slot
+	}
+	assertAnchor(t, byURL["first"].anchor, firstRun)
+	assertAnchor(t, byURL["second"].anchor, secondRun)
+	assertAnchor(t, byURL["third"].anchor, third)
+	if fake.runCalls[commit] != 1 {
+		t.Fatalf("check-run calls = %d, want 1 cached listing", fake.runCalls[commit])
+	}
+}
+
+func TestResolveSlotAnchorsFiltersRuns(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	triggerAt := now.Add(-20 * time.Minute)
+	const commit = "cccccccccccccccccccccccccccccccccccccccc"
+	after := triggerAt.Add(time.Minute)
+	before := triggerAt.Add(-time.Second)
+	future := now.Add(time.Second)
+	empty := ""
+	fake := newSlotFakeGH()
+	fake.runs[commit] = []gh.CheckRun{
+		slotRun(1, "Other", "coderabbitai", "completed", "Finished", &after),
+		slotRun(2, "CodeRabbit", "other-app", "completed", "Finished", &after),
+		testRun(3, "in_progress", "Review skipped: excluded by label configuration", &after),
+		testRun(4, "in_progress", "Review rate limited", &after),
+		testRun(5, "in_progress", "Review paused", &after),
+		testRun(6, "in_progress", "Too many files to review", &after),
+		testRun(7, "completed", "Finished", &before),
+		testRun(8, "completed", "Finished", &future),
+		testRun(9, "queued", "Finished", &after),
+		testRun(10, "completed", "Finished", nil),
+		func() gh.CheckRun {
+			run := testRun(11, "completed", "Finished", nil)
+			run.StartedAt = &empty
+			return run
+		}(),
+	}
+	slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
+
+	resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+	if err != nil {
+		t.Fatalf("resolveSlotAnchors: %v", err)
+	}
+	assertAnchor(t, resolved[0].anchor, triggerAt)
+}
+
+func TestResolveSlotAnchorsPending(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	triggerAt := now.Add(-20 * time.Minute)
+	const head = "dddddddddddddddddddddddddddddddddddddddd"
+	completedAt := triggerAt.Add(time.Minute)
+	inProgressAt := triggerAt.Add(2 * time.Minute)
+	fake := newSlotFakeGH()
+	fake.runs[head] = []gh.CheckRun{
+		testRun(1, "completed", "Finished", &completedAt),
+		testRun(2, "in_progress", "Review in progress", &inProgressAt),
+	}
+
+	t.Run("uses only an in-progress run on the head", func(t *testing.T) {
+		slots := []trigger{{
+			at:      triggerAt,
+			url:     "pending",
+			head:    head,
+			pending: true,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, inProgressAt)
+	})
+
+	t.Run("falls back without an in-progress run", func(t *testing.T) {
+		other := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+		fake.runs[other] = []gh.CheckRun{testRun(3, "completed", "Finished", &completedAt)}
+		slots := []trigger{{
+			at:      triggerAt,
+			url:     "pending",
+			head:    other,
+			pending: true,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+	})
+
+	t.Run("reads and caches the PR head", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.heads[7] = head
+		fake.runs[head] = []gh.CheckRun{testRun(4, "in_progress", "Review in progress", &inProgressAt)}
+		slots := []trigger{{
+			at:          triggerAt,
+			url:         "pending",
+			pullRequest: 7,
+			pending:     true,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, inProgressAt)
+		if fake.headCalls[7] != 1 {
+			t.Fatalf("head calls = %d, want 1", fake.headCalls[7])
+		}
+	})
+}
+
+func TestResolveSlotAnchorsErrors(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	triggerAt := now.Add(-20 * time.Minute)
+	const commit = "ffffffffffffffffffffffffffffffffffffffff"
+
+	t.Run("malformed started_at", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		bad := "not-a-timestamp"
+		run := testRun(42, "completed", "Finished", nil)
+		run.StartedAt = &bad
+		fake.runs[commit] = []gh.CheckRun{run}
+		slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
+
+		_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err == nil || !strings.Contains(err.Error(), "42") {
+			t.Fatalf("err = %v, want error naming check run 42", err)
+		}
+	})
+
+	t.Run("check-run read error", func(t *testing.T) {
+		wantErr := errors.New("check runs unavailable")
+		fake := newSlotFakeGH()
+		fake.runErr = wantErr
+		slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
+
+		_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("pending head read error", func(t *testing.T) {
+		wantErr := errors.New("head unavailable")
+		fake := newSlotFakeGH()
+		fake.headErr[9] = wantErr
+		slots := []trigger{{
+			at:          triggerAt,
+			url:         "trigger",
+			pullRequest: 9,
+			pending:     true,
+		}}
+
+		_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
