@@ -115,6 +115,10 @@ type policyRow struct {
 // path alone.
 func (r policyRow) comparingExactly() policyRow { return r.comparing(CompareExact) }
 
+// comparingEndpoint returns the row with an exact comparison that cannot be
+// bypassed by leaving an unreviewed endpoint out of the save.
+func (r policyRow) comparingEndpoint() policyRow { return r.comparing(CompareEndpoint) }
+
 // comparing returns the row with the write-back comparison mode of its path
 // alone.
 func (r policyRow) comparing(mode CompareMode) policyRow {
@@ -250,11 +254,18 @@ func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx
 		return unreviewed()
 	}
 	decision := deciding.decide(t.receiver, keyPath, node, ctx)
-	// Only an admitted setting can be left out; a credential or unsupported
-	// value the policy refuses must still refuse the whole unit.
-	if ctx != nil && ctx.Direction == TransferWriteBack && deciding.rule == saveLeftOut &&
-		decision.Disposition == Allow {
-		return unreviewed()
+	if ctx != nil && ctx.Direction == TransferWriteBack {
+		// Only an admitted setting can be left out; a credential or unsupported
+		// value the policy refuses must still refuse the whole unit.
+		if deciding.rule == saveLeftOut && decision.Disposition == Allow {
+			return unreviewed()
+		}
+		// An unreviewed endpoint is still security-sensitive when its row
+		// requires an exact write-back comparison.
+		if deciding.rule == saveFixed && decision.Disposition == Unreviewed &&
+			t.compareMode(keyPath) == CompareEndpoint {
+			return allow()
+		}
 	}
 	return decision
 }

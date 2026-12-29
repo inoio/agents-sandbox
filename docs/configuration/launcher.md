@@ -118,10 +118,13 @@ Your user config (`~/.config/agents-sandbox/`), environment variables, and flags
 
 A `.agents-sandbox/Dockerfile` whose `FROM` is a specific image is treated as a **custom base**: only the final runner
 stage builds on it, while the node, agent, docker, buildx, compose, and guest stages build on the internal tool base,
-independent of your image. See [Runner Image]({% link runner-image.md %}) for the contract: the base
-must provide `/bin/sh` unconditionally, a `sh` on `PATH` for the volume scripts, a POSIX login shell for the `dev` user
-(the launcher runs that shell for attach and volume-edit sessions), `tar` for home-volume creation and migration, the
-docker prerequisites when docker runs, and idempotency for an existing docker/node/agent. It does not need `chmod`,
+independent of your image. See [Runner Image]({% link runner-image.md %}) for the full contract: the base
+must provide `shadow-utils` (`groupadd`, `useradd`, plus `id`) at build time, `/bin/sh` unconditionally, a `sh` on
+`PATH` for the volume scripts, a POSIX login shell for the `dev` user whose path is root-owned and not writable by
+`dev` or any other non-root account (the launcher runs that shell for `run`, `shell`, and the volume-edit session), a
+login profile that sources `/etc/profile.d/*.sh`, `tar` for home-volume creation and migration, zoneinfo (`tzdata`)
+for the host time zone, and the Docker prerequisites when docker runs. A base that already provides docker, node, or
+the agent is left alone rather than replaced. It does not need `chmod`,
 `chown`, `mkdir`, or `ln` for home provisioning, rootless Docker preparation, volume copies, runner-image setup, or
 link opening: the bundled guest helper performs those operations. `mkdir` is still needed for `msb-trust chrome`.
 A retained pre-helper image keeps HTTP and SSE through the curl fallback but needs a rebuild before filesystem setup

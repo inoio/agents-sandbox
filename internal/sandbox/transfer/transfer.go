@@ -162,6 +162,9 @@ const (
 	CompareNone CompareMode = iota
 	// CompareExact requires the value to equal the baseline's.
 	CompareExact
+	// CompareEndpoint requires an endpoint to equal the baseline's even when
+	// its value is otherwise unreviewed.
+	CompareEndpoint
 	// CompareOrderedGroup requires the ordered group to equal the baseline's.
 	CompareOrderedGroup
 	// CompareAppend lets a list of values gain elements and refuses the loss

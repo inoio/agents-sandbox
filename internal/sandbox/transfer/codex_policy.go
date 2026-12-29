@@ -264,7 +264,7 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexProviderDecision), providers, id).having(harmless).asOnePart(),
 		row(pathRow(codexProviderNameDecision), providers, id, named(keyName)).having(harmless),
 		row(valueRow(codexBaseURLDecision), providers, id, named(keyCodexBaseURL)).
-			havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
+			comparingEndpoint().havingEffect(endpointEffect(entryProvider, usualCodexBasePath)),
 		row(inSetRow([]string{"responses"}), providers, id, named("wire_api")).having(harmless),
 		// Either sends a credential the import does not scope: the user's OpenAI
 		// login, or the key outside an HTTPS request.
