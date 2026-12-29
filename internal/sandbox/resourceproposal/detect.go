@@ -358,7 +358,7 @@ func presentCeilingHit(
 	}
 	// A derived ceiling moves with memory, so the normal memory offer below
 	// lifts it.
-	return ceilingHitOutcome{handled: false, setting: "", wrote: false, answered: false}
+	return ceilingHitOutcome{}
 }
 
 // resolveBlockedCeilingHit handles an explicit ceiling the VM's boot maximum
@@ -389,7 +389,7 @@ func resolveBlockedCeilingHit(
 	warnBlockedCeiling(ceilingMiB, limits.AutogrowBootMaxMiB, currentMiB, ui)
 	// The memory offer owns the answer and marks the hit, so a failed memory
 	// prompt leaves it unanswered.
-	return ceilingHitOutcome{handled: false, setting: "", wrote: false, answered: false}
+	return ceilingHitOutcome{}
 }
 
 // presentMemoryRaise offers hit for an answer and persists an accepted raise. A

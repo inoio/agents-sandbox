@@ -215,8 +215,8 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 }
 
 // TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun pins that a raise
-// accepted after a session tells the user when it applies: the VM keeps its
-// limit until the next run.
+// accepted after a session tells the user when it applies and reports the
+// persisted raise: the VM keeps its limit until the next run.
 func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
@@ -232,7 +232,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	offerMemoryRaiseAfterAttach(
+	persisted, answered := offerMemoryRaiseAfterAttach(
 		context.Background(),
 		k,
 		sb,
@@ -244,6 +244,12 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		ui,
 	)
 
+	if !persisted {
+		t.Error("persisted = false, want true for the accepted memory raise")
+	}
+	if answered {
+		t.Error("answered = true, want false for a memory raise without an explicit ceiling")
+	}
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q do not say the raise applies on the next run", ui.InfoCalls)
 	}

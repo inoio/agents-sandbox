@@ -653,6 +653,9 @@ func TestPresentMemoryRaiseAtBootMaxExplains(t *testing.T) {
 	if !warnContains(ui, "no config change") {
 		t.Errorf("warnings %q do not explain that no config change can raise the limit", ui.WarnCalls)
 	}
+	if warnContains(ui, "already the host maximum") {
+		t.Errorf("warnings %q fell through to the memory offer at the boot maximum", ui.WarnCalls)
+	}
 	if memory, ok := viperconfig.SettingValue(configpaths.Get(), k.Slug, memoryKey); ok {
 		t.Errorf("memory = %v written at the boot-maximum ceiling", memory)
 	}
