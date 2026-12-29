@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review reference: accepted sources, request budget, records/freshness, enqueue gate, rounds, behaviour-flip rules, CodeRabbit config.
-  - Read If: Review before a PR; request order, accepted sources, record freshness, enqueue refusal (`scripts/pr-review-gate.sh`); reviewer/CodeRabbit setup; rounds (`scripts/wait-for-review.sh`); `request-coderabbit-review.sh` timing; `pr-review-state.sh`; behaviour-flip review.
+  - Read If: Review before a PR; accepted sources and record freshness; `scripts/pr-review-gate.sh`, `scripts/wait-for-review.sh`, `request-coderabbit-review.sh`, `pr-review-state.sh`, or behaviour-flip review.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -55,7 +55,7 @@
   - Read If: Auditing dead/unreferenced production code or an unwired seam; for the gate read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
   - Description: Dev-VM CLI tools, `GOCACHE`, runtime-source checkout, Operator preamble pinning, skill shadowing, msb suite path, CA trust, environment limits.
-  - Read If: Choosing a CLI tool; reading the microsandbox Rust runtime; running `make test-msb`; inspecting docs in a container; a short loaded skill (user-level shadowing); an SSH, CI, Docker-auth, catalog-ancestor or mutation-OOM limit.
+  - Read If: Choosing CLI tools; running `make test-msb`; reading the microsandbox Rust runtime; or diagnosing SSH/CI, Docker-auth, CA, `GOCACHE`, skill-shadowing, or mutation-OOM limits.
 - `guides/github-workflow.md`
   - Description: GitHub work: issues, triage labels, commit curation, merge-queue landing, stacks, bot PRs, changelog fragments.
   - Read If: Creating/reading/labeling issues; opening or merging a PR; a bot PR with no checks; naming a changelog fragment.
@@ -85,7 +85,7 @@
   - Read If: Changing `BuildSecretsFromSpecs`, `AllowPlaceholderFor`, or placeholder passthrough; a request reaching an upstream with `$MSB_...`; the retired `allow-placeholder-for` key.
 - `guides/shell-portability.md`
   - Description: Why the bash scripts must stay bash-3.2/BSD-portable on macOS: the tool survey, the `ci/check-shell-portability.sh` rule list, the judgement rules, and allow markers.
-  - Read If: Writing or reviewing a `*.sh` script (`timeout`, `sed -i`, `stat -c`, `grep -P`, `date -d`, `mapfile`, `local -A`, `EPOCHSECONDS`); a `make shell-portability` or `make shellcheck` finding; a macOS portability round; adding a checker rule or `portability:allow` marker.
+  - Read If: Writing/reviewing `*.sh`; diagnosing `make shell-portability` or `make shellcheck`; macOS bash 3.2/BSD limits, portability markers, or a portability-gate change.
 - `guides/test-and-check-performance.md`
   - Description: Where test wall time goes, how the build cache keys variants, which targets compile what, and how to diagnose a slow run.
   - Read If: Speeding up `make test`/`make check`; adding a test seam; changing a target's tags or `GOCACHE`; reading per-target timing.
@@ -250,6 +250,9 @@
 - `research/learn-mode-design-review.md`
   - Description: Design review of learn mode and strict config-transfer boundary after #1173/#1174: value, size, complexity, simpler delivery.
   - Read If: Learn-mode increment or 0.9.0-beta; #1173 vs #1174; first-run seed; `readback`, `analyser`, `learn`, `channel`, `configmerge`, `modelsdev`, `keypattern`, `learnpatterns`; why it is large or gated.
+- `research/learn-paths-commonalities.md`
+  - Description: Code-verified host import and learn/save boundaries, decisions, and refactor order.
+  - Read If: Changing `seedRun`, `secretbinding.Decide`, `transfer.WriteBack`, `learnapply.Apply`, or save step 8.
 - `research/microsandbox-dns-host-change.md`
   - Description: Root cause of #1102 (a running sandbox loses DNS after a host network change) and the 0.8.5 upstream fix.
   - Read If: Triaging #1102 or a DNS-loss report; deciding whether the launcher can fix pinning; revisiting the runtime pin.
