@@ -51,8 +51,7 @@ home volume must boot without network.
   launcher binaries. Hermes writes its dependency ledger and bytecode markers in the checkout, and git rejects a
   checkout owned by another user. `bin/hermes` is only a shim that execs the checkout launcher and writes to
   `$HERMES_HOME`, so it needs no dev ownership. The name resolves because `devUserBlock` guarantees a `dev` group for
-  every base. The helper-ancestor hardening later nonrecursively returns `/opt/agents-sandbox` and
-  `/opt/agents-sandbox/libexec` to `root:root`.
+  every base.
 - **Version pin:** the one resolved semver is passed as `--commit v<version>`, the release tag that `git checkout
   --detach` and the installer's ancestry check both accept.
 

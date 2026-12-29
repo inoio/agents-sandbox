@@ -78,8 +78,7 @@ in `ImageSpec.OwnedToolPaths`. The runner copies `/opt/agents-sandbox/bin` root-
 a chown that rewrites ownership on every file records a second full copy of the tree in its layer diff, so the image
 would carry the tree twice — the doubling is a property of the diff, present under every storage driver and in `docker
 save`/`msb` import alike. The invariant is that every tool file appears **once** in the runner image: no step rewrites
-ownership on the tree after the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and
-`/opt/agents-sandbox/libexec` to `root:root`.
+ownership on the tree after the copy.
 
 `--chown=dev:dev` names the group, so it must always resolve. `devUserBlock` guarantees it for every base by running
 `groupadd -f -g "$USER_GID" dev` before the `dev` user guard: a custom base that pre-creates `dev` without a `dev` user
@@ -87,10 +86,10 @@ group still gets one, and when `USER_GID` is already taken (macOS `dialout`/20) 
 the name still resolves to it. This matters because the production classic builder (`client.ImageBuild`) fails on an
 unresolvable `--chown` group name, where BuildKit silently falls back to the user's primary group. Guaranteeing the group
 adds no custom-base requirement — `shadow-utils` is already one (`docs/runner-image.md`) — and the runtime home-volume
-helper steps (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume` call `guesthelper.ChownRecursive` with
-`dev:dev`) need the same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run
-prefill/migrate, so guaranteeing the group only makes the build and the runtime agree and moves any failure to build
-time. Agents that declare no `OwnedToolPaths` get the plain, root-owned copy.
+scripts (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume`) already run `chown -R dev:dev`, which needs the
+same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run prefill/migrate, so
+guaranteeing the group only makes the build and the runtime agree and moves any failure to build time. Agents that
+declare no `OwnedToolPaths` get the plain, root-owned copy.
 
 ### Pinned versions are rendered into the content
 

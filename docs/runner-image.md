@@ -466,8 +466,7 @@ own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree o
 home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnedToolPaths`:
 the runner copies the declared subtrees with `--chown=dev:dev` and `/opt/agents-sandbox/bin` root-owned), because
 Hermes keeps its dependency ledger and bytecode markers there while launcher binaries such as `bin/hermes`,
-`bin/docker`, and `bin/dockerd` stay `root:root`; the helper-ancestor hardening later keeps `/opt/agents-sandbox`
-and `/opt/agents-sandbox/libexec` root-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
+`bin/docker`, and `bin/dockerd` stay `root:root`. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
 reinstalling its dependencies. All of them resolve their latest version for an unpinned build — opencode, codex, hermes,

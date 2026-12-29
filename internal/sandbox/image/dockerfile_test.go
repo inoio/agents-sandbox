@@ -872,21 +872,16 @@ func (s stubOwnedToolPathAgent) ImageSpec() agent.ImageSpec {
 	}
 }
 
-// PlanImageError runs PlanImage against a mock Docker client and returns its
-// error, so the build-plan path's validation can be compared with
-// RenderDockerfile's.
-func PlanImageError(t *testing.T, a agent.Agent) error {
-	t.Helper()
-	_, err := renderBuildPlan(a, parseProjectDockerfile(nil), dockerOff, testAgentVersion, testAgentVersion)
-	return err
-}
-
-// TestRenderDockerfileRejectsInvalidOwnedToolPaths guards the ownership
-// contract on OwnedToolPaths: paths that would hand launcher binaries to dev,
-// escape the tool dir, overlap, or combine with the node stage must fail the
-// render.
-func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
-	tests := []struct {
+// invalidOwnedToolPathsTestCases is the shared table of OwnedToolPaths values
+// that must be refused by RenderDockerfile and the build-plan path: paths that
+// would hand launcher binaries to dev, escape the tool dir, overlap, or
+// combine with the node stage.
+func invalidOwnedToolPathsTestCases() []struct {
+	name  string
+	owned []string
+	node  bool
+} {
+	return []struct {
 		name  string
 		owned []string
 		node  bool
@@ -899,6 +894,10 @@ func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
 		{name: "unclean", owned: []string{"/opt/agents-sandbox/../hermes"}},
 		{name: "duplicate", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes"}},
 		{name: "nested", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes/sub"}},
+		{
+			name:  "nested in reverse order",
+			owned: []string{"/opt/agents-sandbox/hermes/sub", "/opt/agents-sandbox/hermes"},
+		},
 		{name: "with node", owned: []string{"/opt/agents-sandbox/hermes"}, node: true},
 	}
 }
