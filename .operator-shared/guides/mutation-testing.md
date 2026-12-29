@@ -3,7 +3,7 @@ description: 'Mutation-testing field guide for Go in this repo: how to close gom
 read_if: 'Triaging LIVED mutants from a sweep (strengthen a test, delete redundant production code, or record a `// gomutants:disable` reason), or picking a `SINCE` scope for a branch/PR sweep. The tool, contract, and `make mutation` target are in `specs/ci/mutation-testing.md`.'
 ---
 
-# Mutation testing survivor triage
+# Mutation testing for Go
 
 ## Triaging mutation survivors
 

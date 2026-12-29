@@ -132,7 +132,7 @@ filesystem for one.
   `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
   a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
   which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
-  sticky PR comment. See `guides/mutation-sweep-runbook.md`.
+  sticky PR comment. See `specs/ci/mutation-testing.md`.
 
 ## Building the docs site
 

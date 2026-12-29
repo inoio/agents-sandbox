@@ -71,9 +71,9 @@
 - `guides/msb-sdk-integration.md`
   - Description: Assessment of the microsandbox SDK integration: migration, unused capabilities, seam simplification, declined surfaces.
   - Read If: Changing `internal/sandbox/msb`; planning warm start, pause/resume, resize, drain, or metrics; looking for seam simplification.
-- `guides/mutation-testing-triage.md`, `guides/mutation-sweep-runbook.md`
-  - Description: Gomutants survivor-triage field guide (recurring types, kills, traps) and the multi-turn #268 sweep runbook (roles, queue, verification, VM limits).
-  - Read If: Triaging LIVED mutants, choosing a `SINCE` scope, or coordinating a #268 survivor-reduction pass; the tool and contract live in `specs/ci/mutation-testing.md`.
+- `guides/mutation-testing.md`
+  - Description: Gomutants survivor-triage field guide: recurring mutant types and their kills, equivalent-mutant traps, and the record-with-a-reason fallback.
+  - Read If: Triaging LIVED mutants or choosing a `SINCE` scope for a branch/PR sweep; the tool, contract, and `make mutation` target live in `specs/ci/mutation-testing.md`.
 - `guides/operator-brain-maintenance.md`
   - Description: Conventions for keeping the brain small and findable, and the structural/budget rules `make brain-check` enforces.
   - Read If: Adding or editing a catalog entry, spec, plan, or guide; curating the brain; a red `make brain-check`.

@@ -49,8 +49,7 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
   A PR's author, human or agent, handles the survivors of the PR's sweep before merging; the sticky comment,
   `AGENTS.md` and the `handle-pr-feedback` skill ask for it. Nothing blocks a merge on them. A survivor left open is
   tracked debt in the `#268` queue. A dedicated reduction pass (`#268`) works the backlog and aims at reduction, not
-  elimination. See `guides/mutation-testing-triage.md` for the recurring types and their kills, and
-  `guides/mutation-sweep-runbook.md` for the reduction-pass runbook.
+  elimination. See `guides/mutation-testing.md` for the recurring types and their kills.
 
 ## Tool and invocation
 
@@ -76,7 +75,7 @@ Its knobs:
   cgroup v1 limit, is invisible). That leaves one cap's worth for the uncapped runs; it is a sizing rule, not a
   guarantee, since the 4× relaxation can exceed it. It gives three workers in the agent VM (`MemTotal` about 7.8 GiB) and one per CPU on a host
   or CI runner with enough memory, and is empty (gomutants' one per CPU) when `MEMORY_CAP` is not whole GiB or the
-  memory is unreadable (macOS). The measured VM result is in `guides/mutation-sweep-runbook.md`.
+  memory is unreadable (macOS).
 - `--detect-equivalent` is always on.
 
 The target fails loud when `SINCE` resolves empty and `FULL` is unset, rather than silently widening to the full run.
