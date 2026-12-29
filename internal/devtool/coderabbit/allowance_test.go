@@ -576,21 +576,24 @@ func TestAllowancePoolAndPairing(t *testing.T) {
 	})
 
 	t.Run("a head move discards an invalidated trigger", func(t *testing.T) {
-		fake := newAllowanceFake()
-		fake.comments[1] = []gh.IssueComment{
-			coderabbitComment("me", "@coderabbitai review", now.Add(-40*time.Minute), "https://example.test/pull/6#a"),
-			coderabbitComment("me", "@coderabbitai review", now.Add(-15*time.Minute), "https://example.test/pull/6#b"),
-		}
-		fake.prTimeline[6] = []timelineEvent{
-			coderabbitMoveEvent("committed", now.Add(-25*time.Minute)),
-		}
-		fake.prReviews[6] = []gh.Review{
-			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "https://example.test/pull/6#a"},
+			{at: now.Add(-15 * time.Minute), url: "https://example.test/pull/6#b"},
 		}
 
-		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
-
-		assertFreeAllowance(t, status, stdout)
+		charged, pending, err := pairChargedTriggers(
+			triggers,
+			nil,
+			nil,
+			[]timelineEvent{coderabbitMoveEvent("committed", now.Add(-25*time.Minute))},
+			now.Add(-time.Hour).Unix(),
+		)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 0 || len(pending) != 1 || pending[0].url != "https://example.test/pull/6#b" {
+			t.Errorf("charged = %+v, pending = %+v, want only the post-move trigger pending", charged, pending)
+		}
 	})
 
 	t.Run("a cherry-picked commit's old author date does not mask its committer date", func(t *testing.T) {
@@ -639,17 +642,21 @@ func TestAllowancePoolAndPairing(t *testing.T) {
 	})
 
 	t.Run("a base move discards a pending trigger", func(t *testing.T) {
-		fake := newAllowanceFake()
-		fake.comments[1] = []gh.IssueComment{
-			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#a"),
-		}
-		fake.prTimeline[6] = []timelineEvent{
-			coderabbitMoveEvent("base_ref_changed", now.Add(-15*time.Minute)),
-		}
+		triggers := []trigger{{at: now.Add(-20 * time.Minute), url: "https://example.test/pull/6#a"}}
 
-		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
-
-		assertFreeAllowance(t, status, stdout)
+		charged, pending, err := pairChargedTriggers(
+			triggers,
+			nil,
+			nil,
+			[]timelineEvent{coderabbitMoveEvent("base_ref_changed", now.Add(-15*time.Minute))},
+			now.Add(-time.Hour).Unix(),
+		)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 0 || len(pending) != 0 {
+			t.Errorf("charged = %+v, pending = %+v, want move to discard the trigger", charged, pending)
+		}
 	})
 
 	t.Run("a head move before a trigger does not discard it", func(t *testing.T) {
@@ -992,6 +999,28 @@ func TestAllowanceHeadAwarePairing(t *testing.T) {
 		}
 		if len(charged) != 0 {
 			t.Errorf("charged = %+v, want none for an unmatched old commit", charged)
+		}
+		if len(pending) != 1 || pending[0].url != "a" {
+			t.Errorf("pending = %+v, want a pending", pending)
+		}
+	})
+
+	t.Run("a sha-less head move clears the tracked head", func(t *testing.T) {
+		triggers := []trigger{{at: now.Add(-20 * time.Minute), url: "a"}}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitMoveEvent("committed", now.Add(-30*time.Minute)),
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), diffA),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 0 {
+			t.Errorf("charged = %+v, want none after an unidentifiable head move", charged)
 		}
 		if len(pending) != 1 || pending[0].url != "a" {
 			t.Errorf("pending = %+v, want a pending", pending)

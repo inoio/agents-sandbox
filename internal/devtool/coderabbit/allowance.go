@@ -22,6 +22,7 @@ const (
 	allowanceWindowSeconds = int64(3600)
 	recentPageSize         = 100
 	triggerLimit           = 2
+	unknownHead            = "unknown"
 	commentsListing        = "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc"
 	eventsListing          = "repos/{owner}/{repo}/issues/events"
 	freeLine               = "coderabbit-allowance: free - request CodeRabbit"
@@ -356,11 +357,12 @@ const (
 )
 
 type pullRequestEvent struct {
-	at      time.Time
-	kind    pullRequestEventKind
-	trigger trigger
-	commit  string
-	head    string
+	at          time.Time
+	kind        pullRequestEventKind
+	trigger     trigger
+	commit      string
+	head        string
+	changesHead bool
 }
 
 func pairChargedTriggers(
@@ -373,11 +375,12 @@ func pairChargedTriggers(
 	events := make([]pullRequestEvent, 0, len(triggers)+len(reviews)+len(comments)+len(timeline))
 	for _, item := range triggers {
 		events = append(events, pullRequestEvent{
-			at:      item.at,
-			kind:    pullRequestEventTrigger,
-			trigger: item,
-			commit:  "",
-			head:    "",
+			at:          item.at,
+			kind:        pullRequestEventTrigger,
+			trigger:     item,
+			commit:      "",
+			head:        "",
+			changesHead: false,
 		})
 	}
 	moves, err := pullRequestMoveEvents(timeline)
@@ -416,18 +419,22 @@ func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error)
 			return nil, fmt.Errorf("timeline timestamp: %w", err)
 		}
 		head := ""
+		changesHead := false
 		switch event.Event {
 		case "committed":
 			head = event.SHA
+			changesHead = true
 		case "head_ref_force_pushed":
 			head = event.CommitID
+			changesHead = true
 		}
 		events = append(events, pullRequestEvent{
-			at:      at,
-			kind:    pullRequestEventMove,
-			trigger: trigger{at: time.Time{}, url: "", head: ""},
-			commit:  "",
-			head:    head,
+			at:          at,
+			kind:        pullRequestEventMove,
+			trigger:     trigger{at: time.Time{}, url: "", head: ""},
+			commit:      "",
+			head:        head,
+			changesHead: changesHead,
 		})
 	}
 	return events, nil
@@ -455,11 +462,12 @@ func pullRequestReviewEvents(
 		}
 		if at.Unix() > cutoff {
 			events = append(events, pullRequestEvent{
-				at:      at,
-				kind:    pullRequestEventReview,
-				trigger: trigger{at: time.Time{}, url: "", head: ""},
-				commit:  review.CommitID,
-				head:    "",
+				at:          at,
+				kind:        pullRequestEventReview,
+				trigger:     trigger{at: time.Time{}, url: "", head: ""},
+				commit:      review.CommitID,
+				head:        "",
+				changesHead: false,
 			})
 		}
 	}
@@ -513,11 +521,12 @@ func pullRequestCommentEvent(
 		kind = pullRequestEventReview
 	}
 	event := pullRequestEvent{
-		at:      at,
-		kind:    kind,
-		trigger: trigger{at: time.Time{}, url: "", head: ""},
-		commit:  "",
-		head:    "",
+		at:          at,
+		kind:        kind,
+		trigger:     trigger{at: time.Time{}, url: "", head: ""},
+		commit:      "",
+		head:        "",
+		changesHead: false,
 	}
 	if reviewed {
 		event.commit = commit
@@ -537,17 +546,7 @@ func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 			item.head = currentHead
 			pending = append(pending, item)
 		case pullRequestEventMove:
-			if event.head == "" {
-				pending = pending[:0]
-				continue
-			}
-			for _, item := range pending {
-				if item.head != "" {
-					cleared = append(cleared, item)
-				}
-			}
-			pending = pending[:0]
-			currentHead = event.head
+			applyMoveEvent(event, &pending, &cleared, &currentHead)
 		case pullRequestEventNotice:
 			pending = pending[:0]
 		case pullRequestEventReview:
@@ -568,6 +567,27 @@ func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 		}
 	}
 	return charged, pending
+}
+
+func applyMoveEvent(
+	event pullRequestEvent,
+	pending, cleared *[]trigger,
+	currentHead *string,
+) {
+	if event.head == "" {
+		*pending = (*pending)[:0]
+		if event.changesHead {
+			*currentHead = unknownHead
+		}
+		return
+	}
+	for _, item := range *pending {
+		if item.head != "" {
+			*cleared = append(*cleared, item)
+		}
+	}
+	*pending = (*pending)[:0]
+	*currentHead = event.head
 }
 
 func latestMatchingTrigger(candidates []trigger, commit string) int {

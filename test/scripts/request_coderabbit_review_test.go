@@ -304,7 +304,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		} {
 			h := newCoderabbitSweepHarness(t)
 			h.addPR(coderabbitSweepPR{number: 42, head: head, headDate: time.Now().UTC().Add(-30 * time.Minute)})
-			h.setComments(42, map[string]any{
+			h.setComments(map[string]any{
 				"user":       map[string]any{"login": "coderabbitai[bot]"},
 				"body":       tc.body,
 				"created_at": time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339),
@@ -398,7 +398,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			h := newCoderabbitSweepHarness(t)
 			h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: tc.headDate})
 			h.setEvents(42, tc.events...)
-			h.setComments(42, tc.comments...)
+			h.setComments(tc.comments...)
 
 			result := h.run()
 
@@ -414,7 +414,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		now := time.Now().UTC()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
-		h.setComments(42,
+		h.setComments(
 			map[string]any{
 				"user":       map[string]any{"login": "someone-else"},
 				"body":       "@coderabbitai review",
@@ -434,16 +434,26 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		now := time.Now().UTC()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
-		h.setComments(42,
+		h.setEvents(42, map[string]any{
+			"event": "labeled", "label": map[string]any{"name": "review-ready"},
+			"actor":      map[string]any{"login": "coderabbitai[bot]"},
+			"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+		})
+		h.setComments(
+			map[string]any{
+				"user":       map[string]any{"login": "coderabbitai[bot]"},
+				"body":       "@coderabbitai review",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
 			map[string]any{
 				"user":       map[string]any{"login": "coderabbitai[bot]"},
 				"body":       "Already reviewed the last commit. Use `@coderabbitai full review` to rerun.",
-				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				"created_at": now.Add(-9 * time.Minute).Format(time.RFC3339),
 			},
 			map[string]any{
 				"user":       map[string]any{"login": "me"},
 				"body":       "```\n@coderabbitai review\n```",
-				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				"created_at": now.Add(-8 * time.Minute).Format(time.RFC3339),
 			},
 		)
 
@@ -842,9 +852,9 @@ func (h *coderabbitSweepHarness) setChecks(number int, checks ...map[string]any)
 		map[string]any{"statusCheckRollup": checks})
 }
 
-func (h *coderabbitSweepHarness) setComments(number int, comments ...map[string]any) {
+func (h *coderabbitSweepHarness) setComments(comments ...map[string]any) {
 	h.t.Helper()
-	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-comments.json", number)), comments)
+	writeJSON(h.t, filepath.Join(h.dataDir, "pr-42-comments.json"), comments)
 }
 
 func (h *coderabbitSweepHarness) setEvents(number int, events ...map[string]any) {

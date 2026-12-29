@@ -461,7 +461,7 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
 ### Allowance accounting
 
 `coderabbit-allowance` evaluates a PR author's pool (the gh account's own without a PR argument) from
-the last hour's triggers on that author's PRs: any actor's `@coderabbitai review`/`@coderabbitai full review`
+the last hour's triggers on that author's PRs: any non-CodeRabbit actor's `@coderabbitai review`/`@coderabbitai full review`
 comment outside code or `review-ready` label add. Per PR timeline: a trigger adds a pending request carrying
 the current head; a head move (`committed` takes `sha`, `head_ref_force_pushed` takes `commit_id`) at
 `created_at` or else the commit's `committer.date` (never `author.date`) moves pending requests with a known
