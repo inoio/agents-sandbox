@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
@@ -558,24 +557,6 @@ func TestHookOfferNamesTheVariablesOnlyAProjectGroupSupplies(t *testing.T) {
 		map[transfer.Hook][]string{offers[0].Runnable[0]: {"GROUP_TOKEN"}},
 		offers[0].GroupOnlyVariables)
 	require.Empty(t, offers[0].Needs, "the group supplies the variable, so no missing-variable warning")
-}
-
-func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
-	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml",
-		"FROM_SECRET:\n  value: x\n  host: example.com\n")
-	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir(), nil)}
-	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET $MISSING"}
-	provided := transfer.Hook{Command: "echo $FROM_ENV_FILE"}
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
-	require.NoError(t, err)
-
-	needs, groupOnly := run.hookNeeds(document, []transfer.Hook{hook, provided})
-
-	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
-	require.Empty(t, groupOnly)
 }
 
 // TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid pins that the seed

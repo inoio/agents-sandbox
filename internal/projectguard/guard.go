@@ -39,13 +39,23 @@ type guard struct {
 	// installed, so a relinked root is refused even when its new target is
 	// approved for another scope.
 	locations []rootLocation
+	// groups record the identity of each approved group directory, including
+	// directories with no input yet, so replacing an empty group with a link
+	// to another approved group is refused before a later read can borrow the
+	// outer approval at inner-group precedence.
+	groups    []groupLocation
 	violation error
+}
+
+type groupLocation struct {
+	dir      string
+	location rootLocation
 }
 
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
-	current = &guard{roots: nil, reads: nil, locations: nil, violation: nil}
+	current = &guard{roots: nil, reads: nil, locations: nil, groups: nil, violation: nil}
 )
 
 // Install makes reads the approval for this command: every file under roots
@@ -54,6 +64,18 @@ var (
 // symlink-resolved, however they are spelled. Before any Install every read
 // passes. It returns a function restoring the previous approval.
 func Install(roots []string, reads map[string]Approval) func() {
+	return InstallWithGroups(roots, nil, nil, reads)
+}
+
+// InstallWithGroups is Install plus the approved group directories whose
+// identity is checked on every read and absence, even when the directory
+// holds no input yet, and the exact-file roots that stay scoped to the named
+// file whatever their symlink target is. A group input names one file: a
+// symlinked env file whose target is a directory must not guard the whole
+// target directory as a read root.
+func InstallWithGroups(
+	roots, exactFileRoots, groupDirs []string, reads map[string]Approval,
+) func() {
 	normalized := make(map[string]Approval, len(reads))
 	for path, approval := range reads {
 		normalized[absolute(path)] = approval
@@ -61,6 +83,15 @@ func Install(roots []string, reads map[string]Approval) func() {
 	var expanded []string
 	for _, root := range roots {
 		expanded = append(expanded, rootForms(root)...)
+	}
+	for _, root := range exactFileRoots {
+		expanded = append(expanded, exactFileRootForms(root)...)
+	}
+	groups := make([]groupLocation, 0, len(groupDirs))
+	for _, dir := range groupDirs {
+		if dir != "" {
+			groups = append(groups, groupLocation{dir: lexical(dir), location: locationOf(dir)})
+		}
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
@@ -73,12 +104,29 @@ func Install(roots []string, reads map[string]Approval) func() {
 		// no identity and keeps the guard's existing behaviour.
 		locations[index] = locationOf(root)
 	}
-	current = &guard{roots: expanded, reads: normalized, locations: locations, violation: nil}
+	current = &guard{roots: expanded, reads: normalized, locations: locations, groups: groups, violation: nil}
 	return func() {
 		mutex.Lock()
 		defer mutex.Unlock()
 		current = previous
 	}
+}
+
+// groupRelocated reports that an approved group directory covering path
+// resolved to a different location than the one recorded when the guard was
+// installed. It runs for every path, approved or not, so a group replaced by
+// a link to another approved group cannot silently borrow that group's
+// approval.
+func (g *guard) groupRelocated(lexicalPath string) bool {
+	for _, group := range g.groups {
+		if !covers(group.dir, lexicalPath) {
+			continue
+		}
+		if !group.location.known || locationOf(group.dir) != group.location {
+			return true
+		}
+	}
+	return false
 }
 
 // Violation returns the first read that did not match the approval, or nil.
@@ -97,7 +145,7 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	mutex.Lock()
 	defer mutex.Unlock()
 	lexicalPath := lexical(path)
-	if current.relocated(lexicalPath) {
+	if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
 		return nil, current.record(
 			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 		)
@@ -308,6 +356,22 @@ func rootForms(root string) []string {
 	return forms
 }
 
+// exactFileRootForms returns an exact-file root as spelled and, when its
+// parent resolves, parent-resolved. It never adds the symlink target, so a
+// group input symlinked to a directory does not guard that directory and
+// unrelated files under it stay readable.
+func exactFileRootForms(root string) []string {
+	spelled := lexical(root)
+	if spelled == "" {
+		return nil
+	}
+	forms := []string{spelled}
+	if parentResolved := absolute(spelled); parentResolved != spelled {
+		forms = append(forms, parentResolved)
+	}
+	return forms
+}
+
 func digestOf(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -328,7 +392,7 @@ func Missing(paths ...string) error {
 	defer mutex.Unlock()
 	for _, path := range paths {
 		lexicalPath := lexical(path)
-		if current.relocated(lexicalPath) {
+		if current.groupRelocated(lexicalPath) || current.relocated(lexicalPath) {
 			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
 		}
 		absolutePath := absolute(path)

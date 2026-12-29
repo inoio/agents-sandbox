@@ -407,6 +407,14 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 type GuardLayer struct {
 	Projection Projection
 	Roots      []string
+	// ExactFileRoots are roots that guard the named file only, never its
+	// symlink target: a group input symlinked to a directory must not guard
+	// that whole directory.
+	ExactFileRoots []string
+	// GroupDirs are approved group configuration directories whose identity
+	// must stay unchanged for the whole command, even when they hold no input
+	// yet, so an empty group cannot be replaced by a link to another group.
+	GroupDirs []string
 }
 
 // GuardLayers makes the run verify every later read of the approved layers
@@ -417,6 +425,8 @@ type GuardLayer struct {
 // cmd/agents-sandbox/cli.go.
 func GuardLayers(layers ...GuardLayer) {
 	var roots []string
+	var exactFileRoots []string
+	var groupDirs []string
 	reads := map[string]projectguard.Approval{}
 	for _, layer := range layers {
 		for _, root := range layer.Roots {
@@ -424,9 +434,15 @@ func GuardLayers(layers ...GuardLayer) {
 				roots = append(roots, root)
 			}
 		}
+		for _, root := range layer.ExactFileRoots {
+			if root != "" {
+				exactFileRoots = append(exactFileRoots, root)
+			}
+		}
+		groupDirs = append(groupDirs, layer.GroupDirs...)
 		maps.Copy(reads, layer.Projection.reads)
 	}
-	projectguard.Install(roots, reads)
+	projectguard.InstallWithGroups(roots, exactFileRoots, groupDirs, reads)
 }
 
 // guestWritable reports whether path lies inside one of the guest-writable

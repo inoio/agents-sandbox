@@ -69,7 +69,11 @@ func (run seedRun) offerMemberHooks(
 	// Only an admitted unit names its credentials, so the scripts are judged again.
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
-	needs, groupOnly := run.hookNeeds(base.result.Original, review.Runnable)
+	needs, groupOnly, err := run.hookNeeds(base.result.Original, review.Runnable)
+	if err != nil {
+		collected.leftOutNames = append(collected.leftOutNames, keyHooks)
+		return
+	}
 	offer := HookOffer{
 		Agent:              run.agentName,
 		HostPath:           member.hostPath,

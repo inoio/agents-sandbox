@@ -43,7 +43,9 @@ func groupInputPaths(groupDir string) []string {
 func GroupGuardLayer(groupDir string, projection Projection) GuardLayer {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopeGroup, Dir: groupDir}
 	return GuardLayer{
-		Projection: projection,
-		Roots:      []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()},
+		Projection:     projection,
+		Roots:          nil,
+		ExactFileRoots: []string{scope.EnvFile(), scope.EnvSecretFile(), scope.EnvSecretYAMLFile()},
+		GroupDirs:      []string{groupDir},
 	}
 }

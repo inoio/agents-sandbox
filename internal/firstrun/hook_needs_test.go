@@ -31,7 +31,8 @@ func TestHookNeedsCountGroupProvidedVariables(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
 	require.NoError(t, err)
 
-	needs, groupOnly := run.hookNeeds(document, []transfer.Hook{hook})
+	needs, groupOnly, err := run.hookNeeds(document, []transfer.Hook{hook})
+	require.NoError(t, err)
 
 	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
 	require.Equal(t,
@@ -58,7 +59,8 @@ func TestHookNeedsDoesNotNameANameAGenericUserScopeAlsoSupplies(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
 	require.NoError(t, err)
 
-	needs, groupOnly := run.hookNeeds(document, []transfer.Hook{hook})
+	needs, groupOnly, err := run.hookNeeds(document, []transfer.Hook{hook})
+	require.NoError(t, err)
 
 	require.Empty(t, needs)
 	require.Empty(t, groupOnly)
@@ -84,11 +86,13 @@ func TestHookNeedsUsesMergedScopePrecedenceForProvidedNames(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
 	require.NoError(t, err)
 
-	needs, groupOnly := run.hookNeeds(document, []transfer.Hook{hook})
+	needs, groupOnly, err := run.hookNeeds(document, []transfer.Hook{hook})
+	require.NoError(t, err)
 
 	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"TOKEN"}}}, needs)
 	require.Empty(t, groupOnly)
-	provided, only := run.providedVariables(document)
+	provided, only, err := run.providedVariables(document)
+	require.NoError(t, err)
 	require.False(t, provided["TOKEN"])
 	require.False(t, only["TOKEN"])
 }
@@ -111,10 +115,51 @@ func TestProvidedVariablesCountImportedEnvAndExcludeItFromGroupOnly(t *testing.T
 		[]byte(`{"env":{"GROUP_TOKEN":"x"},"model":"m"}`), 100)
 	require.NoError(t, err)
 
-	provided, groupOnly := run.providedVariables(document)
+	provided, groupOnly, err := run.providedVariables(document)
+	require.NoError(t, err)
 
 	require.True(t, provided["GROUP_TOKEN"])
 	require.True(t, provided["GROUP_SECRET"])
 	require.False(t, groupOnly["GROUP_TOKEN"])
 	require.True(t, groupOnly["GROUP_SECRET"])
+}
+
+func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
+	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml",
+		"FROM_SECRET:\n  value: x\n  host: example.com\n")
+	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir(), nil)}
+	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET $MISSING"}
+	provided := transfer.Hook{Command: "echo $FROM_ENV_FILE"}
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
+	require.NoError(t, err)
+
+	needs, groupOnly, err := run.hookNeeds(document, []transfer.Hook{hook, provided})
+	require.NoError(t, err)
+
+	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
+	require.Empty(t, groupOnly)
+}
+
+// An unparseable secret file is refused rather than reported as providing
+// nothing: a dropped load would make hookNeeds names variables the files
+// supply as missing and lose the group attribution.
+func TestHookNeedsReportsAnUnparseableSecretFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	writeHostFile(t, paths.UserConfigDir(), "env", "FROM_ENV_FILE=x\n")
+	writeHostFile(t, paths.UserSlugConfigDir("widget-abc"), "env.secret.yaml", "FROM_SECRET: [unclosed\n")
+	run := seedRun{paths: paths, slug: "widget-abc", hookScripts: newHookScripts(t.TempDir(), t.TempDir(), nil)}
+	hook := transfer.Hook{Command: "echo $FROM_ENV_FILE $FROM_SECRET"}
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
+	require.NoError(t, err)
+
+	needs, groupOnly, err := run.hookNeeds(document, []transfer.Hook{hook})
+
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "env.secret.yaml")
+	require.Empty(t, needs)
+	require.Empty(t, groupOnly)
 }

@@ -77,8 +77,10 @@ func gateProjectConfig(
 	var guardLayers []projecttrust.GuardLayer
 	if projectApproved {
 		guardLayers = append(guardLayers, projecttrust.GuardLayer{
-			Projection: decision.Current,
-			Roots:      []string{withProject().ProjectConfigDirAbs()},
+			Projection:     decision.Current,
+			Roots:          []string{withProject().ProjectConfigDirAbs()},
+			ExactFileRoots: nil,
+			GroupDirs:      nil,
 		})
 	}
 	for _, layer := range groupLayers {

@@ -18,8 +18,11 @@ import (
 // reads, while the group belongs to the initiating clone.
 func (run seedRun) hookNeeds(
 	document *configdecode.TransferDocument, hooks []transfer.Hook,
-) (map[transfer.Hook]hookcheck.Needs, map[transfer.Hook][]string) {
-	provided, groupOnly := run.providedVariables(document)
+) (map[transfer.Hook]hookcheck.Needs, map[transfer.Hook][]string, error) {
+	provided, groupOnly, err := run.providedVariables(document)
+	if err != nil {
+		return nil, nil, err
+	}
 	needed := map[transfer.Hook]hookcheck.Needs{}
 	groupVars := map[transfer.Hook][]string{}
 	for _, hook := range hooks {
@@ -46,7 +49,7 @@ func (run seedRun) hookNeeds(
 			needed[hook] = needs
 		}
 	}
-	return needed, groupVars
+	return needed, groupVars, nil
 }
 
 // providedVariables are the names the sandbox gets from the env and secret
@@ -55,17 +58,25 @@ func (run seedRun) hookNeeds(
 // precedence matches the launch loader: provided is the full scope chain, and
 // groupOnly is what only that chain supplies beyond the non-group scopes and
 // the imported env table.
-func (run seedRun) providedVariables(document *configdecode.TransferDocument) (map[string]bool, map[string]bool) {
-	all, _ := envsecret.LoadEnvAndSecrets(
+func (run seedRun) providedVariables(
+	document *configdecode.TransferDocument,
+) (map[string]bool, map[string]bool, error) {
+	all, err := envsecret.LoadEnvAndSecrets(
 		termio.DiscardLogger(),
 		configpaths.ConfigScopesWithGroups(run.paths, run.slug),
 		nil,
 	)
-	nonGroup, _ := envsecret.LoadEnvAndSecrets(
+	if err != nil {
+		return nil, nil, err
+	}
+	nonGroup, err := envsecret.LoadEnvAndSecrets(
 		termio.DiscardLogger(),
 		configpaths.ConfigScopes(run.paths, run.slug),
 		nil,
 	)
+	if err != nil {
+		return nil, nil, err
+	}
 	provided := variableNames(all)
 	nonGroupNames := variableNames(nonGroup)
 	for _, member := range document.Root.Members {
@@ -82,7 +93,7 @@ func (run seedRun) providedVariables(document *configdecode.TransferDocument) (m
 			groupOnly[name] = true
 		}
 	}
-	return provided, groupOnly
+	return provided, groupOnly, nil
 }
 
 // variableNames are the env and secret variable names a merged load provides.

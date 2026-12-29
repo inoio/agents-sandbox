@@ -720,7 +720,10 @@ func TestReadFileReadsTheOuterGroupAfterTheInnerRelinked(t *testing.T) {
 // TestLocationOfAndIdentityOf pins root location recording for files,
 // directories, missing paths, and directories that do not resolve.
 func TestLocationOfAndIdentityOf(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(base, "dir")
 	file := filepath.Join(dir, "env")
 	write(t, file, "A=1\n")
