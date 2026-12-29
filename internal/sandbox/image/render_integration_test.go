@@ -1471,7 +1471,21 @@ func requireRenderedOmitsPluginStages(t *testing.T, rendered []byte) {
 
 func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	t.Helper()
-	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
+	return dockerRunOutputAs(t, "", tag, args...)
+}
+
+// dockerRunOutputAs runs a container command as user when user is non-empty.
+// The identity flag goes before the image tag: docker treats flags after the
+// tag as the command to execute.
+func dockerRunOutputAs(t *testing.T, user, tag string, args ...string) (string, error) {
+	t.Helper()
+	dockerArgs := []string{"run", "--rm"}
+	if user != "" {
+		dockerArgs = append(dockerArgs, "--user", user)
+	}
+	dockerArgs = append(dockerArgs, tag)
+	dockerArgs = append(dockerArgs, args...)
+	command := exec.Command("docker", dockerArgs...)
 	out, err := command.CombinedOutput()
 	return string(out), err
 }
@@ -1489,11 +1503,11 @@ func requireToolTreeOwnership(t *testing.T, tag, description string, rootOwned, 
 		} else if got := strings.TrimSpace(out); got != "root:root" {
 			t.Errorf("%s: %s owner is %q, want root:root", description, path, got)
 		}
-		if out, err := dockerRunOutput(t, tag, "--user", "dev", "sh", "-c",
+		if out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c",
 			"touch "+strconv.Quote(path+"/.__write_probe")); err == nil {
 			t.Errorf("%s: dev could create %s/.__write_probe:%s", description, path, out)
 		}
-		if out, err := dockerRunOutput(t, tag, "--user", "dev", "sh", "-c",
+		if out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c",
 			"printf x >> "+strconv.Quote(path)); err == nil {
 			t.Errorf("%s: dev could append to %s:%s", description, path, out)
 		}
@@ -1504,11 +1518,10 @@ func requireToolTreeOwnership(t *testing.T, tag, description string, rootOwned, 
 		} else if got := strings.TrimSpace(out); got != "dev:dev" {
 			t.Errorf("%s: %s owner is %q, want dev:dev", description, path, got)
 		}
-		if out, err := dockerRunOutput(
+		if out, err := dockerRunOutputAs(
 			t,
-			tag,
-			"--user",
 			"dev",
+			tag,
 			"sh",
 			"-c",
 			"touch "+strconv.Quote(

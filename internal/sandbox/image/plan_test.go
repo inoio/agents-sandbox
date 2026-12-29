@@ -1314,3 +1314,24 @@ func TestBuildImageInspectionFailureWithoutBuildReturnsError(t *testing.T) {
 		t.Fatalf("BuildImage error = %v, want plain inspect failure %v", err, inspectErr)
 	}
 }
+
+// TestPlanImageRejectsInvalidOwnedToolPaths guards the ownership contract on
+// OwnedToolPaths at the build-plan entry point: the same invalid shapes the
+// render refuses must fail PlanImage too.
+func TestPlanImageRejectsInvalidOwnedToolPaths(t *testing.T) {
+	for _, tc := range invalidOwnedToolPathsTestCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
+			configpathstest.WithMockConfigPaths(t)
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+			_, err := PlanImage(
+				context.Background(), docker.Get(), stub, nil, "proj",
+				BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+				&termiotest.Mock{},
+			)
+			if err == nil {
+				t.Errorf("PlanImage accepted OwnedToolPaths %v; want an error", tc.owned)
+			}
+		})
+	}
+}

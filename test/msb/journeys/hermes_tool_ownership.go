@@ -37,8 +37,7 @@ check '[ "$(stat -c %U:%G /opt/agents-sandbox/bin/hermes)" = root:root ]'
 check '! touch /opt/agents-sandbox/bin/.__write_probe 2>/dev/null'
 check '! printf x >> /opt/agents-sandbox/bin/hermes 2>/dev/null'
 check '! rm -f /opt/agents-sandbox/bin/hermes 2>/dev/null'
-if [ -n "$fail" ]; then printf 'FAILED:%s\n' "$fail"; exit 1; fi
-`
+if [ -n "$fail" ]; then printf 'FAILED:%s\n' "$fail"; exit 1; fi`
 
 // StepAssertHermesToolOwnership checks the ownership contract in the VM from a
 // dev shell.
