@@ -46,6 +46,28 @@ func TestUnitEffectOfNoMemberIsEmpty(t *testing.T) {
 	require.JSONEq(t, `{}`, encodedEffect(t, effect))
 }
 
+func TestCodexUnitEffectDropsCodexOwnedStateButKeepsReviewedSettings(t *testing.T) {
+	t.Parallel()
+	effect, refusal := UnitEffect(codexTransferPolicy(), []UnitFile{{
+		Path: codexConfigPath,
+		Content: []byte(`model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui]
+theme = "dracula"
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:abc"
+`),
+	}})
+
+	require.Nil(t, refusal)
+	require.JSONEq(t, `{"model":"gpt-5","tui":{"theme":"dracula"}}`, encodedEffect(t, effect))
+}
+
 func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
 	t.Parallel()
 	for name, second := range map[string]string{

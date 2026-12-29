@@ -25,7 +25,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
-const strictSlug = "widget-abc"
+const (
+	strictSlug       = "widget-abc"
+	codexSettingsRel = ".codex/config.toml"
+)
 
 // strictFacts builds the facts of an opencode2 session whose home holds
 // candidate as opencode.jsonc, started from baseline.
@@ -63,6 +66,311 @@ func writePerSlugConfig(t *testing.T, paths configpaths.ConfigPaths, content str
 	dir := perSlugAgentDir(paths)
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode.jsonc"), []byte(content), 0o600))
+}
+
+func codexStrictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, *termiotest.Mock) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	writeManagedConfig(t, home, codexSettingsRel, candidate)
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: codexSettingsRel, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	require.NoError(t, err)
+	ui := &termiotest.Mock{}
+	return ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "codex",
+		ReadBack: changedConfigBack(codexSettingsRel), Logger: ui, StrictTransfer: true,
+		Baseline: fingerprint, BaselineMembers: []string{codexSettingsRel},
+	}, ui
+}
+
+func writeCodexManagedSnippet(t *testing.T, paths configpaths.ConfigPaths, content string) string {
+	t.Helper()
+	dir := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir(strictSlug)}.
+		AgentConfigDir("codex")
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func codexManagedContent(t *testing.T, findings []Finding) string {
+	t.Helper()
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, "config.toml", managed.Name)
+	return string(managed.Content)
+}
+
+func TestStrictCodexWriteBackSavesPlainSettingsAndKeepsManagedState(t *testing.T) {
+	const baseline = `model = "gpt-5"
+model_provider = "openai"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:managed"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "openai"
+[projects."/workspace"]
+trust_level = "untrusted"
+[notice]
+hide_full_access_warning = false
+[tui.model_availability_nux]
+gpt_5 = 2
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:guest"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	content := codexManagedContent(t, findings)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(content))
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, map[string]any{
+		"/workspace": map[string]any{"trust_level": "trusted"},
+	}, saved["projects"])
+	require.Equal(t, map[string]any{"hide_full_access_warning": true}, saved["notice"])
+	require.Contains(t, content, "sha256:managed")
+	require.NotContains(t, content, "sha256:guest")
+	require.NotEqual(t, "untrusted", saved["projects"].(map[string]any)["/workspace"].(map[string]any)["trust_level"])
+	require.Equal(t, ScopePerSlugUser, findings[0].Writes[0].Scope)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictCodexWriteBackIgnoresStateOnlyChanges(t *testing.T) {
+	const baseline = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:old"
+`
+	const candidate = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "untrusted"
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:new"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictCodexModelWriteBackRequiresTheLaunchProviderToStayAtBaseline(t *testing.T) {
+	const baseline = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const current = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://new.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	managedPath := writeCodexManagedSnippet(t, facts.Paths, current)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.NotEmpty(t, ui.WarnCalls)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "model")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.Equal(t, current, string(content))
+}
+
+func TestStrictCodexModelWriteBackRequiresProfileRoutingToStayAtBaseline(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://top.corp.example/v1"
+[profiles.work]
+model_provider = "work-corp"
+openai_base_url = "https://openai.good.example/v1"
+chatgpt_base_url = "https://chatgpt.good.example/v1"
+[profiles.work.model_providers.work-corp]
+base_url = "https://profile.good.example/v1"
+[profiles.work.model_providers.work-corp.auth]
+command = "/bin/profile-token"
+[profiles.work.mcp_servers.docs]
+headers_helper = "/bin/profile-mcp-token"
+[profiles.work.otel]
+headers_helper = "/bin/profile-otel-token"
+`
+	for name, current := range map[string]string{
+		"active profile": strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1),
+		"profile provider": strings.Replace(
+			baseline, `model_provider = "work-corp"`, `model_provider = "openai"`, 1),
+		"profile provider endpoint": strings.Replace(
+			baseline, `https://profile.good.example/v1`, `https://profile.changed.example/v1`, 1),
+		"profile OpenAI endpoint": strings.Replace(
+			baseline, `https://openai.good.example/v1`, `https://openai.changed.example/v1`, 1),
+		"profile ChatGPT endpoint": strings.Replace(
+			baseline, `https://chatgpt.good.example/v1`, `https://chatgpt.changed.example/v1`, 1),
+		"profile provider auth": strings.Replace(
+			baseline, `command = "/bin/profile-token"`, `command = "/bin/changed-token"`, 1),
+		"profile MCP helper": strings.Replace(
+			baseline, `headers_helper = "/bin/profile-mcp-token"`, `headers_helper = "/bin/changed-mcp-token"`, 1),
+		"profile telemetry helper": strings.Replace(
+			baseline, `headers_helper = "/bin/profile-otel-token"`, `headers_helper = "/bin/changed-otel-token"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, _ := codexStrictFacts(t, baseline, baseline)
+			currentDocument, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(current), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+
+			require.False(t, facts.codexModelProviderHoldsBaseline(currentDocument, []string{"model"}))
+		})
+	}
+}
+
+func TestStrictCodexModelWriteBackDoesNotSaveAfterProfileProviderChange(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const current = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "openai"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	managedPath := writeCodexManagedSnippet(t, facts.Paths, current)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.NotEmpty(t, ui.WarnCalls)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "model")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.Equal(t, current, string(content))
+}
+
+func TestStrictCodexModelWriteBackSavesWhenProfileRoutingIsUnchanged(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(codexManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestCodexModelProviderBaselineDecision(t *testing.T) {
+	const customProvider = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const changedProvider = `model = "gpt-5"
+model_provider = "openai"
+`
+	for _, test := range []struct {
+		name     string
+		agent    string
+		baseline string
+		current  string
+		change   []string
+		want     bool
+	}{
+		{
+			name: "another harness does not use the Codex provider guard", agent: "opencode2",
+			baseline: customProvider, current: changedProvider, change: []string{"model"}, want: true,
+		},
+		{
+			name: "unrelated Codex setting does not use the provider guard", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"model_reasoning_effort"}, want: true,
+		},
+		{
+			name: "model change requires the launch provider", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"model"}, want: false,
+		},
+		{
+			name: "review model change requires the launch provider", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"review_model"}, want: false,
+		},
+		{
+			name: "default provider has no user entry", agent: "codex",
+			baseline: `model = "gpt-5"`, current: `model = "gpt-5"`, change: []string{"model"}, want: true,
+		},
+		{
+			name: "built-in provider has no user entry", agent: "codex",
+			baseline: `model_provider = "openai"`, current: `model_provider = "openai"`,
+			change: []string{"model"}, want: true,
+		},
+		{
+			name: "configured provider remains at baseline", agent: "codex",
+			baseline: customProvider, current: customProvider, change: []string{"model"}, want: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			facts, _ := codexStrictFacts(t, test.baseline, test.baseline)
+			facts.Agent = test.agent
+			current, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(test.current), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+
+			require.Equal(t, test.want, facts.codexModelProviderHoldsBaseline(current, test.change))
+		})
+	}
 }
 
 func managedContent(t *testing.T, findings []Finding) string {
@@ -257,12 +565,12 @@ func TestStrictWriteBackRefusesWithoutABaseline(t *testing.T) {
 }
 
 func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
-	facts, ui := strictFacts(t, `{"share":"manual"}`, `{"share":"auto"}`)
+	facts, ui := strictFacts(t, `{"shell":"bash"}`, `{"shell":"zsh"}`)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "(at `share`)")
-	require.NotContains(t, ui.WarnCalls[0], "auto")
+	require.Contains(t, ui.WarnCalls[0], "(at `shell`)")
+	require.NotContains(t, ui.WarnCalls[0], "zsh")
 }
 
 func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {

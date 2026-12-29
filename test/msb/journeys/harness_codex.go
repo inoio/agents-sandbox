@@ -14,6 +14,8 @@ const codexAuthPath = ".codex/auth.json"
 // codexConfigPath is codex's config file, home-relative.
 const codexConfigPath = ".codex/config.toml"
 
+const codexModelVerbositySetting = "model_verbosity"
+
 // codexStubSnippet is the launcher snippet that merges the stub provider into
 // codex's config.toml; the launcher merges only snippets named config*.toml.
 const codexStubSnippet = "config-journeys-stub.toml"

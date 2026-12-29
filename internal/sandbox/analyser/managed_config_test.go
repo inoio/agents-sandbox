@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -1157,71 +1158,20 @@ func TestReadManagedFile(t *testing.T) {
 	})
 }
 
-func TestStrictCodexSessionConfigIsNotSaved(t *testing.T) {
+func TestStrictCodexWriteBackRefusesWithoutABaseline(t *testing.T) {
 	const configPath = ".codex/config.toml"
-	const trust = "[hooks.state.\"/x:stop:0:0\"]\ntrusted_hash = \"sha256:abc\"\n"
-	for name, test := range map[string]struct {
-		session, generic, perSlug string
-		project                   string
-		unchanged                 bool
-		saysSo                    bool
-	}{
-		"only trust changed":     {session: "model = \"a\"\n" + trust, perSlug: "model = \"a\"\n"},
-		"the generic scope":      {session: "model = \"a\"\n" + trust, generic: "model = \"a\"\n"},
-		"both scopes merged":     {session: "model = \"b\"\nx = 1\n", generic: "model = \"a\"\nx = 1\n", perSlug: "model = \"b\"\n"},
-		"the project scope":      {session: "model = \"a\"\n" + trust, project: "model = \"a\"\n"},
-		"a skipped snippet":      {session: trust, perSlug: "model =", saysSo: true},
-		"no launcher config":     {session: trust},
-		"unchanged file":         {session: "model = \"b\"\n", unchanged: true},
-		"a changed setting":      {session: "model = \"b\"\n" + trust, perSlug: "model = \"a\"\n", saysSo: true},
-		"a removed setting":      {session: trust, generic: "model = \"a\"\n", saysSo: true},
-		"an unreadable scope":    {session: "model = \"a\"\n", perSlug: "model =", saysSo: true},
-		"a broken session":       {session: "model =", saysSo: true},
-		"a session over the cap": {session: "#" + strings.Repeat("x", readback.MaxHashedBytes), saysSo: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			paths := configpaths.Get()
-			home := t.TempDir()
-			writeManagedConfig(t, home, configPath, test.session)
-			if test.generic != "" {
-				writeManagedConfig(t, paths.UserConfigDir(), "codex/config.toml", test.generic)
-			}
-			if test.perSlug != "" {
-				writeManagedConfig(t, paths.UserSlugConfigDir("slug"), "codex/config.toml", test.perSlug)
-			}
-			if test.project != "" {
-				writeManagedConfig(t, paths.ProjectConfigDir(), "codex/config.toml", test.project)
-			}
-			back := changedConfigBack(configPath)
-			// A file the policy does not copy is passed over.
-			back.ConfigPaths = append([]string{".codex/other.toml"}, back.ConfigPaths...)
-			back.Changed = append(back.Changed, ".codex/other.toml")
-			if test.unchanged {
-				back.Changed = nil
-			}
-			logger := &termiotest.Mock{}
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, `model = "gpt-5.6"`)
+	logger := &termiotest.Mock{}
 
-			findings := managedConfigFindings(t, ManagedConfigFacts{
-				Paths: paths, Slug: "slug", Home: home, Agent: "codex", Logger: logger,
-				StrictTransfer: true, ReadBack: back,
-			})
+	findings := managedConfigFindings(t, ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: "slug", Home: home, Agent: "codex", Logger: logger,
+		StrictTransfer: true, ReadBack: changedConfigBack(configPath),
+	})
 
-			require.Empty(t, findings)
-			if !test.saysSo {
-				require.Empty(t, logger.WarnCalls)
-				return
-			}
-			require.Len(t, logger.WarnCalls, 1)
-			for _, part := range []string{
-				"Not saved", "`.codex/config.toml`", "next run resets",
-				filepath.Join(paths.UserConfigDir(), "codex", "config.toml"),
-				filepath.Join(paths.UserSlugConfigDir("slug"), "codex", "config.toml"),
-			} {
-				require.Contains(t, logger.WarnCalls[0], part)
-			}
-		})
-	}
+	require.Empty(t, findings)
+	require.Equal(t, []string{transfer.RenderBaseline("codex", transfer.ReasonBaselineMissing)}, logger.WarnCalls)
 }
 
 func TestCodexSessionConfigIsStillWrittenBackWithoutTheSwitch(t *testing.T) {

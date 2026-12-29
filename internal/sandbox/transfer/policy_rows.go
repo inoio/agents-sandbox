@@ -81,8 +81,8 @@ type saveRule int
 const (
 	// saveFixed refuses the whole save for a change or a removal.
 	saveFixed saveRule = iota
-	// saveLeftOut holds the value at no baseline: the walk alone decides whether
-	// it is named and left out, or refuses the save.
+	// saveLeftOut lets an admitted value be named and left out of the save; a
+	// policy refusal still refuses the unit.
 	saveLeftOut
 	// saveSaved saves a changed value, within what the row's compare allows.
 	saveSaved
@@ -245,10 +245,18 @@ type rowTable struct {
 
 // decide runs the first matching row; a path no row matches is unreviewed.
 func (t rowTable) decide(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if deciding := t.decidingRow(keyPath); deciding.decide != nil {
-		return deciding.decide(t.receiver, keyPath, node, ctx)
+	deciding := t.decidingRow(keyPath)
+	if deciding.decide == nil {
+		return unreviewed()
 	}
-	return unreviewed()
+	decision := deciding.decide(t.receiver, keyPath, node, ctx)
+	// Only an admitted setting can be left out; a credential or unsupported
+	// value the policy refuses must still refuse the whole unit.
+	if ctx != nil && ctx.Direction == TransferWriteBack && deciding.rule == saveLeftOut &&
+		decision.Disposition == Allow {
+		return unreviewed()
+	}
+	return decision
 }
 
 // reviews reports whether the row that decides keyPath has a decision of its

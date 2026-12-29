@@ -20,6 +20,7 @@ var Journeys = []Journey{
 	strictClaudeSaveJourney,
 	reviewSaveJourney,
 	strictCodexSeedJourney,
+	strictCodexSaveJourney,
 	importedKeyUpstreamJourney,
 	coreSessionJourney,
 	loginJourney,
@@ -104,7 +105,8 @@ var Exemptions = map[string]map[string]string{
 	uc4Journey.Name: exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
 	upgradeJourney.Name: exemptionsFor(
 		upgradeJourney,
-		"the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)", nil,
+		"the journey drives opencode2's default-copy to strict-write-back transition; the other agents need their own journeys (#1455)",
+		nil,
 	),
 	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, map[string]string{
 		claudeCodeAgentName: learnBlockers[claudeCodeAgentName],
@@ -116,8 +118,11 @@ var Exemptions = map[string]map[string]string{
 		nil,
 	),
 	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
-	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
-		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
+	strictWriteBackJourney.Name: exemptionsFor(
+		strictWriteBackJourney,
+		"the journey drives opencode2's JSON/JSONC write-back; claude-code and Codex have dedicated save journeys (#1151, #1459)",
+		nil,
+	),
 	strictSeedJourney.Name: exemptionsFor(
 		strictSeedJourney,
 		"the strict-seed journey drives opencode2; claude-code has its own (strict-claude-seed)",
@@ -147,8 +152,7 @@ var Exemptions = map[string]map[string]string{
 	),
 	strictClaudeSaveJourney.Name: exemptionsFor(
 		strictClaudeSaveJourney,
-		"the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, "+
-			"and the other harnesses have no reviewed write-back policy (#1151)",
+		"the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back and strict-codex-save drives Codex",
 		nil,
 	),
 	reviewSaveJourney.Name: exemptionsFor(
@@ -161,6 +165,11 @@ var Exemptions = map[string]map[string]string{
 		strictCodexSeedJourney,
 		"the journey drives the import of codex's hooks and config; claude-code's travel in its settings "+
 			"(strict-claude-seed), and the other harnesses have journeys of their own or no reviewed seed policy (#873)",
+		nil,
+	),
+	strictCodexSaveJourney.Name: exemptionsFor(
+		strictCodexSaveJourney,
+		"the journey saves a reviewed plain setting from Codex config.toml; the other harnesses have their own save journeys or no reviewed write-back policy (#1459)",
 		nil,
 	),
 	importedKeyUpstreamJourney.Name: exemptionsFor(

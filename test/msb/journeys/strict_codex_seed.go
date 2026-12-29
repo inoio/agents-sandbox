@@ -53,10 +53,7 @@ const (
 	// codexSeedRunnableHooks counts the hooks the user is asked about.
 	codexSeedRunnableHooks = 3
 
-	// codexSeedSessionSetting is a setting the session adds to its config, and
-	// codexSeedNotSaved the line that says it is not saved.
-	codexSeedSessionSetting = "model_verbosity"
-	codexSeedNotSaved       = "Not saved: `" + codexSeedConfigRelPath + "` holds other settings"
+	codexSeedSessionValue = "low"
 )
 
 // The files the turns' shell commands create: the guard refuses the one naming
@@ -130,14 +127,13 @@ env_key = %q
 // with their scripts. The env_key of a second provider names a host variable
 // nothing declares: the seed offers to create its secret for that provider's
 // host and codex's header, and the VM holds only a placeholder. The config.toml
-// the scope gets holds both providers and lacks the
-// hooks, the host's trusted projects and the MCP server the user leaves out.
-// codex asks to review the
+// the scope gets holds both providers and lacks the hooks, the host's trusted
+// projects and the MCP server the user leaves out. codex asks to review the
 // hooks at its first start; trusted there, one leaves its file and the guard
-// refuses a command. A setting the session adds to its config is not saved, and
-// the launcher says so. Saving the session keeps the trust out of the scope, and
-// the home volume keeps it, so codex runs the hooks after a restart without
-// asking again, and that session ends without a prompt to save.
+// refuses a command. A plain setting the session adds is saved beside the
+// provider config. Saving keeps hook trust out of the managed file while the
+// home volume keeps it, so codex runs the hooks after a restart without asking
+// again.
 var strictCodexSeedJourney = Journey{
 	Name:      "strict-codex-seed",
 	Harnesses: []string{codexAgentName},
@@ -173,7 +169,7 @@ var strictCodexSeedJourney = Journey{
 		And(StepAssertCodexKeySecret()),
 		And(StepAssertVMHoldsOnlyAPlaceholderFor(codexSeedKeyVariable, codexSeedKeyValue)),
 		When(StepScriptShellCommand("touch " + codexSeedAllowedFile + " && sed -i '1i " +
-			codexSeedSessionSetting + ` = "low"' ~/` + codexSeedConfigRelPath)),
+			codexModelVerbositySetting + ` = "low"' ~/` + codexSeedConfigRelPath)),
 		And(StepSendPrompt(codexSeedAllowedPrompt)),
 		Then(StepAssertReplyShown()),
 		And(StepAssertProjectFile(codexSeedAllowedFile, "")),
@@ -186,7 +182,7 @@ var strictCodexSeedJourney = Journey{
 		And(StepAssertNoProjectFile(codexSeedDeclinedFile)),
 		When(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
-		Then(StepAssertCodexConfigNotSaved()),
+		Then(StepAssertCodexConfigSaved()),
 		And(StepAssertCodexSeedScope()),
 		When(StepStopVM()),
 		And(StepClearProjectFixture(codexSeedNoteFile)),
@@ -264,19 +260,22 @@ func StepAssertCodexKeySecret() Step {
 	}})
 }
 
-// StepAssertCodexConfigNotSaved asserts the session's end said its config
-// change is not saved.
-func StepAssertCodexConfigNotSaved() Step {
-	return AsCheck(Step{Name: "the launcher says the config change is not saved", Run: func(c *Context) error {
-		ses, err := session(c)
-		if err != nil {
-			return err
-		}
-		if !strings.Contains(driver.MarkerText(string(ses.Output())), driver.MarkerText(codexSeedNotSaved)) {
-			return fmt.Errorf("the output does not hold %q:\n%s", codexSeedNotSaved, ses.OutputTail())
-		}
-		return nil
-	}})
+// StepAssertCodexConfigSaved asserts that the strict write-back saved the
+// session's reviewed plain setting into the per-slug config.
+func StepAssertCodexConfigSaved() Step {
+	return AsCheck(Step{
+		Name: "the per-slug config saves the session's plain setting",
+		Run: func(c *Context) error {
+			dir, err := journeyScopeDir(c)
+			if err != nil {
+				return err
+			}
+			scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
+			return codexManagedSettingProblem(
+				scope.AgentConfigDir(codexAgentName), codexModelVerbositySetting, codexSeedSessionValue,
+			)
+		},
+	})
 }
 
 // StepTrustCodexHooks answers codex's startup review with "Trust all and
@@ -288,7 +287,7 @@ func StepTrustCodexHooks() Step {
 }
 
 // StepAssertCodexSeedScope asserts what the scope holds of the host's codex
-// setup: the chosen hooks and their scripts, and a config with the provider and
+// setup: the chosen hooks and their scripts, and a config with the provider but
 // without hooks, trust or the MCP server.
 func StepAssertCodexSeedScope() Step {
 	return AsCheck(Step{
@@ -336,10 +335,25 @@ func codexSeedScopeProblem(dir string) error {
 	if !strings.Contains(string(config), codexSeedKeyVariable) || strings.Contains(string(config), codexSeedKeyValue) {
 		return fmt.Errorf("want the managed config naming %s without its value:\n%s", codexSeedKeyVariable, config)
 	}
-	for _, absent := range []string{codexSeedServer, codexSeedProject, codexSeedSessionSetting} {
+	for _, absent := range []string{codexSeedServer, codexSeedProject} {
 		if strings.Contains(string(config), absent) {
 			return fmt.Errorf("the managed config holds %q:\n%s", absent, config)
 		}
+	}
+	return nil
+}
+
+func codexManagedSettingProblem(dir, setting, value string) error {
+	content, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		return fmt.Errorf("read the managed config: %w", err)
+	}
+	settings, err := configdecode.Decode(configdecode.FormatTOML, content)
+	if err != nil {
+		return fmt.Errorf("decode the managed config: %w", err)
+	}
+	if settings[setting] != value {
+		return fmt.Errorf("the managed config did not save %s", setting)
 	}
 	return nil
 }

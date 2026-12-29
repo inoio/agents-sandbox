@@ -524,10 +524,10 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		"shell":                            CompareExact,
 		"mcp":                              CompareExact,
 		"mcp.srv.url":                      CompareExact,
-		"share":                            CompareExact,
+		"share":                            CompareNone,
 		"default_agent":                    CompareExact,
 		"formatter":                        CompareExact,
-		"lsp":                              CompareExact,
+		"lsp":                              CompareNone,
 		"model":                            CompareNone,
 		"provider.p.name":                  CompareNone,
 		"provider.p.models.m.limit.output": CompareNone,
@@ -571,6 +571,29 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
 		require.False(t, ok, raw)
 	}
+}
+
+func TestOpencode2WriteBackLeavesOutShareAndLSPChanges(t *testing.T) {
+	t.Parallel()
+	policy := opencode2WriteBackPolicy(t)
+	baseline, refusal := UnitEffect(policy, []UnitFile{{
+		Path: opencode2ConfigPath, Content: []byte(`{"share":"manual","lsp":true,"compaction":{"auto":true}}`),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := FingerprintEffect(policy, baseline)
+	require.NoError(t, err)
+
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Files: []UnitFile{{
+			Path:    opencode2ConfigPath,
+			Content: []byte(`{"share":"auto","lsp":false,"compaction":{"auto":false}}`),
+		}},
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"compaction", "auto"}}, result.Changes)
+	require.ElementsMatch(t, []string{"share", "lsp"}, result.LeftOut)
 }
 
 func TestOpencode2IntegrationConsentOnlyNamesReviewedRootGroups(t *testing.T) {
@@ -977,10 +1000,10 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 		"plugin":                         CompareExact,
 		"plugins.x":                      CompareExact,
 		"shell":                          CompareExact,
-		"share.x":                        CompareExact,
+		"share.x":                        CompareNone,
 		"default_agent":                  CompareExact,
 		"formatter.x":                    CompareExact,
-		"lsp.x.y":                        CompareExact,
+		"lsp.x.y":                        CompareNone,
 		"snapshot":                       CompareNone,
 		"mcp":                            CompareExact,
 		"mcp.s.headers.Authorization":    CompareExact,

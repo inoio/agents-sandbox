@@ -22,10 +22,11 @@ transformations and non-semantic comment removal. There is no silent provider-on
 Learn mode is default-off: it runs through the `experimental.learn-mode` setting
 (`AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`) or `run --learn` ([activation](../learn-mode.md)). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
-policy (opencode2, claude-code, codex's host seed) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+policy (opencode2, claude-code, codex) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
 transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
-seed and the after-run write-back, `config learn` included; codex's policy has no write-back, so nothing of its config
-is saved after a session ([codex `config.toml`](#codex-configtoml)). The heuristic retires,
+seed and the after-run write-back, `config learn` included. Codex write-back saves changed plain settings named in its
+[config contract](#codex-configtoml), leaves changed size limits and reviewed features other than `shell_tool` out, and
+keeps every other reviewed setting fixed. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -166,7 +167,8 @@ structural and secrecy checks.
   still refuses, since the digest baseline cannot tell it from a reviewed one. A path the policy refuses still refuses
   the unit, and so does a changed path a user pattern covers. A credential helper is never saved: the write-back leaves
   it out like an unreviewed setting, and a list holding one whole, so an unchanged one blocks no save. Under a user
-  pattern it is fixed like every covered path, so a changed, added or removed one refuses. Equal bytes do not prove equal
+  pattern it is fixed like every covered path, so a changed, added or removed one refuses. Codex profile-scoped `auth`,
+  `headers_helper`, and `http_headers_helper` paths are hard refusals on write-back. Equal bytes do not prove equal
   meaning, so a reviewed change is withheld, and named, when an unreviewed setting can change what it does:
   - it lies in a provider entry that holds an unreviewed setting, changed or not;
   - an unreviewed setting has a member named like the provider it sets or targets (opencode2's native `providers`), or an uncopied
@@ -223,10 +225,12 @@ structural and secrecy checks.
   finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
   it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
   literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
-  before the config, with the value and scope read at that setting; the observation scan writes no secret for a
-  unit file's changed entry under the strict switch, though its claim still counts for conflicts. No changed setting
-  written, no secret stored. An entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's path)
-  that equals the baseline is the scan's, as is every entry without a baseline: no write-back stores those keys.
+  before the config, with the value and scope read at that setting. For an accepted unit, the observation scan leaves
+  credentials in changed entries to write-back; their claims still count for conflicts. When a Codex unit refuses,
+  its fixed provider leaves a literal `experimental_bearer_token` to the independent observation proposal, with the
+  `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
+  write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
+  path), and every credential without a usable baseline, remain the observation scan's.
   A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an
@@ -465,6 +469,7 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 - Plugins and hooks keep their own questions, whatever the advice for the setting is.
 - Checked against codex rust-v0.180.0, opencode2 v2.2.5 (where `share` and `lsp` are read and do nothing) and
   claude-code's documentation of 2026-12-26, which describes the current release, not a pinned one.
+- The opencode2 write-back leaves changed `share` and `lsp` values out and names them; the v2.2.5 release ignores them.
 
 ### Parts of a config
 
@@ -689,17 +694,35 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
 `transfer/codex_policy.go` decides the host seed of `~/.codex/config.toml`; its rows were read from codex's source at
 rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
 
+- **Codex's own config writes (source review).** The reviewed `rust-v0.180.0` source tag peels to commit
+  `cc8ab2ea5654c15673ca3095fee461c88429a0c3` ([source](https://github.com/openai/codex/tree/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs)). It
+  writes `[projects].<path>.trust_level`, `[notice]` acknowledgements and model-migration records,
+  `tui.model_availability_nux` display counts, and `[hooks.state]` trust and enablement records. Its TUI
+  also persists `model` and `model_reasoning_effort` on model selection, `plan_mode_reasoning_effort`,
+  `model_reasoning_summary`, and `tui.theme`, `tui.animations`, `tui.show_tooltips`, and
+  `tui.vim_mode_default`. The seed drops `[projects]`, `[notice]`, `tui.model_availability_nux`, and the
+  whole `[hooks]` table before its walk; write-back comparison drops the same paths from the baseline and
+  candidate, while the managed file keeps its own state. The source also confirms that enabling
+  `GuardianApproval` writes `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"` to
+  `config.toml`. Those are settings, not Codex state; they remain fixed, so a change refuses the whole
+  write-back. Source review did not verify a Codex self-writer for `review_model`,
+  `model_verbosity`, `hide_agent_reasoning`, `show_raw_agent_reasoning`, or `file_opener`. This review used
+  source, not the built release artifact, and does not enumerate every dynamic config write; every path
+  outside the explicit saved and left-out rows remains fixed.
+
 - **Admitted.** Models and reasoning settings, sizes, display switches, `tui.theme`, the listed `features` booleans,
   `cli_auth_credentials_store` and `mcp_oauth_credentials_store` with `file` or `auto`,
-  `sandbox_mode`, and `approval_policy` with `on-request`. `never`, `granular` and every path without a
-  row are left to the user tier. `approval_policy = "untrusted"` refuses whatever the user tier says: codex does not
+  `sandbox_mode`, and `approval_policy` with `on-request`. String `never` and every path without a
+  row are left to the user tier. Non-string `approval_policy` values, including a `granular` table, refuse. The
+  `approval_policy = "untrusted"` value refuses whatever the user tier says: codex does not
   start with it (run with codex 0.172.0, read in the source of 0.180.0). The sizes skip the key-name rule, since `tool_output_token_limit` names no credential.
   `keyring` (both stores) and `ephemeral` (the login store) are left to the user tier: the VM probably has no keyring,
   and an ephemeral login is lost. The shape rules know every value codex 0.172.0 accepts as no credential.
-- **Features.** A feature is admitted by name (`codexFeatures`) only when it was reviewed to neither reduce an approval
-  prompt nor load remote code, whichever way it is set. Switches such as `write_stdin_approval`, `guardian_approval`,
-  `hooks`, `plugins`, `apps` and `memories` (its consolidation agent runs without approvals), and every unlisted name,
-  are the user tier's, so a feature codex adds later is never copied unasked.
+- **Features.** The seed admits only the reviewed feature names, which neither reduce an approval prompt nor load remote
+  code, whichever way they are set. `shell_tool` is the only reviewed feature saved after a session; the other reviewed
+  features are left out. Switches such as `write_stdin_approval`, `guardian_approval`, `hooks`, `plugins`, `apps` and
+  `memories` (its consolidation agent runs without approvals), and every unlisted name remain unreviewed, so a feature
+  codex adds later is never copied unasked.
 - **Providers.** `model_provider` is a built-in id or one this file declares. A declared id is a plain name and no
   built-in id, which codex refuses to redefine. A `name` that selects a login of codex's own (`OpenAI`,
   `Amazon Bedrock`, `Amazon Bedrock Runtime`, `Google Cloud Vertex AI`) is unreviewed. `base_url` is `https` with a
@@ -728,15 +751,22 @@ rust-v0.180.0. Profile files (`<name>.config.toml`) are not copied.
   A file with nothing left installs and refuses nothing.
 - **Left to the summary.** `notify`, `plugins`, `marketplaces`, `otel` and each `mcp_servers.<id>` are taken over or
   left out in the [import summary](#import-summary).
-- **No write-back.** The policy is no `WriteBackPolicy`, and an agent with such a policy gets no managed-config finding
-  and no heuristic fallback (`analyser.seedOnlyPolicy`). The next run re-applies launcher keys; other settings stay in
-  the project's home volume. When a
-  changed `config.toml` holds other settings than the launcher's merged snippets, state and hooks aside
-  (`transfer.SameSettings`), one line says so: the file, that it is not saved, the generic-user file for a setting in
-  every project, and the per-slug file, whose settings merge later. A file or snippet that cannot be read counts as
-  different. Only snippets are compared, so a file provisioned by `provision-host-config` or `home:` gets the line
-  whenever it changes and holds a setting. The secret proposal for a literal token typed in the VM stays and says the
-  launcher config needs `env_key`.
+- **Write-back.** The strict policy saves changed `model`, `review_model`, reasoning settings, `model_verbosity`,
+  `hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed `tui.*` settings, and
+  `features.shell_tool`. Size limits and other reviewed `features` are named and left out. A setting's removal is not
+  written. Every other reviewed setting is fixed: changing or removing `model_provider`, a `model_providers` entry,
+  `approval_policy`, `sandbox_mode`, `web_search`, or another fixed row refuses the whole save. Unreviewed settings stay
+  out and are named; Codex-owned `[projects]`, `[notice]`, `tui.model_availability_nux`, and the whole `[hooks]` table
+  are removed from both baseline and candidate, while the managed file keeps its own state. A saved model or review
+  model also requires its launch-time `model_provider` and configured provider entry, if any, to remain as the baseline
+  recorded them when the save is applied. A provider change in the session refuses the whole save; a provider changed
+  in the launcher config since the session leaves that model out. Provider entries and credentials are not saved by
+  this policy; a refused literal token still names `env_key` as the manual launcher-config step. The active `profile`
+  selector and the complete `profiles` table are exact fixed groups: any session change under them refuses the whole
+  save. A saved model or review model also requires the launch-time `profile`, full `profiles` table,
+  `model_provider`, and complete `model_providers` table to remain as recorded when the save is applied; any difference
+  leaves that model out. The managed file is patched in the per-slug user scope, and no project or group config file is
+  written.
 
 ### codex hooks
 

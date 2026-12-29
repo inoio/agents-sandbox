@@ -31,6 +31,7 @@ var refusingRows = map[string][]string{
 		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper",
 	},
 	codexPolicyName: {
+		"profile",
 		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file",
 		"openai_base_url|chatgpt_base_url",
 		"profiles.*.openai_base_url|chatgpt_base_url",

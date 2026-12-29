@@ -1,6 +1,6 @@
 ---
-description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, J3 Later-then-`config learn`, J4 Review and save, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
-read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J4 Review and save, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, J3 Later-then-`config learn`, J4 Review and save, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, strict save/restart journeys, assertion granularity, and attribution.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J4 Review and save, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`, or `strict-codex-save`), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode
@@ -122,11 +122,11 @@ per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline cove
 member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
 home volume left by an earlier run cannot pass for the session's change.
 
-**Save and restart journey (J2).** `strict-claude-save` and `strict-config-write-back` cover the saved managed config
-across a replacement home volume. Each plants and verifies a sentinel in the old guest home, stops the project VM,
-runs `volume reset --rm`, starts another `run`, and checks through a shell that the sentinel is absent and the saved
-setting is present. The sentinel fails the journey when the old home is reused; it does not detect an old volume that
-was replaced but left behind. Codex remains pending until its save step 6.
+**Save and restart journey (J2).** `strict-claude-save`, `strict-config-write-back`, and `strict-codex-save` cover the
+saved managed config across a replacement home volume. Each plants and verifies a sentinel in the old guest home, stops
+the project VM, runs `volume reset --rm`, starts another `run`, and checks through a shell that the sentinel is absent
+and the saved setting is present. Codex's journey saves `model_verbosity` from a fresh home. The sentinel fails the
+journey when the old home is reused; it does not detect an old volume that was replaced but left behind.
 
 **Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
 hooks of a host `hooks.json` and `config.toml`, declines one, leaves out the MCP server of the `config.toml`, and answers codex's own startup review with "Trust all and

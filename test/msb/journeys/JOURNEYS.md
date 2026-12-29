@@ -76,7 +76,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the journey drives opencode2's default-copy to strict-write-back transition; the other agents need their own journeys (#1455)
 
 ```gherkin
 Scenario: strict-upgrade-from-default-copy
@@ -252,7 +252,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the journey drives opencode2's JSON/JSONC write-back; claude-code and Codex have dedicated save journeys (#1151, #1459)
 
 ```gherkin
 Scenario: strict-config-write-back
@@ -501,7 +501,7 @@ Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, and the other harnesses have no reviewed write-back policy (#1151)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back and strict-codex-save drives Codex
 
 ```gherkin
 Scenario: strict-claude-save
@@ -629,7 +629,7 @@ Scenario: strict-codex-seed
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   # check
-  Then the launcher says the config change is not saved
+  Then the per-slug config saves the session's plain setting
   # check
   And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
   When the user stops the project VM
@@ -647,6 +647,46 @@ Scenario: strict-codex-seed
   # check
   And codex does not ask to review the hooks again
   And the user quits the harness and the launcher exits 0
+```
+
+## strict-codex-save
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves a reviewed plain setting from Codex config.toml; the other harnesses have their own save journeys or no reviewed write-back policy (#1459)
+
+```gherkin
+Scenario: strict-codex-save
+  Given the journey runs on a project of its own (strictcodexsave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the stub answers the next turn by running "sed -i '1i model_verbosity = \"high\"' ~/.codex/config.toml"
+  And the user sends the prompt "journeys codex save plain setting"
+  # check
+  Then the harness shows the stub's reply
+  And the stub provider served the turn
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug config holds Codex's saved plain setting
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds Codex's saved plain setting
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## imported-key-upstream
