@@ -686,20 +686,15 @@ func (s SessionFacts) needsManualEnvIndirection(envVar string) bool {
 	if !s.StrictTransfer || nativeEnvIndirectionKey(s.Agent) == "" {
 		return false
 	}
-	policy, reviewed := transfer.PolicyFor(s.Agent)
-	if !reviewed {
+	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
+	if !writesBack {
 		return false
 	}
-	writeBack, writesBack := transfer.WriteBackPolicyFor(s.Agent)
 	return slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
 		if credential.EnvVar != envVar || !policy.FileSupported(credential.Source) {
 			return false
 		}
-		// gomutants:disable-next-line BRANCH_IF reason="every currently reviewed transfer policy implements WriteBackPolicy; this preserves correct behavior if a seed-only policy is added"
-		if !writesBack {
-			return true
-		}
-		return writeBack.Compare(credential.Path) != transfer.CompareNone
+		return policy.Compare(credential.Path) != transfer.CompareNone
 	})
 }
 
