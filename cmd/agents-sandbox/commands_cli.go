@@ -224,6 +224,10 @@ func seedSetupFromHost(
 	for _, kept := range seeded.KeptInstructions {
 		ui.Infof("first-run setup: kept your managed %s instead of the host copy", termio.EscapeControl(kept))
 	}
+	for _, path := range seeded.SymlinkedInstructions {
+		ui.Infof("first-run setup: agents-sandbox did not copy the host instruction file or skill to %s because its "+
+			"managed destination path goes through a symlink", termio.EscapeControl(path))
+	}
 	for _, skill := range seeded.DeclinedSkills {
 		ui.Infof("first-run setup: left out the skill `%s`; it stays on your host", termio.EscapeControl(skill))
 	}

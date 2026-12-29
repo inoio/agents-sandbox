@@ -173,8 +173,11 @@ are missing. Define needed values in the launcher's `env` or secret files; see
   a hook script passes. A script that holds a secret, a credential of your settings or the value of a variable your
   config names is not copied, and the line says why. The check knows the values it can tell from your config by their
   name, flag or shape, not values under 8 bytes or in another encoding, so read a script for secrets before you take it
-  over. If the sandbox already has a file at that path, from an earlier
-  import, the project or a `home:` entry, the line says that the command runs it. Scripts of other settings are not
+  over. When the per-repository agent config directory is usable, a symlink at any component of the managed script
+  destination, including the final file, prevents the copy. agents-sandbox reports only that it did not copy the script
+  because of the symlink. Otherwise, if the sandbox already has a file at that path from an earlier import, the project
+  or a `home:` entry, the line says that the command runs it.
+  Scripts of other settings are not
   copied.
 
 The check reads the command only and does not run it, so a line without a note is no promise that it works. A command that
@@ -220,11 +223,14 @@ A command that only calls a script of yours under `~/.claude/hooks/`, such as `~
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
 or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, if the imported copy already holds a different
-script of that name, and if your project's `.agents-sandbox` config or a `home:` entry puts a different file at the
-script's path in the sandbox (or, for a script the command executes itself, a non-executable one), since that file takes
-the copy's place.
-This is checked at import; a file you add at that path later runs instead of the copy.
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings
+name, or looks like it holds a secret or a webhook URL. If the per-repository agent config directory is usable, a symlink
+at any component of the managed script destination, including the final file, prevents the copy. agents-sandbox reports
+only that it did not copy the script because of the symlink. When the destination path has no symlink, an earlier
+managed copy with different content, or your project's `.agents-sandbox` config or a `home:` entry supplying a different
+file at the script's path in the sandbox, also keeps the host script out. For a script the command executes itself, a
+non-executable supplied file does too. A copied script is checked at import; a file you add at that path later runs
+instead of the copy.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
@@ -528,13 +534,15 @@ use a skipped skill, copy it yourself or use
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
-checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
-that already has a managed copy is kept. Agents-sandbox leaves a symlinked subdirectory in your per-repository agent config
-alone: instruction files and skills beneath it are not written and are named as kept, and a hook script beneath it is left
-out. If the agent config directory itself is a symlink, nothing is copied. A Claude Code skill, subagent, or command can declare
+checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. If the path to
+the per-repository agent config directory goes through a symlink, the host import is refused before its import
+questions. Otherwise, a symlink at any component of a managed destination path, including the final file or skill
+directory, prevents that copy. The report says only that agents-sandbox did not copy it because of the symlink. At a
+symlink-free destination, a file or skill
+with an existing managed copy is left in place and named. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
 reviewed, and agents-sandbox names it. This is a one-time copy into the per-repository config
-directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
+directory, and later edits on the host do not follow. A copy made to a symlink-free destination takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.
 
@@ -555,13 +563,14 @@ Opening the menu keeps your existing launcher configuration. If a config import 
 imports no config. A conflict detected later also prevents it.
 
 The host import then still copies your instruction files and skills, also when your host has nothing else, and asks
-again about each skill with scripts. It copies a
-file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
-keeps. A destination inside a symlinked subdirectory of your agent config dir is not written, and an instruction file or
-skill there is named as kept too. A copy is
-mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created
-there. Nothing is copied where that would displace a legacy agent config directory or go through a
-symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of
+again about each skill with scripts. If the path to the per-repository agent config directory goes through a symlink, the
+host import is refused before its questions. Otherwise, a symlink at any component of a managed destination path,
+including the final file or skill directory, prevents that copy; agents-sandbox reports only that it did not copy there
+because of the symlink. At a symlink-free destination, it copies a file or skill as a whole only if no managed copy exists in your user
+or project config, and names each one it leaves in place. A copy to a symlink-free destination can replace a file of the
+same path that you or the agent created in the sandbox. Nothing is copied where that would displace a legacy agent config
+directory. For opencode2, Claude Code, and Codex,
+nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 
 The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for

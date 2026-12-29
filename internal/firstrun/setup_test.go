@@ -56,14 +56,74 @@ func TestReadSetupSnippetReportsAProjectGuardRefusal(t *testing.T) {
 	require.Nil(t, document)
 }
 
-func TestManagedInstructionCopyTreatsASymlinkedTargetDirectoryAsManaged(t *testing.T) {
-	parent := t.TempDir()
-	targetDir := filepath.Join(parent, "claude")
-	require.NoError(t, os.Symlink(t.TempDir(), targetDir))
+func TestManagedInstructionCopyReportsASymlinkedDestination(t *testing.T) {
+	for name, test := range map[string]struct {
+		unitName string
+		prepare  func(t *testing.T, targetDir string)
+	}{
+		"agent config directory": {
+			unitName: "CLAUDE.md",
+			prepare: func(t *testing.T, targetDir string) {
+				t.Helper()
+				require.NoError(t, os.Symlink(t.TempDir(), targetDir))
+			},
+		},
+		"intermediate directory": {
+			unitName: filepath.Join("commands", "review.md"),
+			prepare: func(t *testing.T, targetDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(targetDir, 0o700))
+				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(targetDir, "commands")))
+			},
+		},
+		"final file": {
+			unitName: "CLAUDE.md",
+			prepare: func(t *testing.T, targetDir string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(targetDir, 0o700))
+				target := filepath.Join(t.TempDir(), "CLAUDE.md")
+				require.NoError(t, os.WriteFile(target, []byte("outside\n"), 0o600))
+				require.NoError(t, os.Symlink(target, filepath.Join(targetDir, "CLAUDE.md")))
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			targetDir := filepath.Join(t.TempDir(), "claude")
+			test.prepare(t, targetDir)
+			lookup := managedInstructionCopy(targetDir, []string{"claude"}, nil)
 
-	lookup := managedInstructionCopy(targetDir, []string{"claude"}, nil)
+			require.Equal(t,
+				instructionDestination{
+					path:      filepath.Join(targetDir, test.unitName),
+					symlinked: true,
+				},
+				lookup(test.unitName),
+			)
+		})
+	}
+}
 
-	require.Equal(t, filepath.Join(targetDir, "CLAUDE.md"), lookup("CLAUDE.md"))
+func TestManagedInstructionCopyKeepsALinkedCopyInAnotherScope(t *testing.T) {
+	targetDir := filepath.Join(t.TempDir(), "per-repository", "claude")
+	scopeDir := t.TempDir()
+	linkedFile := filepath.Join(t.TempDir(), "CLAUDE.md")
+	require.NoError(t, os.WriteFile(linkedFile, []byte("managed\n"), 0o600))
+	destination := filepath.Join(scopeDir, "claude", "CLAUDE.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0o700))
+	require.NoError(t, os.Symlink(linkedFile, destination))
+	scopes := []configpaths.ConfigScope{{Kind: configpaths.ScopeGenericUser, Dir: scopeDir}}
+	lookup := managedInstructionCopy(targetDir, []string{"claude"}, scopes)
+
+	require.Equal(t,
+		instructionDestination{path: destination, symlinked: false},
+		lookup("CLAUDE.md"),
+	)
+}
+
+func TestHasSymlinkedPathRejectsAPathOutsideItsRoot(t *testing.T) {
+	root := t.TempDir()
+
+	require.True(t, hasSymlinkedPath(root, filepath.Join("..", "outside")))
 }
 
 func TestSetupSeedDirectorySnippetsPreservesDirectoryReadError(t *testing.T) {

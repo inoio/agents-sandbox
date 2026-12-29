@@ -75,6 +75,9 @@ func newAgentHookScripts(
 // check is the transfer.HookScripts of the host: why call's script cannot go
 // into the sandbox, or "".
 func (s *hookScripts) check(call hookcheck.ScriptCall) string {
+	if s.hasSymlinkedTargetPath(call.Path) {
+		return "the managed destination path goes through a symlink"
+	}
 	script := s.load(call.Path)
 	switch {
 	case script.problem != "":
@@ -120,6 +123,9 @@ func (s *hookScripts) shadowProblem(call hookcheck.ScriptCall, content []byte) s
 // occupied reports whether a session has a file where the script of path would
 // run: a managed copy, or one the project or a home: entry supplies.
 func (s *hookScripts) occupied(path string) bool {
+	if s.hasSymlinkedTargetPath(path) {
+		return false
+	}
 	if _, err := os.Lstat(s.target(path)); err == nil {
 		return true
 	}
@@ -216,11 +222,14 @@ func (s *hookScripts) target(path string) string {
 	return filepath.Join(s.targetDir, s.targetRelative(path))
 }
 
-// holdsOther reports whether something else than a regular file with content
-// is where the script goes, which the hook would then run: a file, a link, or
-// a symlinked directory on the way.
+func (s *hookScripts) hasSymlinkedTargetPath(path string) bool {
+	return hasSymlinkedPath(s.targetDir, s.targetRelative(path))
+}
+
+// holdsOther reports whether the target cannot be replaced safely: a different
+// file, a non-regular entry, or any symlink in its path.
 func (s *hookScripts) holdsOther(path string, content []byte) bool {
-	if hasSymlinkedDirectory(s.targetDir, s.targetRelative(path)) {
+	if s.hasSymlinkedTargetPath(path) {
 		return true
 	}
 	info, err := os.Lstat(s.target(path))
