@@ -106,7 +106,9 @@ func stepAssertCodexSettingsInNewHomeWithRunner(runShell worktreeShellRunner) St
 	pattern := `^[[:space:]]*model_verbosity[[:space:]]*=[[:space:]]*["']` + codexSaveModelVerbosity + `["'][[:space:]]*$`
 	command := "test ! -e " + shellQuote(oldHomeSentinelPath) +
 		" && test -f " + shellQuote(codexSaveGuestSettings) +
-		" && grep -Eq " + shellQuote(pattern) + " " + shellQuote(codexSaveGuestSettings)
+		// Only the lines before the first table header are root settings.
+		" && sed " + shellQuote(`/^[[:space:]]*\[/,$d`) + " " + shellQuote(codexSaveGuestSettings) +
+		" | grep -Eq " + shellQuote(pattern)
 	return AsCheck(Step{
 		Name: "the VM's new home has no old-home sentinel and holds Codex's saved plain setting",
 		Run: func(c *Context) error {
