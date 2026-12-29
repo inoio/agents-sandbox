@@ -83,7 +83,18 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 		return "1.5.0", nil
 	}
 
-	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
+	var builtVersion string
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				builtVersion = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:abc123", Config: opencodeImageConfig("PATH=/usr/bin")}, nil
+		},
+	})
 
 	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
@@ -108,6 +119,9 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
+	if builtVersion != "1.5.0" {
+		t.Errorf("built version = %q, want stored version 1.5.0", builtVersion)
+	}
 	if latestLookups != 1 {
 		t.Errorf(
 			"latest-version lookups = %d, want 1 (upgrade check only; the build reuses stored version 1.5.0)",

@@ -14,6 +14,8 @@ type AgentVersionResolver func(ctx context.Context, a agent.Agent, requested str
 type LatestReleaseLookup func(ctx context.Context, a agent.Agent) (string, error)
 
 // DefaultLatestReleaseLookup is the production lookup (agent.LatestVersion).
+// NewAgentVersionResolver captures the lookup it is given, so reassigning this
+// var affects only resolvers built afterwards.
 var DefaultLatestReleaseLookup LatestReleaseLookup = agent.LatestVersion
 
 // NewAgentVersionResolver builds the one resolver from a latest-release lookup.

@@ -38,8 +38,8 @@ type volumeOpFunc func(
 
 // agentVersionResolver resolves the agent release to bake into the runner image
 // when no version is pinned. It is the command boundary's injected dependency,
-// so the image package holds no process-global test seam; tests replace it to
-// keep a build off the network.
+// initialized from image.DefaultLatestReleaseLookup at package init; tests
+// replace agentVersionResolver itself to keep a build off the network.
 var agentVersionResolver image.AgentVersionResolver = image.NewAgentVersionResolver(image.DefaultLatestReleaseLookup)
 
 // buildRunnerImage is the standalone build command's injected image builder, so

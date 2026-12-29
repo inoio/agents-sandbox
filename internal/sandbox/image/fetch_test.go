@@ -35,6 +35,36 @@ func TestNewAgentVersionResolverUsesTheAgentsOwnChecker(t *testing.T) {
 	}
 }
 
+func TestNewAgentVersionResolverShortCircuitsRequestedVersion(t *testing.T) {
+	lookupCalls := 0
+	resolver := NewAgentVersionResolver(func(context.Context, agent.Agent) (string, error) {
+		lookupCalls++
+		return "latest", nil
+	})
+
+	got, err := resolver(context.Background(), plainAgent{}, "1.2.3")
+	if err != nil {
+		t.Fatalf("resolver(requested=1.2.3): %v", err)
+	}
+	if got != "1.2.3" {
+		t.Errorf("resolver(requested=1.2.3) = %q, want the requested 1.2.3", got)
+	}
+	if lookupCalls != 0 {
+		t.Errorf("lookup calls = %d, want 0 when a requested version is set", lookupCalls)
+	}
+
+	got, err = resolver(context.Background(), plainAgent{}, "")
+	if err != nil {
+		t.Fatalf("resolver(requested=\"\"): %v", err)
+	}
+	if got != "latest" {
+		t.Errorf("resolver(requested=\"\") = %q, want the sentinel lookup's latest", got)
+	}
+	if lookupCalls != 1 {
+		t.Errorf("lookup calls = %d, want 1 when no version is requested", lookupCalls)
+	}
+}
+
 func TestResolveAgentVersionUsesTheDefaultResolver(t *testing.T) {
 	withMockAgentVersion(t, "9.9.9")
 	got, err := BuildOptions{}.resolveAgentVersion(context.Background(), plainAgent{}, "")
