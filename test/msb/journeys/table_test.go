@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
@@ -99,8 +101,8 @@ func TestJourneyCoverageProblems(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := journeyCoverageProblems(tc.journeys, tc.exemptions, []string{"codex", "opencode2"})
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("problems = %q, want %q", got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("problems = %q, want %q (-want +got):\n%s", got, tc.want, diff)
 			}
 		})
 	}

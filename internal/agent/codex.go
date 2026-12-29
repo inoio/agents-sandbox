@@ -49,6 +49,7 @@ func (codexProfile) Experimental() bool    { return false }
 // names use the same architecture names as `uname -m`.
 func (codexProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: codexName,
 		VersionArg: versionArgFor(codexName),
 		AgentEnv:   nil,
 		InstallCommand: `mkdir -p /opt/agents-sandbox/codex && ` +

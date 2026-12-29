@@ -156,10 +156,12 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
   background image store, a free per-key background-job lock at disposition (probed; a live job for another target
   omits the background option rather than promising a second build), no `--rebuild`, no changed explicit
   `--agent-version` pin for a tool-managed agent, and not `--dry-run-vm`. The current image must carry the protected
-  guest helper filesystem capability (`org.agents-sandbox.guest-helper=filesystem`): a stale pre-helper image cannot
-  keep running because fresh-home prefill or rootless Docker setup needs the helper before the background task starts,
-  so background is ineligible and skip is not offered; the disposition rebuilds now. Explicit `--no-rebuild` with a
-  pre-helper current image is rejected before prefill or VM work with rebuild guidance. When the chosen disposition is `background`,
+  guest helper capability (`org.agents-sandbox.guest-helper=filesystem-unix-socket-json-array-count`): an image
+  without the label or carrying an earlier helper capability cannot keep running because fresh-home prefill or rootless
+  Docker setup needs the current helper before the background task starts, so background is ineligible and skip is not
+  offered; the
+  disposition rebuilds now. Explicit `--no-rebuild` with such a current image is rejected before prefill or VM work with
+  rebuild guidance. When the chosen disposition is `background`,
   the launcher acquires that job lock before continuing and hands its release to the outliving task; if another
   invocation took the lock between the dialog and registration, the disposition falls back to `now` and does not
   remember `background`. The project VM's liveness and whether

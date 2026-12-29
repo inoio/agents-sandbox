@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
@@ -22,8 +24,8 @@ func TestParseDiskUsageReadsTheLimitedMounts(t *testing.T) {
 		KindTmp:            {SizeKiB: 65536, UsedKiB: 65536, AvailKiB: 0},
 	}
 	got := ParseDiskUsage(output)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ParseDiskUsage = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParseDiskUsage = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 

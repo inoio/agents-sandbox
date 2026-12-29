@@ -63,14 +63,14 @@ type Facts struct {
 
 // Gates are the experimental switches the first run honours.
 type Gates struct {
-	// Learn is experimental.learn-mode.
+	// Learn is learn mode: experimental.learn-mode, or an explicit setup request.
 	Learn bool
 	// StrictTransfer is experimental.strict-config-transfer.
 	StrictTransfer bool
 }
 
-// Offer reports whether the first-run menu should be shown: the experimental
-// gate is on, no managed config exists, and either no decision or one whose
+// Offer reports whether the first-run menu should be shown: learn mode is
+// on, no managed config exists, and either no decision or one whose
 // source hash no longer matches. A decided run whose host config is unchanged
 // stays quiet; a host-config change re-arms it exactly once (the next decision
 // records the new hash). An undecided run has an empty Prior.Choice.

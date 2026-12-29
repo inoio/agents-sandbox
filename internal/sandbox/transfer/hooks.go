@@ -55,7 +55,9 @@ type hookDialect struct {
 var webhookHosts = []string{"hooks.slack.com", "hooks.zapier.com", "/api/webhooks/", "api.telegram.org/bot"}
 
 var (
-	secretAssignment = regexp.MustCompile(`(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*=['"]?[^$'" ]`)
+	secretAssignment = regexp.MustCompile(
+		`(?i)(password|passwd|token|secret|api_?key)[A-Z0-9_]*=(?:\$['"]|['"])?[^$'" ]`,
+	)
 	// secretExpansion matches literal text a shell parameter expansion yields for
 	// a secret-named variable, or assigns to one. It captures that name, in one
 	// of the first two groups, and the text.

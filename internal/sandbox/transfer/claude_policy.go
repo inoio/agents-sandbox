@@ -130,6 +130,8 @@ func (claudeCodePolicy) Consent(
 	return claudeCodeTable.consentFor(claudeCodeTable.receiver, keyPath, node, ctx)
 }
 
+func (claudeCodePolicy) Dependencies([]string) [][]string { return nil }
+
 // UnitFiles lists the files claude-code reads: settings.json.
 func (claudeCodePolicy) UnitFiles() []string { return claudeCodeConfigUnit().HomePaths() }
 
@@ -144,12 +146,6 @@ func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
 	return claudeCodeTable.staticSegment(keyPath)
 }
 
-func (p claudeCodePolicy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -161,71 +157,81 @@ func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferVal
 // commands claude-code runs (hooks, status line, credential helpers) and the
 // custom auth headers are refused or left to the user tier.
 var claudeCodeRows = []policyRow{
-	row(inSetRow([]string{claudeSettingsSchema}), named(keySchema)).having(harmless),
-	row(valueRow(modelNameDecision), named("model")).having(harmless),
-	row(matchingRow(claudeThemeName), named("theme")).having(harmless),
-	row(boolRow, named("includeCoAuthoredBy", "verbose")).having(harmless),
-	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")).having(harmless),
+	row(inSetRow([]string{claudeSettingsSchema}), named(keySchema)).saved().having(harmless),
+	row(valueRow(modelNameDecision), named("model")).saved().having(harmless),
+	row(matchingRow(claudeThemeName), named("theme")).saved().having(harmless),
+	row(boolRow, named("includeCoAuthoredBy", "verbose")).saved().having(harmless),
+	row(numberRow(0, maxClaudeCleanupDays, true), named("cleanupPeriodDays")).saved().having(harmless),
 
 	// What claude-code saves itself (/config, /effort, /autocompact, /tui). A
 	// value outside the reviewed ones is left to the user, so that it never
 	// blocks a save.
-	row(reviewedSwitchRow, named(claudeSwitches...)).having(harmless),
-	row(reviewedScalarRow(configdecode.TransferString, "normal", "vim"), named("editorMode")).having(harmless),
-	row(reviewedScalarRow(configdecode.TransferString, "default", "fullscreen"), named("tui")).having(harmless),
-	row(reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...), named(keyEffortLevel)).having(harmless),
-	row(reviewedObjectRow, named(keyModelSettings)).having(harmless),
-	row(reviewedObjectRow, named(keyModelSettings), matching(isClaudeModelName)).having(harmless),
+	row(reviewedSwitchRow, named(claudeSwitches...)).saved().having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "normal", "vim"), named("editorMode")).saved().having(harmless),
+	row(reviewedScalarRow(configdecode.TransferString, "default", "fullscreen"), named("tui")).saved().having(harmless),
+	row(
+		reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...),
+		named(keyEffortLevel),
+	).saved().
+		having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings)).saved().having(harmless),
+	row(reviewedObjectRow, named(keyModelSettings), matching(isClaudeModelName)).saved().having(harmless),
 	row(
 		reviewedScalarRow(configdecode.TransferString, claudeEffortLevels...),
 		named(keyModelSettings), matching(isClaudeModelName), named(keyEffortLevel),
-	).having(harmless),
+	).saved().having(harmless),
 	row(
 		valueRow(claudeCompactWindowDecision),
 		named(keyModelSettings), matching(isClaudeModelName), named("autoCompactWindow"),
-	).having(harmless),
+	).saved().having(harmless),
 
-	row(objectRow, named("permissions")).having(harmless),
-	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).
+	row(objectRow, named("permissions")).saved().having(harmless),
+	row(inSetRow(claudeDefaultModes), named("permissions"), named(keyDefaultMode)).saved().
 		comparing(CompareHeld).consenting(claudeDefaultModeConsent).havingByValue(claudeDefaultModeEffects, undecided),
 	// A rule the session adds to allow widens what the agent may do without
 	// asking, so it needs consent; a rule added to ask or deny only narrows it,
 	// and the baseline's rules there must stay.
-	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissionAllow)).
+	rowAndBelow(pathRow(claudePermissionRuleDecision), named("permissions"), named(claudePermissionAllow)).saved().
 		comparing(CompareElements).consenting(claudeAllowRuleConsent).
 		having(loosensByChoice("the agent does this without asking")),
 	rowAndBelow(
 		pathRow(claudePermissionRuleDecision),
 		named("permissions"),
 		named(claudePermissionAsk, claudePermissionDeny),
-	).
+	).saved().
 		comparing(CompareAppend).having(restricts("restricts the agent")),
 
-	row(valueRow(claudeEnvTableDecision), named(keyEnv)).having(harmless),
+	row(valueRow(claudeEnvTableDecision), named(keyEnv)).saved().having(harmless),
 	// A key left without its base URL would be scoped to Anthropic's host.
 	row(pathRow(claudeAPIKeyDecision), named(keyEnv), named(keyAnthropicAPIKey)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(pathRow(claudeAuthTokenDecision), named(keyEnv), named(keyAnthropicAuthToken)).
 		comparingExactly().having(harmless).asJointPart(),
 	row(valueRow(claudeBaseURLDecision), named(keyEnv), named(keyAnthropicBaseURL)).
-		comparingExactly().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
-	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)),
+		comparingEndpoint().havingEffect(endpointEffect(claudeProvider, rootBasePath)).asJointPart(),
+	row(excluded, named(keyEnv), named(keyAnthropicCustomHeads)).leftOut(),
 
-	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)),
-	rowAndBelow(credentialHelper, named(claudeMCPServers), anyKey, named(keyHeadersHelper)),
-	rowAndBelow(credentialHelper, named(claudeMarketplaces...), anyKey, named("source"), named(keyHeadersHelper)),
+	rowAndBelow(credentialHelper, named(claudeOmittableTopLevel...)).leftOut(),
+	rowAndBelow(credentialHelper, named(claudeMCPServers), anyKey, named(keyHeadersHelper)).leftOut(),
+	rowAndBelow(
+		credentialHelper,
+		named(claudeMarketplaces...),
+		anyKey,
+		named("source"),
+		named(keyHeadersHelper),
+	).leftOut(),
 	// The plugins an inline marketplace declares are a list, whose members share
 	// its path.
 	rowAndBelow(
 		credentialHelper,
 		named(claudeMarketplaces...), anyKey, named("source"), named("plugins"), named(keyHeadersHelper),
-	),
-	rowAndBelow(nil, named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
-	rowAndBelow(nil, named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
-	rowAndBelow(nil, named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
-	row(nil, named(claudeMCPServers)),
-	row(nil, named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
-	rowAndBelow(nil, named(claudeMCPServers), anyKey),
+	).leftOut(),
+	unreviewedRowAndBelow(named(keyStatusLine)).having(runsShellCommand("runs a program").withScript()),
+	unreviewedRowAndBelow(named(keySubagentStatusLine, keyFileSuggestion)).having(runsShellCommand("runs a program")),
+	unreviewedRowAndBelow(named(claudeUnreviewedTopLevel...)).having(runsProgram("runs a program")),
+	unreviewedRow(named(claudeMCPServers)),
+	unreviewedRow(named(claudeMCPServers), anyKey).asMCPServer(mcpServerEffect),
+	unreviewedRowAndBelow(named(claudeMCPServers), anyKey),
 }
 
 // reviewedSwitchRow admits an on/off value and leaves any other to the user

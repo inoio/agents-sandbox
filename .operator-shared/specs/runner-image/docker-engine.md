@@ -72,7 +72,7 @@ miss, and a typo that breaks both substrings (for example `dockr-compose`) is no
 `build dockerfile` (through `EmitProjectDockerfileDiagnostics`) — with explicit-source warnings using the same path.
 The bytes are an explicit input end to end: `ReadProjectDockerfile` is the
 single reader, called once at the CLI and run/shell boundary (`EnsureImage`/`Build`/`PreviewImage`/
-`RenderProjectDockerfile` take the bytes instead of reaching for the process-global path). `DiagnoseDockerfile` is a
+`RenderDockerfile` take the bytes instead of reaching for the process-global path). `DiagnoseDockerfile` is a
 thin wrapper over `parsedProjectDockerfile.diagnostics`. Messages are ordered: the Docker capability line
 (`docker: on (project Dockerfile marker)` / `docker: on (project Dockerfile base)` / a suppression notice such as
 `docker: off (config); project Dockerfile asks for docker`), the Compose capability or suppression line, the
@@ -174,9 +174,11 @@ out of the agent stage, so every other thing the agent's runtime needs from the 
 build by name:
 
 The launcher no longer verifies any per-agent guest runtime tool. The in-VM HTTP and SSE calls the launcher makes
-(daemon health, directory load, worktree, notifications, and host-opener callback replay) run through the bundled
-`agents-sandbox-guest` helper (`image-composition.md`), so a custom base needs no `curl`; the runtime-owned detached job
-owns daemon process start/stop, so no `nohup`/`pkill` is required either.
+(daemon health, directory load, worktree, notifications, host-opener callback replay, and the Docker API probes) run
+through the bundled `agents-sandbox-guest` helper (`image-composition.md`), so a custom base needs no `curl`; the
+runtime-owned detached job owns daemon process start/stop, so no `nohup`/`pkill` is required either. The launcher's
+Docker probes query `/var/run/docker.sock` through the helper's `http` verb (2xx readiness and running-container
+listing), never the guest `docker` CLI on `PATH`, which a base can shadow.
 
 The launcher declares its own in-VM tools (`launcherGuestTools`), each with the feature that needs it, rendered as
 checks in the same final stage: `tar` for creating and migrating home volumes, which copies the image's home directory
@@ -190,7 +192,7 @@ custom base missing `/bin/sh`, `sh`, or `tar` fails the image build instead of f
 bundled guest helper handles the launcher's other filesystem setup (home modes and ownership, rootless-Docker
 directories and socket link, volume ownership, and the rendered Dockerfile's merge/adoption directories and links), so
 `chmod`, `chown`, `mkdir`, and `ln` are not custom-base requirements for those operations; `mkdir` is still needed for
-link opening and `msb-trust chrome`, and the host opener's callback replay also runs through the helper (#273).
+`msb-trust chrome`, and the host opener's callback replay also runs through the helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
 stage after the user body. They exist because the agent's runtime is installed in the agent stage on the tool base while

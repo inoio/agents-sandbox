@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -180,8 +182,8 @@ func TestResolveConfigSource(t *testing.T) {
 				PrimaryUserDirs:   []string{filepath.Join(cp.UserConfigDir(), "opencode2")},
 				PrimaryProjectDir: filepath.Join(cp.ProjectConfigDirAbs(), "opencode2"),
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("ResolveConfigSource = %+v, want %+v", got, want)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ResolveConfigSource = %+v, want %+v (-want +got):\n%s", got, want, diff)
 			}
 		})
 	}
@@ -261,8 +263,8 @@ func TestSplitConfigScopesNoProject(t *testing.T) {
 	if project != (configpaths.ConfigScope{}) {
 		t.Errorf("projectScope = %+v, want the zero scope", project)
 	}
-	if !slices.Equal(users, scopes) {
-		t.Errorf("userScopes = %+v, want every scope in order", users)
+	if diff := cmp.Diff(scopes, users, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("userScopes = %+v, want every scope in order (-want +got):\n%s", users, diff)
 	}
 }
 
@@ -276,8 +278,13 @@ func TestSourceDirsMirrorResolvedSource(t *testing.T) {
 		Fallback:   "opencode",
 	}
 	userDirs, project := SourceDirs(src)
-	if !slices.Equal(userDirs, src.UserDirs) || project != src.ProjectDir {
-		t.Errorf("SourceDirs = (%q, %q), want the resolved source dirs", userDirs, project)
+	if cmp.Diff(src.UserDirs, userDirs) != "" || project != src.ProjectDir {
+		t.Errorf(
+			"SourceDirs = (%q, %q), want the resolved source dirs (-want +got):\n%s",
+			userDirs,
+			project,
+			cmp.Diff(src.UserDirs, userDirs),
+		)
 	}
 }
 
@@ -423,8 +430,8 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 }
 
 // TestLoadConfigFilesProvisioningDisabled verifies that with host config
-// provisioning disabled the drop-in copy is skipped entirely, the config-file
-// family and auth.json are marked for removal, and snippet merging still works.
+// provisioning disabled the drop-in copy is skipped entirely, only the main
+// config's siblings are marked for removal, and snippet merging still works.
 func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -473,123 +480,39 @@ func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 		}
 	}
 	authPath := filepath.Join(vmHome, ".local", "share", "opencode", "auth.json")
-	if !slices.Contains(cf.Remove, authPath) {
-		t.Errorf("expected auth.json in Remove when provisioning disabled, got %v", cf.Remove)
+	if slices.Contains(cf.Remove, authPath) {
+		t.Errorf("Remove = %v, want the copied auth.json left in the home volume", cf.Remove)
 	}
 	if !cf.HasSnippets || len(cf.Merged) == 0 {
 		t.Error("expected merged config to be built despite disabled provisioning")
 	}
 }
 
-// TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths
-// pins the stale-removal scope when host provisioning is off: only the
-// launcher-managed config and credential files are removed. The instruction
-// files and content trees the widened drop-in now names — claude-code's
-// CLAUDE.md and its commands/agents/skills trees, codex's AGENTS.md,
-// AGENTS.override.md, and skills tree — are not removed, because the agent may
-// have written them inside the sandbox (/memory, an in-sandbox skill); deleting
-// them would discard in-VM content the launcher never wrote. opencode declares a
-// broad "**" rule rather than named trees, so a config-shaped file it selects
-// under themes/, skills/, or plugins/ must be kept by the broad-glob narrowing.
-// The config files (settings.json, config.toml, opencode.json) and the
-// credential file (auth.json) are still removed.
-func TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths(t *testing.T) {
+// TestLoadConfigFilesProvisioningDisabledTakesNothingBack pins that switching
+// the host copy off removes no file the copy may have written: the launcher
+// keeps no record of them, so it cannot tell a copy from the agent's own file.
+func TestLoadConfigFilesProvisioningDisabledTakesNothingBack(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
-
-	writeProvisionHostFile := func(rel string) {
-		t.Helper()
-		path := filepath.Join(hostHome, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, rel := range []string{
-		".claude/settings.json",
-		".claude/CLAUDE.md",
-		".claude/skills/foo/SKILL.md",
-		".claude/commands/bar.md",
-		".claude/agents/baz.md",
-		".codex/config.toml",
-		".codex/AGENTS.md",
-		".codex/AGENTS.override.md",
-		".codex/skills/foo/config.toml",
-		".config/opencode/opencode.json",
-		".config/opencode/themes/mytheme.json",
-		".config/opencode/skills/foo/config.json",
-		".config/opencode/plugins/x.yaml",
-		".local/share/opencode/auth.json",
+	for agentName, copied := range map[string]string{
+		"claude-code": ".claude/.credentials.json",
+		"codex":       ".codex/auth.json",
+		"opencode2":   ".local/share/opencode/auth.json",
+		"pi":          ".pi/agent/keybindings.json",
 	} {
-		writeProvisionHostFile(rel)
-	}
+		t.Run(agentName, func(t *testing.T) {
+			hostFile := filepath.Join(hostHome, copied)
+			require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o755))
+			testutil.WritePath(t, hostFile, `{"a":1}`)
+			a, ok := agent.Lookup(agentName)
+			require.True(t, ok)
+			ui := termiotest.NewTestMock(t)
 
-	ui := termiotest.NewTestMock(t)
-	cases := []struct {
-		agentName string
-		removed   []string
-		kept      []string
-	}{
-		{
-			agentName: "claude-code",
-			removed:   nil,
-			kept: []string{
-				// The main config is reconciled, never removed (see
-				// main-config-ownership.md); its drop-in copy leaves by the
-				// reconciliation dropping the launcher's keys.
-				filepath.Join(vmHome, ".claude", "settings.json"),
-				filepath.Join(vmHome, ".claude", "CLAUDE.md"),
-				filepath.Join(vmHome, ".claude", "skills", "foo", "SKILL.md"),
-				filepath.Join(vmHome, ".claude", "commands", "bar.md"),
-				filepath.Join(vmHome, ".claude", "agents", "baz.md"),
-			},
-		},
-		{
-			agentName: "codex",
-			removed:   nil,
-			kept: []string{
-				filepath.Join(vmHome, ".codex", "config.toml"),
-				filepath.Join(vmHome, ".codex", "AGENTS.md"),
-				filepath.Join(vmHome, ".codex", "AGENTS.override.md"),
-				filepath.Join(vmHome, ".codex", "skills", "foo", "config.toml"),
-			},
-		},
-		{
-			agentName: "opencode2",
-			removed: []string{
-				filepath.Join(vmHome, ".config", "opencode", "opencode.json"),
-				filepath.Join(vmHome, ".local", "share", "opencode", "auth.json"),
-			},
-			kept: []string{
-				filepath.Join(vmHome, ".config", "opencode", "themes", "mytheme.json"),
-				filepath.Join(vmHome, ".config", "opencode", "skills", "foo", "config.json"),
-				filepath.Join(vmHome, ".config", "opencode", "plugins", "x.yaml"),
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.agentName, func(t *testing.T) {
-			a, ok := agent.Lookup(tc.agentName)
-			if !ok {
-				t.Fatalf("%s is not registered", tc.agentName)
-			}
 			cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, false)
-			if err != nil {
-				t.Fatalf("LoadConfigFilesForHost: %v", err)
-			}
-			for _, path := range tc.removed {
-				if !slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, want to include config file %s", cf.Remove, path)
-				}
-			}
-			for _, path := range tc.kept {
-				if slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, must not include in-VM instruction/content path %s", cf.Remove, path)
-				}
-			}
+
+			require.NoError(t, err)
+			require.NotContains(t, cf.Remove, filepath.Join(vmHome, copied))
 		})
 	}
 }
@@ -746,8 +669,8 @@ func TestLoadConfigFilesPopulatesHooks(t *testing.T) {
 			Phase:      homeconfig.HookPhaseStartup,
 		},
 	}
-	if !reflect.DeepEqual(cf.Hooks, want) {
-		t.Errorf("Hooks = %v, want %v", cf.Hooks, want)
+	if diff := cmp.Diff(want, cf.Hooks); diff != "" {
+		t.Errorf("Hooks = %v, want %v (-want +got):\n%s", cf.Hooks, want, diff)
 	}
 }
 
@@ -1879,8 +1802,8 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfigSource: %v", err)
 	}
-	if !reflect.DeepEqual(source, wantSource) {
-		t.Errorf("Describe source = %+v, want the resolved source %+v", source, wantSource)
+	if diff := cmp.Diff(wantSource, source); diff != "" {
+		t.Errorf("Describe source = %+v, want the resolved source %+v (-want +got):\n%s", source, wantSource, diff)
 	}
 	if len(merged) == 0 {
 		t.Error("Describe returned empty merged config")
@@ -1898,8 +1821,8 @@ func TestDescribe(t *testing.T) {
 		),
 		VMPath: filepath.Join(vmHome, ".config", "opencode", "tui.json"),
 	}
-	if !slices.Equal(mirrorFiles, []MirrorFile{wantMirror}) {
-		t.Errorf("Describe mirror files = %+v, want exactly %+v", mirrorFiles, wantMirror)
+	if diff := cmp.Diff([]MirrorFile{wantMirror}, mirrorFiles, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Describe mirror files = %+v, want exactly %+v (-want +got):\n%s", mirrorFiles, wantMirror, diff)
 	}
 	if len(skipped) != 1 || skipped[0].Path != badSnippet || skipped[0].Err == nil {
 		t.Errorf("Describe skipped = %+v, want the unparsable %s", skipped, badSnippet)
@@ -1942,8 +1865,8 @@ func TestReadVMConfigReadsPaths(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 files read, got %d", len(got))
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ReadVMConfig = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ReadVMConfig = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -2146,24 +2069,6 @@ func TestLoadProvisionedNoProvisionerYieldsNothing(t *testing.T) {
 	}
 }
 
-// TestProvisionDestinationsNoProvisionerYieldsNone verifies the subject's
-// provisioner guard for the removal destinations.
-func TestProvisionDestinationsNoProvisionerYieldsNone(t *testing.T) {
-	hostHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(hostHome, ".config", "tool"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WritePath(t, filepath.Join(hostHome, ".config", "tool", "config.json"), `{"a":1}`)
-
-	subject := configSubject{
-		provisionRules: []agent.ProvisionRule{{Dir: ".config/tool", Patterns: []string{"**"}}},
-		vmHome:         "/home/dev",
-	}
-	if dsts := subject.provisionDestinations(hostHome); len(dsts) != 0 {
-		t.Errorf("provisionDestinations without a provisioner = %v, want none", dsts)
-	}
-}
-
 // TestHostFilesFromProvisionerNoProvisionerYieldsNone verifies the subject's
 // provisioner guard for the host-file report.
 func TestHostFilesFromProvisionerNoProvisionerYieldsNone(t *testing.T) {
@@ -2310,8 +2215,8 @@ func TestResolveConfigSourceOneNamespaceAcrossScopes(t *testing.T) {
 		filepath.Join(generic, "opencode2"),
 		filepath.Join(perSlug, "opencode2"),
 	}
-	if !slices.Equal(src.UserDirs, wantUserDirs) {
-		t.Errorf("UserDirs = %v, want %v", src.UserDirs, wantUserDirs)
+	if diff := cmp.Diff(wantUserDirs, src.UserDirs); diff != "" {
+		t.Errorf("UserDirs = %v, want %v (-want +got):\n%s", src.UserDirs, wantUserDirs, diff)
 	}
 	if want := filepath.Join(project, "opencode2"); src.ProjectDir != want {
 		t.Errorf("ProjectDir = %q, want %q", src.ProjectDir, want)

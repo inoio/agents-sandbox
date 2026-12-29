@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -186,8 +188,13 @@ func TestRunDockerFlagOverridesConfig(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want explicit flag off", got)
 	}
 	wantWarning := "docker: off (flag); overrides docker: on (config)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -213,8 +220,13 @@ func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want flag-selected compose and docker", got)
 	}
 	wantWarning := "docker-compose: on (flag); overrides docker: off (env)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -700,7 +712,6 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
-		{name: "gate off", args: nil, gate: false, tty: true, want: "learn mode is experimental"},
 		{
 			name: "removed agent", args: []string{"--agent", "opencode"},
 			gate: true, tty: true, want: `agent "opencode" was removed`,
@@ -723,6 +734,28 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 				t.Fatalf("run error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+// TestRunSetupActivatesLearnModeForThatRun pins that asking for the setup menu
+// is enough: it opens and its learning choice starts a learning session while
+// experimental.learn-mode is explicitly off.
+func TestRunSetupActivatesLearnModeForThatRun(t *testing.T) {
+	initTestProjectDir(t)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "false")
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnByUsing), nil
+	}
+	captured := captureSessionRun(t)
+
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !captured().Learn {
+		t.Error("the setup menu's learning choice should start a learning session")
 	}
 }
 
@@ -759,6 +792,51 @@ func TestRunSetupCopiesInstructionFilesAndNamesKeptOnes(t *testing.T) {
 		if !slices.Contains(ui.InfoCalls, want) {
 			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
 		}
+	}
+}
+
+func TestRunSetupReportsInstructionFilesWithSymlinkedDestinations(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--agent", "claude-code", "--setup")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	writeFirstRunHostConfig(t, "claude/commands/team", "review.md", "Host review\n")
+	writeFirstRunHostConfig(t, "claude/skills/deploy", "SKILL.md", "Host deploy\n")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
+	if err := os.MkdirAll(managedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commandsTarget, skillsTarget := t.TempDir(), t.TempDir()
+	if err := os.Symlink(commandsTarget, filepath.Join(managedDir, "commands")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(skillsTarget, filepath.Join(managedDir, "skills")); err != nil {
+		t.Fatal(err)
+	}
+	captureSessionRun(t)
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	infos := strings.Join(ui.InfoCalls, "\n")
+	for _, path := range []string{
+		filepath.Join(managedDir, "commands", "team", "review.md"),
+		filepath.Join(managedDir, "skills", "deploy"),
+	} {
+		want := "first-run setup: agents-sandbox did not copy the host instruction file or skill to " + path +
+			" because its managed destination path goes through a symlink"
+		if !strings.Contains(infos, want) {
+			t.Errorf("info messages = %q, want %q", ui.InfoCalls, want)
+		}
+	}
+	if strings.Contains(infos, "kept your managed") {
+		t.Errorf("info messages call a missing mirror copy kept: %q", ui.InfoCalls)
 	}
 }
 
@@ -1936,8 +2014,8 @@ func TestSelectRunnableHooksOffersAllSomeOrNone(t *testing.T) {
 
 	selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}}})
 
-	if !slices.Equal(keys, []string{"a", "c", "n"}) || defaultKey != "n" {
-		t.Errorf("keys = %q, default = %q", keys, defaultKey)
+	if diff := cmp.Diff([]string{"a", "c", "n"}, keys); diff != "" || defaultKey != "n" {
+		t.Errorf("keys (-want +got):\n%s, default = %q", diff, defaultKey)
 	}
 }
 
@@ -1958,8 +2036,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		NeedsNode: []transfer.Hook{third},
 	})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{first, third}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{first, third}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 	want := []string{
 		"Import this hook?\n  PreToolUse [Bash]: first\n    calls go, which the default sandbox image lacks\n" +
@@ -1969,8 +2047,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		"Import this hook?\n  Stop: third\n" +
 			"    needs node, which the default sandbox image lacks",
 	}
-	if !slices.Equal(ui.ConfirmCalls, want) {
-		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
+	if diff := cmp.Diff(want, ui.ConfirmCalls); diff != "" {
+		t.Errorf("questions = %q, want %q (-want +got):\n%s", ui.ConfirmCalls, want, diff)
 	}
 	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
 		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
@@ -2275,8 +2353,8 @@ func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
 
 	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{hook}})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{hook}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{hook}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 }
 

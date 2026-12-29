@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 )
@@ -42,8 +44,8 @@ func TestPiModelsDocumentDeclaresTheStubProvider(t *testing.T) {
 	for _, model := range provider.Models {
 		ids = append(ids, model["id"])
 	}
-	if !slices.Equal(ids, []string{stubProviderModel, stubTitleModel}) {
-		t.Errorf("models = %v, want the main and the small model", ids)
+	if diff := cmp.Diff([]string{stubProviderModel, stubTitleModel}, ids); diff != "" {
+		t.Errorf("models = the main and the small model (-want +got):\n%s", diff)
 	}
 }
 

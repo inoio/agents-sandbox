@@ -3,11 +3,15 @@ package journeys
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
 // launchShellCommand reports a shell that exits before its prompt, so a caller
@@ -386,8 +390,13 @@ func TestRunInShellAsideForCleanupDrainsOutputBeforeClosing(t *testing.T) {
 			if outputComplete == test.drainStalled {
 				t.Errorf("cleanup shell output complete = %v, want %v", outputComplete, !test.drainStalled)
 			}
-			if want := []string{"run", "drain", "close"}; !slices.Equal(session.calls, want) {
-				t.Errorf("cleanup shell calls = %v, want %v", session.calls, want)
+			if diff := cmp.Diff([]string{"run", "drain", "close"}, session.calls); diff != "" {
+				t.Errorf(
+					"cleanup shell calls = %v, want %v (-want +got):\n%s",
+					session.calls,
+					[]string{"run", "drain", "close"},
+					diff,
+				)
 			}
 			if want := scaled(worktreeLineTimeout); session.grace != want {
 				t.Errorf("drain grace = %s, want %s", session.grace, want)
@@ -452,5 +461,249 @@ exit 0
 	code, session, err := runInShellWithCommandRunner(context, "echo hi", runShellCommand)
 	if err != nil || code != 0 {
 		t.Fatalf("runInShell = %d, %v; want 0 and no error (session: %s)", code, err, session.OutputTail())
+	}
+}
+
+type recordingHistoryShell struct {
+	writes            []string
+	events            []string
+	markerErrors      map[string]error
+	writeError        error
+	commandWriteError error
+	exitWriteError    error
+	waitCode          int
+	waitError         error
+}
+
+func (session *recordingHistoryShell) HasExited() bool { return false }
+
+func (session *recordingHistoryShell) Write(input []byte) error {
+	session.writes = append(session.writes, string(input))
+	session.events = append(session.events, "write")
+	if len(session.writes) == 1 {
+		return session.writeError
+	}
+	if len(session.writes) == 2 {
+		return session.commandWriteError
+	}
+	if len(session.writes) == 3 {
+		return session.exitWriteError
+	}
+	return nil
+}
+
+func (session *recordingHistoryShell) OutputTail() string { return "recorded shell output" }
+
+func (session *recordingHistoryShell) WaitExit(time.Duration) (int, error) {
+	session.events = append(session.events, "exit")
+	return session.waitCode, session.waitError
+}
+
+func (session *recordingHistoryShell) WaitForMarker(marker string, _ time.Duration) error {
+	session.events = append(session.events, "marker:"+marker)
+	return session.markerErrors[marker]
+}
+
+func TestRunShellCommandWithoutHistoryDisablesHistoryBeforeSendingCommand(t *testing.T) {
+	session := &recordingHistoryShell{markerErrors: map[string]error{}}
+	const credential = "host-key-value"
+
+	exitCode, err := runShellCommandWithoutHistory(session, "grep -Fq "+shellQuote(credential))
+	if err != nil || exitCode != 0 {
+		t.Fatalf("runShellCommandWithoutHistory = %d, %v; want 0 and no error", exitCode, err)
+	}
+	if len(session.writes) != 3 {
+		t.Fatalf("writes = %q, want the history setup, check command, and exit", session.writes)
+	}
+	if strings.Contains(session.writes[0], credential) ||
+		strings.Contains(session.writes[0], shellHistoryDisabledMarker) ||
+		!strings.Contains(session.writes[0], "set +o history") ||
+		!strings.Contains(session.writes[0], "stty -echo") {
+		t.Errorf("history setup = %q, want history and echo disabled without the credential", session.writes[0])
+	}
+	if !strings.Contains(session.writes[1], credential) {
+		t.Errorf("check command = %q, want the credential check after history is disabled", session.writes[1])
+	}
+	if session.writes[2] != "exit \"$commandStatus\"\r" {
+		t.Errorf("exit command = %q, want to exit after the markers are observed", session.writes[2])
+	}
+	wantEvents := []string{
+		"write",
+		"marker:" + shellHistoryDisabledMarker,
+		"write",
+		"marker:" + shellCommandStartedMarker,
+		"marker:" + shellCommandCompletedMarker,
+		"write",
+		"exit",
+	}
+	if diff := cmp.Diff(wantEvents, session.events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", session.events, wantEvents, diff)
+	}
+}
+
+func TestRunShellCommandWithoutHistoryReportsExitWriteFailure(t *testing.T) {
+	cause := errors.New("shell exit write failed")
+	session := &recordingHistoryShell{
+		markerErrors:   map[string]error{},
+		exitWriteError: cause,
+	}
+
+	code, err := runShellCommandWithoutHistory(session, "true")
+	if code != 0 || !errors.Is(err, cause) || !strings.Contains(err.Error(), "exit the credential-check shell") {
+		t.Fatalf("runShellCommandWithoutHistory = %d, %v; want the exit-write error", code, err)
+	}
+	wantEvents := []string{
+		"write",
+		"marker:" + shellHistoryDisabledMarker,
+		"write",
+		"marker:" + shellCommandStartedMarker,
+		"marker:" + shellCommandCompletedMarker,
+		"write",
+	}
+	if diff := cmp.Diff(wantEvents, session.events); diff != "" {
+		t.Errorf(
+			"events = %v, want %v without waiting for shell exit (-want +got):\n%s",
+			session.events,
+			wantEvents,
+			diff,
+		)
+	}
+}
+
+func TestRunShellCommandWithoutHistoryCompletesOnAnInteractiveShell(t *testing.T) {
+	shellPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash is not installed: %v", err)
+	}
+	for _, test := range []struct {
+		name     string
+		command  string
+		wantCode int
+	}{
+		{
+			name:     "success",
+			command:  `test -n "$JOURNEYS_TEST_VALUE" && test "$JOURNEYS_TEST_VALUE" != 'host-key-value'`,
+			wantCode: 0,
+		},
+		{name: "failure", command: "false", wantCode: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			session := driver.MustStartUnderPTY(t, home, []string{
+				"HOME=" + home,
+				"PATH=/usr/bin:/bin",
+				"TERM=xterm-256color",
+				"PS1=journey$ ",
+				"HISTFILE=" + filepath.Join(home, ".bash_history"),
+				"JOURNEYS_TEST_VALUE=not-host-key",
+			}, shellPath, "--noprofile", "--norc", "-i")
+			if err := session.WaitForMarker("journey$ ", 5*time.Second); err != nil {
+				t.Fatalf("wait for the local shell prompt: %v", err)
+			}
+
+			code, err := runShellCommandWithoutHistory(session, test.command)
+			if err != nil || code != test.wantCode {
+				t.Fatalf("runShellCommandWithoutHistory = %d, %v; want exit %d (output: %s)",
+					code, err, test.wantCode, session.OutputTail())
+			}
+		})
+	}
+}
+
+func TestRunShellCommandWithoutHistoryNeverSendsTheCheckIfSetupFails(t *testing.T) {
+	cause := errors.New("history setup failed")
+	for _, test := range []struct {
+		name              string
+		writeError        error
+		commandWriteError error
+		markerErrors      map[string]error
+		wantWrites        int
+		wantEvents        []string
+	}{
+		{name: "history setup write failed", writeError: cause, wantWrites: 1, wantEvents: []string{"write"}},
+		{
+			name:         "history was not disabled",
+			markerErrors: map[string]error{shellHistoryDisabledMarker: cause},
+			wantWrites:   1,
+			wantEvents:   []string{"write", "marker:" + shellHistoryDisabledMarker},
+		},
+		{
+			name:              "check command write failed",
+			commandWriteError: cause,
+			wantWrites:        2,
+			wantEvents:        []string{"write", "marker:" + shellHistoryDisabledMarker, "write"},
+		},
+		{
+			name:         "check command did not start",
+			markerErrors: map[string]error{shellCommandStartedMarker: cause},
+			wantWrites:   2,
+			wantEvents: []string{
+				"write", "marker:" + shellHistoryDisabledMarker,
+				"write", "marker:" + shellCommandStartedMarker,
+			},
+		},
+		{
+			name:         "check command did not finish",
+			markerErrors: map[string]error{shellCommandCompletedMarker: cause},
+			wantWrites:   2,
+			wantEvents: []string{
+				"write", "marker:" + shellHistoryDisabledMarker,
+				"write", "marker:" + shellCommandStartedMarker,
+				"marker:" + shellCommandCompletedMarker,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := &recordingHistoryShell{
+				writeError: test.writeError, commandWriteError: test.commandWriteError, markerErrors: test.markerErrors,
+			}
+			code, err := runShellCommandWithoutHistory(session, "grep -Fq 'host-key-value'")
+			if code != 0 || !errors.Is(err, cause) {
+				t.Fatalf("runShellCommandWithoutHistory error = %v, want the setup cause", err)
+			}
+			if len(session.writes) != test.wantWrites || cmp.Diff(test.wantEvents, session.events) != "" {
+				t.Errorf("writes/events = %q, %v; want %d writes and events %v",
+					session.writes, session.events, test.wantWrites, test.wantEvents)
+			}
+		})
+	}
+}
+
+func TestRunShellCommandWithoutHistoryRequiresMarkerSupport(t *testing.T) {
+	code, err := runShellCommandWithoutHistory(&fakeShellCommandSession{}, "true")
+	if code != 0 || err == nil || !strings.Contains(err.Error(), "cannot confirm history is disabled") {
+		t.Errorf("runShellCommandWithoutHistory = %d, %v; want the marker-support error", code, err)
+	}
+}
+
+func TestRequireShellSuccessReportsTheShellFailure(t *testing.T) {
+	failure := errors.New("no shell")
+	err := requireShellSuccess(&Context{TB: t}, func(*Context, string) (int, *driver.Session, error) {
+		return 0, nil, failure
+	}, "true", "checking")
+	if !errors.Is(err, failure) {
+		t.Errorf("error = %v, want %v", err, failure)
+	}
+}
+
+func TestRequireShellSuccessReportsTheExitCodeAndOutput(t *testing.T) {
+	session := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf guest-output")
+	if _, err := session.WaitExit(time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	session.DrainOutput(time.Minute)
+	var command string
+	runShell := func(_ *Context, got string) (int, *driver.Session, error) {
+		command = got
+		return 3, session, nil
+	}
+
+	err := requireShellSuccess(&Context{TB: t}, runShell, "false", "checking")
+
+	if want := `checking exited 3: "guest-output"`; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %s", err, want)
+	}
+	if command != "false" {
+		t.Errorf("command = %q, want %q", command, "false")
 	}
 }

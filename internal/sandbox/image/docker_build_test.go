@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -372,8 +373,13 @@ func TestScanBuildOutputRecordsTheRawChunk(t *testing.T) {
 	if err := scanBuildOutput(body, func(string) {}, func(s string) { raw = append(raw, s) }); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := []string{"Temporary fail", "ure resolving\n"}; !reflect.DeepEqual(raw, want) {
-		t.Errorf("recorded chunks = %q, want the raw chunks %q", raw, want)
+	if diff := cmp.Diff([]string{"Temporary fail", "ure resolving\n"}, raw); diff != "" {
+		t.Errorf(
+			"recorded chunks = %q, want the raw chunks %q (-want +got):\n%s",
+			raw,
+			[]string{"Temporary fail", "ure resolving\n"},
+			diff,
+		)
 	}
 }
 
@@ -388,8 +394,8 @@ func TestScanBuildOutputForwardsStreamLines(t *testing.T) {
 	}
 
 	want := []string{"Step 1/1 : FROM debian", "Successfully built abc123"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("expected lines %q, got %q", want, got)
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("expected lines %q, got %q (-want +got):\n%s", want, got, diff)
 	}
 }
 

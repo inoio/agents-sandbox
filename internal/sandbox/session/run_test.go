@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -595,11 +597,16 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	}
 
 	want := []string{"begin", "prepare", "set-credentials", "baseline", "finish", "stop"}
-	if !slices.Equal(events, want) {
-		t.Errorf("learn event order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("learn event order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
-	if want := []msb.SecretEntry{secret}; !reflect.DeepEqual(fakeLearn.secrets, want) {
-		t.Errorf("learn credentials = %+v, want %+v", fakeLearn.secrets, want)
+	if diff := cmp.Diff([]msb.SecretEntry{secret}, fakeLearn.secrets); diff != "" {
+		t.Errorf(
+			"learn credentials = %+v, want %+v (-want +got):\n%s",
+			fakeLearn.secrets,
+			[]msb.SecretEntry{secret},
+			diff,
+		)
 	}
 }
 
@@ -638,11 +645,16 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 	}
 
 	want := []string{"prepare", "baseline", "managed-baseline", "finish", "stop"}
-	if !slices.Equal(events, want) {
-		t.Errorf("learn event order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("learn event order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
-	if !reflect.DeepEqual(fakeLearn.managedBaseline, launcherFiles) {
-		t.Errorf("managed baseline = %q, want the launcher's home files %q", fakeLearn.managedBaseline, launcherFiles)
+	if diff := cmp.Diff(launcherFiles, fakeLearn.managedBaseline); diff != "" {
+		t.Errorf(
+			"managed baseline = %q, want the launcher's home files %q (-want +got):\n%s",
+			fakeLearn.managedBaseline,
+			launcherFiles,
+			diff,
+		)
 	}
 	if fakeLearn.baselineGeneration != 7 {
 		t.Errorf("baseline generation = %d, want the prepared session's 7", fakeLearn.baselineGeneration)
@@ -1859,8 +1871,8 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	sb := canceledContextSandbox{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	})}
 	orig := prepareSandbox
@@ -2205,8 +2217,8 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 
@@ -2244,8 +2256,8 @@ func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	sentinel := errors.New("body boom")
@@ -2281,8 +2293,8 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 	ran := false
@@ -2386,8 +2398,8 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
-		ShellOut: map[string]msb.ShellResult{
-			runningContainersProbeCmd: msbtest.NewTestResult(true, 0, "abc123\n", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			runningContainersExecKey: msbtest.NewTestResult(true, 0, "1\n", "", nil),
 		},
 	}
 
@@ -3585,8 +3597,8 @@ func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
 	if sb.AttachCmd != "/usr/bin/zsh" {
 		t.Errorf("AttachCmd = %q, want /usr/bin/zsh", sb.AttachCmd)
 	}
-	if !slices.Equal(sb.AttachArgs, []string{"-l"}) {
-		t.Errorf("AttachArgs = %v, want [-l]", sb.AttachArgs)
+	if diff := cmp.Diff([]string{"-l"}, sb.AttachArgs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AttachArgs = %v, want [-l] (-want +got):\n%s", sb.AttachArgs, diff)
 	}
 }
 
@@ -3814,8 +3826,8 @@ func TestRunReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	want := []string{"prepare", "release-keepalive", "attach"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -3853,8 +3865,8 @@ func TestShellReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		t.Fatalf("Shell: %v", err)
 	}
 	want := []string{"prepare", "release-keepalive", "attach"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -3892,8 +3904,8 @@ func TestRunServeOnlyReleasesStartupKeepAliveBeforeServeKeeper(t *testing.T) {
 		t.Fatalf("Run serve-only = %v, want ExitError code 0", err)
 	}
 	want := []string{"prepare", "release-keepalive", "serve-keeper"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 

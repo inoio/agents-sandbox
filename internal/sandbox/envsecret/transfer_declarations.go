@@ -19,9 +19,6 @@ type TransferDeclarations struct {
 	// LiteralPlaceholders names the declarations whose placeholder is
 	// PlaceholderFor(name), the only ones a ${NAME} reference reaches.
 	LiteralPlaceholders map[string]bool
-	// ProjectOwned names the secrets the project's env.secret.yaml declares:
-	// it overrides any user-scope secret the seed writes.
-	ProjectOwned map[string]bool
 	// AnyHost names the user-scope secrets that allow any host: they authorize
 	// no reference, and no secret may be created under their name.
 	AnyHost map[string]bool
@@ -44,7 +41,6 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 	type declaration struct {
 		spec    SecretSpec
 		project bool
-		legacy  bool
 	}
 	effective := map[string]declaration{}
 	scopes := configpaths.ConfigScopes(paths, slug)
@@ -54,22 +50,17 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 				effective[name] = declaration{
 					spec:    spec,
 					project: scope.Kind == configpaths.ScopeProject,
-					legacy:  legacy,
 				}
 			}
 		}
 	}
 	declared := TransferDeclarations{
 		Hosts: map[string][]string{}, HeaderBound: map[string]HeaderScope{},
-		LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
-		AnyHost: map[string]bool{},
+		LiteralPlaceholders: map[string]bool{}, AnyHost: map[string]bool{},
 	}
 	for _, name := range slices.Sorted(maps.Keys(effective)) {
 		winner := effective[name]
 		if winner.project {
-			// The seed writes the per-slug env.secret.yaml, which only the
-			// project's own env.secret.yaml outranks.
-			declared.ProjectOwned[name] = !winner.legacy
 			continue
 		}
 		if winner.spec.AllowAnyHostDangerous {

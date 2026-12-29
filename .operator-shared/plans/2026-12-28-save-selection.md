@@ -12,7 +12,8 @@ strand and names what the default needs. The import's selection, whose dialog th
 ## Decisions
 
 - Programs (hooks, `notify`, status line, MCP commands) are not saved from a session; the user adds them by hand.
-- All three harnesses save a new provider with its key. A changed endpoint or key of an existing provider is edited by hand.
+- All three harnesses save a new provider with its key. A changed endpoint or key of an existing provider is edited by hand;
+  an endpoint path the import leaves to choice still blocks the whole save when it changes.
 - Unknown settings are offered one by one, never preselected.
 - A changed or removed security setting blocks the whole save. Only reviewed independent settings are skipped alone. Such
   a session saves nothing until the user undoes the change.
@@ -26,8 +27,8 @@ strand and names what the default needs. The import's selection, whose dialog th
 |---|---|
 | Rows, effects, parts | Shared: all three policies decide through a `rowTable` |
 | Import | Shared: `WalkUnit`, `ReviewImport`, one summary dialog |
-| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`), but JSON only, and codex has no `WriteBackPolicy` |
-| What may be saved | On the row (`compare`, `consent`), but a row that says nothing is saved |
+| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; `CompareEndpoint` keeps an unreviewed endpoint path in the whole-save check |
+| What may be saved | On the row (`rule`, `compare`, `consent`); a deciding row without a rule is fixed |
 | Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
 | Consent on save | One yes/no question for the whole proposal |
 
@@ -37,13 +38,14 @@ strand and names what the default needs. The import's selection, whose dialog th
 
 | Rule | A changed value |
 |---|---|
-| fixed (new default) | Refuses the whole save, as compared paths do today; so does its removal |
+| fixed (default) | Refuses the whole save, as compared paths do today; so does its removal |
 | left out | Is named and not saved; the rest is saved. Only for a setting reviewed as independent of every saved one |
 | saved | Is saved; preselected in the selection |
 | asked | Is saved only when the user chooses it, never by "Save all" |
 
 - The rule is stated, not derived from the effect: import rightly calls codex's `danger-full-access` harmless.
-- How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block.
+- How a value is compared stays a separate fact: a list that may only grow, a value that may not disappear, an ordered block,
+  or an endpoint that must match the baseline even when its path is unreviewed.
 - Unreviewed settings and values stay left out and named, as since #1450, until PR 9 offers them as asked lines.
 - Whole-save refusal stays for changed or removed security settings, user-declared paths, ordered blocks, and an existing
   provider's endpoint or key. `CheckSaved` proves that a result is authorized, not that it still restricts.
@@ -56,6 +58,9 @@ what the baseline recorded at that place.
 **One secret source.** The strict walk alone supplies a config file's secrets, on save as on import. The secret is written
 with its setting, before it. No setting chosen or authorized, no secret stored. Only a failed config write can leave the
 accepted secret behind, in the host's secret file; it is reported and a retry reuses it.
+
+**Group scopes (#1554, #1555).** Existing secret declarations are read only through `secretbinding` and `ConfigScopes`,
+with no scope walk of its own, so group declarations count once #1555 lands. Nothing is written to a group directory.
 
 **One format rule.** The managed file's name decides the format. `configdecode` already parses and encodes both.
 
@@ -100,9 +105,6 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## PRs
 
-4. **Fixed by default (S, refactor, risk low).** A deciding row without a rule is fixed; what is saved today says so. The
-   comparison modes stay. Files: `transfer/{policy_rows,transfer}.go`, the policies. Tests: a table test pins every row;
-   fingerprints stay byte-identical; a sidecar from before still replays.
 5. **Managed file format (S, refactor, risk low).** Only reading and writing the managed file and the merged preview follow
    its format. Files: `analyser/managed_config_strict.go`. Tests: the JSON ones unchanged; TOML through the real merge with a
    second layer; a value TOML cannot hold leaves the file untouched. Comments and TOML table order may change; array order
@@ -116,11 +118,11 @@ pure data. A shared base type for the policies' repeated methods waits for the f
    `namedByHand`; a refused token keeps the `env_key` hint. Files: `transfer/{codex_policy,policy_rows,unit_effect}.go`,
    `learn/managed_baseline.go`, `analyser/`. Tests: every row; state on either side only; provider changed in session or on
    the host; a journey that saves and finds the value in a fresh home. Before coding: record what the reviewed release writes
-   itself. Needs 4, 5.
+   itself. Needs 5.
 7. **Save chosen parts (M, no new prompt, risk medium).** The save takes a set of chosen parts, patches only those and
    validates the final result, in the live exit and in `config learn`. Today's question passes all of them and now lists the
    changed settings with import's redaction. Consents and integration checks stay. Files: `transfer/{writeback,setting_part,
-   import_line}.go`, `analyser/managed_config_strict.go`. Tests: each subset; `mcp` as one part; no secret shown. Needs 4.
+   import_line}.go`, `analyser/managed_config_strict.go`. Tests: each subset; `mcp` as one part; no secret shown.
 8. **Selection on save (M, risk high).** The numbered lines replace the question. "Accept" saves only the preselected ones, also
    when "Save all" opened the selection, which it does only for an asked line. End of input or an error saves nothing. A
    decline is keyed on the full proposal with each secret's name, hosts and headers. Files: in
@@ -139,11 +141,11 @@ pure data. A shared base type for the policies' repeated methods waits for the f
     through patch and checks. Moving a model to another existing provider is asked for opencode2 too. Tests: secret and
     setting are planned and written as one finding, header limit, decline, existing provider refuses; journey. Needs 8.
 
-4 and 5 can start now.
+5 and 7 can start now.
 
 ## Not verified
 
-- What the harnesses write into their config by themselves, above all whether codex stores approval or sandbox changes, which
-  would then block its saves until PR 10.
-- That the TOML codec round-trips everything codex writes; dates and non-finite numbers already refuse.
-- No VM was run; PR sizes are estimates from reading.
+- Codex's source self-writes are recorded in [config transfer](../specs/onboarding/learn-mode/config-transfer.md); the built
+  release artifact was not run, and dynamic config writes were not exhaustively enumerated.
+- That the TOML codec round-trips every Codex-authored value remains unverified; dates and non-finite numbers already refuse.
+- The broader VM journey matrix and remaining PR sizes are unverified.

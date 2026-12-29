@@ -17,7 +17,7 @@ const maxNamedSettings = 5
 // reviewed it, and the changes that depend on such a setting.
 func (f ManagedConfigFacts) warnLeftOut(result transfer.WriteBackResult) {
 	if len(result.LeftOut) > 0 {
-		f.warnf("Did not save %s: agents-sandbox has not reviewed what it does. To keep it, add it to your "+
+		f.warnf("Did not save %s: agents-sandbox does not save this setting automatically. To keep it, add it to your "+
 			"agents-sandbox config yourself.", namedSettings(result.LeftOut))
 	}
 	if len(result.Dependent) > 0 {
@@ -81,7 +81,7 @@ func (f ManagedConfigFacts) withoutReplacedSettings(
 ) [][]string {
 	var kept, replacing [][]string
 	for _, change := range changes {
-		if lookupTransferPath(effect, change).Kind != configdecode.TransferObject &&
+		if transfer.LookupTransferPath(effect, change).Kind != configdecode.TransferObject &&
 			(holdsMembers(existing, change) || layers.others != nil && holdsMembers(layers.others, change)) {
 			replacing = append(replacing, change)
 		} else {
@@ -96,6 +96,6 @@ func (f ManagedConfigFacts) withoutReplacedSettings(
 }
 
 func holdsMembers(document *configdecode.TransferDocument, keyPath []string) bool {
-	node := lookupTransferPath(document, keyPath)
+	node := transfer.LookupTransferPath(document, keyPath)
 	return node != nil && len(node.Members) > 0
 }

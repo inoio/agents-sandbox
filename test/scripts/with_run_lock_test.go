@@ -723,7 +723,10 @@ func startUnderLockExtra(
 	cmd := exec.Command("bash", append([]string{script}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = withRaceExitSleepDisabled(
-		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), lockEnvironment(t, dir, env)),
+		overlayEnvironment(
+			testutil.GitIsolationEnvironment(os.Environ()),
+			isolatedConfigOverlay(lockEnvironment(t, dir, env)),
+		),
 	) //testenv:allow the child lock process needs the caller's PATH, like RunScript's own child
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

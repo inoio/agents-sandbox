@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -114,8 +115,8 @@ func TestScheduledFailureCoversEveryScheduledWorkflow(t *testing.T) {
 
 	slices.Sort(listed)
 	slices.Sort(scheduled)
-	if !slices.Equal(listed, scheduled) {
-		t.Errorf("listed workflows = %q, scheduled workflows = %q", listed, scheduled)
+	if diff := cmp.Diff(scheduled, listed); diff != "" {
+		t.Errorf("listed workflows = %q, scheduled workflows = %q (-want +got):\n%s", listed, scheduled, diff)
 	}
 }
 

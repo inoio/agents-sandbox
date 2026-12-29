@@ -201,8 +201,10 @@ const (
 	ciGuardsCheck               = "ci-guards-check"
 	prReviewGateTest            = "pr-review-gate-test"
 	prReviewStateTest           = "pr-review-state-test"
+	requestCoderabbitTest       = "request-coderabbit-test"
 	requestCoderabbitReviewTest = "request-coderabbit-review-test"
 	waitForReviewTest           = "wait-for-review-test"
+	waitForChecksTest           = "wait-for-checks-test"
 	coveragePatchTest           = "coverage-patch-test"
 )
 
@@ -228,6 +230,8 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/changed_targets_test.go":         {"changed-targets-test"},
 	"scripts/check.sh":                             {"check-test"},
 	"test/scripts/check_test.go":                   {"check-test"},
+	"scripts/quiet-run.sh":                         {"quiet-run-test"},
+	"test/scripts/quiet_run_test.go":               {"quiet-run-test"},
 	"scripts/cleanup-merged-branches.sh":           {"cleanup-branches-test"},
 	"test/scripts/cleanup_merged_branches_test.go": {"cleanup-branches-test"},
 	"scripts/surface-sweep.sh":                     {"surface-sweep-test"},
@@ -242,33 +246,25 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/rebase_status_test.go":           {"rebase-status-test"},
 	"scripts/enqueue-pr.sh":                        {"enqueue-pr-test"},
 	"test/scripts/enqueue_pr_test.go":              {"enqueue-pr-test"},
-	"scripts/pr-review-gate.sh":                    {prReviewGateTest},
 	"test/scripts/pr_review_gate_test.go":          {"pr-review-gate-test"},
 	"scripts/coderabbit-summary.jq": {
 		prReviewGateTest,
 		prReviewStateTest,
 		requestCoderabbitReviewTest,
-		waitForReviewTest,
 	},
-	"scripts/pr-review-state.sh":                     {prReviewStateTest},
-	"scripts/pr-review-state.jq":                     {prReviewStateTest},
-	"scripts/pr-review-resolve.sh":                   {prReviewStateTest},
-	"scripts/pr-review-record.sh":                    {prReviewStateTest},
-	"scripts/coderabbit-allowance.sh":                {prReviewStateTest},
 	"test/scripts/pr_review_state_test.go":           {prReviewStateTest},
+	"test/scripts/pr_review_state_flow_test.go":      {prReviewStateTest},
+	"test/scripts/pr_review_state_fixtures_test.go":  {prReviewStateTest},
 	"test/scripts/pr_review_resolve_test.go":         {prReviewStateTest},
 	"test/scripts/pr_review_record_test.go":          {prReviewStateTest},
 	"test/scripts/coderabbit_allowance_test.go":      {prReviewStateTest},
-	"scripts/request-coderabbit.sh":                  {"request-coderabbit-test"},
-	"test/scripts/request_coderabbit_test.go":        {"request-coderabbit-test"},
+	"test/scripts/request_coderabbit_test.go":        {requestCoderabbitTest},
 	"scripts/request-coderabbit-review.sh":           {requestCoderabbitReviewTest},
 	"test/scripts/request_coderabbit_review_test.go": {requestCoderabbitReviewTest},
-	"scripts/wait-for-review.sh":                     {waitForReviewTest},
 	"test/scripts/wait_for_review_test.go":           {waitForReviewTest},
 	"scripts/wait-for-greptile.sh":                   {"wait-for-greptile-test"},
 	"test/scripts/wait_for_greptile_test.go":         {"wait-for-greptile-test"},
-	"scripts/wait-for-checks.sh":                     {"wait-for-checks-test"},
-	"test/scripts/wait_for_checks_test.go":           {"wait-for-checks-test"},
+	"test/scripts/wait_for_checks_test.go":           {waitForChecksTest},
 	"scripts/coverage-patch.sh":                      {coveragePatchTest},
 	"test/scripts/coverage_patch_test.go":            {coveragePatchTest},
 	".codecov.yml":                                   {coveragePatchTest},
@@ -297,6 +293,11 @@ func addNamedTargets(path string, add func(...string)) bool {
 			"changed-packages-test",
 			"changed-targets-test",
 			"open-backport-pr-test",
+			prReviewGateTest,
+			prReviewStateTest,
+			requestCoderabbitTest,
+			waitForChecksTest,
+			waitForReviewTest,
 		)
 		return true
 	case shellMatch(".github/workflows/*", path):

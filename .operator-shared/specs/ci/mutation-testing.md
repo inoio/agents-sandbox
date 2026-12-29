@@ -49,8 +49,7 @@ escapes. A release-time sweep over the previous tag is optional — a cross-PR v
   A PR's author, human or agent, handles the survivors of the PR's sweep before merging; the sticky comment,
   `AGENTS.md` and the `handle-pr-feedback` skill ask for it. Nothing blocks a merge on them. A survivor left open is
   tracked debt in the `#268` queue. A dedicated reduction pass (`#268`) works the backlog and aims at reduction, not
-  elimination. See `guides/mutation-testing.md` for the recurring types and their kills, and
-  `guides/mutation-testing.md` for the reduction-pass runbook.
+  elimination. See `guides/mutation-testing.md` for the recurring types and their kills.
 
 ## Tool and invocation
 
@@ -76,7 +75,7 @@ Its knobs:
   cgroup v1 limit, is invisible). That leaves one cap's worth for the uncapped runs; it is a sizing rule, not a
   guarantee, since the 4× relaxation can exceed it. It gives three workers in the agent VM (`MemTotal` about 7.8 GiB) and one per CPU on a host
   or CI runner with enough memory, and is empty (gomutants' one per CPU) when `MEMORY_CAP` is not whole GiB or the
-  memory is unreadable (macOS). The measured VM result is in `guides/mutation-testing.md`.
+  memory is unreadable (macOS).
 - `--detect-equivalent` is always on.
 
 The target fails loud when `SINCE` resolves empty and `FULL` is unset, rather than silently widening to the full run.
@@ -111,7 +110,7 @@ join `ci.yml`'s `release.needs`.
   available once this workflow is on the default branch (`specs/ci/ci-pipeline.md`).
 - **Docs-only PRs are filtered out.** `paths-ignore` on the `pull_request` trigger drops changes that cannot alter which
   mutants exist — the non-code set of `ci/check-ci-guards.sh` (`**.md`, `docs/**`, `.operator-shared/**`,
-  `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.idea/**`, `.coderabbit.yaml`, `.gitignore`). The
+  `Formula/**`, `.github/ISSUE_TEMPLATE/**`, `.agents-sandbox/**`, `.idea/**`, `internal/testutil/**`, `.coderabbit.yaml`, `.gitignore`). The
   sweep is about Go code, so paying the coverage pass for a markdown edit is pure waste. A PR that
   starts docs-only and later touches code runs on that push; the filter does not apply to a dispatch.
 - **Three surfaces carry the survivors, because the annotation channel caps at 10 warnings per step.**

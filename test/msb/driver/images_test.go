@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -246,8 +246,13 @@ func TestProjectDirWithinRootIsIdempotentAndCreatesPrivateDirectories(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(first.Identity, identity) {
-		t.Errorf("projectWithinRoot identity = %+v, want the launcher's %+v", first.Identity, identity)
+	if diff := cmp.Diff(identity, first.Identity); diff != "" {
+		t.Errorf(
+			"projectWithinRoot identity = %+v, want the launcher's %+v (-want +got):\n%s",
+			first.Identity,
+			identity,
+			diff,
+		)
 	}
 
 	for _, dir := range []string{filepath.Join(root, projectsDirName), first.Dir} {
@@ -611,8 +616,8 @@ func TestCleanupRunnerImageTagsUsesCapturedTagAfterGitDirectoryChanges(t *testin
 		return nil, nil
 	}
 	CleanupRunnerImageTags(&recordingTB{TB: t}, root, []string{capturedTag})
-	if !slices.Equal(removedTags, []string{capturedTag}) {
-		t.Errorf("removed tags = %v, want the captured pre-build tag %q", removedTags, capturedTag)
+	if diff := cmp.Diff([]string{capturedTag}, removedTags); diff != "" {
+		t.Errorf("removed tags (-want +got):\n%s", diff)
 	}
 }
 

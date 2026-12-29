@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestCoderabbitAllowance drives scripts/coderabbit-allowance.sh through a fake
+// TestCoderabbitAllowance drives `devtool coderabbit-allowance` through a fake
 // gh that serves the account, the issue comments, and the issue events.
 func TestCoderabbitAllowance(t *testing.T) {
 	t.Parallel()
@@ -276,10 +276,10 @@ func newCoderabbitAllowanceHarness(t *testing.T) *coderabbitAllowanceHarness {
 
 func (h *coderabbitAllowanceHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
-	return RunScript(h.t, h.workDir, map[string]string{
+	return RunDevtool(h.t, h.workDir, map[string]string{
 		"CODERABBIT_ALLOWANCE_FAKE_GH": h.dataDir,
 		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}, repositoryScript(h.t, "coderabbit-allowance.sh"), args...)
+	}, append([]string{"coderabbit-allowance"}, args...)...)
 }
 
 func (h *coderabbitAllowanceHarness) writeComments(comments ...map[string]any) {
@@ -321,13 +321,17 @@ func coderabbitAllowanceFakeGh(args []string) (handled bool, stdout, stderr stri
 	if dataDir == "" {
 		return false, "", "", 0
 	}
+	return coderabbitAllowanceServe(args, dataDir)
+}
+
+func coderabbitAllowanceServe(args []string, dataDir string) (bool, string, string, int) {
 	if len(args) < 2 || args[0] != "api" {
 		return true, "", "fake gh: unexpected call: " + strings.Join(args, " ") + "\n", 1
 	}
 	var listing string
 	switch {
 	case args[1] == "user":
-		return true, "me\n", "", 0
+		return true, "{\"login\":\"me\"}\n", "", 0
 	case strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/comments?"):
 		listing = "comments"
 	case strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/events?"):

@@ -27,6 +27,20 @@ type ApplyResult struct {
 	Note, Err string
 }
 
+// accepted reports whether any finding was applied.
+func accepted(results []ApplyResult) bool {
+	return slices.ContainsFunc(results, func(result ApplyResult) bool { return result.Outcome == OutcomeApplied })
+}
+
+// LeftUnaccepted reports whether the review had a proposal to accept and
+// accepted none. A finding declined by an earlier review is no open proposal.
+func LeftUnaccepted(results []ApplyResult) bool {
+	return !accepted(results) && slices.ContainsFunc(results, func(result ApplyResult) bool {
+		return result.Outcome == OutcomeDeclined ||
+			result.Outcome == OutcomeSkipped && result.Note != declinedNote
+	})
+}
+
 // sortedUnique returns values sorted with duplicates removed, nil for none.
 func sortedUnique(values []string) []string {
 	if len(values) == 0 {

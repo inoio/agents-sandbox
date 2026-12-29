@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -98,8 +100,8 @@ func TestResumeHolderStepsRefuseMoreClientsThanTheJourneyStarted(t *testing.T) {
 func TestCommandArgvNamesTheJourneyAgent(t *testing.T) {
 	got := commandArgv("/tmp/agents-sandbox", []string{"config", "learn"}, "pi")
 	want := []string{"/tmp/agents-sandbox", "config", "learn", "--agent", "pi"}
-	if !slices.Equal(got, want) {
-		t.Errorf("commandArgv = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("commandArgv = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

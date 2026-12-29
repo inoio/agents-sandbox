@@ -26,6 +26,12 @@ import (
 // It is the exported entry point for a caller outside testutil that builds a
 // child process environment; isAmbientGitSetting stays unexported so a caller
 // cannot filter by hand and miss a channel.
+//
+// The attribute sources are neutralized here as well: core.attributesFile is a
+// separate knob from the global and system config, so a host that maps a file
+// there (a merge driver for every path) would otherwise reach the fixtures. It
+// takes the single GIT_CONFIG_* slot; any ambient caller triplets were dropped
+// above by isAmbientGitSetting.
 func GitIsolationEnvironment(environ []string) []string {
 	var isolated []string
 	for _, entry := range environ {
@@ -39,6 +45,9 @@ func GitIsolationEnvironment(environ []string) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=core.attributesFile",
+		"GIT_CONFIG_VALUE_0="+os.DevNull,
 	)
 }
 

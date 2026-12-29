@@ -347,10 +347,12 @@ Twelve core-session harnesses joined with an adapter each and no harness branch 
 A run's result surface is the **job summary on the GitHub Actions run page**
 (`.github/workflows/msb-suite.yml`, one body shared by the nightly and the PR tiers). The
 `test-msb-journeys` step runs through `gotestsum` and writes each attempt's test2json stream when
-`JOURNEYS_JSON` names a file; `scripts/journeys-summary.sh` renders that stream as markdown (appended
-to `$GITHUB_STEP_SUMMARY`) and as one self-contained HTML file, uploaded unarchived so the artifact URL
-serves the report itself and the summary can link it. Unset `JOURNEYS_JSON` keeps a local run's output
-alone.
+`JOURNEYS_JSON` names a file; its format is `testdox` on a terminal and `pkgname-and-test-fails`
+otherwise. `scripts/journeys-summary.sh` renders that stream as markdown when stdout is a terminal or
+`--markdown` is passed (the CI step passes `--markdown` to append it to `$GITHUB_STEP_SUMMARY`), as a
+compact plain-text summary otherwise, and with `--html` as one self-contained HTML file, uploaded
+unarchived so the artifact URL serves the report itself and the summary can link it. Unset
+`JOURNEYS_JSON` keeps a local run's output alone.
 
 The renderer reads the suite's own subtests rather than a second result channel: a **cell** is
 `TestHarnessJourneys/<journey>/<harness>`, its verdict the cell's last test2json event (a cell with
@@ -404,11 +406,12 @@ where `A // B as $x | …` binds as `A // (B as $x | …)` and a bare comparison
 journeys-summary-jq-compat` renders the fixtures under the runner's jq to catch a construct the dev
 host's jq accepts.
 
-`test/scripts/journeys_summary_test.go` pins the markdown and the HTML against recorded streams
-(`test/scripts/testdata/journeys-summary`: a full run, an interrupted one, a `-timeout` kill, a cleanup
-kill whose cells all passed, a package kill with no suite verdict, a build failure, a setup failure, and
-a recorded single-cell run) — the count line, the full skip reason, the failure, banner and suite
-blocks, and the HTML escaping — and `make journeys-summary-test` runs it alone.
+`test/scripts/journeys_summary_test.go` pins the markdown, the compact non-terminal summary, and the
+HTML against recorded streams (`test/scripts/testdata/journeys-summary`: a full run, an interrupted one,
+a `-timeout` kill, a cleanup kill whose cells all passed, a package kill with no suite verdict, a build
+failure, a setup failure, and a recorded single-cell run) — the count line, the full skip reason, the
+failure, banner and suite blocks, the HTML escaping, and that a terminal's default stdout is the full
+markdown — and `make journeys-summary-test` runs it alone.
 
 ## Exploratory tier and the promotion flow
 

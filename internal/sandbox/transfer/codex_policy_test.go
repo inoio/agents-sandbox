@@ -27,6 +27,30 @@ func codexSeed(t *testing.T, document string) TransferResult {
 	return Transfer(codexRequest(document))
 }
 
+func codexWriteBack(t *testing.T, baseline, candidate string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor(codexPolicyName)
+	require.True(t, ok)
+	baselineEffect, refusal := UnitEffect(policy, []UnitFile{{
+		Path: codexConfigPath, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint,
+		Files: []UnitFile{{Path: codexConfigPath, Content: []byte(candidate)}},
+	})
+}
+
+func changedPathNames(paths [][]string) []string {
+	names := make([]string, len(paths))
+	for index, path := range paths {
+		names[index] = strings.Join(path, ".")
+	}
+	return names
+}
+
 // codexSettings decodes what a seed of document installs.
 func codexSettings(t *testing.T, result TransferResult) map[string]any {
 	t.Helper()
@@ -40,7 +64,7 @@ func corpProvider(lines ...string) string {
 	return "[model_providers.corp]\nbase_url = \"https://llm.corp.example/v1\"\n" + strings.Join(lines, "\n") + "\n"
 }
 
-func TestCodexPolicyIsRegisteredForItsConfigFileWithoutWriteBack(t *testing.T) {
+func TestCodexPolicyIsRegisteredForItsConfigFileWithWriteBack(t *testing.T) {
 	t.Parallel()
 	policy, ok := PolicyFor("codex")
 
@@ -57,8 +81,433 @@ func TestCodexPolicyIsRegisteredForItsConfigFileWithoutWriteBack(t *testing.T) {
 	require.True(t, policy.StaticSegment([]string{"model_providers"}))
 	require.False(t, policy.StaticSegment([]string{"model_providers", "corp"}))
 	require.Equal(t, CompareNone, policy.Compare([]string{"model"}))
-	_, writesBack := WriteBackPolicyFor("codex")
-	require.False(t, writesBack)
+	require.Equal(t, CompareExact, policy.Compare([]string{"model_provider"}))
+	writeBackPolicy, writesBack := WriteBackPolicyFor("codex")
+	require.True(t, writesBack)
+	require.Equal(t, []string{codexConfigPath}, writeBackPolicy.UnitFiles())
+	require.Equal(t, codexConfigPath, writeBackPolicy.ManagedFile())
+}
+
+func TestCodexProviderEntryOnlyNamesUserConfiguredProviders(t *testing.T) {
+	policy := codexPolicy{}
+
+	require.Nil(t, policy.ProviderEntry("openai"))
+	require.Nil(t, policy.ProviderEntry("amazon-bedrock"))
+	require.Equal(t, []string{"model_providers", "corp"}, policy.ProviderEntry("corp"))
+}
+
+func TestCodexModelProviderConsentUsesOnlyAvailableProviders(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		document string
+		provider string
+	}{
+		{name: "default provider", document: `model = "gpt-5"`, provider: "openai"},
+		{name: "built-in provider", document: `model_provider = "gcp"`, provider: "gcp"},
+		{
+			name:     "configured provider",
+			document: "model_provider = \"corp\"\n" + corpProvider(`name = "Corp"`),
+			provider: "corp",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			document, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(test.document), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+
+			consent, ok := codexModelProviderConsent(
+				opencode2Policy{}, nil, nil, &PolicyContext{Document: document},
+			)
+
+			require.True(t, ok)
+			require.Equal(t, Consent{
+				Kind: ConsentProvider, Provider: test.provider, Host: "", Integration: "", EnvVar: "",
+			}, consent)
+		})
+	}
+}
+
+func TestCodexModelProviderConsentRejectsMissingOrInvalidProviderContext(t *testing.T) {
+	_, ok := codexModelProviderConsent(opencode2Policy{}, nil, nil, nil)
+	require.False(t, ok)
+
+	_, ok = codexModelProviderConsent(opencode2Policy{}, nil, nil, &PolicyContext{})
+	require.False(t, ok)
+
+	for name, source := range map[string]string{
+		"unknown provider":    `model_provider = "corp"`,
+		"non-string provider": `model_provider = true`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			document, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(source), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+			if name == "non-string provider" {
+				lookupMember(document, "model_provider").Scalar = "openai"
+			}
+
+			_, ok := codexModelProviderConsent(opencode2Policy{}, nil, nil, &PolicyContext{Document: document})
+
+			require.False(t, ok)
+		})
+	}
+}
+
+func TestCodexPolicyDecidesWithoutContextAndPreservesRefusals(t *testing.T) {
+	document, err := configdecode.ParseTransfer(
+		configdecode.FormatTOML, []byte(`model = "gpt-5"`), readback.MaxHashedBytes,
+	)
+	require.NoError(t, err)
+	decision := (codexPolicy{}).Decides([]string{"model"}, lookupMember(document, "model"), nil)
+	require.Equal(t, Allow, decision.Disposition)
+
+	document, err = configdecode.ParseTransfer(
+		configdecode.FormatTOML, []byte(`approval_policy = "untrusted"`), readback.MaxHashedBytes,
+	)
+	require.NoError(t, err)
+	decision = (codexPolicy{}).Decides(
+		[]string{"approval_policy"}, lookupMember(document, "approval_policy"),
+		&PolicyContext{Direction: TransferWriteBack, Document: document},
+	)
+	require.Equal(t, Refuse, decision.Disposition)
+	require.Equal(t, ReasonValueOutsideDomain, decision.Reason)
+}
+
+func TestCodexWriteBackSavesOnlyItsListedPlainSettings(t *testing.T) {
+	const baseline = `model = "gpt-5"
+review_model = "gpt-5"
+model_provider = "corp"
+model_reasoning_effort = "low"
+plan_mode_reasoning_effort = "low"
+model_reasoning_summary = "auto"
+model_verbosity = "low"
+hide_agent_reasoning = false
+show_raw_agent_reasoning = false
+file_opener = "vscode"
+model_context_window = 100000
+
+[features]
+shell_tool = true
+view_image = false
+unified_exec = false
+future_flag = false
+
+[tui]
+animations = true
+show_tooltips = true
+vim_mode_default = false
+theme = "default"
+
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+review_model = "gpt-5.6"
+model_provider = "corp"
+model_reasoning_effort = "high"
+plan_mode_reasoning_effort = "medium"
+model_reasoning_summary = "detailed"
+model_verbosity = "high"
+hide_agent_reasoning = true
+show_raw_agent_reasoning = true
+file_opener = "cursor"
+model_context_window = 200000
+
+[features]
+shell_tool = false
+view_image = true
+unified_exec = true
+future_flag = true
+
+[tui]
+animations = false
+show_tooltips = false
+vim_mode_default = true
+theme = "dracula"
+
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+
+	result := codexWriteBack(t, baseline, candidate)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Consents, "a model using a provider from the baseline is not asked for again")
+	require.ElementsMatch(t, []string{
+		"model", "review_model", "model_reasoning_effort", "plan_mode_reasoning_effort",
+		"model_reasoning_summary", "model_verbosity", "hide_agent_reasoning", "show_raw_agent_reasoning",
+		"file_opener", "features.shell_tool", "tui.animations", "tui.show_tooltips", "tui.vim_mode_default",
+		"tui.theme",
+	}, changedPathNames(result.Changes))
+	require.ElementsMatch(t, []string{
+		"model_context_window", "features.view_image", "features.unified_exec", "features.future_flag",
+	}, result.LeftOut)
+	require.Nil(t, lookupMember(result.Effect, "model_context_window"))
+	require.Nil(t, lookupMember(result.Effect, "features", "view_image"))
+	require.Nil(t, lookupMember(result.Effect, "features", "future_flag"))
+}
+
+func TestCodexWriteBackRefusesAChangedFixedSetting(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"approval policy": {
+			baseline:  `model = "gpt-5"` + "\n" + `approval_policy = "on-request"`,
+			candidate: `model = "gpt-5"` + "\n" + `approval_policy = "never"`,
+		},
+		"sandbox mode": {
+			baseline:  `model = "gpt-5"` + "\n" + `sandbox_mode = "danger-full-access"`,
+			candidate: `model = "gpt-5"` + "\n" + `sandbox_mode = "workspace-write"`,
+		},
+		"web search": {
+			baseline:  `model = "gpt-5"` + "\n" + `web_search = "cached"`,
+			candidate: `model = "gpt-5"` + "\n" + `web_search = "live"`,
+		},
+		"model provider": {
+			baseline:  `model = "gpt-5"` + "\n" + `model_provider = "openai"`,
+			candidate: `model = "gpt-5"` + "\n" + `model_provider = "ollama"`,
+		},
+		"provider entry": {
+			baseline: "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" + corpProvider(`name = "Corp"`),
+			candidate: "model = \"gpt-5\"\nmodel_provider = \"corp\"\n" +
+				strings.Replace(corpProvider(`name = "Corp"`), "https://llm.corp.example/v1", "https://other.example/v1", 1),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, test.baseline, test.candidate)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
+		})
+	}
+}
+
+func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"approval policy": {
+			baseline:  `approval_policy = "on-request"`,
+			candidate: "[approval_policy]\nnever = true",
+		},
+		"sandbox mode": {
+			baseline:  `sandbox_mode = "danger-full-access"`,
+			candidate: "[sandbox_mode]\nwrite = true",
+		},
+		"web search": {
+			baseline:  `web_search = "cached"`,
+			candidate: "[web_search]\nlive = true",
+		},
+		"model provider": {
+			baseline:  `model_provider = "openai"`,
+			candidate: "[model_provider]\nname = \"ollama\"",
+		},
+		"provider endpoint": {
+			baseline: "model_provider = \"corp\"\n" + corpProvider(),
+			candidate: "model_provider = \"corp\"\n[model_providers.corp]\n" +
+				"base_url = { url = \"https://other.example/v1\" }",
+		},
+		"OpenAI endpoint": {
+			baseline:  `openai_base_url = "https://good.example/v1"`,
+			candidate: "[openai_base_url]\nurl = \"https://other.example/v1\"",
+		},
+		"ChatGPT endpoint": {
+			baseline:  `chatgpt_base_url = "https://good.example/v1"`,
+			candidate: "[chatgpt_base_url]\nurl = \"https://other.example/v1\"",
+		},
+		"active profile": {
+			baseline:  `profile = "work"`,
+			candidate: "[profile]\nname = \"other\"",
+		},
+		"profile model provider": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
+			candidate: "profile = \"work\"\n[profiles.work.model_provider]\nname = \"openai\"",
+		},
+		"profile provider endpoint": {
+			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = { url = \"https://other.example/v1\" }",
+		},
+		"profile model providers table": {
+			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work]\n" +
+				"model_providers = { corp = \"not-a-provider-table\" }",
+		},
+		"profile OpenAI endpoint": {
+			baseline: "profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work.openai_base_url]\n" +
+				"url = \"https://other.example/v1\"",
+		},
+		"profile ChatGPT endpoint": {
+			baseline: "profile = \"work\"\n[profiles.work]\nchatgpt_base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work.chatgpt_base_url]\n" +
+				"url = \"https://other.example/v1\"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t,
+				"model = \"gpt-5\"\n"+test.baseline,
+				"model = \"gpt-5.6\"\n"+test.candidate,
+			)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+func TestCodexWriteBackRefusesChangedProfileSecuritySettings(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"active profile": {
+			baseline:  `profile = "work"`,
+			candidate: `profile = "personal"`,
+		},
+		"profile model provider": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nmodel_provider = \"corp\"",
+			candidate: "profile = \"work\"\n[profiles.work]\nmodel_provider = \"openai\"",
+		},
+		"profile provider entry": {
+			baseline: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work.model_providers.corp]\n" +
+				"base_url = \"https://other.example/v1\"",
+		},
+		"profile OpenAI endpoint": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work]\nopenai_base_url = \"https://other.example/v1\"",
+		},
+		"profile ChatGPT endpoint": {
+			baseline:  "profile = \"work\"\n[profiles.work]\nchatgpt_base_url = \"https://good.example/v1\"",
+			candidate: "profile = \"work\"\n[profiles.work]\nchatgpt_base_url = \"https://other.example/v1\"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t,
+				"model = \"gpt-5\"\n"+test.baseline,
+				"model = \"gpt-5.6\"\n"+test.candidate,
+			)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+func TestCodexWriteBackRefusesChangedProfileCredentialHelpers(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct{ baseline, candidate string }{
+		"provider auth": {
+			baseline:  "profile = \"work\"\n[profiles.work.model_providers.corp.auth]\ncommand = \"/bin/old-token\"",
+			candidate: "profile = \"work\"\n[profiles.work.model_providers.corp.auth]\ncommand = \"/bin/new-token\"",
+		},
+		"MCP headers helper": {
+			baseline:  "profile = \"work\"\n[profiles.work.mcp_servers.docs]\nheaders_helper = \"/bin/old-token\"",
+			candidate: "profile = \"work\"\n[profiles.work.mcp_servers.docs]\nheaders_helper = \"/bin/new-token\"",
+		},
+		"telemetry headers helper": {
+			baseline:  "profile = \"work\"\n[profiles.work.otel]\nheaders_helper = \"/bin/old-token\"",
+			candidate: "profile = \"work\"\n[profiles.work.otel]\nheaders_helper = \"/bin/new-token\"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t,
+				"model = \"gpt-5\"\n"+test.baseline,
+				"model = \"gpt-5.6\"\n"+test.candidate,
+			)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+func TestCodexCheckSavedRefusesProfileSecuritySettings(t *testing.T) {
+	t.Parallel()
+	result := codexWriteBack(t, `model = "gpt-5"`, `model = "gpt-5.6"`)
+	require.Empty(t, result.Refusals)
+
+	for name, setting := range map[string]string{
+		"OpenAI endpoint":          `[profiles.work]` + "\n" + `openai_base_url = "https://other.example/v1"`,
+		"ChatGPT endpoint":         `[profiles.work]` + "\n" + `chatgpt_base_url = "https://other.example/v1"`,
+		"provider auth helper":     `[profiles.work.model_providers.corp.auth]` + "\n" + `command = "/bin/token"`,
+		"MCP headers helper":       `[profiles.work.mcp_servers.docs]` + "\n" + `headers_helper = "/bin/token"`,
+		"telemetry headers helper": `[profiles.work.otel]` + "\n" + `headers_helper = "/bin/token"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			managed := []byte("model = \"gpt-5.6\"\nprofile = \"work\"\n" + setting)
+
+			require.NotEmpty(t, result.CheckSaved(managed, result.Changes))
+		})
+	}
+}
+
+func TestCodexWriteBackRefusesRemovingAFixedSecuritySetting(t *testing.T) {
+	result := codexWriteBack(t,
+		"model = \"gpt-5\"\nsandbox_mode = \"danger-full-access\"\n",
+		"model = \"gpt-5.6\"\n",
+	)
+
+	require.NotEmpty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
+}
+
+func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {
+	t.Parallel()
+	const provisioned = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:old"
+`
+	const changedState = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "untrusted"
+[notice]
+hide_full_access_warning = false
+[tui.model_availability_nux]
+gpt_5 = 2
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:new"
+`
+	const stateAdded = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:new"
+`
+
+	for name, baseline := range map[string]string{"state in baseline": provisioned, "no state in baseline": `model = "gpt-5"`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			candidate := changedState
+			if name == "no state in baseline" {
+				candidate = stateAdded
+			}
+			result := codexWriteBack(t, baseline, candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Empty(t, result.LeftOut)
+		})
+	}
 }
 
 func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
@@ -123,8 +572,9 @@ func TestCodexPolicyDecidesEachSettingByItsDomain(t *testing.T) {
 		`approval_policy = "on-request"`:                           "",
 		`approval_policy = "untrusted"`:                            outside,
 		`approval_policy = "never"`:                                unreviewed,
-		`approval_policy = 1`:                                      unreviewed,
-		`approval_policy.granular.rules = true`:                    unreviewed,
+		`approval_policy = 1`:                                      outside,
+		`approval_policy.granular.rules = true`:                    outside,
+		`profile = 1`:                                              outside,
 		`sandbox_mode = "danger-full-access"`:                      "",
 		`sandbox_mode = "off"`:                                     outside,
 		`openai_base_url = "https://x.example"`:                    outside,

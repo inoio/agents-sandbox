@@ -182,7 +182,7 @@ func TestSeedInstructionsReportsAFailedWriteAndContinues(t *testing.T) {
 
 	run := seedRun{
 		profile: claudeCodeAgent(t), targetDir: targetDir, hookScripts: newHookScripts(hostHome, targetDir, nil),
-		managedCopyOf: func(string) string { return "" },
+		managedCopyOf: func(string) instructionDestination { return instructionDestination{} },
 	}
 	run.askForSkills(hostHome, SeedOptions{})
 

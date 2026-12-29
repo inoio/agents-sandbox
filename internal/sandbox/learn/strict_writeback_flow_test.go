@@ -264,7 +264,7 @@ func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testin
 			//exhaustruct:ignore // a strict analysis of one changed config
 			summary, err := analyse(t.Context(), Analysis{
 				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: paths, Home: home, StrictTransfer: true,
-			}, ui, options.ModeRun, nil, true)
+			}, ui, options.ModeRun, nil, reviewScope{acceptAll: true, repeatable: false})
 			require.NoError(t, err)
 			if tc.newer != "" && !tc.duringReview {
 				require.Zero(t, prompts, "an addition must not be offered over a current integration")
@@ -680,8 +680,8 @@ func newKeySession() map[string]string {
 }
 
 func TestStrictSaveStoresNoSecretOfARefusedConfig(t *testing.T) {
-	save := newStrictSave(t, "opencode2", `{"share":"manual"}`, map[string]string{
-		openCodeJSONC: `{"share":"auto","provider":{"anthropic":{"options":{"apiKey":"` + savedKey +
+	save := newStrictSave(t, "opencode2", `{"shell":"bash"}`, map[string]string{
+		openCodeJSONC: `{"shell":"zsh","provider":{"anthropic":{"options":{"apiKey":"` + savedKey +
 			`","baseURL":"https://api.anthropic.com/v1"}}}}`,
 	})
 
@@ -796,4 +796,40 @@ func TestStrictSaveKeepsAndReportsTheSecretOfAFailedConfigWriteAndRetries(t *tes
 
 	require.Equal(t, learnapply.OutcomeApplied, results[0].Outcome, "%+v", results[0].Note)
 	require.Contains(t, save.managed(t), "${ANTHROPIC_API_KEY}")
+}
+
+// A key under a setting the session was provisioned with is written by no
+// write-back, so the scan has to store it (#1545).
+func TestStrictSaveStoresTheKeyOfAProvisionedProviderEntry(t *testing.T) {
+	provisioned := newKeySession()[openCodeJSONC]
+	for name, test := range map[string]struct {
+		session    string
+		noBaseline bool
+	}{
+		"unchanged":               {session: provisioned},
+		"another setting changed": {session: `{"compaction":{"buffer":"2%"},` + provisioned[1:]},
+		"no baseline (a replay)":  {session: provisioned, noBaseline: true},
+	} {
+		for path, acceptAll := range map[string]bool{"asked": false, "save all": true} {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				save := newStrictSave(t, "opencode2", provisioned, map[string]string{openCodeJSONC: test.session})
+				if test.noBaseline {
+					save.analysis.ManagedBaseline = nil
+				}
+
+				save.apply(t, acceptAll)
+
+				require.Equal(t, savedKey, save.secrets()["ANTHROPIC_API_KEY"].Value, "%v", save.ui.WarnCalls)
+			})
+		}
+	}
+}
+
+func TestStrictSaveStoresNoProvisionedKeyOfAnEntryTheSessionRedirected(t *testing.T) {
+	save := newStrictSave(t, "opencode2", newKeySession()[openCodeJSONC],
+		opencodeProvider(`"apiKey":"`+savedKey+`","baseURL":"https://elsewhere.example/v1"`))
+
+	save.apply(t, true)
+
+	require.Empty(t, save.secrets())
 }

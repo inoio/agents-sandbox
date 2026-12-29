@@ -20,7 +20,7 @@ var configLearnScope = ScopeWant{ManagedConfig: false, Placeholder: false, Heade
 // agent config where the harness has a reviewed transfer policy. A harness
 // without one has the default copy, which may write it.
 func StepAssertNoStrictManagedConfig() Step {
-	return AsCheck(Step{Name: "a strict replay writes no managed config", Run: func(c *Context) error {
+	return AsCheck(Step{Name: "the per-slug scope holds no managed agent config", Run: func(c *Context) error {
 		if _, reviewed := transfer.PolicyFor(c.Agent); !reviewed {
 			return nil
 		}
@@ -40,20 +40,21 @@ func StepAssertNoStrictManagedConfig() Step {
 }
 
 // configLearnJourney is the `config learn` journey: it replays a recorded
-// learning session whose owning process is gone.
+// learning session whose owning process is gone. opencode2's real Later session
+// replay is covered by laterConfigLearnJourney instead.
 //
 // There is no `volume create`, and `volume reset`/`migrate`/`edit` all replace an
 // existing home volume, so the only way to obtain the real home volume the
 // replay resolves (and the state record naming it) is a launcher run. The
 // journey therefore begins with a preliminary `run --learn` that reaches the
-// TUI, quits, and answers the exit prompt with "Not now": that run creates the
+// TUI, quits, and answers the exit prompt with "Discard": that run creates the
 // VM and home volume, provisions the stub provider into the home (where it
 // persists in the volume for the replay's read-back), writes nothing, and clears
 // its own session record — leaving the home volume in state for
 // StepSeedLearnSession to copy.
 var configLearnJourney = Journey{
 	Name:      "config-learn-replay",
-	Harnesses: []string{opencode2AgentName, piAgentName, ohMyPiAgentName, codexAgentName},
+	Harnesses: []string{piAgentName, ohMyPiAgentName, codexAgentName},
 	LearnMode: true,
 	Steps: []Step{
 		Given(StepOwnProjectForProviderConfig("replay")),
@@ -66,7 +67,7 @@ var configLearnJourney = Journey{
 		And(StepExitHarnessSetup()),
 		And(StepWaitReady()),
 		And(StepQuit()),
-		And(StepChooseExit(exitNotNowKey)),
+		And(StepChooseExit(exitDiscardKey)),
 		And(StepSeedLearnSession()),
 		When(StepLaunchCommand("config", "learn")),
 		And(StepAnswerApplyPrompts()),

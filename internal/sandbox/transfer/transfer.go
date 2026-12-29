@@ -162,6 +162,9 @@ const (
 	CompareNone CompareMode = iota
 	// CompareExact requires the value to equal the baseline's.
 	CompareExact
+	// CompareEndpoint requires an endpoint to equal the baseline's even when
+	// its value is otherwise unreviewed.
+	CompareEndpoint
 	// CompareOrderedGroup requires the ordered group to equal the baseline's.
 	CompareOrderedGroup
 	// CompareAppend lets a list of values gain elements and refuses the loss
@@ -217,7 +220,6 @@ type TransferPolicy interface {
 	// the policy names statically, which a refusal location always shows and the
 	// member-key checks exempt.
 	StaticSegment(path []string) bool
-	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Compare(path []string) CompareMode
 }
@@ -239,6 +241,9 @@ type WriteBackPolicy interface {
 	// ProviderEntry is the path of a provider's entry, which a model target
 	// naming the provider needs no consent for once the baseline holds it.
 	ProviderEntry(provider string) []string
+	// Dependencies lists other paths whose baseline values a saved change at
+	// path requires to remain unchanged.
+	Dependencies(path []string) [][]string
 }
 
 // WriteBackPolicyFor returns the harness's reviewed policy when it supports
@@ -270,8 +275,7 @@ func PolicyFor(agentName string) (TransferPolicy, bool) {
 type TransferRequest struct {
 	Path    string
 	Content []byte
-	// Policy is the harness's reviewed policy, resolved by the caller; nil
-	// walks tier-only, so only user-declared paths can be authorized.
+	// Policy is the non-nil reviewed harness policy, resolved by the caller.
 	Policy       TransferPolicy
 	Direction    Direction
 	UserPatterns []keypattern.Pattern
@@ -410,9 +414,6 @@ type TransferResult struct {
 	// TransferRequest.SetAsideUnreviewed, and of each credential helper.
 	// Original still holds them; Installed and Content never do.
 	SetAside [][]string
-	// Automatic is false when the harness has no reviewed policy: the walk ran
-	// tier-only, so only user-declared paths could be authorized.
-	Automatic bool
 	// removedCredentials are the values that may be credentials of the settings
 	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
 	removedCredentials []string
@@ -453,7 +454,6 @@ type transferWalk struct {
 	// removedCredentials is TransferResult.removedCredentials.
 	removedCredentials []string
 	document           *configdecode.TransferDocument
-	automatic          bool
 	refusals           []TransferRefusal
 	statics            []staticLocation
 	references         []CredentialReference
@@ -480,14 +480,10 @@ type stateDropper interface {
 	DropState(document *configdecode.TransferDocument) [][]string
 }
 
-// Transfer walks one file through its harness's policy and the user path tier
+// Transfer walks one file through its harness's non-nil policy and the user path tier
 // and, when nothing refuses, returns the content to install.
 func Transfer(req TransferRequest) TransferResult {
-	policy, automatic := req.Policy, req.Policy != nil
-	if !automatic {
-		policy = tierOnlyPolicy{}
-	}
-	walk := walkTransfer(policy, automatic, req)
+	walk := walkTransfer(req.Policy, req)
 	//exhaustruct:ignore // Content, credentials, and dependencies are set once nothing refused
 	result := TransferResult{
 		Original:   walk.document,
@@ -495,7 +491,6 @@ func Transfer(req TransferRequest) TransferResult {
 		Approved:   walk.approved,
 		Declarable: walk.declarable,
 		Missing:    walk.missing,
-		Automatic:  walk.automatic,
 
 		DroppedState: walk.droppedState,
 		SetAside:     walk.setAside,
@@ -539,9 +534,9 @@ func Transfer(req TransferRequest) TransferResult {
 
 // walkTransfer parses the file and walks it in document order, collecting
 // every refusal.
-func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) transferWalk {
+func walkTransfer(policy TransferPolicy, req TransferRequest) transferWalk {
 	//exhaustruct:ignore // the walk fills the rest
-	walk := transferWalk{automatic: automatic}
+	walk := transferWalk{}
 	format, known := configdecode.FormatFor(path.Base(req.Path))
 	if !known || !policy.FileSupported(req.Path) {
 		walk.refusals = []TransferRefusal{FileRefusal(ReasonUnsupportedFile)}
@@ -660,26 +655,6 @@ func parseRefusal(err error) TransferRefusal {
 	return refusal
 }
 
-// tierOnlyPolicy stands in for a harness with no reviewed policy: every known
-// format is supported, every path is unreviewed, and no segment is named.
-type tierOnlyPolicy struct{}
-
-func (tierOnlyPolicy) Name() string                 { return "" }
-func (tierOnlyPolicy) HarnessVersion() string       { return "" }
-func (tierOnlyPolicy) FileSupported(string) bool    { return true }
-func (tierOnlyPolicy) UnitMember(string) bool       { return false }
-func (tierOnlyPolicy) SpellingPairs() [][2]string   { return nil }
-func (tierOnlyPolicy) StaticSegment([]string) bool  { return false }
-func (tierOnlyPolicy) Compare([]string) CompareMode { return CompareNone }
-
-func (tierOnlyPolicy) DecidesContainer([]string, *configdecode.TransferValue, *PolicyContext) Decision {
-	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
-}
-
-func (tierOnlyPolicy) Decides([]string, *configdecode.TransferValue, *PolicyContext) Decision {
-	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
-}
-
 // transferVisitor walks one document.
 type transferVisitor struct {
 	policy   TransferPolicy
@@ -795,12 +770,7 @@ func shapeKey(name memberName, tier bool) string {
 func (v *transferVisitor) visit(decoded []string, rendered []int, node *configdecode.TransferValue, name memberName) {
 	v.at = decoded
 	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
-	var decision Decision
-	if container {
-		decision = v.policy.DecidesContainer(decoded, node, v.context)
-	} else {
-		decision = v.policy.Decides(decoded, node, v.context)
-	}
+	decision := v.policy.Decides(decoded, node, v.context)
 	tier := decision.Disposition == Unreviewed
 	if decision.Disposition == Refuse {
 		if decision.CredentialHelper && v.setAsideUnreviewed {
@@ -937,7 +907,7 @@ func (v *transferVisitor) descendantsRefuse(
 	decoded []string, rendered []int, node *configdecode.TransferValue, name memberName,
 ) bool {
 	//exhaustruct:ignore // a trial walk only collects refusals
-	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic, keys: v.walk.keys}
+	trial := transferWalk{document: v.walk.document, keys: v.walk.keys}
 	trialVisitor := *v
 	trialVisitor.walk = &trial
 	trialVisitor.assumeAuthorized = true

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -124,8 +126,13 @@ func TestChangedTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-review-test",
 			},
 		},
 		{
@@ -141,8 +148,35 @@ func TestChangedTargets(t *testing.T) {
 				"docs-linkcheck",
 				"lint-changed",
 				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
 				"test",
 				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-review-test",
+			},
+		},
+		{
+			"modified devtool pr-review source",
+			"internal/devtool/prreview/state.go",
+			"package prreview // x",
+			[]string{
+				"backport-audit-test",
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"open-backport-pr-test",
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-test",
+				"test",
+				"validate-fmt",
+				"wait-for-checks-test",
+				"wait-for-review-test",
 			},
 		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
@@ -183,18 +217,6 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"enqueue-pr-test", "shell-portability", "shellcheck"},
 		},
 		{
-			"modified pr-review-state script",
-			"scripts/pr-review-state.sh",
-			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
-		},
-		{
-			"modified pr-review-state jq policy",
-			"scripts/pr-review-state.jq",
-			"# x",
-			[]string{"pr-review-state-test"},
-		},
-		{
 			"modified shared CodeRabbit summary jq",
 			"scripts/coderabbit-summary.jq",
 			"# x",
@@ -202,20 +224,19 @@ func TestChangedTargets(t *testing.T) {
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-review-test",
-				"wait-for-review-test",
 			},
 		},
 		{
-			"modified pr-review-resolve script",
-			"scripts/pr-review-resolve.sh",
+			"modified pr-review-state flow Go harness",
+			"test/scripts/pr_review_state_flow_test.go",
 			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
-			"modified pr-review-record script",
-			"scripts/pr-review-record.sh",
+			"modified pr-review-state fixtures Go harness",
+			"test/scripts/pr_review_state_fixtures_test.go",
 			"# x",
-			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
 			"modified pr-review-resolve Go harness",
@@ -236,12 +257,6 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"enqueue-pr-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified pr-review-gate script",
-			"scripts/pr-review-gate.sh",
-			"# x",
-			[]string{"pr-review-gate-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified pr-review-gate Go harness",
 			"test/scripts/pr_review_gate_test.go",
 			"# x",
@@ -260,34 +275,22 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"compile-all", "lint-changed", "request-coderabbit-review-test", "test", "validate-fmt"},
 		},
 		{
-			"modified wait-for-review script",
-			"scripts/wait-for-review.sh",
-			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-review-test"},
-		},
-		{
 			"modified wait-for-review Go harness",
 			"test/scripts/wait_for_review_test.go",
 			"# x",
 			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-review-test"},
 		},
 		{
-			"modified wait-for-checks script",
-			"scripts/wait-for-checks.sh",
-			"# x",
-			[]string{"shell-portability", "shellcheck", "wait-for-checks-test"},
-		},
-		{
-			"modified request-coderabbit script",
-			"scripts/request-coderabbit.sh",
-			"# x",
-			[]string{"request-coderabbit-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified request-coderabbit Go harness",
 			"test/scripts/request_coderabbit_test.go",
 			"# x",
 			[]string{"compile-all", "lint-changed", "request-coderabbit-test", "test", "validate-fmt"},
+		},
+		{
+			"modified coderabbit-allowance Go harness",
+			"test/scripts/coderabbit_allowance_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
 		},
 		{
 			"modified wait-for-greptile script",
@@ -960,8 +963,8 @@ func assertSorted(t *testing.T, name, stdout string, want ...string) {
 	got := splitSortedLines(stdout)
 	sorted := slices.Clone(want)
 	slices.Sort(sorted)
-	if !slices.Equal(got, sorted) {
-		t.Errorf("%s: selected %v, want %v", name, got, sorted)
+	if diff := cmp.Diff(sorted, got); diff != "" {
+		t.Errorf("%s: selected (-want +got):\n%s", name, diff)
 	}
 }
 

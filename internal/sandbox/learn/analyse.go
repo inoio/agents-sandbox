@@ -56,6 +56,10 @@ type Analysis struct {
 	// ManagedBaselineHeld are the path digests the user patterns held in the
 	// provisioned config (transfer.HeldPaths).
 	ManagedBaselineHeld []string
+	// SelectedParts limits the strict managed-config write-back to these parts.
+	// Nil keeps every eligible change.
+	//exhaustruct:optional
+	SelectedParts *transfer.WriteBackSelection
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
@@ -77,6 +81,8 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		Current:     a.Current,
 
 		StrictTransfer:    a.StrictTransfer,
+		Home:              a.Home,
+		Baseline:          a.ManagedBaseline,
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})
@@ -92,6 +98,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		StrictTransfer:  a.StrictTransfer,
 		Baseline:        a.ManagedBaseline,
 		BaselineMembers: a.ManagedBaselineMembers, BaselineHeld: a.ManagedBaselineHeld,
+		SelectedParts:       a.SelectedParts,
 		ProvisionHostConfig: a.ProvisionHostConfig,
 	})
 	if err != nil {
@@ -220,18 +227,26 @@ func Analyse(
 	mode options.Mode,
 	setByFlag func(string) bool,
 ) (Summary, error) {
-	return analyse(ctx, a, ui, mode, setByFlag, false)
+	return analyse(ctx, a, ui, mode, setByFlag, reviewScope{acceptAll: false, repeatable: false})
 }
 
-// analyse is the shared body of Analyse and the live after-run's Save all:
-// acceptAll skips prompts for findings that do not require explicit consent.
+// reviewScope is how one review treats its answers.
+type reviewScope struct {
+	// acceptAll skips prompts for findings that do not require explicit consent.
+	acceptAll bool
+	// repeatable marks the live after-run, which keeps a session nothing was
+	// accepted from for config learn, so it does not remember those declines.
+	repeatable bool
+}
+
+// analyse is the shared body of Analyse and the live after-run.
 func analyse(
 	ctx context.Context,
 	a Analysis,
 	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
-	acceptAll bool,
+	scope reviewScope,
 ) (Summary, error) {
 	a, findings, err := a.derivedFindings(ctx, ui)
 	if err != nil {
@@ -249,7 +264,9 @@ func analyse(
 		Mode:         mode,
 		SetByFlag:    setByFlag,
 		SecretValue:  a.SecretValue(),
-		AcceptAll:    acceptAll,
+		AcceptAll:    scope.acceptAll,
+
+		RememberDeclinesOnlyIfAccepted: scope.repeatable,
 	}
 	if a.ManagedBaseline != nil {
 		opts.HoldComparison = func() (func(), error) { return a.holdComparison(ctx) }

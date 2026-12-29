@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -71,8 +73,13 @@ func TestEnsureDetachedServiceKillsStaleThenLaunchesAndAwaits(t *testing.T) {
 	}
 	// The stale kill and the residue cleanup must precede the fresh launch, or
 	// the stale process keeps the socket/port the launch needs (#343).
-	if want := []string{"kill", "cleanup", "launch"}; !slices.Equal(sequence, want) {
-		t.Errorf("restart sequence = %v, want %v", sequence, want)
+	if diff := cmp.Diff([]string{"kill", "cleanup", "launch"}, sequence); diff != "" {
+		t.Errorf(
+			"restart sequence = %v, want %v (-want +got):\n%s",
+			sequence,
+			[]string{"kill", "cleanup", "launch"},
+			diff,
+		)
 	}
 	if !stale.DidKill {
 		t.Error("the stale service job was not killed before the launch")
@@ -89,6 +96,48 @@ func TestEnsureDetachedServiceKillsStaleThenLaunchesAndAwaits(t *testing.T) {
 	}
 	if !slices.Contains(ui.VerboseCalls, "ready") {
 		t.Errorf("verbose calls = %v, want the ready note", ui.VerboseCalls)
+	}
+}
+
+// TestEnsureDetachedServicePreCheckErrorAbortsWithoutStopping pins that a
+// pre-check refusal (such as an incompatible helper) returns before preparing,
+// killing, cleaning up, or replacing the running service.
+func TestEnsureDetachedServicePreCheckErrorAbortsWithoutStopping(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantErr := errors.New("unsupported helper")
+	calls := &[]msbtest.MockDetachedCall{}
+	stale := &msbtest.MockJob{}
+	cleanupCalled := false
+	sb := &msbtest.MockSandbox{
+		ExecDetachedCalls: calls,
+		Jobs:              []msb.JobInfo{{ID: "stale", Command: []string{"dockerd"}}},
+		GetJobFn:          func(context.Context, string) (msb.Job, error) { return stale, nil },
+	}
+	service := testDetachedService()
+	service.preCheckProbe = func(context.Context) (bool, string, error) {
+		return false, "", wantErr
+	}
+	service.launchArgs = func(context.Context) ([]string, string, error) {
+		t.Fatal("a pre-check refusal must not prepare a launch")
+		return nil, "", nil
+	}
+	service.cleanup = func(context.Context) error {
+		cleanupCalled = true
+		return nil
+	}
+
+	err := ensureDetachedService(context.Background(), sb, &ui, service)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ensureDetachedService() = %v, want %v", err, wantErr)
+	}
+	if stale.DidKill {
+		t.Error("a pre-check refusal must not kill the running service")
+	}
+	if cleanupCalled {
+		t.Error("a pre-check refusal must not clean up the running service")
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want none", *calls)
 	}
 }
 

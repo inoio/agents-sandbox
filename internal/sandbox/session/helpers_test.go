@@ -59,18 +59,19 @@ type errWithResultSandbox struct {
 	err error
 }
 
-func (s errWithResultSandbox) Shell(
+func (s errWithResultSandbox) Exec(
 	context.Context,
 	string,
+	[]string,
 	msb.ExecRequest,
 ) (msb.ShellResult, error) {
 	return s.out, s.err
 }
 
-// canceledContextSandbox models the real SDK's Shell, which aborts on a canceled
-// context (exec.go/ffi.go: `case <-ctx.Done(): return ctx.Err()`). A plain
-// MockSandbox ignores ctx, so it cannot reproduce the serve-only exit path where
-// the reaper's context is already canceled.
+// canceledContextSandbox models the real SDK's Shell and Exec, which abort on a
+// canceled context (exec.go/ffi.go: `case <-ctx.Done(): return ctx.Err()`). A
+// plain MockSandbox ignores ctx, so it cannot reproduce the serve-only exit path
+// where the reaper's context is already canceled.
 type canceledContextSandbox struct {
 	msb.Sandbox
 }
@@ -84,6 +85,18 @@ func (s canceledContextSandbox) Shell(
 		return nil, err
 	}
 	return s.Sandbox.Shell(ctx, command, req)
+}
+
+func (s canceledContextSandbox) Exec(
+	ctx context.Context,
+	command string,
+	args []string,
+	req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.Sandbox.Exec(ctx, command, args, req)
 }
 
 // nonAttachAgent implements agent.Agent but not agent.AttachRunner, so

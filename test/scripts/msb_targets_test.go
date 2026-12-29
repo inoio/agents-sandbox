@@ -109,7 +109,12 @@ func TestMsbTargets(t *testing.T) {
 			"gotest.tools/gotestsum@",
 			// Quoted, so a filename with a space stays one argument.
 			`--jsonfile "journeys-attempt-1.json"`,
-			"--format testdox",
+			// A terminal keeps the readable per-test sentences; a capture gets
+			// one line per package plus failed test output.
+			"-t 1",
+			"format=testdox",
+			"format=pkgname-and-test-fails",
+			`--format "$format"`,
 			"-tags msb",
 		} {
 			if !strings.Contains(output, want) {

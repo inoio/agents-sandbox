@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestGooseDiagnosticsReadsTheNewestLogFile(t *testing.T) {
@@ -47,10 +49,9 @@ func TestGooseCoreSessionReachesTheStubAndResumesTheNewestSession(t *testing.T) 
 		t.Errorf("goose ResumeHolder = %d, want 2: its resume picks the most recently created session",
 			harness.Drive.ResumeHolder)
 	}
-	if !slices.Equal(harness.Drive.ResumeArgs, []string{"session", "--resume", "--history"}) {
+	if diff := cmp.Diff([]string{"session", "--resume", "--history"}, harness.Drive.ResumeArgs); diff != "" {
 		t.Fatalf(
-			"goose ResumeArgs = %v, want session --resume --history so the restored message shows",
-			harness.Drive.ResumeArgs,
+			"goose ResumeArgs (-want +got):\n%s (want session --resume --history so the restored message shows)", diff,
 		)
 	}
 }

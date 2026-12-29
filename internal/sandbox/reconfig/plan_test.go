@@ -3,9 +3,10 @@ package reconfig
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -735,8 +736,8 @@ func TestPlanReconfigLiveModificationTiers(t *testing.T) {
 			for _, change := range plan.Changes {
 				labels = append(labels, change.Label)
 			}
-			if !slices.Equal(labels, tc.wantLabels) {
-				t.Errorf("change labels = %v, want %v", labels, tc.wantLabels)
+			if diff := cmp.Diff(tc.wantLabels, labels); diff != "" {
+				t.Errorf("change labels = %v, want %v (-want +got):\n%s", labels, tc.wantLabels, diff)
 			}
 			for _, change := range plan.Changes {
 				if change.Label == changeLabelEnv || change.Label == changeLabelBindMounts {
@@ -745,8 +746,13 @@ func TestPlanReconfigLiveModificationTiers(t *testing.T) {
 					}
 				}
 			}
-			if !slices.Equal(plan.NewSessionAgentConfig, tc.wantNewSession) {
-				t.Errorf("NewSessionAgentConfig = %v, want %v", plan.NewSessionAgentConfig, tc.wantNewSession)
+			if diff := cmp.Diff(tc.wantNewSession, plan.NewSessionAgentConfig); diff != "" {
+				t.Errorf(
+					"NewSessionAgentConfig = %v, want %v (-want +got):\n%s",
+					plan.NewSessionAgentConfig,
+					tc.wantNewSession,
+					diff,
+				)
 			}
 		})
 	}
@@ -1633,8 +1639,13 @@ func TestSettingChangeShowsTheEntriesThatChanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := settingChange("label", "values changed", tc.diff)
-			if got.Label != "label" || !slices.Equal(got.Details, tc.want) {
-				t.Errorf("settingChange = %+v, want label with details %q", got, tc.want)
+			if got.Label != "label" || cmp.Diff(tc.want, got.Details) != "" {
+				t.Errorf(
+					"settingChange = %+v, want label with details %q (-want +got):\n%s",
+					got,
+					tc.want,
+					cmp.Diff(tc.want, got.Details),
+				)
 			}
 		})
 	}
@@ -1740,8 +1751,14 @@ func assertChange(t *testing.T, plan *Plan, want Change) {
 	t.Helper()
 	for _, change := range plan.Changes {
 		if change.Label == want.Label {
-			if change.Old != want.Old || change.New != want.New || !slices.Equal(change.Details, want.Details) {
-				t.Errorf("change %q = %+v, want %+v", want.Label, change, want)
+			if change.Old != want.Old || change.New != want.New || cmp.Diff(want.Details, change.Details) != "" {
+				t.Errorf(
+					"change %q = %+v, want %+v (-want +got):\n%s",
+					want.Label,
+					change,
+					want,
+					cmp.Diff(want.Details, change.Details),
+				)
 			}
 			return
 		}

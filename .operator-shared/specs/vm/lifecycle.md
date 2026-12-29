@@ -215,6 +215,10 @@ failure/cancellation keeps the `built` marker, writing no offered mark either wa
 `--no-rebuild` keeps its reuse path for a helper-compatible current image. Only an explicit don't-offer choice returns an offered mark, persisted later in
 `ensure-image`. See `specs/runner-image/image-build.md`.
 
+**Host-copy question.** `ensure-image` ends by settling an earlier host copy on the home volume
+(`specs/configuration/drop-in-provisioning.md`), which may replace the home volume and remove the stopped project VM
+before `plan-reconfig`, which then plans for a project without a VM.
+
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the
 per-key build lock and fails closed on an inspection error) only when the disposition is `now` and the plan still
 needs a build; the absent-image target was already materialized by `plan-image`, and `background`/`keep` keep the

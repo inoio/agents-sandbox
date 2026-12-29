@@ -75,7 +75,7 @@ password, are printed as `<credentials>`; fill them in again.
 | `--port` | `-p` | `[]` | Publish a VM port on the host loopback: `<port>` or `<host>:<guest>` (TCP only, e.g. `3000` or `8080:3000`); comma-separated or repeated. Opt-in — no ports are published by default. Applied at VM creation; a change triggers recreation. Also settable via the `ports:` config key and `AGENTS_SANDBOX_PORTS`. See [Networking]({% link configuration/networking.md %}#published-ports). |
 | `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
 | `--learn` | — | `false` | Start an [experimental learning session]({% link learn-your-setup.md %}#learn-from-a-session) directly, without any setting. |
-| `--setup` | — | `false` | Reopen the [setup menu]({% link learn-your-setup.md %}#reopen-the-setup-menu), even after a previous decision. Requires an interactive run with the experimental learn gate enabled. Cannot be combined with `--learn`. |
+| `--setup` | — | `false` | Reopen the [setup menu]({% link learn-your-setup.md %}#reopen-the-setup-menu), even after a previous decision. Activates learn mode for that run without `experimental.learn-mode`. Requires an interactive run. Cannot be combined with `--learn`. |
 | `--notify`     | —     | `off`     | Notification channels: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Session status comes from `opencode2`, `claude-code`, `codex`, `grok-build`, `kimi-code`, `mistral-vibe` and `qwen-code`; with any other agent the channels carry what [`notify-send` in the sandbox]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) sends. |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
@@ -565,7 +565,7 @@ config dirs (primary):
 
 One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading its legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
 
-Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings), `skipped` (a file of the config-file family, not copied because snippets exist), or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
+Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings unless that path or its recorded base is covered by a configured bind mount), `skipped` (a file of the config-file family, not copied because snippets exist), or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
 
 #### config provision [name]
 
@@ -628,7 +628,8 @@ agents-sandbox config home
 
 #### config learn
 
-Review a saved learning session for this checkout.
+Review a saved learning session for this checkout, such as one you left with **Later** at the learn exit question. See
+[what a run before the review changes]({% link learn-your-setup.md %}#run-the-agent-before-you-review).
 
 ```console
 agents-sandbox config learn
@@ -643,7 +644,8 @@ that launcher. Without a terminal the command saves nothing; for a reviewable se
 command that reviews it instead. If the review's home volume is unresolved or missing, the command keeps the session and
 tells you how to resolve the home in a normal run before retrying. The pending session suppresses first-run setup while the
 normal run resolves the home. A review is available again when its home is restored as the project's current home.
-A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
+The review ends the session, even if you
+accept nothing. A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
 is gone, the review covers the agent's home only.
 
 This command is experimental and needs no setting. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).

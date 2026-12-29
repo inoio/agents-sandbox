@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -24,8 +26,8 @@ func TestParseSecretSpecLegacyCreatesEntry(t *testing.T) {
 
 	specs := ParseSecretSpecLegacy(path, &testUI)
 	want := map[string]SecretSpec{"FOO": {Value: "bar", Hosts: []string{"example.org"}}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("ParseSecretSpecLegacy = %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("ParseSecretSpecLegacy = %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -139,8 +141,8 @@ func TestParseSecretSpecYAML(t *testing.T) {
 
 	specs := ParseSecretSpecYAML(path, &testUI)
 	want := map[string]SecretSpec{"FOO": {Value: "a@b@c", Host: "gw.example"}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -151,8 +153,8 @@ func TestParseSecretSpecYAMLJSON(t *testing.T) {
 
 	specs := ParseSecretSpecYAML(path, &testUI)
 	want := map[string]SecretSpec{"FOO": {Value: "a@b", Hosts: []string{"h1", "h2"}}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -217,8 +219,8 @@ func TestParseSecretSpecYAMLAllowAnyHostDangerous(t *testing.T) {
 
 	specs := ParseSecretSpecYAML(path, &testUI)
 	want := map[string]SecretSpec{"DANGER": {Value: "x", AllowAnyHostDangerous: true}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -328,8 +330,8 @@ func TestMergeSecretSpecsLaterWins(t *testing.T) {
 		"K": {Value: "yaml", Host: "b"},
 		"J": {Value: "only-yaml"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -354,18 +356,18 @@ func TestMergeSecretSpecsDoesNotMutateArguments(t *testing.T) {
 
 	got := MergeSecretSpecs(first, second)
 
-	if !reflect.DeepEqual(first, firstBefore) {
-		t.Errorf("first argument mutated: got %#v, want %#v", first, firstBefore)
+	if diff := cmp.Diff(firstBefore, first); diff != "" {
+		t.Errorf("first argument mutated: got %#v, want %#v (-want +got):\n%s", first, firstBefore, diff)
 	}
-	if !reflect.DeepEqual(second, secondBefore) {
-		t.Errorf("second argument mutated: got %#v, want %#v", second, secondBefore)
+	if diff := cmp.Diff(secondBefore, second); diff != "" {
+		t.Errorf("second argument mutated: got %#v, want %#v (-want +got):\n%s", second, secondBefore, diff)
 	}
 	want := map[string]SecretSpec{
 		"K": {Value: "yaml", Host: "b.example"},
 		"J": {Value: "only-second"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("MergeSecretSpecs = %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("MergeSecretSpecs = %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -375,8 +377,8 @@ func TestMergeSecretSpecsSingleMapReturnsCopy(t *testing.T) {
 	got := MergeSecretSpecs(arg)
 	delete(got, "K")
 
-	if !reflect.DeepEqual(arg, map[string]SecretSpec{"K": {Value: "only"}}) {
-		t.Errorf("mutating the result changed the argument: %#v", arg)
+	if diff := cmp.Diff(map[string]SecretSpec{"K": {Value: "only"}}, arg); diff != "" {
+		t.Errorf("mutating the result changed the argument: %#v (-want +got):\n%s", arg, diff)
 	}
 }
 
@@ -489,8 +491,8 @@ func TestParseSecretSpecLegacyValueOnly(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	specs := ParseSecretSpecLegacy(path, &testUI)
 	want := map[string]SecretSpec{"FOO": {Value: "val", Hosts: []string{"h.example"}}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -567,8 +569,8 @@ func TestParseSecretSpecLegacyValueWithAtAtEnd(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	specs := ParseSecretSpecLegacy(path, &testUI)
 	want := map[string]SecretSpec{"FOO": {Value: "value@", Hosts: []string{"h.example"}}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -599,8 +601,8 @@ func TestBuildSecretsFromSpecsForwardsEverySecretPlaceholder(t *testing.T) {
 		t.Fatalf("expected 2 secrets, got %d", len(secrets))
 	}
 	for _, secret := range secrets {
-		if !slices.Equal(secret.Passthrough, []string{"*"}) {
-			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		if diff := cmp.Diff([]string{"*"}, secret.Passthrough, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s Passthrough = %v, want [*] (-want +got):\n%s", secret.EnvVar, secret.Passthrough, diff)
 		}
 	}
 }
@@ -619,8 +621,8 @@ func TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor(t *testing.T
 		t.Fatalf("expected 2 secrets, got %d", len(secrets))
 	}
 	for _, secret := range secrets {
-		if !slices.Equal(secret.Passthrough, []string{"*"}) {
-			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		if diff := cmp.Diff([]string{"*"}, secret.Passthrough, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s Passthrough = %v, want [*] (-want +got):\n%s", secret.EnvVar, secret.Passthrough, diff)
 		}
 	}
 	warnings := strings.Join(testUI.WarnCalls, "\n")
@@ -668,8 +670,8 @@ func TestParseSecretSpecYAMLHeaderFields(t *testing.T) {
 	want := map[string]SecretSpec{"FOO": {
 		Value: "x", Host: "h.example", HeaderFields: []string{"X-Api-Key", "Authorization"},
 	}}
-	if !reflect.DeepEqual(specs, want) {
-		t.Errorf("got %#v, want %#v", specs, want)
+	if diff := cmp.Diff(want, specs); diff != "" {
+		t.Errorf("got %#v, want %#v (-want +got):\n%s", specs, want, diff)
 	}
 }
 
@@ -682,8 +684,16 @@ func TestBuildSecretsFromSpecsHeaderFieldsScoped(t *testing.T) {
 	if len(secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d", len(secrets))
 	}
-	if !slices.Equal(secrets[0].Substitution.HeaderFields, []string{"authorization", "x-api-key"}) {
-		t.Errorf("HeaderFields = %v, want [authorization x-api-key]", secrets[0].Substitution.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"authorization", "x-api-key"},
+		secrets[0].Substitution.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"HeaderFields = %v, want [authorization x-api-key] (-want +got):\n%s",
+			secrets[0].Substitution.HeaderFields,
+			diff,
+		)
 	}
 }
 
@@ -724,8 +734,16 @@ func TestBuildSecretsFromSpecsHeaderFieldsCanonical(t *testing.T) {
 	if len(secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d", len(secrets))
 	}
-	if !slices.Equal(secrets[0].Substitution.HeaderFields, []string{"authorization", "x-api-key"}) {
-		t.Errorf("HeaderFields = %v, want [authorization x-api-key]", secrets[0].Substitution.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"authorization", "x-api-key"},
+		secrets[0].Substitution.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"HeaderFields = %v, want [authorization x-api-key] (-want +got):\n%s",
+			secrets[0].Substitution.HeaderFields,
+			diff,
+		)
 	}
 }
 
@@ -756,8 +774,8 @@ func TestNormalizeHeaderFields(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := normalizeHeaderFields(tt.in)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("normalizeHeaderFields(%v) = %v, want %v", tt.in, got, tt.want)
+			if diff := cmp.Diff(tt.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("normalizeHeaderFields(%v) = %v, want %v (-want +got):\n%s", tt.in, got, tt.want, diff)
 			}
 			if tt.want == nil && got != nil {
 				t.Errorf("normalizeHeaderFields(%v) = %v, want nil (all-headers default)", tt.in, got)

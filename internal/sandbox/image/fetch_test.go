@@ -7,29 +7,61 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
-// TestDefaultAgentVersionResolverWithoutUpgradeCheckerKeepsTheRequestedVersion
+// TestNewAgentVersionResolverWithoutUpgradeCheckerKeepsTheRequestedVersion
 // pins that an agent with no UpgradeChecker resolves to exactly what was
 // requested, including nothing.
-func TestDefaultAgentVersionResolverWithoutUpgradeCheckerKeepsTheRequestedVersion(t *testing.T) {
+func TestNewAgentVersionResolverWithoutUpgradeCheckerKeepsTheRequestedVersion(t *testing.T) {
+	resolver := NewAgentVersionResolver(DefaultLatestReleaseLookup)
 	for _, requested := range []string{"", "1.2.3"} {
-		got, err := DefaultAgentVersionResolver(context.Background(), plainAgent{}, requested)
+		got, err := resolver(context.Background(), plainAgent{}, requested)
 		if err != nil {
-			t.Fatalf("DefaultAgentVersionResolver(%q): %v", requested, err)
+			t.Fatalf("resolver(%q): %v", requested, err)
 		}
 		if got != requested {
-			t.Errorf("DefaultAgentVersionResolver(%q) = %q, want the requested version", requested, got)
+			t.Errorf("resolver(%q) = %q, want the requested version", requested, got)
 		}
 	}
 }
 
 // The agent's own UpgradeChecker must drive the resolved version, not opencode's.
-func TestDefaultAgentVersionResolverUsesTheAgentsOwnChecker(t *testing.T) {
-	got, err := DefaultAgentVersionResolver(context.Background(), fakeUpgradeAgent{latest: "7.7.7"}, "")
+func TestNewAgentVersionResolverUsesTheAgentsOwnChecker(t *testing.T) {
+	resolver := NewAgentVersionResolver(DefaultLatestReleaseLookup)
+	got, err := resolver(context.Background(), fakeUpgradeAgent{latest: "7.7.7"}, "")
 	if err != nil {
 		t.Fatalf("resolveAgentVersion error: %v", err)
 	}
 	if got != "7.7.7" {
 		t.Errorf("resolveAgentVersion = %q, want the fake agent's latest 7.7.7", got)
+	}
+}
+
+func TestNewAgentVersionResolverShortCircuitsRequestedVersion(t *testing.T) {
+	lookupCalls := 0
+	resolver := NewAgentVersionResolver(func(context.Context, agent.Agent) (string, error) {
+		lookupCalls++
+		return "latest", nil
+	})
+
+	got, err := resolver(context.Background(), plainAgent{}, "1.2.3")
+	if err != nil {
+		t.Fatalf("resolver(requested=1.2.3): %v", err)
+	}
+	if got != "1.2.3" {
+		t.Errorf("resolver(requested=1.2.3) = %q, want the requested 1.2.3", got)
+	}
+	if lookupCalls != 0 {
+		t.Errorf("lookup calls = %d, want 0 when a requested version is set", lookupCalls)
+	}
+
+	got, err = resolver(context.Background(), plainAgent{}, "")
+	if err != nil {
+		t.Fatalf("resolver(requested=\"\"): %v", err)
+	}
+	if got != "latest" {
+		t.Errorf("resolver(requested=\"\") = %q, want the sentinel lookup's latest", got)
+	}
+	if lookupCalls != 1 {
+		t.Errorf("lookup calls = %d, want 1 when no version is requested", lookupCalls)
 	}
 }
 

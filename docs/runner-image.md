@@ -144,10 +144,13 @@ or disk raise, config, or mount change), and the rebuilt image is adopted when a
 attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
 the background choice is omitted so you are never promised a second build.
 
-A current image that predates the guest helper's filesystem verbs cannot be kept: fresh-home prefill or rootless Docker
-setup would fail before a background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
+A current image that lacks the guest helper capability this release requires (filesystem verbs, Unix-socket HTTP
+probes, and JSON-array counting) cannot be kept: fresh-home prefill or rootless Docker setup would fail before a
+background task starts. Such an image always rebuilds now (unless `--no-rebuild` rejects its
 reuse with rebuild guidance); background is ineligible and skip is not offered, including in the upgrade dialog. A
-retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance.
+retained pre-helper VM that cannot be recreated yet stops before provisioning writes with recreation guidance. A retained
+VM whose helper predates Unix-socket HTTP probes stops Docker setup with recreation guidance instead of stopping its
+working engine.
 
 The `image.rebuild` setting controls stale-image causes:
 
@@ -302,17 +305,20 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   at its stable path `/opt/agents-sandbox/staged-plugins/docker-compose`. Compose is opt-in; see
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
-  base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay), the post-session disk probe (`disk`, using `statfs`), the in-VM link opener (`open`), and its direct-argv
-  filesystem operations (mode and ownership changes, directory creation, and symlink replacement for home provisioning,
-  rootless Docker preparation, and home-volume copies). The runner copies the binary to
-  `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links `/usr/local/bin/xdg-open`, `x-www-browser`, and
-  `sensible-browser` to it, and enforces a root-owned, dev-unwritable, dev-traversable ancestor chain after your
-  Dockerfile body runs. The launcher invokes the binary by absolute path, and the shim names dispatch to the `open`
-  verb without a shell or guest coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`,
-  `mv`, `rm`, `od`, `tr`, `wc`, or `sleep` for these features. A VM retained from a released pre-helper image falls
-  back to its legacy `curl` path for HTTP and SSE calls; its filesystem setup requires a rebuilt image, and its disk
-  probe is absent, so disk-pressure detection degrades until the image is rebuilt. Only released images are supported
+  base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, host-opener callback
+  replay, and the Docker API queries for dockerd readiness and running containers), the post-session disk probe
+  (`disk`, using `statfs`), the in-VM link opener (`open`), and its direct-argv filesystem operations (mode and ownership
+  changes, directory creation, and symlink replacement for home provisioning, rootless Docker preparation, and
+  home-volume copies). The runner copies the binary to `/opt/agents-sandbox/libexec/agents-sandbox-guest`, links
+  `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to it, and enforces a root-owned, dev-unwritable,
+  dev-traversable ancestor chain after your Dockerfile body runs. The launcher probes the Docker engine over its Unix
+  socket through the helper's `http` verb, so it does not run the guest `docker` CLI on its own path. The launcher
+  invokes the binary by absolute path, and the shim names dispatch to the `open` verb without a shell or guest
+  coreutils, so a custom base needs no `curl`, `df`, `chmod`, `chown`, `mkdir`, `ln`, `mv`, `rm`, `od`, `tr`, `wc`, or
+  `sleep` for these features. A VM retained from a released pre-helper image falls back to its legacy `curl` path for
+  HTTP and SSE calls (with `--unix-socket` for the Docker probes); its filesystem setup requires a rebuilt image, and
+  its disk probe is absent, so disk-pressure detection degrades until the image is rebuilt. Only released images are
+  supported
   as retained images: an image built from an unreleased snapshot that carried the helper at the old
   `/opt/agents-sandbox/bin/agents-sandbox-guest` path is not supported and must be rebuilt; `--no-rebuild` rejects
   reusing a pre-helper image. The retained-image curl fallback is deprecated and eligible for removal in 0.10.0.
@@ -381,7 +387,7 @@ stage the runner builds on, while the node, agent, docker, buildx, compose, and 
 independent of your image. For a custom base, the earlier build stages in your project Dockerfile are kept before the
 base stage. The custom base must meet these requirements:
 
-- **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
+- **shadow-utils** providing `groupadd` and `useradd`, plus `id` (used to create the `dev` user).
 - **`/bin/sh` unconditionally, and `sh` on `PATH`** — `/bin/sh` is the launcher's default shell for its commands and the
   interpreter for its `#!/bin/sh` scripts, and it is the fallback for shebang-less hooks and for a non-session login
   shell such as `nologin`. The volume scripts run `sh -c`, so `sh` must also resolve on `PATH`. Both are checked after
@@ -407,10 +413,12 @@ base stage. The custom base must meet these requirements:
 - **For Docker only**: the runtime prerequisites `iptables`, `git`, `ps`, and `xz`, plus what the rootless engine needs:
   `newuidmap` and `newgidmap` (Debian/Ubuntu package `uidmap`, Fedora `shadow-utils`), `slirp4netns`, and `ip`
   (`iproute2`). These are checked after your Dockerfile body runs, so they may be installed in the body or an earlier
-  stage. If one is missing, the build fails and names the missing package. The engine and plugin downloads run on the
-  tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
-  prerequisite. A working buildx or Compose plugin your base or body already provides in
-  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under `/opt/agents-sandbox/bin`;
+  stage. If one is missing, the build fails and names the missing package. The adoption step also uses `cat` and
+  `grep` to record the engine source and update `/etc/subuid` and `/etc/subgid`, so the base must provide those too.
+  The engine and plugin downloads run on the tool base, so docker adds no `curl` or `tar` requirement of its own, and
+  an enabled Compose plugin adds no base prerequisite. A working buildx or Compose plugin your base or body already
+  provides in `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under
+  `/opt/agents-sandbox/bin`;
   working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
   `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
   volume would hide that base file at runtime.
@@ -427,7 +435,8 @@ base stage. The custom base must meet these requirements:
   stage that installs it is discarded, so the base must provide it — `libatomic1` on Debian/Ubuntu, `libatomic` on
   Fedora/RHEL. It is resolved with `ldconfig` after your Dockerfile body runs, located from `PATH` or the standard sbin
   directories, so it may be installed in the body and a narrowed `PATH` does not hide an installed library, and a missing
-  library fails the build naming it. The check is skipped on musl bases.
+  library fails the build naming it. The check uses `getconf`, `ldconfig`, and `grep`; a missing `ldconfig` fails with a
+  hint to install `libc-bin`, and the check is skipped on musl bases or when `getconf` is absent.
 - **For `kimi-code`**: the shared libraries `libstdc++.so.6` and `libgcc_s.so.1`, which the `kimi` binary's embedded
   Node.js links on glibc — `libstdc++6` and `libgcc-s1` on Debian/Ubuntu, `libstdc++` and `libgcc` on Fedora/RHEL. Most
   glibc bases already carry both. They are verified the same way as hermes's library.
@@ -441,7 +450,10 @@ base stage. The custom base must meet these requirements:
 
 The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
 (`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
-base needs no shell or guest coreutils for `xdg-open` at runtime either.
+base needs no shell or guest coreutils for `xdg-open` at runtime either. The Docker engine's readiness and
+running-container probes query the Docker API over `/var/run/docker.sock` through the helper's `http` verb, so they do
+not depend on the guest `docker` CLI. The running-container probe counts the JSON array inside the guest helper, so
+container summaries stay in the VM; the deprecated pre-helper `curl` fallback omits that best-effort warning.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**
@@ -616,9 +628,10 @@ FROM ubuntu:24.04
 # A base using Docker's default shell must already provide /bin/sh before this
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
-# base. Home provisioning, rootless Docker preparation, volume copies, and
-# runner-image setup use the bundled guest helper; the host-opener shim and
-# msb-trust chrome still need mkdir (see the custom-base requirements above).
+# base. Home provisioning, rootless Docker preparation, volume copies,
+# runner-image setup, and the launcher's Docker API probes use the bundled
+# guest helper; msb-trust chrome still needs mkdir
+# (see the custom-base requirements above).
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 

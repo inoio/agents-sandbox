@@ -119,6 +119,37 @@ func TestReviewImportNamesTheSecretsASettingStores(t *testing.T) {
 	require.Empty(t, namedSetting(t, result, "model").Secrets)
 }
 
+func TestWriteBackSettingHidesAStoredHostThatIsACredential(t *testing.T) {
+	t.Parallel()
+	const credential = "zqxwvutsrqp"
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"provider":{"p":{"options":{"apiKey":"other-key","baseURL":"https://api.example.com"}}}}`), 1<<20)
+	require.NoError(t, err)
+	secret := HeaderSecret{
+		Path: []string{"provider", "p", "options", "apiKey"}, Host: credential,
+	}
+	texts := &lineTexts{
+		files:   map[string][]byte{},
+		secrets: []string{credential},
+		stored:  map[string][]HeaderSecret{unitJSONC: {secret}},
+		unnamed: 0,
+	}
+	part := settingPart{
+		paths:  [][]string{{"provider", "p"}},
+		nodes:  []*configdecode.TransferValue{lookupMember(document, "provider", "p")},
+		effect: harmless, leftOut: "", mcpServer: "",
+	}
+	setting := unitSetting{file: unitJSONC, document: document, part: part}
+	//exhaustruct:ignore // describeWriteBack fills the fields it renders
+	line := ImportSetting{}
+
+	texts.describeWriteBack(&line, setting)
+
+	require.Len(t, line.Secrets, 1)
+	require.Equal(t, secret.Path, line.Secrets[0].Path)
+	require.Empty(t, line.Secrets[0].Host)
+}
+
 func TestReviewImportNamesWhatTakingASettingOverAuthorizes(t *testing.T) {
 	t.Parallel()
 	result := review(t, claudeCodeTransferPolicy(), claudeSettings(
@@ -270,6 +301,13 @@ func TestReviewImportHidesAShortStoredSecretWhereverItStands(t *testing.T) {
 	for _, setting := range result.Settings {
 		require.NotContains(t, setting.Name+setting.Shown+setting.Value, "tiny")
 	}
+}
+
+func TestLineTextHidesAComposedNameThatHoldsACredential(t *testing.T) {
+	t.Parallel()
+	texts := &lineTexts{secrets: []string{"provider.anthropic"}}
+
+	require.Equal(t, "entry 1", texts.name([]string{"provider", "anthropic", "options", "apiKey"}))
 }
 
 func TestReviewImportHidesSecretsInNamesAndNumbers(t *testing.T) {

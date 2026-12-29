@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -24,6 +26,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -122,6 +125,7 @@ func TestFindingsPassTheStrictSwitchToTheSecretFindings(t *testing.T) {
 		ReadBack: readback.ReadBack{Static: []readback.Credential{{
 			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
 			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example.com"},
+			Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 		}}},
 	}
 
@@ -155,8 +159,8 @@ func TestFindingsSecretFromConfigEntryFallback(t *testing.T) {
 	if write.Secret() == nil {
 		t.Fatal("the finding carries no secret write")
 	}
-	if !slices.Equal(write.Secret().Hosts, []string{"api.openai.com"}) {
-		t.Errorf("secret hosts = %v, want [api.openai.com]", write.Secret().Hosts)
+	if diff := cmp.Diff([]string{"api.openai.com"}, write.Secret().Hosts, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("secret hosts = %v, want [api.openai.com] (-want +got):\n%s", write.Secret().Hosts, diff)
 	}
 }
 
@@ -246,6 +250,35 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 	if strings.Contains(string(written.Content), secret) {
 		t.Errorf("managed config = %q, want no secret value", written.Content)
 	}
+}
+
+func TestAnalysisFindingsPassSelectedPartsToStrictWriteBack(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	paths := configpaths.Get()
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o700))
+	testutil.WriteFile(t, home, configPath, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+
+	findings := findingsOf(t, Analysis{
+		Agent: "opencode2", Paths: paths, Slug: "proj", Home: home, StrictTransfer: true,
+		ManagedBaseline: testBaseline(t, `{}`), ManagedBaselineMembers: []string{},
+		SelectedParts: &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+			Paths: [][]string{{"compaction", "buffer"}},
+		}}},
+	}, &termiotest.Mock{})
+
+	var managed *analyser.ManagedConfigWrite
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if config := write.ManagedConfig(); config != nil {
+				managed = config
+			}
+		}
+	}
+	require.NotNil(t, managed, "the selected setting is saved through the shared Analysis path")
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(managed.Content))
+	require.NotContains(t, string(managed.Content), "auto")
 }
 
 // TestFindingsMovesAQwenAuthKey drives the real qwen settings shape end to end:
@@ -504,8 +537,13 @@ func TestSummarizeCountsServicesDeniedAndKeys(t *testing.T) {
 	if summary.ServicesReached != 1 {
 		t.Errorf("ServicesReached = %d, want 1 (the blank host is skipped)", summary.ServicesReached)
 	}
-	if want := []string{"blocked.example", "denied.example"}; !slices.Equal(summary.Denied, want) {
-		t.Errorf("Denied = %v, want %v sorted", summary.Denied, want)
+	if diff := cmp.Diff([]string{"blocked.example", "denied.example"}, summary.Denied); diff != "" {
+		t.Errorf(
+			"Denied = %v, want %v sorted (-want +got):\n%s",
+			summary.Denied,
+			[]string{"blocked.example", "denied.example"},
+			diff,
+		)
 	}
 	if summary.KeysUsed != 1 {
 		t.Errorf("KeysUsed = %d, want 1 (only the applied, non-removing secret)", summary.KeysUsed)
@@ -638,8 +676,13 @@ func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{".kimi-code/credentials/*.json"}; !slices.Equal(summary.Undetermined, want) {
-		t.Errorf("Undetermined = %v, want %v", summary.Undetermined, want)
+	if diff := cmp.Diff([]string{".kimi-code/credentials/*.json"}, summary.Undetermined); diff != "" {
+		t.Errorf(
+			"Undetermined = %v, want %v (-want +got):\n%s",
+			summary.Undetermined,
+			[]string{".kimi-code/credentials/*.json"},
+			diff,
+		)
 	}
 }
 

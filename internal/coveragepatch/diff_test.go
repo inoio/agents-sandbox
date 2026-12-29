@@ -3,6 +3,9 @@ package coveragepatch
 import (
 	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func TestParseAddedLinesQuotedPathAndMalformedHeader(t *testing.T) {
@@ -136,8 +139,8 @@ new file mode 100644
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 	if _, ok := got["README.md"]; ok {
@@ -184,8 +187,8 @@ func TestParseAddedLinesMultiFileWithoutDiffGitAndAddedPlusLines(t *testing.T) {
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }
@@ -208,8 +211,8 @@ diff --git a/two.go b/two.go
 	if len(got) != len(want) {
 		t.Fatalf("files = %v, want %v", got, want)
 	}
-	if !slices.Equal(got["one.go"], want["one.go"]) {
-		t.Errorf("added lines for one.go = %v, want %v", got["one.go"], want["one.go"])
+	if diff := cmp.Diff(want["one.go"], got["one.go"]); diff != "" {
+		t.Errorf("added lines for one.go = %v, want %v (-want +got):\n%s", got["one.go"], want["one.go"], diff)
 	}
 }
 
@@ -229,8 +232,8 @@ func TestParseAddedLinesSortsAndDeduplicates(t *testing.T) {
 `
 	got := ParseAddedLines([]byte(diff))
 	want := []int{1, 2, 5}
-	if !slices.Equal(got["a.go"], want) {
-		t.Errorf("added lines = %v, want %v", got["a.go"], want)
+	if diff := cmp.Diff(want, got["a.go"]); diff != "" {
+		t.Errorf("added lines = %v, want %v (-want +got):\n%s", got["a.go"], want, diff)
 	}
 }
 
@@ -285,8 +288,8 @@ rename to new.go
 +func added() {}
 `
 	got := ParseAddedLines([]byte(modifiedRename))
-	if len(got) != 1 || !slices.Equal(got["new.go"], []int{2}) {
-		t.Errorf("modified rename added lines = %v, want new.go [2]", got)
+	if diff := cmp.Diff(map[string][]int{"new.go": {2}}, got); diff != "" {
+		t.Errorf("modified rename added lines (-want +got):\n%s", diff)
 	}
 	if _, ok := got["old.go"]; ok {
 		t.Errorf("modified rename reported old path: %v", got)
@@ -308,8 +311,8 @@ diff --git a/b.go b/b.go
 +package b
 `
 	got := ParseAddedLines([]byte(diff))
-	if len(got) != 2 || !slices.Equal(got["a.go"], []int{1}) || !slices.Equal(got["b.go"], []int{1}) {
-		t.Errorf("added lines = %v, want a.go [1] and b.go [1]", got)
+	if diff := cmp.Diff(map[string][]int{"a.go": {1}, "b.go": {1}}, got); diff != "" {
+		t.Errorf("added lines (-want +got):\n%s", diff)
 	}
 }
 
@@ -351,8 +354,8 @@ func TestParseAddedLinesContextLineEndsHunkBeforeNextFileWithoutDiffHeader(t *te
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }
@@ -380,8 +383,8 @@ func TestParseAddedLinesHunkEndsBeforeNextFileWithoutDiffHeader(t *testing.T) {
 		t.Fatalf("files = %v, want %v", got, want)
 	}
 	for path, lines := range want {
-		if !slices.Equal(got[path], lines) {
-			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		if diff := cmp.Diff(lines, got[path], cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("added lines for %s = %v, want %v (-want +got):\n%s", path, got[path], lines, diff)
 		}
 	}
 }

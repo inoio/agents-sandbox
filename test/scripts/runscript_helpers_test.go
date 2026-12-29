@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -56,7 +57,7 @@ func RunDevtool(tb testing.TB, dir string, extraEnv map[string]string, args ...s
 	cmd := exec.CommandContext(context.Background(), devtoolBinary(tb), args...)
 	cmd.Dir = dir
 	cmd.Env = withRaceExitSleepDisabled(
-		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), isolatedConfigOverlay(extraEnv)),
 	) //testenv:allow devtool runs against the same isolated environment as RunScript
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -103,7 +104,7 @@ func scriptCommandContext(
 	// RunScript roots the child in the caller's environment, then strips every
 	// ambient git setting, so reading os.Environ here is the point of the helper.
 	cmd.Env = withRaceExitSleepDisabled(
-		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), isolatedConfigOverlay(extraEnv)),
 	) //testenv:allow the runner strips the ambient git settings from the caller's environment
 	return cmd
 }
@@ -166,6 +167,29 @@ func withRaceExitSleepDisabled(environ []string) []string {
 		return environ
 	}
 	return append(environ, gorace+"="+atexitSleep+"=0")
+}
+
+// isolatedConfigOverlay keeps GitIsolationEnvironment's core.attributesFile
+// neutralization in place when a caller adds its own GIT_CONFIG_COUNT triplets:
+// it appends the attributes entry at the caller's count, so the caller's entries
+// keep their indices and values, and count is taken from the caller's own
+// GIT_CONFIG_COUNT (0 when absent or unparsable).
+func isolatedConfigOverlay(overlay map[string]string) map[string]string {
+	result := make(map[string]string, len(overlay)+3)
+	for name, value := range overlay {
+		if name == "GIT_CONFIG_COUNT" {
+			continue
+		}
+		result[name] = value
+	}
+	count, err := strconv.Atoi(overlay["GIT_CONFIG_COUNT"])
+	if err != nil || count < 0 {
+		count = 0
+	}
+	result["GIT_CONFIG_COUNT"] = strconv.Itoa(count + 1)
+	result["GIT_CONFIG_KEY_"+strconv.Itoa(count)] = "core.attributesFile"
+	result["GIT_CONFIG_VALUE_"+strconv.Itoa(count)] = os.DevNull
+	return result
 }
 
 // overlayEnvironment returns base with overlay applied: an entry whose key

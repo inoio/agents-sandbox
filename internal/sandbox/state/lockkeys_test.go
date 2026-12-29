@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
@@ -19,8 +21,8 @@ func TestSortedUniqueKeysOrdersBySlugThenAgent(t *testing.T) {
 		{Slug: "a", Agent: "m"},
 	})
 	want := []Key{{Slug: "a", Agent: "m"}, {Slug: "b", Agent: "a"}, {Slug: "b", Agent: "z"}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("sortedUniqueKeys() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("sortedUniqueKeys() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -28,8 +30,8 @@ func TestSortedUniqueKeysDoesNotMutateInput(t *testing.T) {
 	in := []Key{{Slug: "b", Agent: "x"}, {Slug: "a", Agent: "x"}}
 	original := slices.Clone(in)
 	_ = sortedUniqueKeys(in)
-	if !slices.Equal(in, original) {
-		t.Fatalf("sortedUniqueKeys mutated its input: %v, want %v", in, original)
+	if diff := cmp.Diff(original, in); diff != "" {
+		t.Fatalf("sortedUniqueKeys mutated its input: %v, want %v (-want +got):\n%s", in, original, diff)
 	}
 }
 

@@ -83,6 +83,27 @@ func TestRowTableTakesTheConsentOfTheFirstRowThatDecidesThePath(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestRowTableDoesNotTakeConsentFromARowAfterTheDecidingRow(t *testing.T) {
+	t.Parallel()
+	consent := rowConsent(func(
+		opencode2Policy, []string, *configdecode.TransferValue, *PolicyContext,
+	) (Consent, bool) {
+		return Consent{Kind: ConsentPlugin}, true
+	})
+	table := rowTable{
+		rows: []policyRow{
+			rowAndBelow(boolRow, named("a")),
+			rowAndBelow(nil, named("a")).consenting(consent),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	got, ok := table.consentFor(table.receiver, []string{"a", "b"}, nil, nil)
+
+	require.False(t, ok)
+	require.Equal(t, Consent{}, got)
+}
+
 func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	t.Parallel()
 	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}
@@ -90,4 +111,371 @@ func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	require.True(t, table.reviews([]string{"a"}))
 	require.False(t, table.reviews([]string{"b"}), "a row may only name a path")
 	require.False(t, table.reviews([]string{"c"}))
+}
+
+func TestRowTableComparesAFixedDecidingRowExactly(t *testing.T) {
+	t.Parallel()
+	table := rowTable{
+		rows: []policyRow{
+			row(boolRow, named("fixed")),
+			row(boolRow, named("saved")).saved(),
+			row(boolRow, named("leftOut")).leftOut(),
+			row(nil, named("named")),
+			rowAndBelow(boolRow, named("below")),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	for name, want := range map[string]CompareMode{
+		"fixed": CompareExact, "saved": CompareNone, "leftOut": CompareNone,
+		"named": CompareNone, "below": CompareExact, "unknown": CompareNone,
+	} {
+		require.Equal(t, want, table.compareMode([]string{name}), name)
+	}
+	require.Equal(t, CompareExact, table.compareMode([]string{"below", "x"}))
+}
+
+func TestRowTableLeavesOutThePolicyRowsMarksAsLeftOutDuringWriteBack(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{row(boolRow, named("setting")).leftOut()}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"}
+	document := &configdecode.TransferDocument{
+		Format: configdecode.FormatJSON,
+		Root: &configdecode.TransferValue{
+			Kind: configdecode.TransferObject,
+			Members: []configdecode.TransferMember{{
+				Key: "setting", Value: node,
+			}},
+		},
+	}
+
+	seed := table.decide([]string{"setting"}, node, &PolicyContext{
+		Direction: TransferSeed, Document: document,
+	})
+	writeBack := table.decide([]string{"setting"}, node, &PolicyContext{
+		Direction: TransferWriteBack, Document: document,
+	})
+
+	require.Equal(t, Allow, seed.Disposition)
+	require.Equal(t, Unreviewed, writeBack.Disposition)
+}
+
+func TestRowTableOnlyComparesAnUnreviewedFixedEndpointDuringWriteBack(t *testing.T) {
+	t.Parallel()
+	unreviewedEndpoint := valueRow(func(*configdecode.TransferValue) Decision { return unreviewed() })
+	table := rowTable{rows: []policyRow{
+		row(unreviewedEndpoint, named("fixedEndpoint")).comparingEndpoint(),
+		row(unreviewedEndpoint, named("savedEndpoint")).comparingEndpoint().saved(),
+		row(unreviewedEndpoint, named("leftOutEndpoint")).comparingEndpoint().leftOut(),
+	}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "https://endpoint.example/x/y"}
+	context := &PolicyContext{Direction: TransferWriteBack}
+
+	for path, want := range map[string]Disposition{
+		"fixedEndpoint":   Allow,
+		"savedEndpoint":   Unreviewed,
+		"leftOutEndpoint": Unreviewed,
+	} {
+		decision := table.decide([]string{path}, node, context)
+		require.Equal(t, want, decision.Disposition, path)
+	}
+
+	seedDecision := table.decide([]string{"fixedEndpoint"}, node, &PolicyContext{Direction: TransferSeed})
+	require.Equal(t, Unreviewed, seedDecision.Disposition)
+}
+
+func TestRowTableLeavesASettingOutWithoutTransferContext(t *testing.T) {
+	table := rowTable{rows: []policyRow{row(boolRow, named("setting")).leftOut()}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"}
+
+	decision := table.decide([]string{"setting"}, node, nil)
+
+	require.Equal(t, Allow, decision.Disposition)
+}
+
+func TestRowTableKeepsARefusedLeftOutValueAsARefusal(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{
+		row(refuseRow(ReasonExcludedPath), named("helper")).leftOut(),
+	}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "/bin/helper"}
+	context := &PolicyContext{Direction: TransferWriteBack}
+
+	decision := table.decide([]string{"helper"}, node, context)
+
+	require.Equal(t, Refuse, decision.Disposition)
+	require.Equal(t, ReasonExcludedPath, decision.Reason)
+}
+
+func TestRowTableTakesTheDefaultComparisonFromTheDecidingRowOnly(t *testing.T) {
+	t.Parallel()
+	table := rowTable{
+		rows: []policyRow{
+			row(boolRow, named("a")).saved(),
+			row(boolRow, anyKey),
+			row(boolRow, named("group")).comparingBelow(CompareOrderedGroup),
+			row(boolRow, named("group"), named("member")),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	require.Equal(t, CompareNone, table.compareMode([]string{"a"}))
+	require.Equal(t, CompareOrderedGroup, table.compareMode([]string{"group", "member"}))
+}
+
+// pinnedRow renders a row's path, save rule, and comparison. A row without a
+// decision is named, not rendered as fixed.
+func pinnedRow(candidate policyRow) string {
+	rule := map[saveRule]string{
+		saveUnreviewed: "named", saveFixed: "fixed", saveLeftOut: "left out", saveSaved: "saved",
+	}[candidate.rule]
+	pinned := spelledPath(candidate) + ": " + rule
+	if candidate.compare == CompareNone {
+		return pinned
+	}
+	pinned += ", " + map[CompareMode]string{
+		CompareExact: "exact", CompareEndpoint: "endpoint", CompareOrderedGroup: "ordered group",
+		CompareAppend: "append", CompareHeld: "held", CompareElements: "elements", CompareNone: "",
+	}[candidate.compare]
+	if candidate.compareBelow {
+		pinned += " below"
+	}
+	return pinned
+}
+
+func TestEveryRowPinsItsSaveRule(t *testing.T) {
+	t.Parallel()
+	for name, table := range policyTables() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pinned := make([]string, 0, len(table.rows))
+			for _, candidate := range table.rows {
+				if candidate.decide == nil {
+					require.Equal(t, saveUnreviewed, candidate.rule, spelledPath(candidate))
+				}
+				pinned = append(pinned, pinnedRow(candidate))
+			}
+
+			require.Equal(t, pinnedRows[name], pinned)
+		})
+	}
+}
+
+func TestCodexModelRowsDeclareTheirProviderDependencies(t *testing.T) {
+	t.Parallel()
+	policy := codexPolicy{}
+	want := [][]string{
+		{"profile"}, {"profiles"}, {"model_provider"}, {"model_providers"},
+	}
+
+	for _, keyPath := range [][]string{{"model"}, {"review_model"}} {
+		require.Equal(t, want, policy.Dependencies(keyPath), keyPath)
+	}
+	require.Empty(t, policy.Dependencies([]string{"model_reasoning_effort"}))
+}
+
+// pinnedRows is every reviewed row of each policy, in order.
+var pinnedRows = map[string][]string{
+	claudeCodePolicyName: {
+		"$schema: saved",
+		"model: saved",
+		"theme: saved",
+		"includeCoAuthoredBy|verbose: saved",
+		"cleanupPeriodDays: saved",
+		"alwaysThinkingEnabled|autoCompactEnabled|autoScrollEnabled|prefersReducedMotion|showTurnDuration|spinnerTipsEnabled|terminalProgressBarEnabled: saved",
+		"editorMode: saved",
+		"tui: saved",
+		"effortLevel: saved",
+		"modelSettings: saved",
+		"modelSettings.*: saved",
+		"modelSettings.*.effortLevel: saved",
+		"modelSettings.*.autoCompactWindow: saved",
+		"permissions: saved",
+		"permissions.defaultMode: saved, held",
+		"permissions.allow: saved, elements",
+		"permissions.ask|deny: saved, append",
+		"env: saved",
+		"env.ANTHROPIC_API_KEY: fixed, exact",
+		"env.ANTHROPIC_AUTH_TOKEN: fixed, exact",
+		"env.ANTHROPIC_BASE_URL: fixed, endpoint",
+		"env.ANTHROPIC_CUSTOM_HEADERS: left out",
+		"apiKeyHelper|awsAuthRefresh|awsCredentialExport|gcpAuthRefresh|otelHeadersHelper|customHeadersHelper|proxyAuthHelper: left out",
+		"mcpServers.*.headersHelper: left out",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.headersHelper: left out",
+		"extraKnownMarketplaces|additionalMarketplaces.*.source.plugins.headersHelper: left out",
+		"statusLine: named",
+		"subagentStatusLine|fileSuggestion: named",
+		"hooks|statusLine|subagentStatusLine|fileSuggestion: named",
+		"mcpServers: named",
+		"mcpServers.*: named",
+		"mcpServers.*: named",
+	},
+	codexPolicyName: {
+		"cli_auth_credentials_store|mcp_oauth_credentials_store: fixed",
+		"model|review_model: saved",
+		"model_provider: fixed",
+		"profile: fixed, exact",
+		"model_reasoning_effort|plan_mode_reasoning_effort: saved",
+		"model_reasoning_summary: saved",
+		"model_verbosity: saved",
+		"web_search: fixed",
+		"file_opener: saved",
+		"model_context_window|tool_output_token_limit|model_auto_compact_token_limit|project_doc_max_bytes: left out",
+		"hide_agent_reasoning|show_raw_agent_reasoning: saved",
+		"tui: saved",
+		"tui.animations|show_tooltips|vim_mode_default: saved",
+		"tui.theme: saved",
+		"features: saved",
+		"features.shell_tool: saved",
+		"features.view_image|sleep_tool|unified_exec|shell_snapshot|multi_agent|goals|fast_mode|ultrafast_mode|image_generation|mentions_v2|prevent_idle_sleep|enable_request_compression|unbounded_connection_retries|default_mode_request_user_input: left out",
+		"approval_policy: fixed",
+		"sandbox_mode: fixed",
+		"model_providers: fixed",
+		"model_providers.*: fixed",
+		"model_providers.*.name: fixed",
+		"model_providers.*.base_url: fixed, endpoint",
+		"model_providers.*.wire_api: fixed",
+		"model_providers.*.requires_openai_auth|supports_websockets: fixed",
+		"model_providers.*.request_max_retries|stream_max_retries|stream_idle_timeout_ms|websocket_connect_timeout_ms: fixed",
+		"model_providers.*.experimental_bearer_token: fixed",
+		"model_providers.*.env_key: fixed",
+		"model_providers.*.http_headers|env_http_headers|query_params|auth|aws|gateway_oauth|credential_file: fixed",
+		"openai_base_url|chatgpt_base_url: fixed",
+		"profiles.*.openai_base_url|chatgpt_base_url: fixed",
+		"mcp_servers.*.headers_helper|http_headers_helper: fixed",
+		"otel.headers_helper|http_headers_helper: fixed",
+		"profiles.*.mcp_servers.*.headers_helper|http_headers_helper: fixed",
+		"profiles.*.otel.headers_helper|http_headers_helper: fixed",
+		"profiles.*.model_providers.*.auth: fixed",
+		"mcp_servers: fixed",
+		"mcp_servers.*: named",
+		"mcp_servers.*: named",
+		"notify: named",
+		"plugins|marketplaces: named",
+		"otel: named",
+		"model_providers.*.*: named",
+		"tui.*: named",
+		"features.*: named",
+		"profiles: named, exact below",
+		"*: named",
+	},
+	opencode2PolicyName: {
+		"$schema: saved",
+		"provider: saved",
+		"provider.*: saved",
+		"provider.*.npm: fixed, exact",
+		"provider.*.name: saved",
+		"provider.*.options: saved",
+		"provider.*.options.baseURL: fixed, endpoint",
+		"provider.*.options.apiKey: fixed, exact",
+		"provider.*.options.setCacheKey: saved",
+		"provider.*.options.headers: left out",
+		"provider.*.options.*: left out",
+		"provider.*.models: saved",
+		"provider.*.models.*: saved",
+		"provider.*.models.*.headers: left out",
+		"provider.*.models.*.options: saved",
+		"provider.*.models.*.options.*: left out",
+		"provider.*.models.*.name: saved",
+		"provider.*.models.*.attachment|reasoning|tool_call: saved",
+		"provider.*.models.*.cost|limit|modalities: saved",
+		"provider.*.models.*.family: saved",
+		"provider.*.models.*.interleaved: saved",
+		"provider.*.models.*.cost.input|output|cache_read|cache_write|input_audio|output_audio|reasoning: saved",
+		"provider.*.models.*.limit.context|output|input: saved",
+		"provider.*.models.*.modalities.input|output: saved",
+		"provider.*.models.*.interleaved.field: saved",
+		"model|small_model: saved",
+		"enabled_providers|disabled_providers: fixed, exact below",
+		"websearch: saved",
+		"websearch.provider: saved",
+		"permissions: fixed, ordered group below",
+		"permissions.action: fixed",
+		"permissions.effect: fixed",
+		"permissions.resource: fixed",
+		"permissions: fixed",
+		"permission: fixed, ordered group below",
+		"permission.*: fixed",
+		"permission.*.*: fixed",
+		"permission: fixed",
+		"shell: fixed, exact below",
+		"share: left out",
+		"default_agent: fixed, exact below",
+		"compaction: saved",
+		"compaction.auto|prune: saved",
+		"compaction.reserved|buffer: saved",
+		"snapshot|snapshots: saved",
+		"formatter: fixed, exact below",
+		"lsp: left out",
+		"mcp: fixed, exact below",
+		"mcp.servers: fixed",
+		"mcp.servers.*.headers: fixed",
+		"mcp.servers.*.headers.*: fixed",
+		"mcp.*.headers: fixed",
+		"mcp.*.headers.*: fixed",
+		"mcp.context7: fixed",
+		"mcp.context7.type: fixed",
+		"mcp.context7.url: fixed",
+		"mcp.context7.oauth: fixed",
+		"mcp.context7.environment: fixed",
+		"mcp.context7.command|cwd: named",
+		"mcp.servers.context7: fixed",
+		"mcp.servers.context7.type: fixed",
+		"mcp.servers.context7.url: fixed",
+		"mcp.servers.context7.oauth: fixed",
+		"mcp.servers.context7.environment: fixed",
+		"mcp.servers.context7.command|cwd: named",
+		"mcp.github: fixed",
+		"mcp.github.type: fixed",
+		"mcp.github.url: fixed",
+		"mcp.github.oauth: fixed",
+		"mcp.github.environment: fixed",
+		"mcp.github.command|cwd: named",
+		"mcp.servers.github: fixed",
+		"mcp.servers.github.type: fixed",
+		"mcp.servers.github.url: fixed",
+		"mcp.servers.github.oauth: fixed",
+		"mcp.servers.github.environment: fixed",
+		"mcp.servers.github.command|cwd: named",
+		"providers: left out",
+		"providers.*: left out",
+		"providers.*.package: fixed, exact",
+		"providers.*.name: left out",
+		"providers.*.env: fixed, exact",
+		"providers.*.settings: left out",
+		"providers.*.settings.baseURL: fixed, endpoint",
+		"providers.*.settings.apiKey: fixed, exact",
+		"providers.*.settings.timeout|headerTimeout|chunkTimeout: left out",
+		"providers.*.settings.encoding: left out",
+		"providers.*.settings.transport: left out",
+		"providers.*.settings.*: left out",
+		"providers.*.models: left out",
+		"providers.*.models.*: left out",
+		"providers.*.models.*.settings: left out",
+		"providers.*.models.*.settings.*: left out",
+		"providers.*.models.*.name: left out",
+		"providers.*.models.*.modelID: left out",
+		"providers.*.models.*.family: left out",
+		"providers.*.models.*.disabled: left out",
+		"providers.*.models.*.limit: left out",
+		"providers.*.models.*.limit.context|output|input: left out",
+		"providers.*.models.*.capabilities: left out",
+		"providers.*.models.*.capabilities.tools|temperature: left out",
+		"providers.*.models.*.capabilities.input|output: left out",
+		"providers.*.models.*.cost: left out",
+		"providers.*.models.*.cost.input|output: left out",
+		"providers.*.models.*.cost.cache: left out",
+		"providers.*.models.*.cost.cache.read|write: left out",
+		"mcp.servers.*.oauth: fixed",
+		"mcp.*.oauth: fixed",
+		"mcp.servers.*.environment: fixed",
+		"mcp.servers.*: fixed",
+		"mcp.*: fixed",
+		"mcp.*.environment: fixed",
+		"mcp.*.timeout: fixed",
+		"mcp.*.type|url|enabled|command: named",
+		"plugin|plugins: fixed, exact below",
+		"agent.*.permission|permissions: named, ordered group below",
+		"agent|command|instructions: named",
+	},
 }

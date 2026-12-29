@@ -79,6 +79,9 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// RememberDeclinesOnlyIfAccepted records the declines only when a finding
+	// was applied, so a review that is kept to be repeated asks them again.
+	RememberDeclinesOnlyIfAccepted bool
 	// HoldComparison, when set, holds the comparison a finding's managed-config
 	// writes were derived from while they are planned and written, and returns
 	// its release: it fails with ErrComparisonChanged once that comparison no
@@ -113,6 +116,10 @@ func Apply(findings []analyser.Finding, opts ApplyOptions) []ApplyResult {
 	results := make([]ApplyResult, 0, len(findings))
 	for _, finding := range findings {
 		results = append(results, applyFinding(finding, opts, batch))
+	}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="recording is idempotent, so without the first term an immediate record is only repeated"
+	if opts.RememberDeclinesOnlyIfAccepted && accepted(results) {
+		rememberDeclines(results, opts.Slug)
 	}
 	if opts.AcceptAll {
 		warnOfSavedSecrets(results, opts)
@@ -251,8 +258,8 @@ func applyFinding(finding analyser.Finding, opts ApplyOptions, batch applyBatch)
 	}
 	if !accepted {
 		result.Outcome = OutcomeDeclined
-		if recordErr := recordDecline(opts.Slug, finding.EvidenceHash); recordErr != nil {
-			result.Err = recordErr.Error()
+		if !opts.RememberDeclinesOnlyIfAccepted {
+			rememberDecline(&result, opts.Slug)
 		}
 		return result
 	}
@@ -411,6 +418,22 @@ func writesManagedConfig(finding analyser.Finding) bool {
 		}
 	}
 	return false
+}
+
+// rememberDeclines records every declined finding of results.
+func rememberDeclines(results []ApplyResult, slug string) {
+	for index := range results {
+		if results[index].Outcome == OutcomeDeclined {
+			rememberDecline(&results[index], slug)
+		}
+	}
+}
+
+// rememberDecline records result's declined finding, and notes a failure on it.
+func rememberDecline(result *ApplyResult, slug string) {
+	if err := recordDecline(slug, result.Finding.EvidenceHash); err != nil {
+		result.Err = err.Error()
+	}
 }
 
 // recordDecline remembers a declined finding. An empty evidence hash has no
@@ -867,140 +890,36 @@ func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 	return declared, nil
 }
 
-// refuseProjectDefinedSecrets refuses a learned finding that would hand a
-// project secret to every clone of the remote: a per-slug secret addition whose
-// env-var name the project scope defines, or a managed agent config that
-// references such a name. The per-slug scope is shared by every clone; a
-// project env.secret.yaml entry would shadow the secret here, a legacy env.secret
-// entry would lose to it (a YAML entry beats a legacy one across scopes), and
-// the managed config would reach clones the project secret does not. A project
-// secret file that cannot be read refuses the finding too: it cannot rule the
-// name out. config harden's findings are exempt: they move or narrow a secret
-// the user already has, and never add a learned one.
+// refuseProjectDefinedSecrets refuses a learned binding or managed config that
+// would give every clone a project secret it does not have.
 func refuseProjectDefinedSecrets(finding analyser.Finding, opts ApplyOptions) *refusal {
 	for _, write := range finding.Writes {
-		if write.Secret() != nil && !write.Secret().Remove {
-			envVar := write.Secret().EnvVar
-			subject := "secret " + envVar
-			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
-				return fmt.Sprintf(
-					"%s is not written: the project's %s defines it, and a per-slug entry would hand it to every "+
-						"clone of the remote. To keep it in your user config, %s",
-					subject,
-					projectFile,
-					moveStep,
-				)
-			}); refusal != nil {
-				return refusal
+		if secret := write.Secret(); secret != nil && !secret.Remove {
+			subject := "secret " + secret.EnvVar
+			projectFile, err := secretbinding.ProjectDeclaration(opts.Paths, secret.EnvVar)
+			if err != nil {
+				return projectSecretReadRefusal(subject, opts, err)
+			}
+			if projectFile != "" {
+				return projectSecretNameRefusal(subject, secret.EnvVar, projectFile, opts)
 			}
 		}
-		if write.ManagedConfig() == nil {
+		managed := write.ManagedConfig()
+		if managed == nil {
 			continue
 		}
-		subject := "managed agent config " + write.ManagedConfig().Name
-		for _, envVar := range write.ManagedConfig().RequiresEnvVars {
-			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
-				return fmt.Sprintf(
-					"%s is not written: it references %s, which the project's %s defines, and it would reach "+
-						"every clone of the remote, where the project secret does not. To use it, %s, then change "+
-						"the agent config in a new learning session",
-					subject,
-					envVar,
-					projectFile,
-					moveStep,
-				)
-			}); refusal != nil {
-				return refusal
+		subject := "managed agent config " + managed.Name
+		for _, envVar := range managed.RequiresEnvVars {
+			projectFile, err := secretbinding.ProjectDeclaration(opts.Paths, envVar)
+			if err != nil {
+				return projectSecretReadRefusal(subject, opts, err)
+			}
+			if projectFile != "" {
+				return projectSecretReferenceRefusal(envVar, subject, projectFile, opts)
 			}
 		}
 	}
 	return nil
-}
-
-// refuseProjectDefinedName refuses subject's write when the project scope
-// defines envVar, with describe's note for the defining file and the way out for
-// its format, or when the project secrets cannot be read.
-func refuseProjectDefinedName(
-	envVar, subject string,
-	opts ApplyOptions,
-	describe func(projectFile, moveStep string) string,
-) *refusal {
-	// projectSecretFile reads the project layer even when opts.Paths withholds it;
-	// the refusals below are reached only when a project dir exists, so an empty
-	// one here means the layer awaits approval.
-	withheld := opts.Paths.ProjectConfigDir() == ""
-	projectFile, err := projectSecretFile(envVar, opts)
-	if err != nil {
-		state := ""
-		if withheld {
-			state = " (the changed project config awaits your approval)"
-		}
-		return &refusal{
-			note: fmt.Sprintf("%s is not written: the project secrets%s cannot be read: %v", subject, state, err),
-			err:  err.Error(),
-		}
-	}
-	if projectFile == "" {
-		return nil
-	}
-	moveStep := "move " + envVar + " with `agents-sandbox config harden`"
-	if withheld {
-		// config harden sees only an approved project layer.
-		moveStep = "approve the changed project config (`agents-sandbox run` asks for it), then " + moveStep
-	}
-	if projectFile == configpaths.EnvSecretFileName {
-		moveStep = fmt.Sprintf(
-			"move %s by hand from the project's %s into %s as a YAML entry",
-			envVar,
-			configpaths.EnvSecretFileName,
-			secretFilePath(opts.Paths.UserSlugConfigDir(opts.Slug)),
-		)
-	}
-	return &refusal{note: describe(projectFile, moveStep), err: ""}
-}
-
-// refuseSpecialFile reports an error for a path that exists and is not a
-// regular file (after following symlinks). A path that cannot be statted is
-// left to the read, which fails on it and reports the error.
-func refuseSpecialFile(path string) error {
-	if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	return nil
-}
-
-// projectSecretFile names the project secret file that defines envVar
-// (env.secret.yaml or the legacy env.secret), or "" when the project scope
-// defines none or there is no project scope. A project layer withheld because it
-// awaits approval is read too: it takes effect once approved, and reading its
-// names can only refuse a write.
-func projectSecretFile(envVar string, opts ApplyOptions) (string, error) {
-	projectDir := configpaths.WithProjectLayer(opts.Paths).ProjectConfigDir()
-	if projectDir == "" {
-		return "", nil
-	}
-	// A withheld layer has no read guard, so a special file the checkout planted
-	// (a FIFO) would block the read; it is refused unopened.
-	for _, name := range []string{filepath.Base(secretFilePath(projectDir)), configpaths.EnvSecretFileName} {
-		if err := refuseSpecialFile(filepath.Join(projectDir, name)); err != nil {
-			return "", err
-		}
-	}
-	names, err := envsecret.SecretSpecNames(projectDir)
-	if err != nil {
-		return "", err
-	}
-	if names[envVar] {
-		return filepath.Base(secretFilePath(projectDir)), nil
-	}
-	legacyNames, err := envsecret.LegacySecretSpecNames(projectDir)
-	if err != nil {
-		return "", err
-	}
-	if legacyNames[envVar] {
-		return configpaths.EnvSecretFileName, nil
-	}
-	return "", nil
 }
 
 // refuseProjectOwnedKey refuses a per-slug write of key the project config
@@ -1131,8 +1050,8 @@ func validateManagedConfigName(name string) *refusal {
 	return nil
 }
 
-// decideBinding decides a learned binding against the user's existing state. It
-// is a seam so a test can drive an unreadable state.
+// decideBinding decides a learned binding against user scopes. It is a seam so a
+// test can drive an unreadable state.
 var decideBinding = secretbinding.Decide
 
 // planLearnedSecret plans a secret write and decides a learned per-slug

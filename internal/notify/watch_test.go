@@ -7,12 +7,14 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -492,8 +494,13 @@ func TestWatchReconnectsOnStreamExit(t *testing.T) {
 		if command != guest.HelperPath {
 			t.Errorf("ExecStream command = %q, want %q", command, guest.HelperPath)
 		}
-		if wantArgs := []string{"sse", spec.StreamRequest.URL}; !slices.Equal(args, wantArgs) {
-			t.Errorf("ExecStream args = %v, want %v", args, wantArgs)
+		if diff := cmp.Diff([]string{"sse", spec.StreamRequest.URL}, args); diff != "" {
+			t.Errorf(
+				"ExecStream args = %v, want %v (-want +got):\n%s",
+				args,
+				[]string{"sse", spec.StreamRequest.URL},
+				diff,
+			)
 		}
 		var events []msb.StreamEvent
 		if n == 1 {
@@ -860,8 +867,15 @@ func TestSandboxStreamOpenerDelegatesTypedRequests(t *testing.T) {
 	wantArgs := []string{
 		"sse", "--header", "Authorization: Basic x", "--timeout", "5s", streamRequest.URL,
 	}
-	if streamCmd != guest.HelperPath || !slices.Equal(streamArgs, wantArgs) {
-		t.Errorf("ExecStream got %q %v, want %q %v", streamCmd, streamArgs, guest.HelperPath, wantArgs)
+	if streamCmd != guest.HelperPath || cmp.Diff(wantArgs, streamArgs) != "" {
+		t.Errorf(
+			"ExecStream got %q %v, want %q %v (-want +got):\n%s",
+			streamCmd,
+			streamArgs,
+			guest.HelperPath,
+			wantArgs,
+			cmp.Diff(wantArgs, streamArgs),
+		)
 	}
 
 	payload, err := streams.Do(context.Background(), seedRequest)
@@ -1129,8 +1143,8 @@ func TestHandleEventReleasesClaimsOnlyForBusySessions(t *testing.T) {
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "message.part.updated"})
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "session.idle", SessionID: "ses_1"})
 	handleEvent(tracker, sink, agent.StreamEvent{Type: "message.part.updated", SessionID: "ses_1"})
-	if !slices.Equal(sink.busy, []string{"ses_1"}) {
-		t.Errorf("busy sessions = %v, want only ses_1 from its busy event", sink.busy)
+	if diff := cmp.Diff([]string{"ses_1"}, sink.busy, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("busy sessions = %v, want only ses_1 from its busy event (-want +got):\n%s", sink.busy, diff)
 	}
 }
 

@@ -3,9 +3,10 @@ package vm
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -89,8 +90,8 @@ func TestListSandboxesFiltersAndLimits(t *testing.T) {
 			for _, info := range infos {
 				got = append(got, info.Name)
 			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("listed %v, want %v", got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("listed %v, want %v (-want +got):\n%s", got, tc.want, diff)
 			}
 		})
 	}

@@ -160,12 +160,14 @@ const (
 )
 
 // guestHelperLabelKey and guestHelperLabelValue mark a runner image that carries
-// the protected guest helper with the filesystem verbs at guest.HelperPath.
-// Older images have no label and cannot keep running when helper-backed setup
-// is required, so the image disposition gates deferral on this marker.
+// the protected guest helper with the filesystem verbs, Unix-socket HTTP probes,
+// and JSON array counting at guest.HelperPath. The value names the required
+// capability set, so an image carrying an earlier helper (such as one that
+// rejects --unix-socket or --json-array-count) is treated as incompatible and
+// rebuilt rather than run.
 const (
 	guestHelperLabelKey   = "org.agents-sandbox.guest-helper"
-	guestHelperLabelValue = "filesystem"
+	guestHelperLabelValue = "filesystem-unix-socket-json-array-count"
 )
 
 // dockerfileIDLabelKey is the image label carrying the content identity of the
@@ -432,6 +434,12 @@ func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int,
 // Dockerfile's bytes. It parses the bytes once (parseProjectDockerfile) and
 // renders from the resulting value, so the renderer cannot re-derive the docker
 // signals the diagnostics and identity already read.
+//
+// It renders the runner Dockerfile exactly as it would be built for a project:
+// the agent profile, the pinned agent version, the project Dockerfile's bytes
+// (see ReadProjectDockerfile), and the docker switch. It is the single source
+// of truth for previewing and building the image. An empty version renders the
+// agent instance stage without a pinned default.
 //
 // It returns an error when the project Dockerfile declares a reserved stage
 // alias, builds its final stage on a reserved stage, or uses the removed dind
@@ -1003,10 +1011,8 @@ func agentImageConfigBlock(a agent.Agent) string {
 
 // agentBinary returns the command name the agent installs.
 func agentBinary(a agent.Resolved) string {
-	if provider := a.Version; provider != nil {
-		if fields := strings.Fields(provider.VersionCmd()); len(fields) > 0 {
-			return fields[0]
-		}
+	if name := a.Profile.ImageSpec().BinaryName; name != "" {
+		return name
 	}
 	return a.Profile.Name()
 }
@@ -1075,20 +1081,6 @@ LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
 		hostOpenerBlock(), managedLabelKey, managedLabelValue, guestHelperLabelKey, guestHelperLabelValue)
-}
-
-// RenderProjectDockerfile renders the runner Dockerfile exactly as it would be
-// built for a project: the agent profile, the pinned agent version, the project
-// Dockerfile's bytes (see ReadProjectDockerfile), and the docker switch. It is
-// the single source of truth for previewing and building the image. An empty
-// version renders the agent instance stage without a pinned default.
-func RenderProjectDockerfile(
-	a agent.Agent,
-	agentVersion string,
-	projectDockerfile []byte,
-	docker options.DockerSetting,
-) ([]byte, error) {
-	return RenderDockerfile(a, agentVersion, projectDockerfile, docker)
 }
 
 // ReadProjectDockerfile returns the project Dockerfile bytes, or nil when none

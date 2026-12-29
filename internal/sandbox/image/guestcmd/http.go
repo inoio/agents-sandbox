@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 )
 
 var errInvalidRequest = errors.New("invalid request")
+
+var errInvalidJSONArray = errors.New("invalid JSON array response")
 
 type headerValueList []string
 
@@ -36,9 +39,15 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	method := flags.String("method", http.MethodGet, "HTTP method")
 	timeout := flags.Duration("timeout", 0, "request timeout")
+	unixSocket := flags.String("unix-socket", "", "connect over this Unix socket instead of TCP")
 	bodyStdin := flags.Bool("body-stdin", false, "read request body from stdin")
 	failOnStatus := flags.Bool("fail-on-status", false, "treat non-2xx response status as failure")
 	include := flags.Bool("include", false, "write complete HTTP/1.1 response")
+	jsonArrayCount := flags.Bool(
+		"json-array-count",
+		false,
+		"write only the number of elements in a JSON array response",
+	)
 	var headerValues headerValueList
 	flags.Var(&headerValues, "header", "request header (repeatable)")
 
@@ -46,6 +55,9 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitUsage
 		}
+		return invalidHTTPRequest(stderr)
+	}
+	if *include && *jsonArrayCount {
 		return invalidHTTPRequest(stderr)
 	}
 
@@ -78,7 +90,7 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := requestContext(*timeout)
 	defer cancel()
 
-	response, err := newHTTPClient().Do(request.WithContext(ctx))
+	response, err := newHTTPClient(*unixSocket).Do(request.WithContext(ctx))
 	if err != nil {
 		return reportRequestError(stderr, err)
 	}
@@ -88,10 +100,42 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "HTTP status %d\n", response.StatusCode)
 		return exitHTTPStatus
 	}
+	if *jsonArrayCount {
+		return writeJSONArrayCountResponse(stdout, stderr, response.Body)
+	}
 	if err := writeHTTPResponse(stdout, *method, *include, response); err != nil {
 		return reportRequestError(stderr, err)
 	}
 	return exitOK
+}
+
+func writeJSONArrayCountResponse(stdout, stderr io.Writer, body io.Reader) int {
+	if err := writeJSONArrayCount(stdout, body); err != nil {
+		if errors.Is(err, errInvalidJSONArray) {
+			_, _ = fmt.Fprintln(stderr, errInvalidJSONArray)
+			return exitFailure
+		}
+		return reportRequestError(stderr, err)
+	}
+	return exitOK
+}
+
+// writeJSONArrayCount decodes a JSON array response and writes only its element
+// count, so sensitive array elements never leave the guest.
+func writeJSONArrayCount(destination io.Writer, source io.Reader) error {
+	body, err := io.ReadAll(source)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(body)
+	if !bytes.HasPrefix(trimmed, []byte("[")) {
+		return errInvalidJSONArray
+	}
+	var elements []json.RawMessage
+	if err := json.Unmarshal(body, &elements); err != nil {
+		return errInvalidJSONArray
+	}
+	return writeResponseString(destination, strconv.Itoa(len(elements))+"\n")
 }
 
 func writeHTTPResponse(destination io.Writer, method string, include bool, response *http.Response) error {
@@ -375,12 +419,19 @@ func newGuestRequest(
 	return request, nil
 }
 
-func newHTTPClient() *http.Client {
+func newHTTPClient(unixSocket string) *http.Client {
+	transport := &http.Transport{
+		Proxy:              nil,
+		DisableCompression: true,
+	}
+	if unixSocket != "" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", unixSocket)
+		}
+	}
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy:              nil,
-			DisableCompression: true,
-		},
+		Transport: transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

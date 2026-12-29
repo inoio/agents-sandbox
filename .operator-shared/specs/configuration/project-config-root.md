@@ -5,31 +5,13 @@ read_if: 'The bare-layout project-config root, the `core.bare` discriminator, th
 
 # Bare checkout project config root
 
-Status: implemented.
 Related: [worktree-layout.md](../worktrees/worktree-layout.md) (the `/workspace` bind rule this builds on; supersedes its "project config unchanged" implication) and [checkout-identity.md](../identity/checkout-identity.md) (the checkout-scoped identity that extends the same `configpaths` seam).
 
 ## Problem
 
-In the bare layout the whole checkout root is bound at `/workspace` and issue #145's setup has the project's
-`.agents-sandbox` filled at the bare root, next to `.git`:
-
-```
-mkdir bare-checkout
-cd bare-checkout
-git clone --bare <repo-url> .git
-git --git-dir=.git worktree add main main
-# fill .agents-sandbox
-```
-
-But project config is resolved relative to the launching process's CWD, and the documented recipe launches from a
-worktree (`cd myproject/IDE; agents-sandbox`). So `<bare>/.agents-sandbox` is never read; the launcher reads
-`<bare>/IDE/.agents-sandbox`, which a worktree need not have at all. The Dockerfile, `config.yaml`, `env`,
-`env.secret`, home sources and agent config are all affected — `ProjectDockerfile`, `ProjectEnvFile` and
-`ProjectEnvSecretFile` join the `projectConfigDir` const directly, and `ProjectConfigDir` and
-`ProjectConfigDirAbs` derive from it.
-
-The intended shape is that the config branch is checked out at `<bare>/.agents-sandbox`, worktrees carry no
-`.agents-sandbox`, and templates (e.g. AGENTS.md) refer to the config at the bound root.
+In the bare layout the checkout root is bound at `/workspace` and the project's `.agents-sandbox` lives at the
+bare root next to `.git`, while the documented recipe launches from a worktree (`<bare>/IDE`). Resolving project
+config from `$PWD` misses `<bare>/.agents-sandbox` for every project config file and source.
 
 ## Decision
 
@@ -44,7 +26,7 @@ Split on the repository's `core.bare`:
 No ancestor walk and no multi-directory layering in this change. A `.agents-sandbox` inside the launched worktree
 of a bare checkout is **ignored** — the one intended behavior change. Because it is silent otherwise, warn when
 such a directory exists and add a CHANGELOG (Unreleased) line. This deliberately reverses "the worktree's copy
-wins" for the bare layout only; see [Deferred extension](#deferred-extension-layering).
+wins" for the bare layout only.
 
 Slugs, VM/volume/state names, home-volume resolution and the runner-image tag do not move. In the bare layout the
 bare root is the bind root, so the config lands at `/workspace/.agents-sandbox` and stays visible to the agent.
@@ -144,28 +126,3 @@ their own fixture after opting in.
 - Fixing some project artifacts and not others.
 - Making the base dir depend on which entry point ran.
 
-## Acceptance
-
-- Bare layout, launched from `<bare>/IDE`: the image builds from `<bare>/.agents-sandbox/Dockerfile`, and
-  `config.yaml`/`env`/`env.secret`/home sources/agent config all resolve from `<bare>/.agents-sandbox`.
-- Bare layout with a `.agents-sandbox` in the launched worktree: the worktree copy is ignored and a warning names
-  it.
-- Non-bare checkout at its root, in a subdirectory, and a non-repo folder: byte-identical resolution to today.
-- Outside worktree: unchanged behavior.
-- `project-config-root` unit tests cover the four rows; CLI tests cover at least `build dockerfile` and `run`
-  resolution from a bare checkout.
-
-## Deferred extension (layering)
-
-The natural next step, agreed as out of scope here, is to make the project tier an ordered list merged
-lowest→highest instead of one dir:
-
-- an ancestor walk from the CWD up to the exit trigger, exit = CWD outside a repo, the worktree root in a
-  non-bare checkout, and the bare root when `core.bare`; an outside worktree exits at itself;
-- the nearest dir wins per artifact, keeping each artifact's existing merge rule (viper deep-merge for
-  `config.yaml`, key-wise for `env`/`env.secret`, one homeconfig `Layer` per dir, single-file for the
-  Dockerfile);
-- this also fixes the same defect in a non-bare checkout: today `cd repo/sub && agents-sandbox` ignores
-  `repo/.agents-sandbox`;
-- `configpaths` would move to plural project accessors, sequenced after #144, which already extends the
-  interface.

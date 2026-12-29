@@ -9,8 +9,7 @@ The secure default `provision-host-config: false` removes raw host credentials f
 "it just works" convenience of the old drop-in copy. The first-run flow guides a user from a host machine with existing
 agent configuration to a working, reviewable sandbox configuration without ever copying raw host credentials into the
 VM. It is landed: `internal/firstrun` decides and drives the menu, and a learning choice hands off to
-[learn mode](learn-mode.md). The declaration-model migration/wizard this replaces never landed on `main` (see
-[Superseded design](#superseded-design)).
+[learn mode](learn-mode.md). The declaration-model migration/wizard this replaces never landed on `main`.
 
 ## Principles
 
@@ -24,7 +23,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
    it, learn from the host config when one exists, or configure it myself ([learn mode](learn-mode.md)). The host-first
    route seeds a learning session from the host config; it derives managed config rather than declaring it, and it never
    silently does nothing when config is missing or unclassifiable. The first-run flow sits behind the `experimental.learn-mode`
-   gate (off by default): with it off no menu is shown. `run --learn` needs no gate ([learn mode](learn-mode.md)).
+   gate (off by default): with it off a run shows no menu on its own. `run --learn` and `run --setup` need no gate
+   ([learn mode](learn-mode.md)).
 4. **Public egress by default, least privilege as an informed choice.** The default network profile is `public` (first
    run just works). Learn mode treats least privilege (`none` plus the hosts a real session reached) as the recommended
    posture, and agents-sandbox never silently broadens or narrows a user's chosen policy.
@@ -37,8 +37,8 @@ VM. It is landed: `internal/firstrun` decides and drives the menu, and a learnin
 
 `internal/firstrun` owns the decision, the host-config probe, the menu, and the UC4 seed.
 
-**Offer predicate (`Offer`).** The menu is offered when the experimental `experimental.learn-mode` gate is on, no managed
-config layer exists for the agent, **and** either no
+**Offer predicate (`Offer`).** The menu is offered when the experimental `experimental.learn-mode` gate is on
+(`run --setup` is described under explicit setup below), no managed config layer exists for the agent, **and** either no
 decision is recorded or the recorded host-config source hash no longer matches the current one. A decided run whose host
 config is unchanged stays quiet; a host-config change re-arms it exactly once (the next decision records the new hash).
 `BuildFacts` assembles the facts: the agent, the repo slug, whether a managed config layer exists, the host config files
@@ -63,19 +63,22 @@ dir holding only the agent's top-level instruction files (and instruction trees,
 managed config layer: a seeded `CLAUDE.md` configures nothing, so the recorded decision, not those files, keeps later runs
 quiet.
 
-**Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
-regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
+**Explicit setup.** `run --setup` opens the same menu on an interactive attach, with or without the learn-mode setting
+and regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
 does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
 configuration is used and imports no config if the seed would overlap an existing agent config, including
 one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
 The seed rechecks its actual output against the snippets under the per-slug lock.
 A retry copies [instruction files](#first-run-flow) like the first run, also when the config import conflicts or the
-host has nothing else, but keeps every file or skill that has a managed copy in any scope or lies below a symlinked subdirectory of the
-destination, and names it. It copies none
-where creating the agent directory would displace the active legacy one or the directory is a symlink. The host-import
-choice is offered when either the config or the instruction files can be taken over. A copy without a managed
-predecessor still replaces a file of the same path created in the sandbox, through the mirror; the menu says so. Other launcher settings, and a previously refused import of unchanged source
+host has nothing else. The import is refused before questions if the path to the per-slug agent config directory goes
+through a symlink. Otherwise, a symlink at any component of a managed destination path, including the final file or
+skill directory, prevents that copy; the message says only that agents-sandbox did not copy it because of the symlink. At a symlink-free
+destination, it keeps and names each file or skill that has a managed copy in any scope. It copies none where creating
+the agent directory would displace the active legacy one. The host-import choice is offered when either the config or
+the instruction files can be taken over. A copy without a managed predecessor can replace a file of the same path
+created in the sandbox; the menu says so.
+Other launcher settings, and a previously refused import of unchanged source
 files, do not disable the explicit menu. If a pending session's home is unresolved, an ordinary run resolves the home
 first. Review any session the run preserved before reopening setup, which can import or provision config.
 Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
@@ -154,10 +157,13 @@ File and directory names are checked for secrets like contents; the report then 
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 
-The seed is a one-time copy: later host edits do not follow, and a file or skill with a managed copy is kept and named, on
-the first run too. The managed copy is mirrored and so takes precedence over a
-drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed
-dir, or deletes it to fall back to the drop-in.
+The seed is a one-time copy: later host edits do not follow. At a symlink-free managed destination, a file or skill with
+a managed copy is kept and named, on the first run too. The seed writes nothing through a symlinked per-slug agent config
+directory: a symlink anywhere in its path refuses the host import before its import questions, and the seed rechecks
+under its lock. For any other managed destination, a symlink at any component, including the final file or skill
+directory, prevents the copy; the message says only that agents-sandbox did not copy it because of the symlink. A copy to
+a symlink-free destination takes precedence over a drop-in copy of the same path (kimi-code and mistral-vibe provision the
+same files); the user edits it in the managed dir, or deletes it to fall back to the drop-in.
 
 ## `config harden`
 
@@ -205,20 +211,3 @@ Pages about running agents-sandbox — the tutorial and the README quick start �
 
 `docs/troubleshooting.md` owns the fix prose; the doctor messages stay terse and defer to it. The Docker prerequisite is stated as any container engine that serves the Docker API, in three tiers: the tested engines named (Docker Engine, Docker Desktop, colima, podman), other engines as an open, untested list, and engines with no Docker API as unsupported. An engine that refuses an unqualified `FROM` — podman without search registries — is documented as its own build-failure subsection with the engine-side remedies.
 
-## Superseded design
-
-The declaration model was a first-run flow that copied (migrated) host config into a managed layer, driven by curated
-knowledge: a `ConfigMigrationSpec` per agent (login auth types, per-provider login hosts), a curated known-provider host
-table, a derived-state `Guide` decision tree, and a tiered `config wizard` (a T1–T4 `SetupQuestion` catalog). It never
-landed on `main` — it existed only on the stale `issue-99-guided-config-setup` branch (PR #103). Learn mode supersedes
-it: the user declares nothing, the launcher derives the configuration from one real session
-([learn mode](learn-mode.md) §Intent), and the UC4 seed derives each host from the endpoint the config entry names,
-never from a provider table. Its `config-migration.yaml` manifest is not recreated; the first-run decision lives in
-`RootState`. The tiered `config wizard` is out of scope.
-
-## Deferred / open
-
-- Auto-confirming in-sandbox login by statting the VM home (enhancement only).
-- Whether a per-provider login-host structure richer than a host list is ever needed after real-provider testing.
-- The first-run end-to-end acceptance (a real KVM host) is the UC1/UC4 journey; it is the seed for the new-user-journey
-  e2e (#252), not a harness specified here.

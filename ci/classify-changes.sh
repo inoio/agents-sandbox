@@ -53,7 +53,7 @@ fi
 # check-changelog.sh's presence rule; keep the four copies in sync
 # (ci/check-ci-guards.sh).
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
 fi
 
@@ -86,7 +86,7 @@ fi
 # from the suite but covered by the default suite, so they do not justify a KVM
 # run.
 harness=false
-if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/configpaths/|internal/git/|internal/hostlock/|internal/sysinfo/|internal/sandbox/(detached/|docker/|image/|msb/|naming/|options/|prepare/|pressure/|reprovision/|runtime/|session/|vm/)|test/msb/|scripts/with-run-lock\.sh$|Makefile$|\.github/workflows/msb)|^go\.(mod|sum)$' "$changed_files"; then
+if grep -qE '^(cmd/agents-sandbox/|internal/agent/|internal/runoptions/|internal/termio/|internal/configpaths/|internal/git/|internal/hostlock/|internal/sysinfo/|internal/sandbox/(analyser/|channel/|detached/|docker/|image/|learn/|learnapply/|msb/|naming/|options/|prepare/|pressure/|readback/|reprovision/|runtime/|session/|transfer/|vm/)|test/msb/|scripts/with-run-lock\.sh$|Makefile$|\.github/workflows/msb)|^go\.(mod|sum)$' "$changed_files"; then
   harness=true
 fi
 

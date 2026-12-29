@@ -16,16 +16,70 @@ import (
 const (
 	dockerBuildScriptFile  = ".agents-sandbox-docker-build.sh"
 	dockerBuildResultFile  = ".agents-sandbox-docker-build-result"
+	dockerCLIProbeLogFile  = ".docker-cli-probes"
 	dockerBuildPrompt      = "journeys build and run Docker inside the sandbox"
 	dockerBuildResultLimit = 1024
 )
 
+// dockerProbeShadowScript renders the shadowing /usr/local/bin/docker shim. It
+// records and refuses the CLI probe shapes the launcher used to run
+// (`docker info` readiness and `docker ps -q`/`--quiet` on the last-client
+// detach, including combined short flags such as `-aq`). Other invocations pass
+// through to the real Docker CLI, so the journey's own build and run still
+// exercise the engine.
+func dockerProbeShadowScript(realDockerPath, logPath string) string {
+	return `#!/bin/sh
+probe=
+case "$1" in
+  info) probe=1 ;;
+  ps)
+    for arg in "$@"; do
+      case "$arg" in
+        -q*|--quiet|-[!-]*q*) probe=1 ;;
+      esac
+    done
+    ;;
+esac
+if [ -n "$probe" ]; then
+  printf '%s\n' "$*" >> ` + shellQuote(logPath) + `
+  exit 97
+fi
+exec ` + shellQuote(realDockerPath) + ` "$@"
+`
+}
+
+// dockerProbeShadowDockerfile embeds the shim as one printf line per script
+// line so the Dockerfile stays a single portable RUN instruction.
+func dockerProbeShadowDockerfile(realDockerPath, logPath string) []byte {
+	scriptLines := strings.Split(strings.TrimSuffix(dockerProbeShadowScript(realDockerPath, logPath), "\n"), "\n")
+	quotedLines := make([]string, len(scriptLines))
+	for index, line := range scriptLines {
+		quotedLines[index] = shellQuote(line)
+	}
+	return []byte(
+		"FROM agents-sandbox/runner-base-docker:latest\n" +
+			"LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue + "\n" +
+			"USER root\n" +
+			"RUN printf '%s\\n' " + strings.Join(quotedLines, " ") +
+			" > /usr/local/bin/docker && chmod 0755 /usr/local/bin/docker\n",
+	)
+}
+
+// dockerProbeShadowProjectDockerfile is the Docker-in-sandbox journey's project
+// image: the managed Docker base with the shadowing /usr/local/bin/docker shim.
+var dockerProbeShadowProjectDockerfile = dockerProbeShadowDockerfile(
+	"/opt/agents-sandbox/bin/docker",
+	"/workspace/"+dockerCLIProbeLogFile,
+)
+
 var dockerInSandboxJourney = Journey{
-	Name:      "docker-in-sandbox",
-	Harnesses: []string{opencode2AgentName},
-	Network:   hostNetwork,
+	Name:              "docker-in-sandbox",
+	Harnesses:         []string{opencode2AgentName},
+	Network:           hostNetwork,
+	ProjectDockerfile: dockerProbeShadowProjectDockerfile,
 	Steps: []Step{
 		Given(StepOwnDockerProject("docker")),
+		And(StepClearProjectFixture(dockerCLIProbeLogFile)),
 		And(StepFreshHome()),
 		And(StepSeedStub()),
 		And(StepConfigureLauncherEnv()),
@@ -38,7 +92,32 @@ var dockerInSandboxJourney = Journey{
 		And(StepAssertReplyShown()),
 		And(StepAssertDockerBuildResult()),
 		When(StepQuitToExit()),
+		Then(StepAssertDockerCLINotProbed()),
 	},
+}
+
+// StepAssertDockerCLINotProbed fails when the shadowing docker shim recorded a
+// launcher probe call (`docker info` or `docker ps -q`) in the project.
+func StepAssertDockerCLINotProbed() Step {
+	return AsCheck(Step{
+		Name: "the launcher never ran the guest docker CLI for its probes",
+		Run: func(c *Context) error {
+			//testenv:allow the host reads a bounded probe log from its project bind mount
+			data, _, err := readProjectFixture(
+				c.Root,
+				c.ProjectDir(),
+				dockerCLIProbeLogFile,
+				projectFixtureReadLimit,
+			)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read the docker CLI probe log: %w", err)
+			}
+			return fmt.Errorf("the launcher ran the guest docker CLI: %s", strings.TrimSpace(string(data)))
+		},
+	})
 }
 
 // dockerBuildScript builds a registry-free image containing the guest's own

@@ -7,10 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 const sampleReport = `[
@@ -30,8 +31,8 @@ func TestParseReport(t *testing.T) {
 		Line:     26,
 		Column:   6,
 	}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ParseReport = %#v; want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParseReport = %#v; want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -52,8 +53,8 @@ func TestParseReportOrdersFindings(t *testing.T) {
 		order = append(order, f.File+":"+strconv.Itoa(f.Line)+":"+f.Function)
 	}
 	want := []string{"a.go:9:Earlier", "a.go:40:Deeper", "z.go:5:Later"}
-	if !reflect.DeepEqual(order, want) {
-		t.Errorf("ParseReport order = %v; want %v", order, want)
+	if diff := cmp.Diff(want, order); diff != "" {
+		t.Errorf("ParseReport order = %v; want %v (-want +got):\n%s", order, want, diff)
 	}
 }
 
@@ -166,8 +167,8 @@ func b() {} //deadcode:ignore reason="second"
 			if err != nil {
 				t.Fatalf("ScanMarkers: %v", err)
 			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("ScanMarkers = %#v; want %#v", got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("ScanMarkers = %#v; want %#v (-want +got):\n%s", got, tc.want, diff)
 			}
 		})
 	}
@@ -526,8 +527,8 @@ func TestMergeSourcesOrdersAcrossFilesAndLines(t *testing.T) {
 		{File: "a.go", Line: 9, Source: "default"},
 		{File: "b.go", Line: 1, Source: "default"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("mergeSources = %#v; want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("mergeSources = %#v; want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 

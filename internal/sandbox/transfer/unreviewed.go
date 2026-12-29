@@ -56,7 +56,7 @@ func (req WriteBackRequest) saving(managed []byte, result WriteBackResult, chang
 	maps.Copy(headers, req.HeaderScopes)
 	maps.Copy(literal, req.LiteralPlaceholders)
 	for _, credential := range result.Credentials {
-		if !slices.ContainsFunc(changes, func(change []string) bool { return pathWithin(credential.Path, change) }) {
+		if !slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(credential.Path, change) }) {
 			continue
 		}
 		literal[credential.EnvVar] = true
@@ -138,7 +138,7 @@ func (c *writeBackComparison) leftOutEntryNames() []string {
 	for _, entry := range OmittableEntries(c.policy, c.effect) {
 		comparison, _ := c.baseline.Compare(entry, lookupMember(c.effect, entry...))
 		if len(entry) > 1 && comparison != NodeEqual &&
-			slices.ContainsFunc(c.leftOut, func(path []string) bool { return pathWithin(entry, path) }) {
+			slices.ContainsFunc(c.leftOut, func(path []string) bool { return PathWithin(entry, path) }) {
 			names = append(names, entry[len(entry)-1])
 		}
 	}
@@ -162,7 +162,7 @@ func dependsOnUnreviewed(
 		return true
 	}
 	return slices.ContainsFunc(walked.unreviewed, func(path []string) bool {
-		return pathWithin(path, change) || pathWithin(change, path) || entry != nil && pathWithin(path, entry) ||
+		return PathWithin(path, change) || PathWithin(change, path) || entry != nil && PathWithin(path, entry) ||
 			provider != "" && namesMember(lookupMember(document, path...), provider)
 	})
 }
@@ -179,7 +179,7 @@ func namesMember(node *configdecode.TransferValue, name string) bool {
 // providerEntryOf is the provider entry keyPath names or lies in; nil outside one.
 func providerEntryOf(policy WriteBackPolicy, keyPath []string) []string {
 	for index := range keyPath {
-		if entry := policy.ProviderEntry(keyPath[index]); pathWithin(keyPath, entry) {
+		if entry := policy.ProviderEntry(keyPath[index]); PathWithin(keyPath, entry) {
 			return entry
 		}
 	}
@@ -192,7 +192,7 @@ func holdsPath(paths [][]string, keyPath []string) bool {
 
 // holdsPathBelow reports whether one of paths lies in keyPath.
 func holdsPathBelow(paths [][]string, keyPath []string) bool {
-	return slices.ContainsFunc(paths, func(path []string) bool { return pathWithin(path, keyPath) })
+	return slices.ContainsFunc(paths, func(path []string) bool { return PathWithin(path, keyPath) })
 }
 
 // displayNames renders each path for a message. A segment is agent-writable, so

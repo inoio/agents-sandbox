@@ -13,6 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // narrowNone is a current policy that is already as narrow as a proposal can
@@ -43,6 +45,8 @@ func TestObservationLeavesTheSecretsOfAConfigUnitToTheStrictWriteBack(t *testing
 	facts := SessionFacts{
 		Agent: "opencode2", StrictTransfer: true,
 		ReadBack: readback.ReadBack{Static: []readback.Credential{credential}},
+		// The session added the provider, so its setting is the write-back's.
+		Home: t.TempDir(), Baseline: transfer.EffectFingerprint{},
 	}
 	require.Empty(t, ObservationFindings(facts))
 	facts.StrictTransfer = false
@@ -63,6 +67,7 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	credential := readback.Credential{
 		Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
 		EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example"},
+		Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 	}
 	for name, test := range map[string]struct {
 		agent  string
@@ -75,6 +80,9 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 		"another file":          {agent: "codex", strict: true, source: ".codex/other.json"},
 		"with a write-back":     {agent: "opencode2", strict: true, source: ".config/opencode/.env"},
 		"an agent with no rows": {agent: "pi", strict: true, source: ".codex/config.toml"},
+		"native indirection without a reviewed policy": {
+			agent: "kimi-code", strict: true, source: ".kimi-code/config.toml",
+		},
 	} {
 		credential.Source = test.source
 		findings := ObservationFindings(SessionFacts{
@@ -98,6 +106,187 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	})
 	require.Len(t, findings, 2)
 	require.NotContains(t, findings[1].Writes[0].Text, "env_key")
+}
+
+func TestObservationKeepsCodexSecretWhenAChangedProviderRefusesWriteBack(t *testing.T) {
+	const (
+		configPath     = ".codex/config.toml"
+		envVar         = "CORP_API_KEY"
+		token          = "codex-session-token-value"
+		baselineConfig = `model_provider = "corp"
+[model_providers.corp]
+base_url = "https://api.example/v1"
+`
+	)
+	candidateConfig := baselineConfig + `experimental_bearer_token = "` + token + `"
+`
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	if !ok {
+		t.Fatal("codex has no strict write-back policy")
+	}
+	baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: configPath, Content: []byte(baselineConfig),
+	}})
+	if refusal != nil {
+		t.Fatal("the Codex baseline was refused")
+	}
+	baseline, err := transfer.FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, candidateConfig)
+	files, refusal := transfer.ReadUnit(home, policy)
+	if refusal != nil {
+		t.Fatal("the session config was refused before write-back comparison")
+	}
+	writeBack := transfer.WriteBack(transfer.WriteBackRequest{Policy: policy, Baseline: baseline, Files: files})
+	if len(writeBack.Refusals) == 0 {
+		t.Fatal("the changed fixed provider did not refuse write-back")
+	}
+
+	findings := ObservationFindings(SessionFacts{
+		Agent: "codex", StrictTransfer: true, Home: home, Baseline: baseline,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: configPath, Provider: "corp", EnvVar: envVar,
+			Value: token, Hosts: []string{"api.example"}, Path: []string{
+				"model_providers", "corp", "experimental_bearer_token",
+			},
+		}}},
+	})
+	if len(findings) != 1 {
+		t.Fatalf("got %d findings, want the independent secret proposal", len(findings))
+	}
+	if len(findings[0].Writes) != 1 {
+		t.Fatalf("got %d writes, want one secret write", len(findings[0].Writes))
+	}
+	secret := findings[0].Writes[0].Secret()
+	if secret == nil || secret.EnvVar != envVar {
+		t.Fatal("the finding does not propose the Codex provider secret")
+	}
+	if !strings.Contains(findings[0].Writes[0].Text, `env_key = "CORP_API_KEY"`) {
+		t.Error("the secret proposal lacks the Codex env_key hint")
+	}
+	if strings.Contains(findings[0].Writes[0].Text, token) || strings.Contains(findings[0].Evidence.Summary, token) {
+		t.Error("the secret proposal exposed the token value")
+	}
+}
+
+func TestObservationKeepsUnchangedSecretWhenAnotherSettingRefusesWriteBack(t *testing.T) {
+	const (
+		configPath = ".config/opencode/opencode.jsonc"
+		envVar     = "ANTHROPIC_API_KEY"
+		token      = "sk-ant-abc123def456"
+		baseline   = `{"provider":{"anthropic":{"options":{"apiKey":"` + token + `"}}},"permission":{"bash":"ask"}}`
+		candidate  = `{"provider":{"anthropic":{"options":{"apiKey":"` + token + `"}}},"permission":{"bash":"allow"}}`
+	)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: configPath, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	baselineFingerprint, err := transfer.FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, candidate)
+	files, refusal := transfer.ReadUnit(home, policy)
+	require.Nil(t, refusal)
+	writeBack := transfer.WriteBack(transfer.WriteBackRequest{
+		Policy: policy, Baseline: baselineFingerprint, Files: files,
+	})
+	require.NotEmpty(t, writeBack.Refusals)
+	require.Equal(t, transfer.ReasonWriteBackChanged, writeBack.Refusals[0].Refusal.Reason)
+
+	findings := ObservationFindings(SessionFacts{
+		Agent: "opencode2", StrictTransfer: true, Home: home, Baseline: baselineFingerprint,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: configPath, Provider: "anthropic", EnvVar: envVar,
+			Value: token, Hosts: []string{"api.anthropic.com"},
+			Path: []string{"provider", "anthropic", "options", "apiKey"},
+		}}},
+	})
+
+	require.Len(t, findings, 1)
+	secret := findings[0].Writes[0].Secret()
+	require.NotNil(t, secret)
+	require.Equal(t, envVar, secret.EnvVar)
+}
+
+func TestObservationKeepsCodexAndOutsideCredentialsWhenConfigUnitRefuses(t *testing.T) {
+	const configPath = ".codex/config.toml"
+	for name, prepareHome := range map[string]func(*testing.T, string){
+		"config is a symlink": func(t *testing.T, home string) {
+			t.Helper()
+			configFile := filepath.Join(home, filepath.FromSlash(configPath))
+			require.NoError(t, os.MkdirAll(filepath.Dir(configFile), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(home, "missing-config.toml"), configFile))
+		},
+		"config is invalid": func(t *testing.T, home string) {
+			t.Helper()
+			writeManagedConfig(t, home, configPath, "model =")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			prepareHome(t, home)
+			findings := ObservationFindings(SessionFacts{
+				Agent: "codex", StrictTransfer: true, Home: home, Baseline: transfer.EffectFingerprint{},
+				ReadBack: readback.ReadBack{Static: []readback.Credential{
+					{
+						Kind: readback.CredentialStatic, Source: configPath, Provider: "corp", EnvVar: "CORP_API_KEY",
+						Value: "codex-session-token-value", Hosts: []string{"api.example"},
+						Path: []string{"model_providers", "corp", "experimental_bearer_token"},
+					},
+					{
+						Kind: readback.CredentialStatic, Source: ".env", Provider: "other", EnvVar: "OTHER_API_KEY",
+						Value: "dotenv-token-value", Hosts: []string{"other.example"},
+					},
+				}},
+			})
+
+			secrets := map[string]Write{}
+			for _, finding := range findings {
+				for _, write := range finding.Writes {
+					if secret := write.Secret(); secret != nil {
+						secrets[secret.EnvVar] = write
+					}
+				}
+			}
+			require.Len(t, secrets, 2)
+			require.Contains(t, secrets, "CORP_API_KEY")
+			require.Contains(t, secrets, "OTHER_API_KEY")
+			require.Contains(t, secrets["CORP_API_KEY"].Text, `env_key = "CORP_API_KEY"`)
+		})
+	}
+}
+
+func TestNeedsManualEnvIndirectionRequiresNativeProviderKey(t *testing.T) {
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	facts := SessionFacts{
+		Agent: "opencode2", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: policy.ManagedFile(), EnvVar: "CORP_API_KEY",
+			Path: []string{"provider", "corp", "options", "apiKey"},
+		}}},
+	}
+	require.True(t, policy.FileSupported(facts.ReadBack.Static[0].Source))
+	require.NotEqual(t, transfer.CompareNone, policy.Compare(facts.ReadBack.Static[0].Path))
+
+	require.False(t, facts.needsManualEnvIndirection("CORP_API_KEY"))
+}
+
+func TestNeedsManualEnvIndirectionLeavesSavedCodexSettingsWithoutAHint(t *testing.T) {
+	facts := SessionFacts{
+		Agent: "codex", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: ".codex/config.toml", EnvVar: "CORP_API_KEY",
+			Path: []string{"model"},
+		}}},
+	}
+
+	require.False(t, facts.needsManualEnvIndirection("CORP_API_KEY"))
 }
 
 // TestObservationNetworkDiffNeverWidens: the proposed allow set is the current
@@ -1376,6 +1565,17 @@ func TestObservationSecretRefusesAHostOnlyConflict(t *testing.T) {
 	require.Empty(t, findings[0].Writes, "the differing host set refuses the name")
 }
 
+func TestObservationSecretIgnoresHostCaseInANameConflict(t *testing.T) {
+	first := staticCredential("same-value", "API.example")
+	first.Hosts = []string{"API.example", "apple.example"}
+	second := staticCredential("same-value", "api.example")
+	second.Hosts = []string{"APPLE.EXAMPLE", "api.example"}
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "host-name case does not create a binding conflict")
+}
+
 // TestObservationSecretRefusesAHeaderOnlyConflict: a pair with the same value and
 // the same host scope but a different header field is ambiguous — the merged
 // write would carry both headers for one value, so a differing field alone must
@@ -1848,4 +2048,88 @@ func TestSecretFindingsKeepTheCredentialsHeaderLimit(t *testing.T) {
 	require.Len(t, findings, 1)
 	require.Equal(t, headers, findings[0].Writes[0].Secret().HeaderFields)
 	require.Equal(t, headers, findings[0].Evidence.HeaderFields)
+}
+
+// Without the settings to compare, a config unit's key stays the write-back's.
+func TestObservationStoresNoUnitKeyOfSettingsItCannotCompare(t *testing.T) {
+	const directory, config = "", `{"providers":{"anthropic":{"settings":{"apiKey":"sk-config"}}}}`
+	for name, files := range map[string]map[string]string{
+		"a member that is no file": {"opencode.json": directory, "opencode.jsonc": config},
+		"members that overlap":     {"opencode.json": config, "opencode.jsonc": config},
+		"an entry that is missing": {"opencode.jsonc": `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			unit := filepath.Join(home, ".config/opencode")
+			require.NoError(t, os.MkdirAll(unit, 0o750))
+			for file, content := range files {
+				if content == directory {
+					require.NoError(t, os.Mkdir(filepath.Join(unit, file), 0o750))
+					continue
+				}
+				testutil.WriteFile(t, unit, file, content)
+			}
+
+			findings := ObservationFindings(SessionFacts{
+				Agent: "opencode2", StrictTransfer: true, Home: home, Baseline: transfer.EffectFingerprint{},
+				ReadBack: readback.ReadBack{Static: []readback.Credential{{
+					Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
+					EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
+					Path: []string{"providers", "anthropic", "settings", "apiKey"},
+				}}},
+			})
+
+			require.Empty(t, findings)
+		})
+	}
+}
+
+func TestObservationStoresAUnitKeyOnlyWhereNoWriteBackWill(t *testing.T) {
+	const (
+		key      = `"settings":{"apiKey":"sk-config"}`
+		session  = `{"providers":{"anthropic":{` + key + `}}}`
+		repacked = `{"providers":{"anthropic":{"package":"other",` + key + `}}}`
+		widened  = `{"providers":{"anthropic":{` + key + `},"openai":{}}}`
+	)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	fingerprint := func(content string) transfer.EffectFingerprint {
+		effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{
+			{Path: ".config/opencode/opencode.jsonc", Content: []byte(content)},
+		})
+		require.Nil(t, refusal)
+		held, err := transfer.FingerprintEffect(policy, effect)
+		require.NoError(t, err)
+		return held
+	}
+	for name, test := range map[string]struct {
+		agent    string
+		baseline transfer.EffectFingerprint
+		home     string
+		stored   bool
+	}{
+		"an unchanged entry":     {agent: "opencode2", baseline: fingerprint(session), home: session, stored: true},
+		"another provider added": {agent: "opencode2", baseline: fingerprint(session), home: widened, stored: true},
+		"the entry changed":      {agent: "opencode2", baseline: fingerprint(session), home: repacked},
+		"no baseline":            {agent: "opencode2", home: repacked, stored: true},
+		"an agent with no rows":  {agent: "pi", baseline: fingerprint(session), home: repacked, stored: true},
+		"an entry newly added":   {agent: "opencode2", baseline: transfer.EffectFingerprint{}, home: session},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/opencode"), 0o750))
+			testutil.WriteFile(t, home, ".config/opencode/opencode.jsonc", test.home)
+
+			findings := ObservationFindings(SessionFacts{
+				Agent: test.agent, StrictTransfer: true, Home: home, Baseline: test.baseline,
+				ReadBack: readback.ReadBack{Static: []readback.Credential{{
+					Kind: readback.CredentialStatic, Source: ".config/opencode/opencode.jsonc", Provider: "anthropic",
+					EnvVar: "ANTHROPIC_API_KEY", Value: "sk-config", Hosts: []string{"api.anthropic.com"},
+					Path: []string{"providers", "anthropic", "settings", "apiKey"},
+				}}},
+			})
+
+			require.Equal(t, test.stored, len(findings) == 1, "%v", findings)
+		})
+	}
 }

@@ -51,7 +51,7 @@ overlap or pick another issue. This keeps two people from opening competing PRs 
 
 Finalizing a feature, issue, or other implementation work defaults to pushing a branch and opening a PR. Ask the user
 how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
-A non-trivial PR needs a review at its current content before it is enqueued: `scripts/pr-review-gate.sh <n>` names what is
+A non-trivial PR needs a review at its current content before it is enqueued: `scripts/devtool.sh pr-review-gate <n>` names what is
 missing, and `.operator-shared/guides/ai-code-review.md` covers the accepted sources and the record to post. A
 whole-branch correctness review uses `.agents/skills/correctness-review/SKILL.md`, the third axis beside the
 `code-review` skill's Standards and Spec.
@@ -85,9 +85,11 @@ Common development commands (run from the Go module root):
 
 - `make check` — run `validate-fmt`, lint, test, the doc/script gates, and the brain check, read-only
   (the same formatting gate CI runs). It delegates to `scripts/check.sh`, which captures each target and prints a one-line
-  `PASS`/`FAIL` summary — the target's runtime, the CPU seconds its process tree consumed, and its
-  `[heavy]`/`[light]` lane — plus a `check: <n> targets in <t>s` total (or `<done> of <total> targets`
-  when targets were skipped), dumping every failing target's log last; after a failure it stops launching
+  `PASS`/`FAIL` summary (`PASS <target> <n>s`; a `FAIL` line adds the CPU seconds its process tree
+  consumed and its `[heavy]`/`[light]` lane, and `CHECK_DETAIL=1` adds them to `PASS` too) plus a
+  `check: <n> targets in <t>s` total (or `<done> of <total> targets`
+  when targets were skipped), dumping every failing target's log last (a log over `CHECK_LOG_LINES`,
+  default 200, is elided head/tail around its kept full-log path); after a failure it stops launching
   pending targets and reports them as `SKIP`, while already-running targets finish (`KEEP_GOING=1` runs
   every target). The CPU-heavy targets run one at a time and the rest in a `JOBS=<n>` pool, and on a
   terminal a live status line names the running targets (`VERBOSE=1` streams raw output, `SERIAL=1` runs

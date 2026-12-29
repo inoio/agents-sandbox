@@ -37,7 +37,7 @@ Prefer these installed CLI tools over other tools or custom solutions:
 | Drive a child VM's TUI or script a prompt  | `tmux`, `python3-pexpect`                       |
 | Go: navigate, find references, rename      | `gopls` (`definition`, `references`, `rename`)  |
 | Go: add/remove imports after a move        | `goimports`                                     |
-| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; required-check verdict; retries transport failures with backoff) |
+| Wait for PR checks to finish               | `scripts/devtool.sh wait-for-checks <n> <sha>` (binds the head; required-check verdict; retries transport failures with backoff) |
 | Wait for a CI run to finish                | `gh run watch --compact -i 30` |
 
 `~/go/bin` (GOBIN) is on `PATH`, so a `go install`ed tool is runnable in a later
@@ -132,7 +132,7 @@ filesystem for one.
   `MEMORY_CAP`/`WORKERS` defaults keep the sweep inside the VM's memory (three workers here), but
   a whole package takes hours; a bare `go run gomutants` uses one worker per vCPU and OOMs the VM,
   which has no swap. For a package-sized sweep use the host or the advisory `mutation` CI job's
-  sticky PR comment. See `guides/mutation-testing.md`.
+  sticky PR comment. See `specs/ci/mutation-testing.md`.
 
 ## Building the docs site
 

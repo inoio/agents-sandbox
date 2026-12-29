@@ -1,6 +1,6 @@
 ---
-description: 'The learn-mode observation channel - which destinations a session attempted, used, and was denied (facts 4-6) and which credential went to which destination (fact 7); the three approaches (passive read-back, opaque egress, TLS termination) and which ships and why; the T1/T2 topology; the capture artefact and its scrubbing; CA generation and trust placement; the #149/#151/#2080 constraints; and the creation-only network policy a learning session needs.'
-read_if: 'Working on the learn-mode channel - the launcher-owned terminating proxy, destination or credential-attribution facts, the recreate a learning session needs, the capture artefact and its scrubbing, CA generation and trust placement, or the channel''s open validation (QUIC, pinning, msb-trust); or when a learning session observed no destinations.'
+description: 'The learn-mode observation channel - which destinations a session attempted, used, and was denied (facts 4-6) and which credential went to which destination (fact 7); the chosen terminating proxy and T2 topology; the capture artefact and its scrubbing; CA generation and trust placement; and the creation-only network policy a learning session needs.'
+read_if: 'Working on the learn-mode channel - the launcher-owned terminating proxy, destination or credential-attribution facts, the recreate a learning session needs, the capture artefact and its scrubbing, CA generation and trust placement, or the known limitations (QUIC, pinning, msb-trust); or when a learning session observed no destinations.'
 ---
 
 # Learn mode — the observation channel
@@ -23,68 +23,18 @@ Facts 4–7 need an observation channel. Fact 7 is the reason the channel must t
 opaque, so it can say a destination was reached but not which credential the request carried. Without the channel
 the analyser still establishes facts 1–3 and proposes no network or secret-substitution change.
 
-## Approaches
+## Chosen channel
 
-Two channels ship. A (passive read-back) is always needed for the config and secret facts; C (a launcher-owned
-terminating proxy) adds the destination and attribution facts. B is the same proxy without TLS termination and is
-not a separate approach — the attribution requirement (fact 7) makes the terminating setting the one that runs.
+A launcher-owned host proxy terminates TLS for the intercepted ports, plus the passive read-back that always
+supplies the config and secret facts. The terminating setting is required because fact 7 needs the request and
+its credential-bearing header; an opaque CONNECT tunnel gives destinations and counts but not attribution. The
+proxy handles real credential values in flight, so the recorded artefact keeps header names, never values, and
+the raw capture is treated as secret material.
 
-### A — passive read-back
-
-Reads the home volume after the session. Establishes facts 1–3 and facts 4–7 only where the harness happens to
-record them (usually failure paths, and never as reliable attribution). Its contract is in
-[home read-back](home-read-back.md).
-
-### B — opaque egress observation
-
-A CONNECT/SOCKS proxy the launcher owns, with the sandbox pointed at it. Gives facts 4–6 for every TCP
-destination, independent of the harness's proxy handling, with counts and timestamps.
-
-- Uses the `proxy:` config surface (the first-class outbound proxy, `#149`, landed). The dial itself is not a policy
-  problem — under bare `none`, an HTTP CONNECT and a SOCKS5 proxy on the host loopback are both reachable and the
-  dial bypasses the egress policy, so the proxy needs no widening of the user's posture.
-- Does not give fact 7. An opaque tunnel cannot see the request, so a credential can be attributed only from the
-  config, which is the declaration model this mode exists to replace.
-- Needs no certificates. A blind tunnel has no trust problem, so it works with any client.
-
-DNS pointed at a launcher-owned resolver (`network.dns-servers`) is a cheaper variant that yields domains but not
-ports, counts, or success, and misses IP-literal and UDP paths. The runtime forwards the guest's queries to a
-host-owned resolver (up to the runtime's own NXDOMAIN answer for a non-allowlisted name under `none`), so it is
-usable corroboration — but once the proxy exists it is corroboration, not a source.
-
-### C — TLS termination
-
-The same host-owned proxy terminates TLS for the intercepted ports with its own CA, so it sees the request target
-and the credential-bearing header. This is the chosen channel.
-
-- Gives everything B gives, plus fact 7, plus per-destination request paths. The runtime's requests expose
-  destinations by IP and by `Host`, and the credential-bearing header names (`authorization`, `x-api-key`, `x-goog-api-key`), for a
-  static key.
-- Needs a CA the guest trusts, on top of B's proxy. See [CA generation and trust placement](#ca-generation-and-trust-placement).
-- Coexists with microsandbox's own interception, which turns on implicitly whenever a secret is configured (a
-  seeded first-run session makes this the normal case). The two layers **chain** rather than collide: the runtime
-  terminates the guest's connection and re-originates upstream, so once the runtime trusts our proxy's CA the
-  runtime's intercepted — and secret-substituted — request reaches our proxy, which attributes the real credential.
-  Explicit control (`#151`) is therefore needed only to turn the runtime's layer off, not to coexist with it. This
-  is what lets fact 7 hold even when the runtime substitutes in flight, as a seeded session makes it.
-- **A terminating proxy handles real credential values in flight.** That is inherent, not avoidable: the value must
-  cross the channel to be attributed. It is the ground behind invariant 3 in the [hub](../learn-mode.md) — the
-  recorded artefact keeps header names, never values, and the channel and its raw capture are treated as secret
-  material.
-
-### Chosen approach
-
-A launcher-owned host proxy that logs every destination and terminates TLS for attribution, plus the passive
-read-back that is always needed. B's blind tunnel and C's termination are the same proxy at two settings; the
-attribution requirement makes the terminating setting the one that ships. A remains the only source of the config
-and secret facts, and the only path that works when the channel is unavailable.
-
-The alternatives not carried forward: the runtime's own interception (it records destinations but never a
-successful substitution or a header field name, so it cannot supply fact 7 and C runs regardless); harvesting
-denial messages from the agent's own output (brittle per harness, and only sees failures — a denial leaves no
-launcher-readable record); keeping the curated provider table as the source (the declaration model this replaces);
-and leaving attribution to the config alone (it answers "which key is configured for this provider", never "which
-key this provider received", which is what the proposal promises).
+It coexists with microsandbox's own interception, which turns on whenever a secret is configured: the runtime
+terminates the guest's connection, substitutes placeholders in flight, and re-originates to our proxy, which
+attributes the real credential; `#151` is needed only to turn the runtime layer off. A curated provider table
+or config-only attribution cannot show which key a provider received.
 
 ## Topology
 
@@ -258,25 +208,13 @@ ambient proxy environment variables. Learn mode refuses to start with `socks4`. 
 are not included in the VM overlay. Errors returned after `StartObservation` reads a configured proxy password use
 fixed, credential-free messages because the run logs them when falling back to passive read-back.
 
-## Open validation
+## Known limitations
 
-The spike settled the channel but left four checks unrun; none blocks the design, and each is a known limitation of
-what the proposal may claim until it is closed:
-
-- **Policy-denied destinations are invisible under T2** — the runtime enforces the guest's egress before the proxy is
-  consulted, so a destination the sandbox policy denies never reaches the proxy and the channel records no `deny` for
-  it; a recorded `deny` is the proxy's own dial failure, not a policy denial. The proxy's own dial originates host-side
-  and bypasses the sandbox egress policy — a temporary widening, so S7 must either compose the base policy onto the
-  proxy's dial or explicitly announce and accept it.
-- **QUIC/HTTP3 bypass** — with the proxy active, only TCP consumers were tested; a QUIC client may reach the network
-  directly, so the learned destination set is authoritative for TCP, not exhaustive. The set could later be made
-  exhaustive by blocking QUIC (`TLSConfig.BlockQUIC`) and by an explicit intercepted-port list; both are deliberately
-  out of scope today.
-- **Certificate pinning** — no pinning client was available to test, so the fallback to config-derived attribution
-  is used with a warning, unverified.
-- **`msb-trust java` / `chrome`** — the base image has neither, so the Java/Chrome trust imports are unverified.
-
-The end-to-end agent turn through the proxy was verified on 2026-11-22: a model turn completes in a learning session for
-claude-code, pi, and codex (it had failed on the CONNECT-target certificate above, #812).
-
-The per-harness read-back check (S1) is an open item on the [home read-back](home-read-back.md) page.
+- **Policy-denied destinations are invisible under T2:** the runtime enforces the guest's egress before the
+  proxy is consulted, so a destination the sandbox policy denies never reaches the proxy and is not recorded
+  as a `deny`; a recorded `deny` is the proxy's own dial failure. The proxy's own dial originates host-side and
+  bypasses the sandbox egress policy — a temporary widening.
+- **QUIC/HTTP3 bypass:** only TCP consumers are covered, so the learned destination set is authoritative for
+  TCP, not exhaustive; blocking QUIC and an explicit intercepted-port list are out of scope.
+- **Certificate pinning:** the fallback to config-derived attribution is used with a warning, unverified.
+- **`msb-trust java` / `chrome`:** the base image has neither, so those trust imports are unverified.

@@ -3,12 +3,13 @@ package reprovision
 import (
 	"context"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -130,8 +131,8 @@ func TestLauncherHomeFilesOmitHomeFilesChangedSinceTheVMStarted(t *testing.T) {
 	got, ok := cf.LauncherHomeFiles()
 
 	want := map[string][]byte{sshConfigFile: []byte("a")}
-	if !ok || !maps.EqualFunc(got, want, slices.Equal) {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", got, ok, want)
+	if !ok || cmp.Diff(want, got) != "" {
+		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true (-want +got):\n%s", got, ok, want, cmp.Diff(want, got))
 	}
 }
 

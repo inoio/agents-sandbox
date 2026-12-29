@@ -144,7 +144,8 @@ is_dependency_bot() {
 # operator brain, the Homebrew formula, issue templates, the dev VM
 # (.agents-sandbox), IDE project config (.idea), the AI-reviewer config
 # (.coderabbit.yaml), any *.md, and .gitignore); on top of that a test-only
-# changeset needs no fragment, so `*_test.go` is exempt too.
+# changeset needs no fragment, so `*_test.go` and the test-support tree
+# (`internal/testutil/`) are exempt too.
 check_presence() {
   local status line base code=0 fragment=0
   if [[ -n "$PR_AUTHOR" ]] && is_dependency_bot "$PR_AUTHOR"; then
@@ -152,7 +153,7 @@ check_presence() {
   fi
   while IFS=$'\t' read -r status line; do
     [[ -n "$line" ]] || continue
-    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
+    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]] \

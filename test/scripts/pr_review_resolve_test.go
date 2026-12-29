@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestPrReviewResolve drives scripts/pr-review-resolve.sh through a fake gh: the
+// TestPrReviewResolve drives `devtool pr-review-resolve` through a fake gh: the
 // thread owner, the review that owns the posted reply, and the resolve and
 // submit mutations are all recorded in order.
 func TestPrReviewResolve(t *testing.T) {
@@ -35,8 +35,14 @@ func TestPrReviewResolve(t *testing.T) {
 				reply, owner, review, resolve, submit, strings.Join(calls, "\n"))
 		}
 		if owner >= reply || reply >= review || review >= resolve || resolve >= submit {
-			t.Errorf("call order reply=%d review=%d resolve=%d submit=%d, want owner, reply, review, resolve, submit",
-				reply, review, resolve, submit)
+			t.Errorf(
+				"call order owner=%d reply=%d review=%d resolve=%d submit=%d, want owner, reply, review, resolve, submit",
+				owner,
+				reply,
+				review,
+				resolve,
+				submit,
+			)
 		}
 		assertContains(
 			t,
@@ -324,10 +330,21 @@ func TestPrReviewResolve(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("-h prints usage", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+
+		result := h.run("-h")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "Usage:")
+		assertContains(t, "stdout", result.Stdout, "devtool pr-review-resolve <PR> <THREAD_ID>")
+	})
 }
 
-// prReviewResolveHarness drives the resolve script with a fake gh whose answers
-// come from files under PR_REVIEW_STATE_DIR.
+// prReviewResolveHarness drives the resolve command with a fake gh whose
+// answers come from files under PR_REVIEW_STATE_DIR.
 type prReviewResolveHarness struct {
 	t        *testing.T
 	binDir   string
@@ -355,12 +372,12 @@ func newPrReviewResolveHarness(t *testing.T) *prReviewResolveHarness {
 func (h *prReviewResolveHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	return RunScript(h.t, h.workDir, map[string]string{
+	return RunDevtool(h.t, h.workDir, map[string]string{
 		"PR_REVIEW_STATE_FAKE_GH": "1",
 		"PR_REVIEW_STATE_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}, repositoryScript(h.t, "pr-review-resolve.sh"), args...)
+	}, append([]string{"pr-review-resolve"}, args...)...)
 }
 
 // writeThreadOwner makes the fake answer the thread-scope query for id, naming

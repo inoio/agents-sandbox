@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestRecorderAggregatesRepeatedDestination(t *testing.T) {
@@ -521,8 +523,13 @@ func TestRecorderResultIsDeterministic(t *testing.T) {
 	}
 
 	result := forward.result(Observation{})
-	if want := []string{"a.example", "m.example", "z.example"}; !slices.Equal(destinationHosts(result), want) {
-		t.Fatalf("hosts = %v, want %v (sorted)", destinationHosts(result), want)
+	if diff := cmp.Diff([]string{"a.example", "m.example", "z.example"}, destinationHosts(result)); diff != "" {
+		t.Fatalf(
+			"hosts = %v, want %v (sorted) (-want +got):\n%s",
+			destinationHosts(result),
+			[]string{"a.example", "m.example", "z.example"},
+			diff,
+		)
 	}
 	if got, want := withoutTimestamps(
 		backward.result(Observation{}),
@@ -550,8 +557,13 @@ func TestRecorderResultUnionsObservedAndGivenArtefacts(t *testing.T) {
 	given := Observation{Destinations: []Destination{{Host: "config.example", Path: "/", Channel: "readback"}}}
 	got := r.result(given)
 
-	if want := []string{"api.example", "config.example"}; !slices.Equal(destinationHosts(got), want) {
-		t.Fatalf("hosts = %v, want %v", destinationHosts(got), want)
+	if diff := cmp.Diff([]string{"api.example", "config.example"}, destinationHosts(got)); diff != "" {
+		t.Fatalf(
+			"hosts = %v, want %v (-want +got):\n%s",
+			destinationHosts(got),
+			[]string{"api.example", "config.example"},
+			diff,
+		)
 	}
 	if merged := r.result(r.result(Observation{})); len(merged.Destinations) != 1 {
 		t.Fatalf("merging a recorder's own artefact must not duplicate: %+v", merged.Destinations)
@@ -966,7 +978,7 @@ func TestCompareAttributionOrder(t *testing.T) {
 	got := slices.Clone(want)
 	slices.Reverse(got)
 	slices.SortFunc(got, compareAttribution)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("sorted = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("sorted = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }

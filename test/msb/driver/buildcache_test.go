@@ -3,6 +3,8 @@ package driver
 import (
 	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestKeyCacheSpecAppendsVariantToTheKey pins that the suite gives each
@@ -125,16 +127,21 @@ func TestWithImageCacheForwardsKeyedSpecs(t *testing.T) {
 
 	t.Run("an unset suite variable crosses nothing", func(t *testing.T) {
 		got := withImageCache(base, nil, "opencode2")
-		if !slices.Equal(got, base) {
-			t.Errorf("withImageCache = %v, want %v unchanged", got, base)
+		if diff := cmp.Diff(base, got); diff != "" {
+			t.Errorf("withImageCache = %v, want %v unchanged (-want +got):\n%s", got, base, diff)
 		}
 	})
 
 	t.Run("the launcher's own variable does not cross", func(t *testing.T) {
 		inherited := []string{"AGENTS_SANDBOX_IMAGE_CACHE_FROM=type=registry,ref=elsewhere/cache:main"}
 		got := withImageCache(base, inherited, "pi")
-		if !slices.Equal(got, base) {
-			t.Errorf("withImageCache = %v, want %v: the launcher variable must not leak into the child", got, base)
+		if diff := cmp.Diff(base, got); diff != "" {
+			t.Errorf(
+				"withImageCache = %v, want %v: the launcher variable must not leak into the child (-want +got):\n%s",
+				got,
+				base,
+				diff,
+			)
 		}
 	})
 

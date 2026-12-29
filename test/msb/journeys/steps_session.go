@@ -259,7 +259,7 @@ func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byt
 		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
+		return nil, nil, fmt.Errorf("project fixture %q is not a regular file: %w", name, fs.ErrInvalid)
 	}
 	// O_NONBLOCK keeps a FIFO swapped in after the Lstat from blocking the open.
 	// gomutants:disable-next-line INVERT_BITWISE,INTEGER_INCREMENT reason="the Lstat above already refuses a FIFO, and the mode is unused without O_CREATE"
@@ -275,7 +275,7 @@ func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byt
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="only an entry swapped after the Lstat above reaches this check"
 	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("project fixture %q is not a regular file", name)
+		return nil, nil, fmt.Errorf("project fixture %q is not a regular file: %w", name, fs.ErrInvalid)
 	}
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="reading any byte past the limit refuses the fixture alike"
 	content, err := io.ReadAll(io.LimitReader(file, sizeLimit+1))
@@ -284,7 +284,12 @@ func readProjectFixture(suiteRoot, project, name string, sizeLimit int64) ([]byt
 		return nil, nil, fmt.Errorf("read project fixture %q: %w", name, err)
 	}
 	if int64(len(content)) > sizeLimit {
-		return nil, nil, fmt.Errorf("project fixture %q exceeds the %d-byte read limit", name, sizeLimit)
+		return nil, nil, fmt.Errorf(
+			"project fixture %q exceeds the %d-byte read limit: %w",
+			name,
+			sizeLimit,
+			fs.ErrInvalid,
+		)
 	}
 	return content, info, nil
 }

@@ -3292,19 +3292,6 @@ func TestApplyWritesAPerSlugSecretTheProjectDoesNotDefine(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")), "OPENAI_API_KEY")
 }
 
-// TestProjectSecretFileWithoutAProjectScopeReadsNothing: with no project config
-// dir, no secret file is read, not even one relative to the working directory.
-func TestProjectSecretFileWithoutAProjectScopeReadsNothing(t *testing.T) {
-	workingDir := t.TempDir()
-	testutil.WriteFile(t, workingDir, "env.secret.yaml", "OPENAI_API_KEY:\n  value: x\n  host: a.example\n")
-	t.Chdir(workingDir)
-
-	projectFile, err := projectSecretFile("OPENAI_API_KEY", ApplyOptions{Paths: emptyConfigPaths{}})
-
-	require.NoError(t, err)
-	require.Empty(t, projectFile)
-}
-
 // TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead: the
 // legacy file is consulted as well, and fails closed the same way.
 func TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead(t *testing.T) {
@@ -3478,7 +3465,8 @@ func TestApplyRefusesAProjectSecretThatIsNotARegularFile(t *testing.T) {
 			})
 
 			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-			require.Contains(t, results[0].Err, "not a regular file")
+			require.Contains(t, results[0].Err, "project secret file")
+			require.NotContains(t, results[0].Err, "sk-learned")
 		})
 	}
 }
@@ -3500,7 +3488,7 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *te
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-	require.Contains(t, results[0].Err, "too many levels of symbolic links")
+	require.Contains(t, results[0].Err, "project secret file")
 }
 
 // learnedSecretOptions applies a learned OPENAI_API_KEY with the value sk-learned.
@@ -5089,4 +5077,80 @@ func TestPlanManagedConfigWriteRequiresTheReviewedProvisioning(t *testing.T) {
 	require.NotNil(t, refused)
 	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "launcher config override `XDG_CONFIG_HOME`",
 		"the refusal says what stands in the way")
+}
+
+// A review that accepts nothing is asked again later, so its declines must not
+// be remembered; one that accepts something remembers them as usual.
+func TestApplyRemembersDeclinesOnlyIfAccepted(t *testing.T) {
+	for name, acceptSecond := range map[string]bool{"nothing accepted": false, "one accepted": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			unsetKeyEnvironment(t, "network.profile")
+			unsetKeyEnvironment(t, "memory")
+			declined := perSlugWrite("network.profile", "none")
+			declined.EvidenceHash = "declined-hash"
+			asked := 0
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				asked++
+				if asked == 2 && acceptSecond {
+					return applyFindingKey, nil
+				}
+				return skipFindingKey, nil
+			}
+
+			Apply([]analyser.Finding{declined, perSlugWrite("memory", "8G")}, ApplyOptions{
+				Paths: configpaths.Get(), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+				RememberDeclinesOnlyIfAccepted: true,
+			})
+
+			remembered, err := learnDeclined(testSlug, declined.EvidenceHash)
+			require.NoError(t, err)
+			require.Equal(t, acceptSecond, remembered)
+		})
+	}
+}
+
+func TestApplyReportsAFailedDeferredDeclineRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "memory")
+	declined := perSlugWrite("network.profile", "none")
+	declined.EvidenceHash = "declined-hash"
+	asked := 0
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		asked++
+		if asked == 1 {
+			return skipFindingKey, nil
+		}
+		t.Cleanup(state.OverrideStateWriteForTest(func(string, []byte) error {
+			return errors.New("state write boom")
+		}))
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]analyser.Finding{declined, perSlugWrite("memory", "8G")}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		RememberDeclinesOnlyIfAccepted: true,
+	})
+
+	require.Contains(t, results[0].Err, "state write boom")
+}
+
+func TestLeftUnaccepted(t *testing.T) {
+	for name, test := range map[string]struct {
+		results []ApplyResult
+		want    bool
+	}{
+		"nothing proposed": {},
+		"only reported":    {results: []ApplyResult{{Outcome: OutcomeNotApplicable}}},
+		"declined":         {results: []ApplyResult{{Outcome: OutcomeDeclined}}, want: true},
+		"skipped":          {results: []ApplyResult{{Outcome: OutcomeSkipped, Note: nonInteractiveNote}}, want: true},
+		"declined before":  {results: []ApplyResult{{Outcome: OutcomeSkipped, Note: declinedNote}}},
+		"one accepted":     {results: []ApplyResult{{Outcome: OutcomeDeclined}, {Outcome: OutcomeApplied}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.want, LeftUnaccepted(test.results))
+		})
+	}
 }

@@ -460,6 +460,9 @@ jobs:
       # to api.github.com, so the shared runner IP is not subject to the
       # anonymous 60-requests/hour limit (see internal/agent/latest.go).
       GH_TOKEN: ${{ github.token }}
+      # Below the job's 30 minute limit, so a hung test panics with a goroutine
+      # dump that names it instead of being killed without output.
+      INTEGRATION_TIMEOUT: 20m
       # The runner-image BuildKit cache lives in GHCR, which has no Actions
       # cache-budget cap. This reader job only imports it; `integration-cache-writer`
       # is the single writer. The suite keys each build's ref tag per build
@@ -911,7 +914,7 @@ jobs:
 
       - name: Create GitHub Release
         id: create-release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           tag_name: ${{ github.ref_name }}
           name: "agents-sandbox ${{ github.ref_name }}"

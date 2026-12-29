@@ -62,63 +62,13 @@ session.
 - A prompt storm. At most one enable offer and one make-permanent offer per session.
 - Growing past the ceiling or past the VM's boot maximum, ever.
 
-## What exists today
+## Rationale
 
-- `session.startPressureWatcher` samples `MetricsStream` (falling back to `Metrics` polling) for
-  the lifetime of an attach and folds the worst headroom into a summary. It never modifies the
-  VM, never writes to the terminal, and stops before the client lease is released.
-- `pressure.Threshold` is `{Percent, FloorMiB, ReArmPercent}`; `UnderPressure` combines the first
-  two with **OR**: `used ≥ Percent || free ≤ FloorMiB`. The repair path trips at `90 % / 1 GiB`.
-- `vm.reconcileResourceConfig` applies a configured CPU/memory/root-disk change with
-  `ModifyWithResizeTracking`, then waits for the accepted operations with
-  `WaitForResizeOperations` and reports each resource's convergence. `Modify` updates the
-  sandbox's persisted config, not only the guest.
-- `resourceproposal` owns the post-attach and next-launch offers, the `HomeState` pressure marker,
-  and `PersistSetting` (owner config layer, env/flag shadowing, project-trust approval).
-- The live sandbox type is reachable as `msb.Sandbox`; it currently exposes no modification
-  method. The persisted handle exposes the resize surface.
-- `sysinfo.AvailableMemoryMiB` is the host's reclaimable free memory (unknown on macOS).
-
-## Approaches considered
-
-### Wiring
-
-- **A — grow inside the watcher.** One goroutine samples and acts. Fewest moving parts, but mixes
-  sampling, policy and the async convergence wait, and makes the repair summary awkward to test.
-- **B — watcher samples, a supervisor acts.** The watcher gains a per-sample callback; a new
-  `autogrow` unit owns the threshold, step, ceiling, in-flight guard and host check, and issues
-  the resize on its own goroutine. *(chosen)*
-- **C — a second independent poller.** Duplicate sampling and a second threshold to keep in sync.
-  Rejected.
-
-The resizer is a narrow `msb.SandboxResizer` role, not a widened `msb.Sandbox`, so existing mocks
-and consumers are untouched. The modify → wait → confirm body is extracted from
-`vm.reconcileResourceConfig` into a shared applier so reconcile and the supervisor cannot drift.
-
-### Growth step
-
-- **One jump to the ceiling on the first trip.** No thrash, one convergence per session; costs
-  guest page-cache growth into all the spare headroom.
-- **Proportional steps.** Closer to the actual need; several async converges and a real in-flight
-  state machine.
-- **Fixed-size steps.** Predictable, but arbitrary across VM sizes and the most convergence
-  cycles.
-
-Chosen: **proportional steps of 5 % of the current live limit**, with one grow in flight. The trip
-conjunction is the only hysteresis: growth waits for the next sample, and a sample can trip again.
-A step need not clear the trip. At an 8192 MiB limit with 7800 MiB used, the step leaves about
-802 MiB free, so the next sample still satisfies `used ≥ 80 %` and `free ≤ 1 GiB` and another step
-can follow. Each step grows the limit, so free memory rises by that step on every cycle.
-
-### Auto-grow ceiling
-
-- Required at enable time; the user owns the sum.
-- **Derived default: `configured memory + 50 %`, rounded up to a whole GiB, clamped to the boot
-  maximum; an optional explicit override.** *(chosen)*
-- Default to the boot maximum (host RAM); the user keeps the fleet sane.
-
-Chosen because enabling then costs one prompt, cannot silently claim the whole host, and the
-user still sees and can override the number.
+The pressure watcher samples and a separate `autogrow` unit acts on its per-sample callback, so sampling,
+policy, and the asynchronous convergence wait stay separable and reconcile shares the same modify → wait →
+confirm applier. Each step grows by 5 % of the current live limit with one grow in flight. The ceiling
+defaults to `configured memory + 50 %`, rounded up to a whole GiB and clamped to the boot maximum, with an
+optional explicit override; this scales with the VM without claiming the whole host.
 
 ## Design
 
@@ -322,56 +272,9 @@ applied step (from → to), an unapplied host guard, any skip that did not stop 
 reserve, unknown live limit), any stop (ceiling, non-applied state, error), and the final target.
 The user-facing offers in §7 carry the numbers; there is no separate banner.
 
-## Seams changed (summary)
+## Known limitations
 
-- `msb`: a `SandboxResizer` role (`ModifyWithResizeTracking`, `WaitForResizeOperations`);
-  `realSandbox` implements it against the same delegation seams as the persisted handle.
-- `prepare`: `Session.Resizer` field (nil when the concrete sandbox cannot resize, e.g. dry run).
-- `session`: the pressure watcher's per-sample callback; supervisor start/stop and its outcome in
-  both the attach and serve-only paths; the enable and make-permanent offers.
-- `autogrow` (new): threshold, step, ceiling and its origin, in-flight guard, host check, outcome
-  record (including unconfirmed steps).
-- `resize` (new, or an exported `vm` helper): the shared modify → wait → confirm applier.
-- `pressure`: the conjunctive growth predicate beside `UnderPressure`.
-- `resourceproposal`: the enable offer and the make-permanent offer, reusing
-  `PersistSetting`/marker machinery; `PersistSetting` accepts a non-string value for the bool key.
-- `viperconfig`: the `memory-autogrow` config block and its derived keys.
-
-## Testing
-
-- Unit: the conjunctive predicate (small and large limits, both operands from one basis, unknown
-  limit); step math (5 %, minimum, rounding, ceiling clamp); ceiling derivation (derived, explicit,
-  boot-max clamp, ceiling at/below live); one-grow-in-flight; stop on each non-applied convergence
-  state; an in-flight step recorded `unconfirmed` at teardown, which waits only the supervisor's
-  stop bound;
-  host-reserve skip and unknown host; no-op when metrics are unavailable or the sandbox is nil.
-- CLI (`cmd/agents-sandbox/cli_*_test.go` style, mocked seams): OOM offer also offers enable and
-  computes the ceiling from an accepted raise; an explicit ceiling at its max offers the
-  `memory-autogrow.max` write, a derived one the `memory` write, and a boot-max ceiling explains;
-  an already-enabled project gets no enable offer; a grown session offers make-permanent; an OOM
-  that already persisted a raise does not double-prompt; non-interactive records without
-  prompting; declining leaves `memory` untouched; serve-only runs the OOM log scan and enable
-  offer at exit as well as the make-permanent offer.
-- Real VM (`msb` tag / KVM host), **deferred follow-up, not in this change**: a 5 % step is
-  accepted and converges live without pausing the VM; the trigger fires before the guest reaches
-  the limit; growth stops at the ceiling; a non-persisted growth is shrunk back at the next
-  launch, while a persisted one is kept. The live-modify path it would exercise is already covered
-  by the launch reconcile on real VMs, and the supervisor only reuses that applier.
-
-## Staging
-
-1. **Policy and wiring**: predicate, step, ceiling, resizer role, shared applier, supervisor,
-   attach + serve-only lifecycle, reporting.
-2. **Offers**: the OOM enable offer, the make-permanent offer, config writes, non-interactive
-   handling.
-3. **(Later, separate)**: a launcher-global growth pool, CPU/disk supervision, a detached-serve
-   sampler.
-
-## Open questions
-
-- Whether `MemoryBytes` or a derived free figure tracks an allocation early enough on a KVM host.
-  The predicate's two clauses already share one basis; the real-VM test decides whether the
-  trigger leads the allocation, or whether the first delivery also needs a larger step.
-- The 5 % step's convergence cost in a fast burst: whether several steps fit inside the lead
-  time, or whether the first delivery should also allow a larger first step.
-- The host reserve (1 GiB proposed) and whether it should scale with host size.
+- A fast allocation burst can outrun the 5 % steps and still OOM; the supervisor improves the odds, and the
+  repair path covers the remainder.
+- The pressure trigger's lead time against a real allocation is unverified on a KVM host.
+- The 1 GiB host reserve is fixed, not scaled with host size.

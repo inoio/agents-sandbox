@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -75,15 +76,15 @@ func TestDetachedHelperDirectCommand(t *testing.T) {
 	if binary != "dockerd-rootless.sh" {
 		t.Errorf("launch binary = %q, want %q", binary, "dockerd-rootless.sh")
 	}
-	if !slices.Equal(commandArgs, args) {
-		t.Errorf("launch args = %v, want %v", commandArgs, args)
+	if diff := cmp.Diff(args, commandArgs); diff != "" {
+		t.Errorf("launch args = %v, want %v (-want +got):\n%s", commandArgs, args, diff)
 	}
 	// The helper's own arguments are copied, never aliased: the caller keeps
 	// using the slice it passed.
 	args[0] = "-H"
 	args[1] = "changed"
-	if !slices.Equal(commandArgs, []string{"-H", "unix:///var/run/docker.sock"}) {
-		t.Errorf("launch args aliased the caller's slice: %v", commandArgs)
+	if diff := cmp.Diff([]string{"-H", "unix:///var/run/docker.sock"}, commandArgs); diff != "" {
+		t.Errorf("launch args aliased the caller's slice (-want +got):\n%s", diff)
 	}
 }
 
@@ -621,6 +622,31 @@ func TestAwaitJobReadyReturnsOnProbe(t *testing.T) {
 	}
 }
 
+func TestAwaitJobReadyBoundsProbeByReadinessWindow(t *testing.T) {
+	const timeout = 5 * time.Second
+	var hasDeadline bool
+	var remaining time.Duration
+	probe := func(ctx context.Context) (bool, string) {
+		var deadline time.Time
+		deadline, hasDeadline = ctx.Deadline()
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		return true, ""
+	}
+	if err := awaitJobReady(
+		context.Background(), &msbtest.MockJob{}, "dockerd", probe, nil, timeout, time.Millisecond,
+	); err != nil {
+		t.Fatalf("awaitJobReady() = %v, want nil", err)
+	}
+	if !hasDeadline {
+		t.Fatal("probe context has no deadline, want it bounded by the readiness window")
+	}
+	if remaining <= 0 || remaining > timeout {
+		t.Errorf("remaining probe window = %v, want in (0, %v]", remaining, timeout)
+	}
+}
+
 func TestAwaitJobReadyCrashReturnsExitAndLogs(t *testing.T) {
 	code := 1
 	job := &msbtest.MockJob{
@@ -687,68 +713,5 @@ func TestInspectJobErrorReturnsNil(t *testing.T) {
 	}}
 	if got := inspectJob(context.Background(), job); got != nil {
 		t.Fatalf("inspectJob() = %v, want nil on error", got)
-	}
-}
-
-func TestProbeHealthy(t *testing.T) {
-	failing := msbtest.NewMockSandbox(msbtest.SandboxOpts{ShellErr: errors.New("shell boom")})
-	if healthy, detail := probeHealthy(context.Background(), failing, "docker info"); healthy {
-		t.Error("shell error must be unhealthy")
-	} else if !strings.Contains(detail, "shell boom") {
-		t.Errorf("detail = %q, want the shell error", detail)
-	}
-	ok := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
-	if healthy, _ := probeHealthy(context.Background(), ok, "other probe"); !healthy {
-		t.Error("successful shell must be healthy")
-	}
-	noResult := msbtest.NewMockSandbox(msbtest.SandboxOpts{ShellOut: map[string]msb.ShellResult{"nil probe": nil}})
-	if healthy, detail := probeHealthy(
-		context.Background(),
-		noResult,
-		"nil probe",
-	); healthy ||
-		detail != "probe returned no result" {
-		t.Errorf("probeHealthy() = (%v, %q), want (false, %q)", healthy, detail, "probe returned no result")
-	}
-}
-
-// TestProbeHealthyReportsFailedCommandDetail pins the diagnostic detail a
-// failing (but executing) probe returns: stderr preferred, then stdout, then an
-// empty-body placeholder.
-func TestProbeHealthyReportsFailedCommandDetail(t *testing.T) {
-	cases := []struct {
-		name   string
-		result msb.ShellResult
-		want   string
-	}{
-		{
-			name:   "stderr",
-			result: msbtest.NewTestResult(false, 1, "", "cannot connect to the Docker daemon", nil),
-			want:   "probe exit 1: cannot connect to the Docker daemon",
-		},
-		{
-			name:   "stdout fallback",
-			result: msbtest.NewTestResult(false, 2, "from stdout", "", nil),
-			want:   "probe exit 2: from stdout",
-		},
-		{
-			name:   "no output",
-			result: msbtest.NewTestResult(false, 7, "", "", nil),
-			want:   "probe exit 7: (no output)",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
-				ShellOut: map[string]msb.ShellResult{"docker info": tc.result},
-			})
-			healthy, detail := probeHealthy(context.Background(), sb, "docker info")
-			if healthy {
-				t.Fatal("non-zero probe must be unhealthy")
-			}
-			if detail != tc.want {
-				t.Errorf("detail = %q, want %q", detail, tc.want)
-			}
-		})
 	}
 }

@@ -5,10 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 )
@@ -570,8 +571,8 @@ func TestWithGitHubTokenAddsTheTokenWhenPresent(t *testing.T) {
 func TestWithGitHubTokenLeavesEnvUnchangedWhenAbsent(t *testing.T) {
 	env := []string{"PATH=/usr/bin"}
 	got := WithGitHubToken(env, []string{"PATH=/usr/bin"})
-	if !slices.Equal(got, env) {
-		t.Errorf("WithGitHubToken = %v, want the env unchanged (%v)", got, env)
+	if diff := cmp.Diff(env, got); diff != "" {
+		t.Errorf("WithGitHubToken = %v, want the env unchanged (%v) (-want +got):\n%s", got, env, diff)
 	}
 }
 

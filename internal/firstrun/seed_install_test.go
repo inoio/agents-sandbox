@@ -100,7 +100,7 @@ func TestRestoreReportsAFileItCannotWriteBack(t *testing.T) {
 	require.Error(t, snapshot.restore())
 }
 
-func TestAdmitTransferredRefusesAKeyTheProjectScopeShadows(t *testing.T) {
+func TestAdmitTransferredRefusesAProjectDeclaredKey(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	require.NoError(t, envsecret.WriteSecretSpec(paths.ProjectConfigDir(), "X_API_KEY",

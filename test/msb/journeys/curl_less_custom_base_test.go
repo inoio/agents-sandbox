@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -22,8 +24,13 @@ func TestCurlLessCustomBaseJourneysReuseTheFlowsOnTheCurlLessFixture(t *testing.
 	if !bytes.Equal(worktree.ProjectDockerfile, driver.CurlLessProjectDockerfile) {
 		t.Error("curl-less worktree journey does not use the curl-less fixture")
 	}
-	if !slices.Equal(worktree.Harnesses, worktreeSessionJourney.Harnesses) {
-		t.Errorf("worktree harnesses = %v, want %v", worktree.Harnesses, worktreeSessionJourney.Harnesses)
+	if diff := cmp.Diff(worktreeSessionJourney.Harnesses, worktree.Harnesses); diff != "" {
+		t.Errorf(
+			"worktree harnesses = %v, want %v (-want +got):\n%s",
+			worktree.Harnesses,
+			worktreeSessionJourney.Harnesses,
+			diff,
+		)
 	}
 	requireCurlLessJourneySteps(t, worktree, worktreeSessionJourney)
 
@@ -35,8 +42,8 @@ func TestCurlLessCustomBaseJourneysReuseTheFlowsOnTheCurlLessFixture(t *testing.
 		t.Error("curl-less notify journey does not use the curl-less fixture")
 	}
 	want := []string{opencode2AgentName, claudeCodeAgentName, grokAgentName, kimiAgentName, qwenAgentName}
-	if !slices.Equal(notify.Harnesses, want) {
-		t.Errorf("notify harnesses = %v, want %v", notify.Harnesses, want)
+	if diff := cmp.Diff(want, notify.Harnesses); diff != "" {
+		t.Errorf("notify harnesses = %v, want %v (-want +got):\n%s", notify.Harnesses, want, diff)
 	}
 	requireCurlLessJourneySteps(t, notify, notifyJourney)
 	if notify.Steps[1].Name != StepPrebuildOwnProjectImage().Name {

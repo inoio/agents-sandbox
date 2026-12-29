@@ -46,9 +46,12 @@ nono, smolvm, Docker Sandboxes, and others, and helps you pick the right tool.
 
 > **Credential warning:** Host agent configuration is not copied into the VM by default. Opt in with
 > `provision-host-config: true` to copy the active agent's host configuration; for
-> opencode2, that can include `~/.local/share/opencode/auth.json`. Because the default is off, previously drop-in-copied
-> host config and credentials are removed from existing sandboxes on the next run; opt in again to keep the drop-in
-> copy. If credentials must not be stored in the VM, leave
+> opencode2, that can include `~/.local/share/opencode/auth.json`. Switching it off does not wipe an existing home
+> volume: setup skips main-config reconciliation when the config or its base is covered by a configured bind mount, and
+> skips sibling-file cleanup for mounted paths; sibling cleanup also preserves explicit `home:` targets. Other copied
+> files may remain; `run` and `shell` then
+> [warn and, while the agent's VM is not running, offer a new one](https://inoio.github.io/agents-sandbox/configuration/agent.html#switching-the-drop-in-copy-off-again).
+> If credentials must not be stored in the VM, leave
 > provisioning off and use the secret mechanism, and keep credentials out of `/workspace`, `home:`, `env`, and
 > writable mounts. See the [Secrets](https://inoio.github.io/agents-sandbox/configuration/secrets.html) and [Agent configuration](https://inoio.github.io/agents-sandbox/configuration/agent.html)
 > documentation.
@@ -84,8 +87,8 @@ agents-sandbox
 On a first run, with the experimental learn gate on, agents-sandbox asks how to set the sandbox up — learn by using it,
 learn from your host setup (when your host has agent config), or configure it myself (see
 [Letting agents-sandbox learn your setup](https://inoio.github.io/agents-sandbox/learn-your-setup.html)).
-Learn mode is experimental. `agents-sandbox run --learn` turns it on for that run; the first-run menu and `--setup`
-are off by default, enabled with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`.
+Learn mode is experimental. `agents-sandbox run --learn` and `run --setup` turn it on for that run; the first-run menu
+is off by default, enabled with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`.
 Run `agents-sandbox run --setup` to reopen the menu or retry a host import after reviewing any pending learning session.
 If `agents-sandbox config learn` reports a missing or unresolved sandbox home, start a normal run for that agent before retrying the review.
 Learn mode can also move an API key saved by Codex or Claude Code's login into a host secret after you accept the proposal.
