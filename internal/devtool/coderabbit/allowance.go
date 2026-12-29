@@ -112,13 +112,16 @@ func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
 }
 
 type trigger struct {
-	at  time.Time
-	url string
+	at   time.Time
+	url  string
+	head string
 }
 
 type timelineEvent struct {
 	Event     string `json:"event"`
 	CreatedAt string `json:"created_at"`
+	SHA       string `json:"sha"`
+	CommitID  string `json:"commit_id"`
 	Committer struct {
 		Date string `json:"date"`
 	} `json:"committer"`
@@ -218,7 +221,7 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: comment.HTMLURL},
+				trigger{at: at, url: comment.HTMLURL, head: ""},
 			)
 		}
 	}
@@ -240,7 +243,7 @@ func collectTriggers(
 		if at.Unix() > cutoff {
 			triggers[pullRequest] = append(
 				triggers[pullRequest],
-				trigger{at: at, url: event.Issue.HTMLURL},
+				trigger{at: at, url: event.Issue.HTMLURL, head: ""},
 			)
 		}
 	}
@@ -356,6 +359,8 @@ type pullRequestEvent struct {
 	at      time.Time
 	kind    pullRequestEventKind
 	trigger trigger
+	commit  string
+	head    string
 }
 
 func pairChargedTriggers(
@@ -367,7 +372,13 @@ func pairChargedTriggers(
 ) ([]trigger, []trigger, error) {
 	events := make([]pullRequestEvent, 0, len(triggers)+len(reviews)+len(comments)+len(timeline))
 	for _, item := range triggers {
-		events = append(events, pullRequestEvent{at: item.at, kind: pullRequestEventTrigger, trigger: item})
+		events = append(events, pullRequestEvent{
+			at:      item.at,
+			kind:    pullRequestEventTrigger,
+			trigger: item,
+			commit:  "",
+			head:    "",
+		})
 	}
 	moves, err := pullRequestMoveEvents(timeline, cutoff)
 	if err != nil {
@@ -405,10 +416,19 @@ func pullRequestMoveEvents(timeline []timelineEvent, cutoff int64) ([]pullReques
 			return nil, fmt.Errorf("timeline timestamp: %w", err)
 		}
 		if at.Unix() > cutoff {
+			head := ""
+			switch event.Event {
+			case "committed":
+				head = event.SHA
+			case "head_ref_force_pushed":
+				head = event.CommitID
+			}
 			events = append(events, pullRequestEvent{
 				at:      at,
 				kind:    pullRequestEventMove,
-				trigger: trigger{at: time.Time{}, url: ""},
+				trigger: trigger{at: time.Time{}, url: "", head: ""},
+				commit:  "",
+				head:    head,
 			})
 		}
 	}
@@ -439,7 +459,9 @@ func pullRequestReviewEvents(
 			events = append(events, pullRequestEvent{
 				at:      at,
 				kind:    pullRequestEventReview,
-				trigger: trigger{at: time.Time{}, url: ""},
+				trigger: trigger{at: time.Time{}, url: "", head: ""},
+				commit:  review.CommitID,
+				head:    "",
 			})
 		}
 	}
@@ -492,33 +514,131 @@ func pullRequestCommentEvent(
 	case reviewed:
 		kind = pullRequestEventReview
 	}
-	return pullRequestEvent{at: at, kind: kind, trigger: trigger{at: time.Time{}, url: ""}}, true, nil
+	event := pullRequestEvent{
+		at:      at,
+		kind:    kind,
+		trigger: trigger{at: time.Time{}, url: "", head: ""},
+		commit:  "",
+		head:    "",
+	}
+	if reviewed {
+		event.commit = commit
+	}
+	return event, true, nil
 }
 
 func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 	pending := make([]trigger, 0)
+	cleared := make([]trigger, 0)
 	charged := make([]trigger, 0)
+	currentHead := ""
 	for _, event := range events {
 		switch event.kind {
 		case pullRequestEventTrigger:
-			pending = append(pending, event.trigger)
-		case pullRequestEventMove, pullRequestEventNotice:
+			item := event.trigger
+			item.head = currentHead
+			pending = append(pending, item)
+		case pullRequestEventMove:
+			if event.head == "" {
+				pending = pending[:0]
+				continue
+			}
+			for _, item := range pending {
+				if item.head != "" {
+					cleared = append(cleared, item)
+				}
+			}
+			pending = pending[:0]
+			currentHead = event.head
+		case pullRequestEventNotice:
 			pending = pending[:0]
 		case pullRequestEventReview:
-			if len(pending) == 0 {
+			index := latestMatchingTrigger(pending, event.commit)
+			if index < 0 {
+				index = latestMatchingTrigger(cleared, event.commit)
+				if index < 0 {
+					continue
+				}
+				charged = append(charged, cleared[index])
+				cleared = slices.Delete(cleared, index, index+1)
 				continue
 			}
-			charged = append(charged, pending[len(pending)-1])
+			charged = append(charged, pending[index])
 			pending = pending[:0]
 		case pullRequestEventReviewedNotice:
-			if len(pending) == 0 {
-				continue
-			}
-			charged = append(charged, pending[max(len(pending)-2, 0)])
-			pending = pending[:0]
+			chargeReviewedNotice(event.commit, &pending, &cleared, &charged)
 		}
 	}
 	return charged, pending
+}
+
+func latestMatchingTrigger(candidates []trigger, commit string) int {
+	for index, item := range slices.Backward(candidates) {
+		if headMatches(item.head, commit) {
+			return index
+		}
+	}
+	return -1
+}
+
+func headMatches(triggerHead, commit string) bool {
+	return triggerHead == "" || commit == "" || triggerHead == commit
+}
+
+type pairingCandidate struct {
+	item         trigger
+	pendingIndex int
+	clearedIndex int
+}
+
+func matchingReviewCandidates(
+	pending, cleared []trigger,
+	commit string,
+) []pairingCandidate {
+	candidates := make([]pairingCandidate, 0, len(pending)+len(cleared))
+	for index, item := range pending {
+		if headMatches(item.head, commit) {
+			candidates = append(candidates, pairingCandidate{
+				item:         item,
+				pendingIndex: index,
+				clearedIndex: -1,
+			})
+		}
+	}
+	for index, item := range cleared {
+		if headMatches(item.head, commit) {
+			candidates = append(candidates, pairingCandidate{
+				item:         item,
+				pendingIndex: -1,
+				clearedIndex: index,
+			})
+		}
+	}
+	return candidates
+}
+
+func chargeReviewedNotice(
+	commit string,
+	pending, cleared, charged *[]trigger,
+) {
+	candidates := matchingReviewCandidates(*pending, *cleared, commit)
+	newestActive := len(*pending) - 1
+	if newestActive >= 0 && len(candidates) > 1 &&
+		headMatches((*pending)[newestActive].head, commit) {
+		candidates = slices.DeleteFunc(candidates, func(item pairingCandidate) bool {
+			return item.pendingIndex == newestActive
+		})
+	}
+	if len(candidates) > 0 {
+		best := slices.MaxFunc(candidates, func(left, right pairingCandidate) int {
+			return left.item.at.Compare(right.item.at)
+		})
+		*charged = append(*charged, best.item)
+		if best.clearedIndex >= 0 {
+			*cleared = slices.Delete(*cleared, best.clearedIndex, best.clearedIndex+1)
+		}
+	}
+	*pending = (*pending)[:0]
 }
 
 func moveEvent(event string) bool {
@@ -547,13 +667,14 @@ func commentTimestamp(comment gh.IssueComment) (time.Time, error) {
 }
 
 func codeRabbitNoReviewNotice(body string) bool {
-	if prreview.CodeRabbitNoticeKind(body) != "" {
+	plain := prreview.OutsideCode(body)
+	if prreview.CodeRabbitNoticeKind(plain) != "" {
 		return true
 	}
-	if strings.Contains(body, "skip review by coderabbit.ai") {
+	if strings.Contains(plain, "skip review by coderabbit.ai") {
 		return true
 	}
-	lowered := strings.ToLower(body)
+	lowered := strings.ToLower(plain)
 	return strings.Contains(lowered, "already reviewed the last commit") ||
 		strings.Contains(lowered, "base or head changed")
 }

@@ -55,21 +55,26 @@ For each PR authored by the pool owner, walk its events in order:
 
 | Event | Effect |
 |---|---|
-| Trigger (comment outside code, or `review-ready` label add) | Adds a pending request at its timestamp. |
-| Head or base change (commit/push, force push, retarget) | Discards pending requests at the event time: `created_at` when present, otherwise the commit's `committer.date` (not `author.date`, which a cherry-pick or rebase keeps old). |
-| No-review notice (rate-limit/skip notice, "head/base changed", "Already reviewed") | Discards pending requests without a charge. |
-| CodeRabbit review run | Charges the latest pending request at that request's timestamp; earlier pending requests on the same head were coalesced and are discarded. With no pending request, the review is ignored. |
-| Summary comment carrying both a completed review and a later no-review notice | The notice answers the newest pending request; the review charges the latest pending request before it. With pending [A, B] it charges A and clears both; with a single pending [A] it charges A. |
+| Trigger (comment outside code, or `review-ready` label add) | Adds a pending request at its timestamp with the current head. |
+| Head change (commit or force push) with a new head sha | Moves active pending requests with a known head into a cleared-by-move pool keyed by head and updates the current head; they no longer count as pending. `committed` takes the new head from `sha`, `head_ref_force_pushed` from `commit_id`. Event time is `created_at` when present, otherwise the commit's `committer.date` (not `author.date`, which a cherry-pick or rebase keeps old). |
+| Base change or head change without a head sha | Discards active pending requests permanently. |
+| No-review notice (rate-limit/skip notice, "head/base changed", "Already reviewed") | Clears active pending requests without a charge; leaves the cleared-by-move pool alone unless a later review matches it. |
+| CodeRabbit review run with commit C | Charges the latest request whose head matches C (trigger head empty, C empty, or equal). Searches active pending first; a match there discards the remaining pending (coalescing). Otherwise charges a matching cleared-by-move request without disturbing active pending. No match leaves pending untouched and the review is ignored. |
+| Summary comment carrying both a completed review C and a later no-review notice | The notice answers the newest active pending request. The review charges the latest matching candidate among active pending and the cleared-by-move pool, excluding the newest active pending when another matching candidate exists: pending [A, B] on one head charges A and clears both; cleared A on an old head plus pending B on a new head charges A and clears B; a single pending [A] charges A; no match clears pending without a charge. |
 
 A **review run** is a CodeRabbit review object with a non-empty body or `APPROVED` state, or — only
 when no such review object exists for the commit — a generated summary comment with a reviewed
 `final_review_risk_coverage` marker naming it (`prreview.CodeRabbitSummaryCommit`). Empty-bodied
 `COMMENTED` reviews are thread replies, not runs. One run's review object and summary comment count
-once. A generated summary comment is not a run when `prreview.CodeRabbitNoticeKind` classifies it as
-a rate-limit or skip notice. A summary comment can still evidence a completed run when it also
-carries a notice: allowance reads the reviewed commit through `prreview.CodeRabbitReviewedCommit`,
-which ignores notice markers, so a reviewed summary later edited into a rate-limit notice keeps its
-completed-review evidence.
+once. A generated summary comment is not a run when allowance classifies it as a no-review notice:
+`prreview.CodeRabbitNoticeKind` classifies rate-limit and too-many-files notices, while
+allowance's `codeRabbitNoReviewNotice` adds skip and prose notices, matched on
+`prreview.OutsideCode(body)` so notice wording inside code does not count. A summary comment can
+still evidence a completed run when it also carries a notice: allowance reads the reviewed commit
+through `prreview.CodeRabbitReviewedCommit`, which ignores notice markers, so a reviewed summary
+later edited into a rate-limit notice keeps its completed-review evidence. Summary review events
+keep the comment's updated timestamp (`created_at` is when the summary comment was first created,
+not when the review ran).
 
 At evaluation time, charged triggers in `(now-3600s, now]` fill the two slots; pending triggers
 still count at their own timestamps. Fewer than two means `free`; otherwise `spent until` is the
@@ -104,18 +109,22 @@ both rather than coalescing. The rule charges one (the latest before the review)
 4. Two triggers on the same head before one review charge one.
 5. A review object plus its summary coverage comment count once; a summary-only reviewed run
    counts once. A summary comment whose reviewed coverage marker is later updated with a
-   rate-limit notice keeps its completed-review evidence, charging the earlier of two pending
-   triggers (or the single pending trigger), while a normal notice without review evidence still
-   clears all pending triggers.
+   rate-limit notice keeps its completed-review evidence, charging the matching trigger by head:
+   same-head pending [A, B] charges A, cleared A on an old head plus pending B on a new head
+   charges A, and a single pending trigger charges A, while a normal notice without review
+   evidence still clears active pending triggers.
 6. Empty-bodied `COMMENTED` reviews, rate-limit notices, skip notices, and "Already reviewed"
-   replies neither charge nor keep a pending request.
-7. A pending trigger counts until its head moves or a notice arrives; a pending trigger cleared by
-   a head move does not count. Head moves use `created_at` for force-push/retarget events and
-   `committer.date` for `committed` events; a cherry-picked commit's old author date does not hide
-   a recent committer date.
+   replies neither charge nor keep a pending request. Notice wording inside fenced code does not
+   clear pending triggers.
+7. A pending trigger counts until its head moves, a notice arrives, or a matching review clears it;
+   a pending trigger cleared by a head move does not count. Head moves use `created_at` for
+   force-push/retarget events and `committer.date` for `committed` events; a cherry-picked
+   commit's old author date does not hide a recent committer date.
 8. Expiry is charged-trigger time plus one hour, strictly excluding the cutoff, and `spent until`
    names the older of the two blocking triggers.
-9. No-review runs with no preceding trigger are ignored.
+9. No-review runs with no preceding trigger, or for an unmatched commit, are ignored without
+   clearing newer pending triggers. A review object for a cleared old head charges that cleared
+   trigger and leaves newer-head pending triggers alone.
 
 Equal-timestamp events sort deterministically by kind (trigger, move, notice, review, combined
 reviewed notice).

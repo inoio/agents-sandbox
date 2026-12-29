@@ -274,8 +274,22 @@ func coderabbitMoveEvent(event string, at time.Time) timelineEvent {
 	return move
 }
 
-func coderabbitRateLimitedSummaryComment(commit string, at time.Time, url string) gh.IssueComment {
-	comment := coderabbitSummaryComment(commit, at, url)
+func coderabbitHeadMoveEvent(event string, at time.Time, head string) timelineEvent {
+	move := coderabbitMoveEvent(event, at)
+	if event == "committed" {
+		move.SHA = head
+	} else {
+		move.CommitID = head
+	}
+	return move
+}
+
+func coderabbitRateLimitedSummaryComment(
+	commit string,
+	created, updated time.Time,
+) gh.IssueComment {
+	comment := coderabbitSummaryComment(commit, created, "https://example.test/pull/6#summary")
+	comment.UpdatedAt = updated.UTC().Format(time.RFC3339)
 	comment.Body = "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" +
 		"> ## Review limit reached\n" + comment.Body
 	return comment
@@ -821,7 +835,11 @@ func TestAllowanceReviewEvidence(t *testing.T) {
 			coderabbitComment("me", "@coderabbitai review", now.Add(-15*time.Minute), "https://example.test/pull/7#c"),
 		}
 		fake.prComments[6] = []gh.IssueComment{
-			coderabbitRateLimitedSummaryComment(diffA, now.Add(-5*time.Minute), "https://example.test/pull/6#summary"),
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-5*time.Minute),
+				now.Add(-5*time.Minute),
+			),
 		}
 		fake.prReviews[7] = []gh.Review{
 			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), diffB),
@@ -838,7 +856,7 @@ func TestAllowanceReviewEvidence(t *testing.T) {
 		summary := coderabbitRateLimitedSummaryComment(
 			diffA,
 			now.Add(-5*time.Minute),
-			"https://example.test/pull/6#summary",
+			now.Add(-5*time.Minute),
 		)
 		cases := []struct {
 			name     string
@@ -890,6 +908,27 @@ func TestAllowanceReviewEvidence(t *testing.T) {
 		}
 	})
 
+	t.Run("a notice phrase inside code does not clear pending triggers", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#b"),
+		}
+		fake.prComments[6] = []gh.IssueComment{
+			coderabbitNoticeComment(
+				"CodeRabbit replies with:\n\n```\n> ## Review limit reached\nAlready reviewed the last commit.\n```",
+				now.Add(-10*time.Minute),
+				"https://example.test/pull/6#notice",
+			),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want pending triggers charged", status, result)
+		}
+	})
+
 	t.Run("rate-limit and skip summaries are notices not reviews", func(t *testing.T) {
 		rateLimited := `<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
 <!-- This is an auto-generated comment: rate limited by coderabbit.ai -->
@@ -919,6 +958,139 @@ func TestAllowanceReviewEvidence(t *testing.T) {
 
 				assertFreeAllowance(t, status, stdout)
 			})
+		}
+	})
+}
+
+func TestAllowanceHeadAwarePairing(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour).Unix()
+	unmatched := strings.Repeat("c", 40)
+
+	t.Run("a rate-limited summary charges the trigger on the reviewed head", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
+		}
+		comments := []gh.IssueComment{
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-55*time.Minute),
+				now.Add(-5*time.Minute),
+			),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, nil, comments, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "a" || len(pending) != 0 {
+			t.Errorf("charged = %+v, pending = %+v, want only a charged", charged, pending)
+		}
+	})
+
+	t.Run("a review for an earlier head charges its cleared trigger and keeps newer pending", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), diffA),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "a" {
+			t.Errorf("charged = %+v, want only a charged", charged)
+		}
+		if len(pending) != 1 || pending[0].url != "b" {
+			t.Errorf("pending = %+v, want b pending", pending)
+		}
+	})
+
+	t.Run("same-head triggers charge the earlier one with a combined summary", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+		}
+		comments := []gh.IssueComment{
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-55*time.Minute),
+				now.Add(-5*time.Minute),
+			),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, nil, comments, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "a" || len(pending) != 0 {
+			t.Errorf("charged = %+v, pending = %+v, want only a charged", charged, pending)
+		}
+	})
+
+	t.Run("cleared same-head triggers coalesce to the latest before the notice", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-30 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-20*time.Minute), diffB),
+		}
+		comments := []gh.IssueComment{
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-55*time.Minute),
+				now.Add(-5*time.Minute),
+			),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, nil, comments, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "b" || len(pending) != 0 {
+			t.Errorf("charged = %+v, pending = %+v, want only b charged", charged, pending)
+		}
+	})
+
+	t.Run("a review of an unmatched commit leaves newer pending alone", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), unmatched),
+		}
+
+		charged, pending, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 0 {
+			t.Errorf("charged = %+v, want none", charged)
+		}
+		if len(pending) != 1 || pending[0].url != "b" {
+			t.Errorf("pending = %+v, want b pending", pending)
 		}
 	})
 }
