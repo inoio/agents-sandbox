@@ -1109,3 +1109,35 @@ func TestGuardLayersPreservesEveryExactFileRoot(t *testing.T) {
 		}
 	}
 }
+
+// TestReadParsedFileReportsStatErrors pins that a stat failure other than
+// absence is returned and never reported as a parsed (found) input.
+func TestReadParsedFileReportsStatErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "not-a-dir")
+	writeFile(t, file, "content\n")
+	collector := inputCollector{
+		byKey: map[string]Input{},
+		reads: map[string]projectguard.Approval{},
+	}
+
+	data, found, err := collector.readParsedFile(filepath.Join(file, "config.yaml"))
+
+	if data != nil || found || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("readParsedFile = (%v, %t, %v), want nil, false, ENOTDIR", data, found, err)
+	}
+}
+
+// TestIsRegularFileReturnsStatErrors pins that stat failures other than absence
+// are errors rather than a non-regular file.
+func TestIsRegularFileReturnsStatErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "not-a-dir")
+	writeFile(t, file, "content\n")
+
+	regular, err := isRegularFile(filepath.Join(file, "config.yaml"))
+
+	if regular || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("isRegularFile = (%t, %v), want false, ENOTDIR", regular, err)
+	}
+}
