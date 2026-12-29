@@ -108,7 +108,7 @@ func writeBackSettingLines(
 func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
 	var narrowed settingPart
 	for index, path := range part.paths {
-		if !slices.ContainsFunc(changes, func(change []string) bool { return pathWithin(change, path) }) {
+		if !slices.ContainsFunc(changes, func(change []string) bool { return PathWithin(change, path) }) {
 			continue
 		}
 		narrowed.paths = append(narrowed.paths, path)

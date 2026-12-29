@@ -286,7 +286,7 @@ func (r policyRow) havingEffect(effect rowEffect) policyRow {
 func (t rowTable) effectOf(
 	keyPath []string, node *configdecode.TransferValue, document *configdecode.TransferDocument,
 ) settingEffect {
-	if effect := t.rowFor(keyPath).effect; effect != nil {
+	if effect := t.decidingRow(keyPath).effect; effect != nil {
 		return effect(keyPath, node, document)
 	}
 	return undecided

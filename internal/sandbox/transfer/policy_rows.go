@@ -283,27 +283,26 @@ func (t rowTable) compareMode(keyPath []string) CompareMode {
 	return CompareNone
 }
 
-// decidingRow is the first row that matches keyPath, or the zero row, which
-// decides nothing, when none does.
+// decidingRow is the first row that matches keyPath. Its no-match fallback is
+// marked deeper so part selection keeps an unreviewed subtree together.
 func (t rowTable) decidingRow(keyPath []string) policyRow {
 	for _, candidate := range t.rows {
 		if candidate.matches(keyPath) {
 			return candidate
 		}
 	}
-	return policyRow{}
+	return rowAndBelow(nil)
 }
 
-// consentFor is the consent of the first row that matches keyPath and carries one.
+// consentFor is the consent of the row that decides keyPath, when it has one.
 func (t rowTable) consentFor(
 	p opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
-	for _, candidate := range t.rows {
-		if candidate.consent != nil && candidate.matches(keyPath) {
-			return candidate.consent(p, keyPath, node, ctx)
-		}
+	deciding := t.decidingRow(keyPath)
+	if deciding.consent == nil {
+		return Consent{}, false
 	}
-	return Consent{}, false
+	return deciding.consent(p, keyPath, node, ctx)
 }
 
 // staticSegment reports whether a row spells the last segment of keyPath itself.

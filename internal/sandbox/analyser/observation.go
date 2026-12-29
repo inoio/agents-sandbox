@@ -664,7 +664,7 @@ func (s SessionFacts) provisioned(effect *configdecode.TransferDocument, keyPath
 		return false
 	}
 	entry := keyPath[:min(providerEntryDepth, len(keyPath))]
-	node := lookupTransferPath(effect, entry)
+	node := transfer.LookupTransferPath(effect, entry)
 	if node == nil {
 		return false
 	}

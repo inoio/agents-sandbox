@@ -144,12 +144,6 @@ func (claudeCodePolicy) StaticSegment(keyPath []string) bool {
 	return claudeCodeTable.staticSegment(keyPath)
 }
 
-func (p claudeCodePolicy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (claudeCodePolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {

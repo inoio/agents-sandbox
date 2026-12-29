@@ -26,6 +26,14 @@ func lookupMember(document *configdecode.TransferDocument, names ...string) *con
 	return node
 }
 
+// LookupTransferPath follows member names from the document root; nil when a
+// step is missing or not an object.
+func LookupTransferPath(
+	document *configdecode.TransferDocument, keyPath []string,
+) *configdecode.TransferValue {
+	return lookupMember(document, keyPath...)
+}
+
 // lookupChild returns node's member value named name; nil when it has none.
 func lookupChild(node *configdecode.TransferValue, name string) *configdecode.TransferValue {
 	index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool {

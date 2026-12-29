@@ -93,7 +93,7 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 	divide = func(keyPath []string, node *configdecode.TransferValue) {
 		for _, member := range node.Members {
 			memberPath := append(slices.Clone(keyPath), member.Key)
-			decisive := t.rowFor(memberPath)
+			decisive := t.decidingRow(memberPath)
 			if t.dividesBelow(decisive, memberPath) && len(member.Value.Members) > 0 {
 				divide(memberPath, member.Value)
 				continue
@@ -168,12 +168,12 @@ func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocum
 }
 
 func (part settingPart) underMCP() bool {
-	return slices.ContainsFunc(part.paths, func(path []string) bool { return pathWithin(path, []string{keyMCP}) })
+	return slices.ContainsFunc(part.paths, func(path []string) bool { return PathWithin(path, []string{keyMCP}) })
 }
 
 func (part settingPart) containsChange(change []string) bool {
 	return slices.ContainsFunc(part.paths, func(path []string) bool {
-		return pathWithin(change, path)
+		return PathWithin(change, path)
 	})
 }
 
@@ -194,17 +194,6 @@ func selectedWriteBackChanges(
 			return selection.selects(part.paths) && part.containsChange(change)
 		})
 	})
-}
-
-// rowFor is the first row that matches keyPath, or an empty one, which decides
-// nothing.
-func (t rowTable) rowFor(keyPath []string) policyRow {
-	for _, candidate := range t.rows {
-		if candidate.matches(keyPath) {
-			return candidate
-		}
-	}
-	return rowAndBelow(nil)
 }
 
 // dividesBelow reports whether the members below keyPath, which decisive

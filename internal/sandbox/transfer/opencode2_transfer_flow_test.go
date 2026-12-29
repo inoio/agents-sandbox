@@ -146,7 +146,7 @@ func TestTransferOpencode2WholeConfigs(t *testing.T) {
 func TestTransferOpencode2RecordsTheJourneyKeyAsAStaticCredential(t *testing.T) {
 	t.Parallel()
 
-	walk := walkTransfer(opencode2TransferPolicy(), true, TransferRequest{
+	walk := walkTransfer(opencode2TransferPolicy(), TransferRequest{
 		Path: opencode2ConfigPath, Content: []byte(journeyProviderDocument), Policy: opencode2TransferPolicy(),
 		Direction: TransferSeed,
 	})
@@ -161,7 +161,6 @@ func TestTransferOpencode2RecordsTheJourneyKeyAsAStaticCredential(t *testing.T) 
 			Host:     "host.microsandbox.internal",
 		},
 	}}, walk.statics)
-	require.True(t, walk.automatic)
 }
 
 func reasonsOrNil(refusals []TransferRefusal) []TransferReason {
