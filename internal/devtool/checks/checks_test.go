@@ -1202,9 +1202,12 @@ func TestLatestBucket(t *testing.T) {
 			return "", errors.New("gh failed")
 		})
 
-		_, _, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
 		if err == nil || err.Error() != "gh failed" {
 			t.Fatalf("LatestBucket error = %v, want gh failed", err)
+		}
+		if found || bucket != "" {
+			t.Fatalf("LatestBucket = (%q, %v), want empty, not found", bucket, found)
 		}
 	})
 
@@ -1213,9 +1216,12 @@ func TestLatestBucket(t *testing.T) {
 			return "not json", nil
 		})
 
-		_, _, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		bucket, found, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
 		if err == nil {
 			t.Fatal("LatestBucket error = nil, want parse error")
+		}
+		if found || bucket != "" {
+			t.Fatalf("LatestBucket = (%q, %v), want empty, not found", bucket, found)
 		}
 	})
 }
