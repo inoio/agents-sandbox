@@ -183,6 +183,40 @@ func TestCodeRabbitSummaryCommit(t *testing.T) {
 	})
 }
 
+func TestCodeRabbitReviewedCommit(t *testing.T) {
+	t.Parallel()
+	t.Run("a rate-limit notice retains the reviewed coverage commit", func(t *testing.T) {
+		t.Parallel()
+		body := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+			"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" +
+			"> ## Review limit reached\n" +
+			unitRiskBlock(unitCoverageMarker(unitHead, "reviewed"))
+		if got := CodeRabbitReviewedCommit(body); got != unitHead {
+			t.Errorf("CodeRabbitReviewedCommit = %q, want %q", got, unitHead)
+		}
+		if got := CodeRabbitSummaryCommit(body); got != "" {
+			t.Errorf("CodeRabbitSummaryCommit = %q, want empty for a notice", got)
+		}
+	})
+	t.Run("requires the summary marker and reviewed coverage", func(t *testing.T) {
+		t.Parallel()
+		for name, body := range map[string]string{
+			"missing summary marker": unitRiskBlock(unitCoverageMarker(unitHead, "reviewed")),
+			"non-reviewed kind": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				unitRiskBlock(unitCoverageMarker(unitHead, "skipped")),
+			"notice without coverage": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"> ## Review limit reached\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if got := CodeRabbitReviewedCommit(body); got != "" {
+					t.Errorf("CodeRabbitReviewedCommit = %q, want empty", got)
+				}
+			})
+		}
+	})
+}
+
 func TestCodeRabbitNoticeKind(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
