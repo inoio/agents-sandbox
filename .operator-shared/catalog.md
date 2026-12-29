@@ -232,6 +232,9 @@
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
   - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
   - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
+- `plans/2026-12-29-root-own-tool-bin.md`
+  - Description: Design and plan for #1395: `OwnedToolPaths` replacing `OwnsToolTree`, selective root/dev tool-tree copies.
+  - Read If: Implementing #1395 or changing `ImageSpec` ownership fields, `agentToolTreeCopy`, or Hermes tool-tree ownership.
 
 ### `research/` - Findings on external tools and services
 
