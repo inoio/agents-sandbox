@@ -124,7 +124,7 @@ every eligible PR in selection order without checking the allowance or writing.
 and allowance script.
 
 Run it from cron as the maintainer's `gh` login (a GitHub Actions token triggers as `github-actions[bot]`
-and does not count against `coderabbit-allowance.sh`'s account), for example:
+and does not count against `scripts/devtool.sh coderabbit-allowance`'s account), for example:
 
 ```cron
 */10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
@@ -436,7 +436,7 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
   request (the label add or the request comment), not from the report: the notice's "next available"
   countdown follows the trigger, so schedule the next round from when the review was asked for.
   Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
-- **Files per PR review:** this repository's observed limit is 100 changed files; `request-coderabbit.sh`
+- **Files per PR review:** this repository's observed limit is 100 changed files; `scripts/devtool.sh request-coderabbit`
   enforces ≤100 before posting a request. The plan's published range is 100-300, varying with project
   community and popularity; reviews over 500 selected files are skipped.
 - **IDE reviews:** 1 per developer per hour. **CLI reviews:** 3 per developer per hour.
