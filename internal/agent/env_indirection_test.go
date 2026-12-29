@@ -60,6 +60,23 @@ func TestEnvIndirectionIsDeclaredOnlyWhereNeeded(t *testing.T) {
 	}
 }
 
+// TestNativeEnvIndirectionKey pins the lookup helper the host seed and the
+// learn write-back share: a declared key for a declaring agent, "" for one
+// without a declaration, and "" for an unknown agent.
+func TestNativeEnvIndirectionKey(t *testing.T) {
+	for name, want := range nativeIndirections {
+		if got := agent.NativeEnvIndirectionKey(name); got != want {
+			t.Errorf("NativeEnvIndirectionKey(%q) = %q, want %q", name, got, want)
+		}
+	}
+	if got := agent.NativeEnvIndirectionKey("hermes"); got != "" {
+		t.Errorf("NativeEnvIndirectionKey(%q) = %q, want empty", "hermes", got)
+	}
+	if got := agent.NativeEnvIndirectionKey("no-such-agent"); got != "" {
+		t.Errorf("NativeEnvIndirectionKey(%q) = %q, want empty", "no-such-agent", got)
+	}
+}
+
 // TestAsEnvIndirectionDescriberRejectsAnAgentWithoutTheCapability: an Agent that
 // does not implement EnvIndirectionDescriber yields a nil describer and ok false,
 // so a caller emits the default ${VAR} form.

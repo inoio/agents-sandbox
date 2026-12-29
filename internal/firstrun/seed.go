@@ -854,7 +854,7 @@ func (run seedRun) prepareHostFile(candidate seedCandidate) (preparedFile, error
 	// substitute them in memory.
 	credentials := readback.InlineCredentialsIn(candidate.path, content)
 	placeholdered, ok := placeholderStaticValues(
-		candidate.path, content, credentials, nativeEnvIndirectionKey(run.agentName))
+		candidate.path, content, credentials, agent.NativeEnvIndirectionKey(run.agentName))
 	if !ok {
 		return preparedFile{}, errors.New("a credential could not be replaced by a placeholder")
 	}
@@ -917,21 +917,6 @@ func (run seedRun) installHostFile(file admittedFile) (int, error) {
 		return 0, fmt.Errorf("write managed config %s: %w", file.path, err)
 	}
 	return len(file.credentials), nil
-}
-
-// nativeEnvIndirectionKey returns the config key the agent's harness reads an
-// environment variable's name from, for a harness that does not expand ${VAR} in
-// its config (kimi's api_key_env, codex's env_key), or "" for one that passes a
-// config value through verbatim. The seed writes the same reference form the
-// after-run write-back does.
-func nativeEnvIndirectionKey(agentName string) string {
-	// An unknown agent looks up as nil, which declares no indirection either.
-	profile, _ := agent.Lookup(agentName)
-	describer, ok := agent.AsEnvIndirectionDescriber(profile)
-	if !ok {
-		return ""
-	}
-	return describer.EnvIndirectionKey()
 }
 
 // isUnitHomePath reports whether rel is, by its whole home-relative path, a file
