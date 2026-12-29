@@ -57,12 +57,13 @@ role; use `reviewer-senior`.
 - **Hosted rounds are budgeted.** This repository's tier allows two CodeRabbit reviews per PR author per
   hour, counted from the request, so a third request inside the hour only earns a rate-limit notice. A
   request that produces no review (a head/base move, a rate-limit or skip notice, or a coalesced repeat)
-  spends no slot.
+  spends no slot; a request whose review has not landed yet still counts as pending until a review, move, or
+  notice resolves it.
   Before requesting, run `scripts/devtool.sh request-coderabbit <PR>`: it reads the PR's changed-file count and
   author, refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
   `scripts/devtool.sh coderabbit-allowance <PR>` (or without a PR for the gh account's own pool; it counts
-  triggers of the last hour on the author's PRs - anyone's comments or label adds - charges only those a
-  CodeRabbit review ran for, and reports `free` when fewer than two stand, or `spent until <time>` naming
+  triggers of the last hour on the author's PRs - anyone's comments or label adds - counts pending triggers
+  and those a CodeRabbit review ran for, and reports `free` when fewer than two stand, or `spent until <time>` naming
   the trigger whose expiry opens the next slot, exit 3), and only when both pass posts the request.
   On a non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback it
   adds the `review-ready` label so CodeRabbit picks up the hosted review automatically; a trivial PR
@@ -403,7 +404,7 @@ carries each row's verdict too, so a gate read is never lost between the table a
 CodeRabbit pauses itself in two ways. A commit-limit pause posts "Reviews paused"; comment
 `@coderabbitai resume` to continue. A re-request on an already-reviewed head answers "Already reviewed the
 last commit. Use `@coderabbitai full review`", so comment `@coderabbitai full review` to force a full pass
-(the incremental re-request will not run). CodeRabbit allows two reviews per developer per hour in this
+(the incremental re-request will not run). CodeRabbit allows two reviews per PR author per hour in this
 repository (see the plan limits below), and a burst of pushes spends both slots; a review that never
 arrives because both slots are spent is not a head mismatch. A standing `CHANGES_REQUESTED` still clears
 only by an approving review or a dismissal, whichever of these recovers the review.

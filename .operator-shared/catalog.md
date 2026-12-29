@@ -200,22 +200,22 @@
 ### `plans/` - TDD implementation plans
 
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
-  - Description: Design for 0.8.0/0.9.0-beta.1: release shapes, one-way doors, downgrades.
+  - Description: Design for 0.8.0 and optional 0.9.0-beta.1: release shapes, one-way doors, downgrade constraints.
   - Read If: 0.8/0.9 release sequencing, `experimental.learn-mode` gate, or #849 read-back rewrite.
 - `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
-  - Description: TDD plan for 0.8.0 (release + learn gate) and 0.9.0-beta (read-back rewrite).
+  - Description: TDD plan for 0.8.0 Part A (release mechanics + learn gate) and 0.9.0-beta Part B (read-back rewrite).
   - Read If: Executing the 0.8/0.9-beta plan or learn gate; #849 read-back rewrite and coverage.
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
-  - Description: TDD plan for default Docker buildx and opt-in compose plugin.
+  - Description: TDD plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, verification.
   - Read If: Docker buildx/compose work; `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
 - `plans/2026-12-25-codex-strict-transfer.md`
-  - Description: Plan for codex strict transfer.
+  - Description: Plan for codex strict transfer: provider credentials, path table and PR steps.
   - Read If: #1405 or #873 for codex: transfer policy, `env_key`, TOML transfer, no codex write-back; next harness.
 - `plans/2026-12-25-strict-default-readiness.md`
-  - Description: Hub for making learn mode and strict config transfer default: criterion, strands, issue order.
+  - Description: Hub for making learn mode and the strict config transfer the default: criterion, save and import strands, issue order.
   - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode`/`strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.
 - `plans/2026-12-26-per-setting-selection.md`
-  - Description: Design for choosing per setting what the strict import takes over.
+  - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
 - `plans/2026-12-28-save-selection.md`
   - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).

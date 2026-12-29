@@ -11,13 +11,14 @@ import (
 
 const coderabbitAllowanceHelp = `devtool coderabbit-allowance - report whether a CodeRabbit review can be requested now.
 
-CodeRabbit allows two reviews per developer per hour in this repository,
+CodeRabbit allows two reviews per PR author per hour in this repository,
 scoped to the pull request author and counted from the request. The command
 reads triggers of the last hour on that author's pull requests - an
 @coderabbitai review or full review comment outside code (fenced or indented
 blocks and inline spans, which CodeRabbit ignores), or a review-ready label
-add - and charges a trigger only when a CodeRabbit review ran for it. A head or
-base move or a no-review notice discards a pending trigger. It prints one line:
+add - and charges a trigger only when a CodeRabbit review ran for it; a pending
+trigger counts until a review, head/base move, or no-review notice resolves it.
+It prints one line:
 
   coderabbit-allowance: free - request CodeRabbit
   coderabbit-allowance: spent until <UTC time> (<trigger url>) - request Greptile with @greptileai or run a delegated round

@@ -380,7 +380,7 @@ func pairChargedTriggers(
 			head:    "",
 		})
 	}
-	moves, err := pullRequestMoveEvents(timeline, cutoff)
+	moves, err := pullRequestMoveEvents(timeline)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -405,7 +405,7 @@ func pairChargedTriggers(
 	return charged, pending, nil
 }
 
-func pullRequestMoveEvents(timeline []timelineEvent, cutoff int64) ([]pullRequestEvent, error) {
+func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error) {
 	events := make([]pullRequestEvent, 0)
 	for _, event := range timeline {
 		if !moveEvent(event.Event) {
@@ -415,22 +415,20 @@ func pullRequestMoveEvents(timeline []timelineEvent, cutoff int64) ([]pullReques
 		if err != nil {
 			return nil, fmt.Errorf("timeline timestamp: %w", err)
 		}
-		if at.Unix() > cutoff {
-			head := ""
-			switch event.Event {
-			case "committed":
-				head = event.SHA
-			case "head_ref_force_pushed":
-				head = event.CommitID
-			}
-			events = append(events, pullRequestEvent{
-				at:      at,
-				kind:    pullRequestEventMove,
-				trigger: trigger{at: time.Time{}, url: "", head: ""},
-				commit:  "",
-				head:    head,
-			})
+		head := ""
+		switch event.Event {
+		case "committed":
+			head = event.SHA
+		case "head_ref_force_pushed":
+			head = event.CommitID
 		}
+		events = append(events, pullRequestEvent{
+			at:      at,
+			kind:    pullRequestEventMove,
+			trigger: trigger{at: time.Time{}, url: "", head: ""},
+			commit:  "",
+			head:    head,
+		})
 	}
 	return events, nil
 }
