@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review reference: accepted sources, request budget, records/freshness, enqueue gate, rounds, behaviour-flip rules, CodeRabbit config.
-  - Read If: Review before a PR; accepted sources and record freshness; `scripts/pr-review-gate.sh`, `scripts/wait-for-review.sh`, `request-coderabbit-review.sh`, `pr-review-state.sh`, or behaviour-flip review.
+  - Read If: Review before PRs land; a PR refused by `scripts/devtool.sh pr-review-gate`; a round (`scripts/devtool.sh wait-for-review`); `scripts/devtool.sh pr-review-state` columns; a behaviour flip.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
