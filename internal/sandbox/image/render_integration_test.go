@@ -179,6 +179,23 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 				if got := imageAgentVersion(t, tag, a); got != version {
 					t.Errorf("%s on %s: built image reports agent version %q, want %q", name, base.name, got, version)
 				}
+				if name == "hermes" {
+					for _, want := range []struct{ path, owner string }{
+						{"/opt/agents-sandbox/bin", "root:root"},
+						{"/opt/agents-sandbox/bin/hermes", "root:root"},
+						{"/opt/agents-sandbox/hermes", "dev:dev"},
+						{"/opt/agents-sandbox/hermes-home", "dev:dev"},
+					} {
+						out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", want.path).
+							Output()
+						if err != nil {
+							t.Fatalf("stat %s: %v", want.path, err)
+						}
+						if got := strings.TrimSpace(string(out)); got != want.owner {
+							t.Errorf("hermes on %s: %s owner is %q, want %q", base.name, want.path, got, want.owner)
+						}
+					}
+				}
 			})
 		}
 	}
@@ -351,6 +368,14 @@ func TestRenderDockerfileOwnsToolTreeOnPreProvidedDevBase(t *testing.T) {
 			}
 			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
 				t.Errorf("owned tool path is %q, want dev:dev", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/stub/marker").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the owned tool path file: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
+				t.Errorf("owned tool path file is %q, want dev:dev", got)
 			}
 			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin").
 				Output()

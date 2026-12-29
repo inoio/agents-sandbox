@@ -803,8 +803,8 @@ func TestRenderDockerfileManagedBaseInstallsGitFromBackports(t *testing.T) {
 // TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover:
 // Hermes declares its checkout and tool store as owned paths, so the runner
 // copies those with --chown=dev:dev while keeping bin and its launcher
-// root-owned. There is no follow-up chown, and the copies run before the image
-// switches to USER dev.
+// root-owned. There is no follow-up chown, no whole-tree copy, and the copies
+// run before the image switches to USER dev.
 func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	a, _ := agent.Lookup("hermes")
 	final := finalStage(t, mustRender(t, a, nil, dockerOff))
@@ -820,6 +820,23 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	) {
 		t.Errorf("the whole tool tree must not be dev-owned; got:\n%s", final)
 	}
+	if strings.Contains(final, "COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox") {
+		t.Errorf("the tool tree must not also be copied whole; got:\n%s", final)
+	}
+	agentCopies := 0
+	for line := range strings.SplitSeq(final, "\n") {
+		if strings.HasPrefix(line, "COPY --from=agents-sandbox-agent ") ||
+			strings.HasPrefix(line, "COPY --chown=dev:dev --from=agents-sandbox-agent ") {
+			agentCopies++
+		}
+	}
+	if agentCopies != 3 {
+		t.Errorf(
+			"want one root bin copy and two owned copies from the agent stage, got %d; stage:\n%s",
+			agentCopies,
+			final,
+		)
+	}
 	for _, owned := range []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes-home"} {
 		want := "COPY --chown=dev:dev --from=agents-sandbox-agent " + owned + " " + owned
 		if !strings.Contains(final, want) {
@@ -832,6 +849,56 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	devIdx := strings.LastIndex(final, "USER dev")
 	if devIdx < 0 || binIdx > devIdx {
 		t.Errorf("the ownership copies must run before the image switches to USER dev; got:\n%s", final)
+	}
+}
+
+// stubOwnedToolPathAgent is a node-less stub agent that declares owned paths,
+// so ownership validation can be exercised against RenderDockerfile.
+type stubOwnedToolPathAgent struct {
+	agent.Agent
+
+	owned   []string
+	require bool
+}
+
+func (stubOwnedToolPathAgent) Name() string { return "stub-owned" }
+
+func (s stubOwnedToolPathAgent) ImageSpec() agent.ImageSpec {
+	return agent.ImageSpec{
+		VersionArg:     "STUB_VERSION",
+		InstallCommand: "true",
+		RequiresNode:   s.require,
+		OwnedToolPaths: s.owned,
+	}
+}
+
+// TestRenderDockerfileRejectsInvalidOwnedToolPaths guards the ownership
+// contract on OwnedToolPaths: paths that would hand launcher binaries to dev,
+// escape the tool dir, overlap, or combine with the node stage must fail the
+// render.
+func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
+	tests := []struct {
+		name  string
+		owned []string
+		node  bool
+	}{
+		{name: "tool dir itself", owned: []string{"/opt/agents-sandbox"}},
+		{name: "tool bin", owned: []string{"/opt/agents-sandbox/bin"}},
+		{name: "under tool bin", owned: []string{"/opt/agents-sandbox/bin/hermes"}},
+		{name: "outside tool dir", owned: []string{"/opt/other"}},
+		{name: "relative", owned: []string{"agents-sandbox/hermes"}},
+		{name: "unclean", owned: []string{"/opt/agents-sandbox/../hermes"}},
+		{name: "duplicate", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes"}},
+		{name: "nested", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes/sub"}},
+		{name: "with node", owned: []string{"/opt/agents-sandbox/hermes"}, node: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
+			if _, err := RenderDockerfile(stub, testAgentVersion, nil, dockerOff); err == nil {
+				t.Errorf("RenderDockerfile accepted OwnedToolPaths %v; want an error", tc.owned)
+			}
+		})
 	}
 }
 
