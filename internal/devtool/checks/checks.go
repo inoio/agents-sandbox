@@ -331,6 +331,32 @@ func checksVerdict(
 	return evaluateVerdict(all, required, options.RequiredOnly)
 }
 
+// LatestBucket reads the latest bucket for the named check at the pull
+// request's current head. found is false when no check with that name reports.
+func LatestBucket(ctx context.Context, runner gh.Runner, pullRequest int, name string) (string, bool, error) {
+	output, err := runner.Run(
+		ctx,
+		"pr",
+		"checks",
+		strconv.Itoa(pullRequest),
+		"--json",
+		"name,bucket,startedAt",
+	)
+	if err != nil {
+		return "", false, err
+	}
+	entries, err := parseChecks(output)
+	if err != nil {
+		return "", false, err
+	}
+	for _, entry := range latestChecks(entries) {
+		if entry.Name == name {
+			return entry.Bucket, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 func errorVerdict() verdict {
 	// gomutants:disable-next-line RETURN_ZERO reason="verdictError is the zero verdictKind, so *new(verdict) equals errorVerdict()"
 	return verdict{kind: verdictError, advisory: nil, failed: nil}

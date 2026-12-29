@@ -763,7 +763,14 @@ check-branch-changes:
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
 	echo "check-branch-changes: $$selected"; \
-	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $(base_assignment)
+	status=0; \
+	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $(base_assignment) || status=$$?; \
+	if [ "$$status" -eq 0 ]; then \
+		printf 'note: run make coverage-patch'; \
+		if [ -n "$(value BASE)" ]; then printf ' %s' $(base_assignment); fi; \
+		printf ' before pushing\n'; \
+	fi; \
+	exit $$status
 
 # Internal: run a diff-gated selection through the check runner. The heavy set is
 # filtered to the selection, since the runner rejects a heavy target it was not

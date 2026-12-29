@@ -171,6 +171,9 @@ refuse_if_unreviewed() {
   local verdict status=0
   verdict="$("${review_gate_command[@]}" "$pr" 2>&1)" || status=$?
   if [[ "$status" == 0 ]]; then
+    if [[ "$verdict" == *": warning: "* ]]; then
+      printf '%s\n' "$verdict" >&2
+    fi
     return 0
   fi
   printf '%s\n' "$verdict" >&2

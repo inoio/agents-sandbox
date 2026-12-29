@@ -977,3 +977,57 @@ func splitSortedLines(stdout string) []string {
 	slices.Sort(lines)
 	return lines
 }
+
+// TestCheckBranchChangesPrintsCoveragePatchReminder pins that the branch loop
+// prints the coverage-patch reminder only after a passing selection, and lets
+// the selection's failure propagate without the note.
+func TestCheckBranchChangesPrintsCoveragePatchReminder(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name       string
+		runnerExit string
+		wantStatus int
+		wantNote   bool
+	}{
+		{name: "passing selection reminds", runnerExit: "0", wantStatus: 0, wantNote: true},
+		{name: "failing selection does not remind", runnerExit: "1", wantStatus: 2, wantNote: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+			if err != nil {
+				t.Fatalf("read Makefile: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o600); err != nil {
+				t.Fatalf("copy Makefile: %v", err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
+				t.Fatalf("create scripts dir: %v", err)
+			}
+			testutil.WriteExecutable(
+				t,
+				filepath.Join(dir, "scripts", "devtool.sh"),
+				[]byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'docs-linkcheck\\n'\n"),
+			)
+			runner := filepath.Join(dir, "check-runner")
+			testutil.WriteExecutable(
+				t,
+				runner,
+				[]byte("#!/usr/bin/env bash\nset -euo pipefail\nexit "+testCase.runnerExit+"\n"),
+			)
+			result := runMakeTarget(
+				t,
+				dir,
+				map[string]string{"CHECK_RUNNER": runner},
+				"check-branch-changes",
+				"BASE=HEAD",
+			)
+			assertStatus(t, result, testCase.wantStatus)
+			hasNote := strings.Contains(result.Stdout, "note: run make coverage-patch BASE=HEAD before pushing")
+			if hasNote != testCase.wantNote {
+				t.Errorf("stdout = %q, has reminder = %v, want %v", result.Stdout, hasNote, testCase.wantNote)
+			}
+		})
+	}
+}

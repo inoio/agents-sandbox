@@ -703,6 +703,24 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "gate argv", readText(t, filepath.Join(h.workDir, "gate_argv")), "42")
 	})
 
+	t.Run("a passing review gate's warning is surfaced", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(
+			`{"state":"OPEN","id":"PR_27","headRefOid":"same-head"}`,
+			nil,
+			map[string]string{
+				"ENQUEUE_PR_FAKE_GATE_OUTPUT": "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+					"review-gate: PR #42: warning: codecov/patch fail at same-head; inspect the Codecov report",
+			},
+			"42",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "warning: codecov/patch fail")
+	})
+
 	t.Run("the review gate runs after the review-decision preflight", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)

@@ -13,11 +13,16 @@ const prReviewGateHelp = `devtool pr-review-gate - decide whether a pull request
 Usage:
   devtool pr-review-gate <PR> [<EXPECTED_HEAD>]
 
-Prints a verdict and, on a failure, the next action:
+Prints a verdict and, on a failure, the next action, plus a fail-open
+advisory warning when codecov/patch is not passing at the head:
 
   review-gate: PR #<n>: pass (<reason>)
   review-gate: PR #<n>: fail (<clause>)
   review-gate: PR #<n>: next: <action>
+  review-gate: PR #<n>: warning: codecov/patch <bucket|missing> at <sha>; ...
+
+The warning never changes the verdict or the exit status; an unreadable checks
+list is reported in the warning too. Trivial pull requests read no checks.
 
 EXPECTED_HEAD, a full 40-character commit, names the revision the caller read:
 a pass then certifies that revision, and a head the gate reads that differs is
