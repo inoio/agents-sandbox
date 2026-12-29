@@ -69,7 +69,8 @@ var exposedLoginKeys = map[string]exposedLoginKey{
 // arrowUp is the terminal's Up-arrow key sequence.
 const arrowUp = "\x1b[A"
 
-// exposedLoginKeyValue is the dummy key a journey stores; nothing checks it.
+// exposedLoginKeyValue is the dummy key a journey stores and asserts in the
+// per-slug scope.
 const exposedLoginKeyValue = "sk-journeys-plain-text-key"
 
 // exposedLoginKeyJourney: a harness's own login left an API key in plain text

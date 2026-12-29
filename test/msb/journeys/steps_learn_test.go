@@ -194,10 +194,195 @@ func TestStepAssertLearnArtefactGone(t *testing.T) {
 }
 
 func TestExitChoiceLabelNamesThePromptsChoices(t *testing.T) {
-	for key, want := range map[string]string{exitSaveAllKey: "Save all", exitDiscardKey: "Discard", "r": `"r"`} {
+	for key, want := range map[string]string{
+		exitSaveAllKey: "Save all", exitLaterKey: "Later", exitDiscardKey: "Discard", "r": `"r"`,
+	} {
 		if got := exitChoiceLabel(key); got != want {
 			t.Errorf("exitChoiceLabel(%q) = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestStepAssertLearnSessionPending(t *testing.T) {
+	t.Run("a recorded session with baseline and capture passes", func(t *testing.T) {
+		c := pendingLearnContext(t)
+		capture := filepath.Join(t.TempDir(), "1763458200-capture.json")
+		writeTestFile(t, capture, "{}")
+		writeLearnSessionState(t, c, &state.LearnSession{
+			HomeVolume:   "vol-1",
+			ArtefactPath: capture,
+			Baseline:     []state.LearnManifestEntry{{Key: ".config/opencode/opencode.json", Hash: "abc"}},
+		})
+		if err := StepAssertLearnSessionPending().Run(c); err != nil {
+			t.Errorf("error = %v", err)
+		}
+	})
+
+	t.Run("a missing state file is reported", func(t *testing.T) {
+		err := StepAssertLearnSessionPending().Run(pendingLearnContext(t))
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("error = %v, want the missing state file", err)
+		}
+	})
+
+	t.Run("an unreadable state file keeps its cause", func(t *testing.T) {
+		c := pendingLearnContext(t)
+		path, err := journeyStateFile(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		err = StepAssertLearnSessionPending().Run(c)
+		if err == nil || !strings.Contains(err.Error(), "read") || errors.Unwrap(err) == nil {
+			t.Errorf("error = %v, want the read failure wrapped", err)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		mutate func(*state.LearnSession)
+		learn  *state.LearnSession
+		want   string
+	}{
+		"no recorded session":    {learn: nil, want: "records no learning session"},
+		"no home volume":         {learn: &state.LearnSession{}, want: "names no home volume"},
+		"no baseline":            {learn: &state.LearnSession{HomeVolume: "vol-1"}, want: "has no baseline"},
+		"no capture path":        {learn: &state.LearnSession{HomeVolume: "vol-1", Baseline: []state.LearnManifestEntry{{Key: "a"}}}, want: "names no capture"},
+		"missing capture file":   {mutate: func(s *state.LearnSession) { s.ArtefactPath = filepath.Join(t.TempDir(), "absent.json") }, want: "stat the recorded learning capture"},
+		"capture is a directory": {mutate: func(s *state.LearnSession) { s.ArtefactPath = t.TempDir() }, want: "not a regular file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := pendingLearnContext(t)
+			record := tc.learn
+			if name != "no recorded session" {
+				capture := filepath.Join(t.TempDir(), "capture.json")
+				writeTestFile(t, capture, "{}")
+				record = &state.LearnSession{
+					HomeVolume:   "vol-1",
+					ArtefactPath: capture,
+					Baseline:     []state.LearnManifestEntry{{Key: "a"}},
+				}
+				switch name {
+				case "no home volume":
+					record.HomeVolume = ""
+				case "no baseline":
+					record.Baseline = nil
+				case "no capture path":
+					record.ArtefactPath = ""
+				default:
+					if tc.mutate != nil {
+						tc.mutate(record)
+					}
+				}
+			}
+			writeLearnSessionState(t, c, record)
+			err := StepAssertLearnSessionPending().Run(c)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want %q", err, tc.want)
+			}
+			if name == "missing capture file" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("error = %v, want the missing capture cause", err)
+			}
+		})
+	}
+
+	t.Run("a malformed state file is reported", func(t *testing.T) {
+		c := pendingLearnContext(t)
+		path, err := journeyStateFile(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, "learn: [\n")
+		err = StepAssertLearnSessionPending().Run(c)
+		if err == nil || !strings.Contains(err.Error(), "parse") || errors.Unwrap(err) == nil {
+			t.Errorf("error = %v, want the parse failure wrapped", err)
+		}
+	})
+
+	t.Run("a missing project is reported", func(t *testing.T) {
+		c := &Context{TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Home: t.TempDir()}
+		_, cause := journeyStateFile(c)
+		err := StepAssertLearnSessionPending().Run(c)
+		if cause == nil || err == nil || err.Error() != cause.Error() {
+			t.Errorf("error = %v, want the state-path cause %v", err, cause)
+		}
+	})
+}
+
+func pendingLearnContext(t *testing.T) *Context {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(driver.ProjectDir(root, opencode2AgentName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	return &Context{TB: t, Root: root, Agent: opencode2AgentName, Home: t.TempDir()}
+}
+
+func writeLearnSessionState(t *testing.T, c *Context, record *state.LearnSession) {
+	t.Helper()
+	path, err := journeyStateFile(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := yaml.Marshal(struct {
+		Learn *state.LearnSession `yaml:"learn,omitempty"`
+	}{Learn: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, string(data))
+}
+
+func TestAssertNoLearningSessionReview(t *testing.T) {
+	run := func(t *testing.T, script string, budget time.Duration) error {
+		t.Helper()
+		ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", script)
+		return assertNoLearningSessionReview(ses, opencode2AgentName, budget)
+	}
+
+	if err := run(t, "printf 'No learning session to review for opencode2.\\n'; exit 0", 5*time.Second); err != nil {
+		t.Errorf("a review with no session: %v", err)
+	}
+	if err := run(t, "printf 'No learning session to review for opencode2.\\n'; exit 3", 5*time.Second); err == nil ||
+		!strings.Contains(err.Error(), "exited 3, want 0") {
+		t.Errorf("a non-zero review exit: %v", err)
+	}
+	if err := run(t, "printf 'reviewed opencode2\\n'; exit 0", 5*time.Second); err == nil ||
+		!strings.Contains(err.Error(), "did not report") {
+		t.Errorf("a review that did not report an empty session: %v", err)
+	}
+	if err := run(t, "sleep 5", 20*time.Millisecond); err == nil ||
+		!strings.Contains(err.Error(), "did not exit") || errors.Unwrap(err) == nil {
+		t.Errorf("a review that did not exit: %v", err)
+	}
+
+	ses := driver.MustStartUnderPTY(
+		t, t.TempDir(), nil, "sh", "-c", "printf 'No learning session to review for opencode2.\\n'; exit 0",
+	)
+	if err := StepAssertNoLearningSessionToReview().Run(&Context{
+		TB: t, Agent: opencode2AgentName, Session: ses,
+	}); err != nil {
+		t.Errorf("the step on a review with no session: %v", err)
+	}
+
+	t.Run("the step reports a failed review", func(t *testing.T) {
+		ses := driver.MustStartUnderPTY(
+			t, t.TempDir(), nil, "sh", "-c", "printf 'No learning session to review for opencode2.\\n'; exit 3",
+		)
+		err := StepAssertNoLearningSessionToReview().Run(&Context{
+			TB: t, Agent: opencode2AgentName, Session: ses,
+		})
+		if err == nil || !strings.Contains(err.Error(), "exited 3, want 0") {
+			t.Errorf("the step on a failed review: error = %v, want its exit error", err)
+		}
+	})
+}
+
+func TestStepAssertNoLearningSessionToReviewRequiresASession(t *testing.T) {
+	err := StepAssertNoLearningSessionToReview().Run(&Context{TB: t, Agent: opencode2AgentName})
+	if err == nil || !strings.Contains(err.Error(), "no session") {
+		t.Errorf("error = %v, want the missing-session error", err)
 	}
 }
 
@@ -478,10 +663,22 @@ func writeTestFile(t *testing.T, path, content string) {
 }
 
 func TestAnswerApplyPromptsAnswersUntilTheProcessExits(t *testing.T) {
-	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read first; read second; exit 0")
+	ses := driver.MustStartUnderPTY(
+		t, t.TempDir(), nil, "sh", "-c", "printf 'Apply this change?\\n'; read first; read second; exit 0",
+	)
 
 	if err := answerApplyPrompts(ses, 10*time.Second); err != nil {
 		t.Fatalf("answerApplyPrompts: %v", err)
+	}
+}
+
+func TestAnswerApplyPromptsRequiresAnApplyPrompt(t *testing.T) {
+	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "printf 'done\\n'; exit 0")
+
+	err := answerApplyPrompts(ses, 10*time.Second)
+
+	if err == nil || !strings.Contains(err.Error(), "without showing an apply prompt") {
+		t.Fatalf("answerApplyPrompts = %v, want the missing-apply-prompt error", err)
 	}
 }
 
@@ -496,7 +693,9 @@ func TestAnswerApplyPromptsReportsAReplayThatDoesNotExit(t *testing.T) {
 }
 
 func TestAnswerApplyPromptsReportsANonZeroExit(t *testing.T) {
-	ses := driver.MustStartUnderPTY(t, t.TempDir(), nil, "sh", "-c", "read answer; exit 3")
+	ses := driver.MustStartUnderPTY(
+		t, t.TempDir(), nil, "sh", "-c", "printf 'Apply this change?\\n'; read answer; exit 3",
+	)
 
 	err := answerApplyPrompts(ses, 10*time.Second)
 

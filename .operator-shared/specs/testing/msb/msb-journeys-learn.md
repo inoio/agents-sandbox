@@ -1,6 +1,6 @@
 ---
-description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
-read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, J3 Later-then-`config learn`, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode
@@ -20,17 +20,20 @@ on, except codex's UC4 cell. pi and oh-my-pi have no reviewed policy, so their c
   dropped) before the session. opencode2 answers the strict import's summary and endpoint question. codex runs
   with the switch off: its strict import leaves out a provider that holds a key for a local host, which the stub is.
 - **`config learn`** — replay a finished session (owning process gone) through the review path.
-  **Call:** seed the `state.LearnSession` record and a real home volume (what the CLI tests already
-  do) rather than abnormally killing a launcher mid-turn. Avoids an abnormal-kill path and a leaked
-  VM the suite's clean-quit model would not cover; the journey exercises the analysis, which is the
-  unit `config learn` owns. The CLI test's seams (`seedLearnState`, `stubLearnHomeVolume`) are
-  unavailable to a blackbox suite that drives the real binary, and there is no `volume create` — the
-  volume commands only replace an existing home volume — so the journey obtains the real volume from
-  a **preliminary `run --learn`** that reaches the TUI, quits, and answers the exit prompt with
-  "Discard": it creates the VM and home volume, provisions the stub provider into the home (where it
-  persists for the replay's read-back), writes nothing, and clears its own session record. The
-  journey then seeds the record and a scrubbed observation through `learn.RecordSession` and
-  `channel.Save` under an isolated state root.
+  opencode2's real replay is J3 (`later-config-learn`): a `run --learn` that chooses "Later" keeps its
+  recorded session, real baseline and saved capture, and the next `config learn` reviews and applies
+  that real session. `config-learn-replay` covers the other harnesses with a seeded session record.
+  **Call (`config-learn-replay`):** seed the `state.LearnSession` record and a real home volume (what
+  the CLI tests already do) rather than abnormally killing a launcher mid-turn. Avoids an
+  abnormal-kill path and a leaked VM the suite's clean-quit model would not cover; the journey
+  exercises the analysis, which is the unit `config learn` owns. The CLI test's seams
+  (`seedLearnState`, `stubLearnHomeVolume`) are unavailable to a blackbox suite that drives the real
+  binary, and there is no `volume create` — the volume commands only replace an existing home volume
+  — so the journey obtains the real volume from a **preliminary `run --learn`** that reaches the
+  TUI, quits, and answers the exit prompt with "Discard": it creates the VM and home volume,
+  provisions the stub provider into the home (where it persists for the replay's read-back), writes
+  nothing, and clears its own session record. `config-learn-replay` then seeds the record and a
+  scrubbed observation through `learn.RecordSession` and `channel.Save` under an isolated state root.
 
 - **`learn-exposed-login-key`** (codex, claude-code) — a harness's own login left an API key in plain
   text in its store (`~/.codex/auth.json`, `~/.claude.json`). The journey overlays the key on the stub seeds
@@ -159,5 +162,17 @@ re-provisions the VM from the home volume before checking the imported global an
 skill and its executable script, and the absence of the declined skill directory. This proves that `run --setup` saved
 content is provisioned to the VM, not that the setup run's own session received it; old home-volume content cannot
 satisfy those checks.
+
+## Later, then `config learn` (J3)
+
+`later-config-learn` drives opencode2 alone. Its first run records a real learning session (baseline and
+capture), which `StepAssertLearnSessionPending` checks before the exit prompt is answered with "Discard"; the
+journey then asserts the session and capture are cleared, the per-slug scope is unchanged (no credential, managed
+config, or other entry was written), and a later `config learn` exits 0 reporting no learning session to review.
+A second run chooses "Later"; the pending assertion checks the session and capture are kept, then `config learn`
+reviews that real session rather than a seeded record, shows at least one per-finding apply prompt before applying
+its findings (the stub credential with its value in the per-slug scope, no managed config), and consumes the
+record and capture. `config-learn-replay` no longer drives opencode2, so the seeded-record path stays covered on
+the remaining harnesses.
 
 Non-interactive and dry-run behaviour are asserted per the repo's invariants (warn, never hang).

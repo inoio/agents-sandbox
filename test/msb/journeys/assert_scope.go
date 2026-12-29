@@ -37,6 +37,7 @@ type ScopeWant struct {
 // deliberately semantic, never a full-file golden.
 type scopeExpectation struct {
 	envVar       string
+	value        string
 	hosts        []string
 	headerFields []string
 	configKeys   []string
@@ -44,8 +45,9 @@ type scopeExpectation struct {
 	reference    string
 }
 
-// expectation resolves want against learn for the stub's host: the
-// placeholder only where the harness's managed config can hold the credential.
+// expectation resolves want against learn for the stub's host: the stub's key
+// as the credential's value, and the placeholder only where the harness's
+// managed config can hold the credential.
 func (want ScopeWant) expectation(learn LearnFacts, host string) scopeExpectation {
 	var configKeys []string
 	if want.ManagedConfig {
@@ -53,6 +55,7 @@ func (want ScopeWant) expectation(learn LearnFacts, host string) scopeExpectatio
 	}
 	return scopeExpectation{
 		envVar:       learn.CredentialEnvVar,
+		value:        stubProviderAPIKey,
 		hosts:        []string{host},
 		headerFields: want.HeaderFields,
 		configKeys:   configKeys,
@@ -96,6 +99,45 @@ func StepAssertScopeWritten(want ScopeWant) Step {
 	}})
 }
 
+// StepAssertNoLearnedCredential asserts the per-slug scope's env.secret.yaml
+// declares no credential for the harness, so a Discard that wrote the learned
+// secret fails here.
+func StepAssertNoLearnedCredential() Step {
+	return AsCheck(Step{Name: "the per-slug scope holds no learned credential", Run: func(c *Context) error {
+		dir, err := journeyScopeDir(c)
+		if err != nil {
+			return err
+		}
+		learn, err := learnFacts(c)
+		if err != nil {
+			return err
+		}
+		return assertSecretScopeAbsent(dir, learn.CredentialEnvVar)
+	}})
+}
+
+// assertSecretScopeAbsent checks env.secret.yaml in dir holds no declaration
+// for envVar; a missing file is already empty.
+func assertSecretScopeAbsent(dir, envVar string) error {
+	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
+	path := scope.EnvSecretYAMLFile()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	var learned map[string]envsecret.SecretSpec
+	if err := yaml.Unmarshal(data, &learned); err != nil {
+		return fmt.Errorf("decode %s: %w", path, err)
+	}
+	if _, declared := learned[envVar]; declared {
+		return fmt.Errorf("env.secret.yaml declares %s", envVar)
+	}
+	return nil
+}
+
 // StepAssertScopeExcludesHostLoginStore asserts no file in the per-slug scope's
 // managed agent config is the harness's host login store
 // (Harness.Learn.HostLoginStore): none takes the store's file name, and none
@@ -135,8 +177,9 @@ func StepAssertScopeExcludesHostLoginStore() Step {
 	}})
 }
 
-// assertSecretScope checks env.secret.yaml in dir for the wanted env-var name
-// and host scoping.
+// assertSecretScope checks env.secret.yaml in dir for the wanted env-var name,
+// value, and host and header scoping. Its errors name paths, names and scopes
+// only, never the file content or a secret value.
 func assertSecretScope(dir string, want scopeExpectation) error {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	path := scope.EnvSecretYAMLFile()
@@ -150,19 +193,22 @@ func assertSecretScope(dir string, want scopeExpectation) error {
 	}
 	secret, declared := learned[want.envVar]
 	if !declared {
-		return fmt.Errorf("env.secret.yaml does not declare %s:\n%s", want.envVar, data)
+		return fmt.Errorf("env.secret.yaml does not declare %s", want.envVar)
+	}
+	if secret.Value != want.value {
+		return fmt.Errorf("env.secret.yaml declares %s with a value other than expected", want.envVar)
 	}
 	hosts := secret.Hosts
 	if secret.Host != "" {
 		hosts = append(hosts, secret.Host)
 	}
 	if !slices.Equal(hosts, want.hosts) {
-		return fmt.Errorf("env.secret.yaml scopes %s to hosts %v, want %v:\n%s", want.envVar, hosts, want.hosts, data)
+		return fmt.Errorf("env.secret.yaml scopes %s to hosts %v, want %v", want.envVar, hosts, want.hosts)
 	}
 	if len(want.headerFields) != 0 && !slices.Equal(secret.HeaderFields, want.headerFields) {
 		return fmt.Errorf(
-			"env.secret.yaml scopes %s to headers %v, want %v:\n%s",
-			want.envVar, secret.HeaderFields, want.headerFields, data,
+			"env.secret.yaml scopes %s to headers %v, want %v",
+			want.envVar, secret.HeaderFields, want.headerFields,
 		)
 	}
 	return nil

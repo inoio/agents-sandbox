@@ -69,6 +69,55 @@ func TestStepAssertScopeExcludesHostLoginStore(t *testing.T) {
 	}
 }
 
+func TestStepAssertNoLearnedCredential(t *testing.T) {
+	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
+	if err := StepAssertNoLearnedCredential().Run(c); err != nil {
+		t.Errorf("a missing env.secret.yaml: %v", err)
+	}
+	dir, err := journeyScopeDir(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(dir, "env.secret.yaml")
+	writeTestFile(t, secretFile, "OTHER:\n  value: v\n  host: h.example\n")
+	if err := StepAssertNoLearnedCredential().Run(c); err != nil {
+		t.Errorf("another credential only: %v", err)
+	}
+	writeTestFile(t, secretFile, stubCredentialEnvVar+":\n  value: v\n  host: h.example\n")
+	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+		!strings.Contains(err.Error(), "declares "+stubCredentialEnvVar) {
+		t.Errorf("the learned credential: %v", err)
+	}
+	writeTestFile(t, secretFile, stubCredentialEnvVar+": [\n")
+	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+		!strings.Contains(err.Error(), "decode") || errors.Unwrap(err) == nil {
+		t.Errorf("a malformed secret file: %v", err)
+	}
+	if err := os.Remove(secretFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(secretFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+		!strings.Contains(err.Error(), "read") || errors.Unwrap(err) == nil {
+		t.Errorf("an unreadable secret file: %v", err)
+	}
+	noFacts := &Context{TB: t, Root: c.Root, Agent: opencode2AgentName, Harness: Harness{}, Home: c.Home}
+	if err := StepAssertNoLearnedCredential().Run(noFacts); err == nil ||
+		!strings.Contains(err.Error(), "learn facts") {
+		t.Errorf("without learn facts: %v", err)
+	}
+	noProject := &Context{
+		TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir(),
+	}
+	_, cause := journeyScopeDir(noProject)
+	err = StepAssertNoLearnedCredential().Run(noProject)
+	if cause == nil || err == nil || err.Error() != cause.Error() {
+		t.Errorf("a missing project: %v, want %v", err, cause)
+	}
+}
+
 func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 	learn := LearnFacts{
 		CredentialEnvVar:             "STUB_API_KEY",
@@ -77,7 +126,8 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 	}
 
 	bare := ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields: nil}.expectation(learn, "stub.example")
-	if bare.envVar != "STUB_API_KEY" || !slices.Equal(bare.hosts, []string{"stub.example"}) || bare.configKeys != nil ||
+	if bare.envVar != "STUB_API_KEY" || bare.value != stubProviderAPIKey ||
+		!slices.Equal(bare.hosts, []string{"stub.example"}) || bare.configKeys != nil ||
 		bare.placeholder {
 		t.Errorf("bare expectation = %+v, want only the scoped credential", bare)
 	}
@@ -118,21 +168,22 @@ func TestLearnStepsNeedTheHarnesssLearnFacts(t *testing.T) {
 	}
 }
 
-func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
+func TestAssertSecretScopeComparesTheValueHostsAndHeaders(t *testing.T) {
 	for name, tc := range map[string]struct {
 		file string
 		want []string
 		fail string
 	}{
-		"the wanted header":  {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [authorization]\n", []string{"authorization"}, ""},
-		"no header wanted":   {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [x-api-key]\n", nil, ""},
-		"no header learned":  {"TOKEN:\n  value: v\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN to headers []"},
-		"another header":     {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [x-api-key]\n", []string{"authorization"}, "x-api-key"},
-		"an extra header":    {"TOKEN:\n  value: v\n  host: h.example\n  header_fields: [authorization, cookie]\n", []string{"authorization"}, "cookie"},
-		"another host":       {"TOKEN:\n  value: v\n  hosts: [h.example.org]\n", nil, "hosts [h.example.org]"},
-		"an extra host":      {"TOKEN:\n  value: v\n  hosts: [h.example, x.example]\n", nil, "x.example"},
-		"no such credential": {"OTHER:\n  value: v\n  host: h.example\n", nil, "does not declare TOKEN"},
-		"another credential": {"OTHER:\n  value: v\n  host: h.example\n  header_fields: [authorization]\nTOKEN:\n  value: v\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN"},
+		"the wanted header":  {"TOKEN:\n  value: TOPSECRET\n  host: h.example\n  header_fields: [authorization]\n", []string{"authorization"}, ""},
+		"no header wanted":   {"TOKEN:\n  value: TOPSECRET\n  host: h.example\n  header_fields: [x-api-key]\n", nil, ""},
+		"no header learned":  {"TOKEN:\n  value: TOPSECRET\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN to headers []"},
+		"another header":     {"TOKEN:\n  value: TOPSECRET\n  host: h.example\n  header_fields: [x-api-key]\n", []string{"authorization"}, "x-api-key"},
+		"an extra header":    {"TOKEN:\n  value: TOPSECRET\n  host: h.example\n  header_fields: [authorization, cookie]\n", []string{"authorization"}, "cookie"},
+		"another host":       {"TOKEN:\n  value: TOPSECRET\n  hosts: [h.example.org]\n", nil, "hosts [h.example.org]"},
+		"an extra host":      {"TOKEN:\n  value: TOPSECRET\n  hosts: [h.example, x.example]\n", nil, "x.example"},
+		"another value":      {"TOKEN:\n  value: other-secret\n  host: h.example\n", nil, "value other than expected"},
+		"no such credential": {"OTHER:\n  value: TOPSECRET\n  host: h.example\n", nil, "does not declare TOKEN"},
+		"another credential": {"OTHER:\n  value: TOPSECRET\n  host: h.example\n  header_fields: [authorization]\nTOKEN:\n  value: TOPSECRET\n  host: h.example\n", []string{"authorization"}, "scopes TOKEN"},
 		"a malformed file":   {"TOKEN: [h.example\n", []string{"authorization"}, "decode"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -141,7 +192,7 @@ func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := assertSecretScope(dir, scopeExpectation{
-				envVar: "TOKEN", hosts: []string{"h.example"}, headerFields: tc.want,
+				envVar: "TOKEN", value: "TOPSECRET", hosts: []string{"h.example"}, headerFields: tc.want,
 			})
 			if tc.fail == "" {
 				if err != nil {
@@ -151,6 +202,9 @@ func TestAssertSecretScopeComparesTheHostsAndHeaders(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.fail) {
 				t.Errorf("err = %v, want it to name %q", err, tc.fail)
+			}
+			if strings.Contains(err.Error(), "TOPSECRET") || strings.Contains(err.Error(), "other-secret") {
+				t.Errorf("err = %v, want no secret value printed", err)
 			}
 			if tc.fail == "decode" && errors.Unwrap(err) == nil {
 				t.Errorf("err = %v, want the decode failure wrapped", err)

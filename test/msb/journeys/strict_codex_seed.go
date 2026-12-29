@@ -255,6 +255,7 @@ func StepAssertCodexKeySecret() Step {
 		}
 		return assertSecretScope(dir, scopeExpectation{
 			envVar:       codexSeedKeyVariable,
+			value:        codexSeedKeyValue,
 			hosts:        []string{codexSeedGatewayHost},
 			headerFields: []string{"authorization"},
 			configKeys:   nil,
