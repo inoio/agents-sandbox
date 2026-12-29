@@ -12,6 +12,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // fullSetInstaller is the wrapper that installs every seam family at once,
@@ -220,8 +223,8 @@ func TestEveryTestPackageInstallsItsAcyclicFailFastMocks(t *testing.T) {
 			continue
 		}
 		want := acyclicSeamFamilies(pkg.dir, transitive, seamFamilies, externalTestMain)
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: fail-fast mocks installed = %v, want %v", pkg.dir, got, want)
+		if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%s: fail-fast mocks installed = %v, want %v (-want +got):\n%s", pkg.dir, got, want, diff)
 		}
 	}
 	if checked == 0 {

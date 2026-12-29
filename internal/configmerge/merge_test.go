@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 	"go.yaml.in/yaml/v4"
 
@@ -1173,8 +1174,8 @@ func TestBuildMergedOverridingMergesAnUnwrittenSnippetWhereItsNameSorts(t *testi
 		filepath.Join(dir, "opencode-a.jsonc"), filepath.Join(dir, "opencode-b.jsonc"),
 		filepath.Join(dir, "opencode-c.jsonc"),
 	}
-	if !slices.Equal(merged.Sources, want) {
-		t.Fatalf("sources = %v; want %v", merged.Sources, want)
+	if diff := cmp.Diff(want, merged.Sources); diff != "" {
+		t.Fatalf("sources = %v; want %v (-want +got):\n%s", merged.Sources, want, diff)
 	}
 	if !strings.Contains(string(merged.Content), `"x": "c"`) || !strings.Contains(string(merged.Content), `"y": 1`) {
 		t.Fatalf("merged = %s; want c over b, with b's y", merged.Content)

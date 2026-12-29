@@ -6,9 +6,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestBrowserCallbackStepSendsTheProviderSpecificParameters(t *testing.T) {
@@ -190,7 +191,7 @@ func TestStoredLoginStepsPreserveCheckFailuresAndContinueToQuit(t *testing.T) {
 	}}
 	tb := &recordingTB{}
 	runJourney(tb, &Context{Harness: codexHarness}, journey, fixedClock())
-	if !slices.Equal(ran, []string{"stored status", "relaunch", "signed in", "quit"}) ||
+	if cmp.Diff([]string{"stored status", "relaunch", "signed in", "quit"}, ran) != "" ||
 		len(tb.errors) != 2 || len(tb.fatals) != 0 {
 		t.Fatalf("ran %v, errors %v, fatals %v; want both failed checks and the final quit", ran, tb.errors, tb.fatals)
 	}

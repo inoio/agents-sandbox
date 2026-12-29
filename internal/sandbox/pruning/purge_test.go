@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1074,8 +1076,8 @@ func TestPlanRemovalScopesAdoptionClaimsToAgent(t *testing.T) {
 	if want := []string{legacyPi + "/pi"}; !slices.Equal(plan.AdoptionClaims, want) {
 		t.Errorf("AdoptionClaims = %v, want %v", plan.AdoptionClaims, want)
 	}
-	if want := []string{piVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("Volumes = %v, want %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{piVolume}, plan.Volumes); diff != "" {
+		t.Errorf("Volumes = %v, want %v (-want +got):\n%s", plan.Volumes, []string{piVolume}, diff)
 	}
 
 	if err := plan.Execute(context.Background(), false, false, &testUI); err != nil {
@@ -1235,8 +1237,13 @@ func TestPlanRemovalScopesVolumesByAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
-	if want := []string{ownedVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("plan.Volumes = %v, want only the scoped agent's volume %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{ownedVolume}, plan.Volumes); diff != "" {
+		t.Errorf(
+			"plan.Volumes = %v, want only the scoped agent's volume %v (-want +got):\n%s",
+			plan.Volumes,
+			[]string{ownedVolume},
+			diff,
+		)
 	}
 }
 
@@ -1258,8 +1265,8 @@ func TestStateFileExistsMissingStateIsAbsent(t *testing.T) {
 // in stable sorted order rather than map-iteration order.
 func TestSortedStringsOrdersLexicographically(t *testing.T) {
 	got := sortedStrings(map[string]struct{}{"c": {}, "a": {}, "b": {}})
-	if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
-		t.Errorf("sortedStrings = %v, want %v", got, want)
+	if diff := cmp.Diff([]string{"a", "b", "c"}, got); diff != "" {
+		t.Errorf("sortedStrings = %v, want %v (-want +got):\n%s", got, []string{"a", "b", "c"}, diff)
 	}
 }
 
@@ -1322,14 +1329,14 @@ func TestPlanRemovalContinuesPastForeignAndBlockedArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
-	if want := []string{ownedVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("plan.Volumes = %v, want %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{ownedVolume}, plan.Volumes); diff != "" {
+		t.Errorf("plan.Volumes = %v, want %v (-want +got):\n%s", plan.Volumes, []string{ownedVolume}, diff)
 	}
-	if want := []string{ownedImage}; !slices.Equal(plan.Images, want) {
-		t.Errorf("plan.Images = %v, want %v", plan.Images, want)
+	if diff := cmp.Diff([]string{ownedImage}, plan.Images); diff != "" {
+		t.Errorf("plan.Images = %v, want %v (-want +got):\n%s", plan.Images, []string{ownedImage}, diff)
 	}
-	if want := []string{ownedSandbox}; !slices.Equal(plan.Sandboxes, want) {
-		t.Errorf("plan.Sandboxes = %v, want %v", plan.Sandboxes, want)
+	if diff := cmp.Diff([]string{ownedSandbox}, plan.Sandboxes); diff != "" {
+		t.Errorf("plan.Sandboxes = %v, want %v (-want +got):\n%s", plan.Sandboxes, []string{ownedSandbox}, diff)
 	}
 }
 
@@ -2057,8 +2064,8 @@ func TestExecuteTakesTheProjectVMLocksInSortedOrder(t *testing.T) {
 	if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !slices.Equal(order, []string{aName, bName}) {
-		t.Errorf("lock order = %v, want the sorted keys %v", order, []string{aName, bName})
+	if diff := cmp.Diff([]string{aName, bName}, order); diff != "" {
+		t.Errorf("lock order = %v, want the sorted keys %v (-want +got):\n%s", order, []string{aName, bName}, diff)
 	}
 }
 
@@ -2185,8 +2192,12 @@ func TestExecuteLocksPlannedKeysWithoutLiveHandles(t *testing.T) {
 		if err := plan.Execute(ctx, false, false, ui); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
-		if !slices.Equal(locked, []string{purgeVMName}) {
-			t.Errorf("locked = %v, want the planned VM's key locked despite no live handle", locked)
+		if diff := cmp.Diff([]string{purgeVMName}, locked, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf(
+				"locked = %v, want the planned VM's key locked despite no live handle (-want +got):\n%s",
+				locked,
+				diff,
+			)
 		}
 		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "was already removed") {
 			t.Errorf("VerboseCalls = %v, want the already-removed note", ui.VerboseCalls)
@@ -2365,8 +2376,13 @@ func TestExecuteDestroyRegionPins(t *testing.T) {
 		}
 		want := []string{legacyName, plainName}
 		rereads := reads[len(reads)/2:]
-		if !slices.Equal(rereads, want) {
-			t.Errorf("re-read order = %v, want the stable key order %v, not the plan's name order", rereads, want)
+		if diff := cmp.Diff(want, rereads); diff != "" {
+			t.Errorf(
+				"re-read order = %v, want the stable key order %v, not the plan's name order (-want +got):\n%s",
+				rereads,
+				want,
+				diff,
+			)
 		}
 	})
 
@@ -2529,11 +2545,12 @@ func TestExecuteKeepsPlannedProjectVMsOnTheLockedPath(t *testing.T) {
 		if !handle.DidRemove() {
 			t.Error("the planned project VM was not removed")
 		}
-		if !slices.Equal(locked, []state.Key{purgeVMKey}) {
+		if diff := cmp.Diff([]state.Key{purgeVMKey}, locked, cmpopts.EquateEmpty()); diff != "" {
 			t.Errorf(
-				"locked keys = %v, want the plan-time key %v, not a key re-derived from the unreadable runtime config",
+				"locked keys = %v, want the plan-time key %v, not a key re-derived from the unreadable runtime config (-want +got):\n%s",
 				locked,
 				purgeVMKey,
+				diff,
 			)
 		}
 	})
@@ -2591,8 +2608,8 @@ func TestExecuteFallsBackToTheResolvedHandleLabels(t *testing.T) {
 	if !handle.DidRemove() {
 		t.Error("the labeled project VM was not removed")
 	}
-	if !slices.Equal(locked, []state.Key{purgeVMKey}) {
-		t.Errorf("locked keys = %v, want the labels' key %v", locked, purgeVMKey)
+	if diff := cmp.Diff([]state.Key{purgeVMKey}, locked, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("locked keys = %v, want the labels' key %v (-want +got):\n%s", locked, purgeVMKey, diff)
 	}
 }
 
@@ -2943,8 +2960,8 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 		if len(errs) != 0 {
 			t.Fatalf("errs = %v, want none", errs)
 		}
-		if !slices.Equal(attempted, []string{"free"}) {
-			t.Errorf("attempted removals = %v, want only the unblocked volume", attempted)
+		if diff := cmp.Diff([]string{"free"}, attempted, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("attempted removals = %v, want only the unblocked volume (-want +got):\n%s", attempted, diff)
 		}
 		if _, ok := removed["free"]; !ok || len(removed) != 1 {
 			t.Errorf("removed = %v, want only free", removed)
@@ -2977,8 +2994,12 @@ func TestRemoveUnblockedVolumes(t *testing.T) {
 		if len(errs) != 1 || !errors.Is(errs[0], errBoom) {
 			t.Fatalf("errs = %v, want the joined removal failure", errs)
 		}
-		if !slices.Equal(removedCalls, []string{"good"}) {
-			t.Errorf("successful removals = %v, want the next volume still removed", removedCalls)
+		if diff := cmp.Diff([]string{"good"}, removedCalls, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf(
+				"successful removals = %v, want the next volume still removed (-want +got):\n%s",
+				removedCalls,
+				diff,
+			)
 		}
 		if _, ok := removed["good"]; !ok || len(removed) != 1 {
 			t.Errorf("removed = %v, want only good", removed)

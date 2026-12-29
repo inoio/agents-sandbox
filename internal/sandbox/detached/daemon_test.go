@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
@@ -514,8 +516,8 @@ func TestProbeDaemonHealth(t *testing.T) {
 				healthReq: wantReq,
 				parse:     tc.parse,
 			})
-			if !reflect.DeepEqual(gotReq, wantReq) {
-				t.Errorf("probe request = %+v, want %+v", gotReq, wantReq)
+			if diff := cmp.Diff(wantReq, gotReq); diff != "" {
+				t.Errorf("probe request = %+v, want %+v (-want +got):\n%s", gotReq, wantReq, diff)
 			}
 			if probe.healthy != tc.wantHealthy || probe.detail != tc.wantDetail {
 				t.Errorf("probe = %+v, want healthy %v with detail %q", probe, tc.wantHealthy, tc.wantDetail)
@@ -575,8 +577,8 @@ func TestProbeDaemonHealthThroughHelper(t *testing.T) {
 			} else if !strings.Contains(probe.detail, tc.wantDetail) || !strings.Contains(probe.detail, "exit code") {
 				t.Errorf("probe detail = %q, want it to contain %q and the exit code", probe.detail, tc.wantDetail)
 			}
-			if want := []string{helperKey}; !slices.Equal(*execCalls, want) {
-				t.Errorf("Exec calls = %v, want %v", *execCalls, want)
+			if diff := cmp.Diff([]string{helperKey}, *execCalls); diff != "" {
+				t.Errorf("Exec calls = %v, want %v (-want +got):\n%s", *execCalls, []string{helperKey}, diff)
 			}
 		})
 	}
@@ -599,8 +601,8 @@ func TestDaemonHealthFunc(t *testing.T) {
 	if err != nil || stdout != "hello" || code != 0 {
 		t.Errorf("daemonHealthFunc = (%q, %d, %v), want (hello, 0, nil)", stdout, code, err)
 	}
-	if want := []string{helperKey}; !slices.Equal(*execCalls, want) {
-		t.Errorf("Exec calls = %v, want %v", *execCalls, want)
+	if diff := cmp.Diff([]string{helperKey}, *execCalls); diff != "" {
+		t.Errorf("Exec calls = %v, want %v (-want +got):\n%s", *execCalls, []string{helperKey}, diff)
 	}
 
 	timeoutErr := &msbtest.MockSandbox{
@@ -699,8 +701,8 @@ func TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper(t *testing.T) 
 			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --max-time 2 -- " +
 			"http://127.0.0.1:4096/api/info",
 	}
-	if !slices.Equal(*execCalls, want) {
-		t.Errorf("Exec calls = %v, want %v", *execCalls, want)
+	if diff := cmp.Diff(want, *execCalls); diff != "" {
+		t.Errorf("Exec calls = %v, want %v (-want +got):\n%s", *execCalls, want, diff)
 	}
 }
 

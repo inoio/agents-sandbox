@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -73,36 +76,36 @@ func TestPlanRemovalListsEveryArtifactForSlug(t *testing.T) {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
 
-	if !slices.Equal(plan.Slugs, []string{slug}) {
-		t.Errorf("Slugs = %v, want [%s]", plan.Slugs, slug)
+	if diff := cmp.Diff([]string{slug}, plan.Slugs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Slugs = %v, want [%s] (-want +got):\n%s", plan.Slugs, slug, diff)
 	}
 	wantKeys := []state.Key{legacyKey, agentKey}
-	if !slices.Equal(plan.Keys, wantKeys) {
-		t.Errorf("Keys = %v, want %v", plan.Keys, wantKeys)
+	if diff := cmp.Diff(wantKeys, plan.Keys); diff != "" {
+		t.Errorf("Keys = %v, want %v (-want +got):\n%s", plan.Keys, wantKeys, diff)
 	}
 	wantSandboxes := []string{projectVM, taskVM}
-	if !slices.Equal(plan.Sandboxes, wantSandboxes) {
-		t.Errorf("Sandboxes = %v, want %v", plan.Sandboxes, wantSandboxes)
+	if diff := cmp.Diff(wantSandboxes, plan.Sandboxes); diff != "" {
+		t.Errorf("Sandboxes = %v, want %v (-want +got):\n%s", plan.Sandboxes, wantSandboxes, diff)
 	}
-	if !slices.Equal(plan.Volumes, []string{volumeName}) {
-		t.Errorf("Volumes = %v, want [%s]", plan.Volumes, volumeName)
+	if diff := cmp.Diff([]string{volumeName}, plan.Volumes, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Volumes = %v, want [%s] (-want +got):\n%s", plan.Volumes, volumeName, diff)
 	}
-	if !slices.Equal(plan.Images, []string{imageRef}) {
-		t.Errorf("Images = %v, want [%s]", plan.Images, imageRef)
+	if diff := cmp.Diff([]string{imageRef}, plan.Images, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Images = %v, want [%s] (-want +got):\n%s", plan.Images, imageRef, diff)
 	}
 	wantStateFiles := []string{
 		filepath.Join(state.KeyDir(legacyKey), "state.yaml"),
 		filepath.Join(state.KeyDir(agentKey), "state.yaml"),
 	}
 	slices.Sort(wantStateFiles)
-	if !slices.Equal(plan.StateFiles, wantStateFiles) {
-		t.Errorf("StateFiles = %v, want %v", plan.StateFiles, wantStateFiles)
+	if diff := cmp.Diff(wantStateFiles, plan.StateFiles); diff != "" {
+		t.Errorf("StateFiles = %v, want %v (-want +got):\n%s", plan.StateFiles, wantStateFiles, diff)
 	}
-	if !slices.Equal(plan.Claims, []string{slug + "/notify"}) {
-		t.Errorf("Claims = %v, want [%s/notify]", plan.Claims, slug)
+	if diff := cmp.Diff([]string{slug + "/notify"}, plan.Claims, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Claims = %v, want [%s/notify] (-want +got):\n%s", plan.Claims, slug, diff)
 	}
-	if !slices.Equal(plan.AdoptionClaims, []string{slug + "/opencode"}) {
-		t.Errorf("AdoptionClaims = %v, want [%s/opencode]", plan.AdoptionClaims, slug)
+	if diff := cmp.Diff([]string{slug + "/opencode"}, plan.AdoptionClaims, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AdoptionClaims = %v, want [%s/opencode] (-want +got):\n%s", plan.AdoptionClaims, slug, diff)
 	}
 }
 
@@ -385,14 +388,14 @@ func TestPlanRemovalScopesToAgent(t *testing.T) {
 	if want := []state.Key{{Slug: slug, Agent: "opencode"}}; !slices.Equal(plan.Keys, want) {
 		t.Errorf("Keys = %v, want %v", plan.Keys, want)
 	}
-	if !slices.Equal(plan.Volumes, []string{opencodeVolume}) {
-		t.Errorf("Volumes = %v, want only %s", plan.Volumes, opencodeVolume)
+	if diff := cmp.Diff([]string{opencodeVolume}, plan.Volumes, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Volumes = %v, want only %s (-want +got):\n%s", plan.Volumes, opencodeVolume, diff)
 	}
-	if !slices.Equal(plan.Images, []string{opencodeImage}) {
-		t.Errorf("Images = %v, want only %s", plan.Images, opencodeImage)
+	if diff := cmp.Diff([]string{opencodeImage}, plan.Images, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Images = %v, want only %s (-want +got):\n%s", plan.Images, opencodeImage, diff)
 	}
-	if !slices.Equal(plan.Sandboxes, []string{opencodeVM}) {
-		t.Errorf("Sandboxes = %v, want only %s", plan.Sandboxes, opencodeVM)
+	if diff := cmp.Diff([]string{opencodeVM}, plan.Sandboxes, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Sandboxes = %v, want only %s (-want +got):\n%s", plan.Sandboxes, opencodeVM, diff)
 	}
 }
 
@@ -447,8 +450,8 @@ func TestExecuteRemovesPlannedImage(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := []msbtest.MockRemoveImageCall{{Ref: ref, Force: true}}
-	if !slices.Equal(mock.RemovedImages, want) {
-		t.Errorf("RemovedImages = %v, want %v", mock.RemovedImages, want)
+	if diff := cmp.Diff(want, mock.RemovedImages); diff != "" {
+		t.Errorf("RemovedImages = %v, want %v (-want +got):\n%s", mock.RemovedImages, want, diff)
 	}
 }
 
@@ -680,8 +683,8 @@ func TestPlanRemovalReclaimsVolumeReferencedByScopedCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
-	if !slices.Equal(plan.Volumes, []string{volumeName}) {
-		t.Fatalf("Volumes = %v, want [%s]", plan.Volumes, volumeName)
+	if diff := cmp.Diff([]string{volumeName}, plan.Volumes, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("Volumes = %v, want [%s] (-want +got):\n%s", plan.Volumes, volumeName, diff)
 	}
 	if err := plan.Execute(context.Background(), false, false, &testUI); err != nil {
 		t.Fatalf("Execute: %v", err)

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -951,8 +953,8 @@ func assertSorted(t *testing.T, name, stdout string, want ...string) {
 	got := splitSortedLines(stdout)
 	sorted := slices.Clone(want)
 	slices.Sort(sorted)
-	if !slices.Equal(got, sorted) {
-		t.Errorf("%s: selected %v, want %v", name, got, sorted)
+	if diff := cmp.Diff(sorted, got); diff != "" {
+		t.Errorf("%s: selected (-want +got):\n%s", name, diff)
 	}
 }
 

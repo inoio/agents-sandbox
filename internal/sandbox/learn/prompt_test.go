@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -750,8 +751,12 @@ func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
 		t.Fatalf("Finish: %v", err)
 	}
 
-	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret().Hosts, []string{"observed.example"}) {
-		t.Fatalf("findings = %+v, want TOKEN scoped to observed.example", applied)
+	if len(applied) != 1 || gocmp.Diff([]string{"observed.example"}, applied[0].Writes[0].Secret().Hosts) != "" {
+		t.Fatalf(
+			"findings = %+v, want TOKEN scoped to observed.example (-want +got):\n%s",
+			applied,
+			gocmp.Diff([]string{"observed.example"}, applied[0].Writes[0].Secret().Hosts),
+		)
 	}
 }
 
@@ -1018,8 +1023,8 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
-	if want := []string{"before", "prompt"}; !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := gocmp.Diff([]string{"before", "prompt"}, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, []string{"before", "prompt"}, diff)
 	}
 }
 
@@ -1256,8 +1261,8 @@ func TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut(t *testing.T) {
 		"lock egress: failed, unreadable",
 		"lock egress: failed, only a note",
 	}
-	if !slices.Equal(ui.WarnCalls, want) {
-		t.Fatalf("warnings = %q, want %q", ui.WarnCalls, want)
+	if diff := gocmp.Diff(want, ui.WarnCalls); diff != "" {
+		t.Fatalf("warnings = %q, want %q (-want +got):\n%s", ui.WarnCalls, want, diff)
 	}
 }
 

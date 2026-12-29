@@ -4,9 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestWriteFileWritesContentAndMode(t *testing.T) {
@@ -274,8 +275,8 @@ func TestWriteFileSyncsTempFileThenDirectory(t *testing.T) {
 	}
 
 	want := []string{"sync temp file", "close temp file", "sync directory " + dir}
-	if !slices.Equal(events, want) {
-		t.Errorf("call order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("call order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 	if dirHandle == nil {
 		t.Fatal("directory sync did not receive a handle")
@@ -410,8 +411,8 @@ func TestWriteFileFlushesParentOfEachCreatedDirectory(t *testing.T) {
 	// base persists the newly created a, base/a persists b, and base/a/b
 	// persists the renamed file. All three are needed for a durable first write.
 	want := []string{base, filepath.Join(base, "a"), filepath.Join(base, "a", "b")}
-	if !slices.Equal(flushed, want) {
-		t.Errorf("flushed directories = %v, want %v", flushed, want)
+	if diff := cmp.Diff(want, flushed); diff != "" {
+		t.Errorf("flushed directories = %v, want %v (-want +got):\n%s", flushed, want, diff)
 	}
 }
 

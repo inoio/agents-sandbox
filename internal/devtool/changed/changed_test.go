@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
@@ -142,8 +145,8 @@ func TestFiles(t *testing.T) {
 			"??\tinternal/new.go",
 		)
 		want := []string{"diff", "--no-renames", "--name-status", "HEAD"}
-		if !slices.Equal(diffArgs, want) {
-			t.Fatalf("diff args = %v, want %v", diffArgs, want)
+		if diff := cmp.Diff(want, diffArgs); diff != "" {
+			t.Fatalf("diff args = %v, want %v (-want +got):\n%s", diffArgs, want, diff)
 		}
 	})
 
@@ -462,8 +465,8 @@ func TestMapTargets(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			got := MapTargets(tt.files, all)
-			if !slices.Equal(got, tt.want) {
-				t.Fatalf("MapTargets = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatalf("MapTargets = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}
@@ -477,16 +480,16 @@ func TestMapTargets(t *testing.T) {
 	t.Run("multiple files union targets", func(t *testing.T) {
 		got := MapTargets([]string{"README.md", "scripts/foo.sh"}, all)
 		want := []string{"docs-linkcheck", "shell-portability", "shellcheck"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("MapTargets = %v, want %v", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("MapTargets = %v, want %v (-want +got):\n%s", got, want, diff)
 		}
 	})
 
 	t.Run("unknown path after known path selects all", func(t *testing.T) {
 		got := MapTargets([]string{"README.md", "Makefile"}, all)
 		want := []string{"compile-all", "fallback-only", "lint", "test", "validate-fmt"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("MapTargets = %v, want %v", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("MapTargets = %v, want %v (-want +got):\n%s", got, want, diff)
 		}
 	})
 }
@@ -508,8 +511,8 @@ func TestExactTargetGroups(t *testing.T) {
 			slices.Sort(want)
 			want = slices.Compact(want)
 			got := MapTargets([]string{path}, []string{"fallback-only"})
-			if !slices.Equal(got, want) {
-				t.Fatalf("MapTargets(%q) = %v, want %v", path, got, want)
+			if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("MapTargets(%q) = %v, want %v (-want +got):\n%s", path, got, want, diff)
 			}
 		})
 	}
@@ -622,8 +625,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./internal/foo"}) {
-			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		if diff := cmp.Diff([]string{"./internal/foo"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/foo (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -638,8 +641,8 @@ func TestPackages(t *testing.T) {
 			t.Fatalf("Packages: %v", err)
 		}
 		want := []string{"./cmd/app", "./internal/a", "./internal/z"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("Packages = %v, want %v", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("Packages = %v, want %v (-want +got):\n%s", got, want, diff)
 		}
 	})
 
@@ -735,8 +738,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./nested"}) {
-			t.Fatalf("Packages = %v, want ./nested", got)
+		if diff := cmp.Diff([]string{"./nested"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./nested (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -748,8 +751,8 @@ func TestPackages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./internal/foo"}) {
-			t.Fatalf("Packages = %v, want ./internal/foo", got)
+		if diff := cmp.Diff([]string{"./internal/foo"}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./internal/foo (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -775,8 +778,8 @@ func TestPackagesModuleInputs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Packages: %v", err)
 			}
-			if !slices.Equal(got, []string{"./..."}) {
-				t.Fatalf("Packages = %v, want ./...", got)
+			if diff := cmp.Diff([]string{"./..."}, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Fatalf("Packages = %v, want ./... (-want +got):\n%s", got, diff)
 			}
 		})
 	}
@@ -795,8 +798,8 @@ func TestPackagesErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Packages: %v", err)
 		}
-		if !slices.Equal(got, []string{"./..."}) {
-			t.Fatalf("Packages = %v, want ./...", got)
+		if diff := cmp.Diff([]string{"./..."}, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Packages = %v, want ./... (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -898,15 +901,15 @@ func TestFullTargets(t *testing.T) {
 			t.Fatalf("FullTargets: %v", err)
 		}
 		want := []string{"lint", "test", "lint-changed"}
-		if !slices.Equal(got, want) {
-			t.Fatalf("FullTargets = %v, want %v", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("FullTargets = %v, want %v (-want +got):\n%s", got, want, diff)
 		}
 		if gotName != "make" {
 			t.Fatalf("make command = %q, want make", gotName)
 		}
 		wantArgs := []string{"-s", "--no-print-directory", "-C", "/repo", "print-check-targets"}
-		if !slices.Equal(gotArgs, wantArgs) {
-			t.Fatalf("make args = %v, want %v", gotArgs, wantArgs)
+		if diff := cmp.Diff(wantArgs, gotArgs); diff != "" {
+			t.Fatalf("make args = %v, want %v (-want +got):\n%s", gotArgs, wantArgs, diff)
 		}
 		if len(gotEnv) == 0 || gotEnv[len(gotEnv)-1] != "MAKEFLAGS=" {
 			t.Fatalf("make env tail = %v, want MAKEFLAGS= last", gotEnv)
@@ -988,7 +991,7 @@ func TestDefaultRunMake(t *testing.T) {
 
 	t.Run("captures output", func(t *testing.T) {
 		stubNewMakeExec(t, func(name string, args, env []string) processCommand {
-			if name != "make" || !slices.Equal(args, []string{"-s"}) || !slices.Equal(env, []string{"MAKEFLAGS="}) {
+			if name != "make" || cmp.Diff([]string{"-s"}, args) != "" || cmp.Diff([]string{"MAKEFLAGS="}, env) != "" {
 				t.Fatalf("unexpected make invocation: %q %v %v", name, args, env)
 			}
 			return fakeMakeProcess{output: []byte("out\n")}
@@ -1029,8 +1032,8 @@ func TestDefaultRunMake(t *testing.T) {
 		if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{"agents-sandbox-test-make", "-s", "print-check-targets"}) {
 			t.Fatalf("Args = %v", cmd.Args)
 		}
-		if !slices.Equal(cmd.Env, []string{"MAKEFLAGS="}) {
-			t.Fatalf("Env = %v, want MAKEFLAGS=", cmd.Env)
+		if diff := cmp.Diff([]string{"MAKEFLAGS="}, cmd.Env, cmpopts.EquateEmpty()); diff != "" {
+			t.Fatalf("Env = %v, want MAKEFLAGS= (-want +got):\n%s", cmd.Env, diff)
 		}
 	})
 }
@@ -1089,8 +1092,8 @@ func TestSplitLines(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			got := splitLines(tt.output)
-			if !slices.Equal(got, tt.want) || (tt.want == nil && got != nil) {
-				t.Fatalf("splitLines(%q) = %#v, want %#v", tt.output, got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Fatalf("splitLines(%q) (-want +got):\n%s", tt.output, diff)
 			}
 		})
 	}
@@ -1099,8 +1102,8 @@ func TestSplitLines(t *testing.T) {
 func TestSelectAll(t *testing.T) {
 	got := SelectAll([]string{"validate-fmt", "lint", "lint-changed", "test"})
 	want := []string{"lint", "test", "validate-fmt"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("SelectAll = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("SelectAll = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	if got := SelectAll(nil); got != nil {
 		t.Fatalf("SelectAll(nil) = %#v, want nil", got)
@@ -1113,8 +1116,8 @@ func TestSortedUnique(t *testing.T) {
 	}
 	got := sortedUnique(map[string]struct{}{"test": {}, "lint": {}, "lint-changed": {}, "validate-fmt": {}})
 	want := []string{"lint", "test", "validate-fmt"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("sortedUnique = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("sortedUnique = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -1124,7 +1127,7 @@ func assertLines(t *testing.T, got []string, want ...string) {
 	sortedWant := slices.Clone(want)
 	slices.Sort(sortedGot)
 	slices.Sort(sortedWant)
-	if !slices.Equal(sortedGot, sortedWant) {
-		t.Fatalf("lines = %v, want %v", got, want)
+	if diff := cmp.Diff(sortedWant, sortedGot, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("lines = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }

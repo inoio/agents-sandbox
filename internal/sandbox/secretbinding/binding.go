@@ -78,12 +78,11 @@ type Request struct {
 	MovedHomeTargets []string
 }
 
-// Decide decides a proposed binding against the user scopes it would join: the
-// generic and the per-slug user scope. The project scope is not consulted; its
-// own approval and the applier's project-secret rule govern it. A declaration
-// is reused only when every one of them is compatible; a name no scope declares
-// is new only when no user-scope agent config references it yet. An error means
-// the state could not be read, and the caller refuses.
+// Decide applies the user-scope binding rule to the generic and per-slug user
+// scopes. Callers check project declarations separately before admitting a new
+// per-slug binding. A declaration is reused only when every user declaration is
+// compatible; a new name is refused while user config references it. An error
+// means the state could not be read, and the caller refuses.
 func Decide(request Request) (Decision, error) {
 	scopes := userScopes(request.Paths, request.Slug)
 	declared := false

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestOrderMatchesSpec pins the run lifecycle order, which mirrors the stage
@@ -57,8 +59,8 @@ func TestRunRecordsStagesInListOrder(t *testing.T) {
 			if got := trace.Stages(); !slices.Equal(got, tc.want) {
 				t.Errorf("trace = %v, want %v", got, tc.want)
 			}
-			if !slices.Equal(ran, tc.want) {
-				t.Errorf("ran = %v, want the stages run in list order %v", ran, tc.want)
+			if diff := cmp.Diff(tc.want, ran); diff != "" {
+				t.Errorf("ran = %v, want the stages run in list order %v (-want +got):\n%s", ran, tc.want, diff)
 			}
 		})
 	}

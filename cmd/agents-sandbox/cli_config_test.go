@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -1414,9 +1415,11 @@ func TestConfigLearnReplaysAgainstTheAgentsOwnPolicy(t *testing.T) {
 	}
 
 	current := captured.analysis.Current
-	if !slices.Equal(current.Profiles, []network.Profile{network.ProfileNone}) ||
-		!slices.Equal(current.EgressAllow, []string{"agent.example"}) {
-		t.Errorf("analysis.Current = %+v, want the agent's own none profile and allow list", current)
+	if diff := cmp.Diff([]network.Profile{network.ProfileNone}, current.Profiles); diff != "" {
+		t.Errorf("analysis.Current.Profiles (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{"agent.example"}, current.EgressAllow); diff != "" {
+		t.Errorf("analysis.Current.EgressAllow (-want +got):\n%s", diff)
 	}
 }
 

@@ -109,8 +109,11 @@ keeps the agents' paste/device-code fallbacks. Return-leg forwarding: the watche
 `127.0.0.1` and `::1` at that port (browsers may resolve `localhost` to `::1`; the agents bind
 `127.0.0.1` in the VM), and replays the single callback GET inside the VM through the msb exec
 channel as a typed `guest.HTTPRequest` (`http --include`, run by the bundled
-`agents-sandbox-guest` helper), relaying the response. It needs no guest egress or published
-port, and random ports are fine because the port comes from the URL.
+`agents-sandbox-guest` helper), relaying the response. The opener seam is typed:
+`opener.GuestFetcher` returns an `opener.GuestResponse` (status, headers, decoded body), and the
+session adapter owns decoding the helper's `http --include` framing; failures stay a generic error so
+the callback URL (which carries the authorization code) never leaks. It needs no guest egress or
+published port, and random ports are fine because the port comes from the URL.
 
 Host-browser boundary of the return leg: the guest's response is untrusted, so the forwarder drops
 `Set-Cookie`/`Clear-Site-Data` (host cookies are not port-separated) and serves the page with

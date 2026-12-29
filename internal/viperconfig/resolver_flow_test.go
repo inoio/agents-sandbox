@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -82,8 +84,13 @@ func TestConfigAllowPlaceholderForFromFile(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"model.example"}
-	if got := r.cfg.Secrets.Common.AllowPlaceholderFor; !slices.Equal(got, want) {
-		t.Errorf("Secrets.Common.AllowPlaceholderFor = %v, want %v", got, want)
+	if diff := cmp.Diff(want, r.cfg.Secrets.Common.AllowPlaceholderFor); diff != "" {
+		t.Errorf(
+			"Secrets.Common.AllowPlaceholderFor = %v, want %v (-want +got):\n%s",
+			r.cfg.Secrets.Common.AllowPlaceholderFor,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -882,8 +889,12 @@ func TestResolverDottedKeyUsesAgentsEnvPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if !slices.Equal(r.cfg.Network.Profiles, []network.Profile{network.ProfilePrivate}) {
-		t.Errorf("Network.Profiles = %v; want [private]", r.cfg.Network.Profiles)
+	if diff := cmp.Diff(
+		[]network.Profile{network.ProfilePrivate},
+		r.cfg.Network.Profiles,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf("Network.Profiles = %v; want [private] (-want +got):\n%s", r.cfg.Network.Profiles, diff)
 	}
 }
 
@@ -1653,8 +1664,8 @@ func TestNetworkTLSBypassFromConfigFile(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"bypass.example", "*.internal.example"}
-	if got := r.cfg.Network.TLSBypass; !slices.Equal(got, want) {
-		t.Fatalf("Network.TLSBypass = %v, want %v", got, want)
+	if diff := cmp.Diff(want, r.cfg.Network.TLSBypass); diff != "" {
+		t.Fatalf("Network.TLSBypass = %v, want %v (-want +got):\n%s", r.cfg.Network.TLSBypass, want, diff)
 	}
 }
 
@@ -1902,8 +1913,8 @@ func TestPortsPublishFlagOverridesInvalidConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if !slices.Equal(r.cfg.Ports, []string{"3000"}) {
-		t.Errorf("Ports = %v, want [3000] from the --port flag", r.cfg.Ports)
+	if diff := cmp.Diff([]string{"3000"}, r.cfg.Ports, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Ports = %v, want [3000] from the --port flag (-want +got):\n%s", r.cfg.Ports, diff)
 	}
 }
 
@@ -1924,8 +1935,13 @@ func TestPortsUnspecifiedPublishFlagKeepsConfig(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"3000", "8080:5173"}
-	if !slices.Equal(r.cfg.Ports, want) {
-		t.Errorf("Ports = %v, want %v (the config values, untouched by the bound flag default)", r.cfg.Ports, want)
+	if diff := cmp.Diff(want, r.cfg.Ports); diff != "" {
+		t.Errorf(
+			"Ports = %v, want %v (the config values, untouched by the bound flag default) (-want +got):\n%s",
+			r.cfg.Ports,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -1967,8 +1983,8 @@ func TestPortsDocumentedExampleLoads(t *testing.T) {
 		t.Fatalf("NewResolver(%q): %v", example, err)
 	}
 	want := []string{"3000", "8080:3000"}
-	if !slices.Equal(r.cfg.Ports, want) {
-		t.Errorf("Ports = %v, want %v", r.cfg.Ports, want)
+	if diff := cmp.Diff(want, r.cfg.Ports); diff != "" {
+		t.Errorf("Ports = %v, want %v (-want +got):\n%s", r.cfg.Ports, want, diff)
 	}
 }
 

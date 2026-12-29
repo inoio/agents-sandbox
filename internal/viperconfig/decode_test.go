@@ -2,11 +2,12 @@ package viperconfig
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/viper"
 
 	"github.com/inoio/agents-sandbox/internal/notify"
@@ -106,8 +107,8 @@ func TestStringToSliceDecodeHook(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hook error: %v", err)
 		}
-		if !slices.Equal(got.([]string), []string{"a", "b"}) {
-			t.Errorf("hook(a,b) = %v, want [a b]", got)
+		if diff := cmp.Diff([]string{"a", "b"}, got.([]string), cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("hook(a,b) = %v, want [a b] (-want +got):\n%s", got, diff)
 		}
 	})
 
@@ -116,8 +117,8 @@ func TestStringToSliceDecodeHook(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hook error: %v", err)
 		}
-		if !slices.Equal(got.([]string), []string{"public", "host"}) {
-			t.Errorf("hook(public,host) = %v, want [public host]", got)
+		if diff := cmp.Diff([]string{"public", "host"}, got.([]string), cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("hook(public,host) = %v, want [public host] (-want +got):\n%s", got, diff)
 		}
 	})
 

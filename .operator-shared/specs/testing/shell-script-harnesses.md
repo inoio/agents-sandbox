@@ -27,7 +27,7 @@ Every shell harness that creates git fixtures neutralizes the host git and ssh c
 `git` command, once per harness: clear `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`, the
 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` channels, and the askpass programs (`GIT_ASKPASS`,
 `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`); then pin `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
-`GIT_TERMINAL_PROMPT=0`. The per-invocation channels are cleared too — they stay active even with the config
+`GIT_TERMINAL_PROMPT=0`, and `core.attributesFile=/dev/null` through the single `GIT_CONFIG_COUNT` entry. The per-invocation channels are cleared too — they stay active even with the config
 files disabled, so a poisoned `commit.gpgsign` would still sign. A fixture pins any git setting it depends on
 itself, rather than reading the host's.
 
@@ -40,7 +40,11 @@ fixtures. A Go harness reuses these instead of re-deriving the environment. The 
 
 - `GitIsolationEnvironment(environ []string) []string` — the exported form of the isolation filter, so a caller
   outside `testutil` can build a child process environment. `isAmbientGitSetting` stays unexported: the exported
-  function is the only entry point, so a caller cannot filter by hand and miss a channel.
+  function is the only entry point, so a caller cannot filter by hand and miss a channel. It also neutralizes
+  `core.attributesFile` (not covered by the global/system config files) through a single `GIT_CONFIG_COUNT=1`
+  entry pointing at `/dev/null`; `RunScript`, `RunDevtool`, and the tests that spawn a child directly
+  (`wait_for_review_test.go`, `with_run_lock_test.go`) append that entry at the caller's own count via
+  `isolatedConfigOverlay` when `extraEnv` carries its own triplets.
 - `RunScript(tb testing.TB, dir string, extraEnv map[string]string, script string, args ...string) ScriptResult`
   (`runscript_helpers_test.go`) — runs `bash <script> <args...>` in `dir` with an environment rooted in
   `GitIsolationEnvironment(os.Environ())` and `extraEnv` overlaid, returning captured stdout, stderr, and exit

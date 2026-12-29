@@ -2,12 +2,12 @@ package firstrun
 
 import (
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -71,8 +71,8 @@ func TestHostFilesExcludesANonMergeableKnownFormatFile(t *testing.T) {
 	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/config.toml")}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want only the mergeable config %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles = %v, want only the mergeable config %v (-want +got):\n%s", files, want, diff)
 	}
 }
 
@@ -93,8 +93,8 @@ func TestHostFilesPrunesUnselectedDirectoriesAndFiles(t *testing.T) {
 	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want only the selected top-level JSON %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles = %v, want only the selected top-level JSON %v (-want +got):\n%s", files, want, diff)
 	}
 }
 
@@ -147,8 +147,8 @@ func TestHostFilesExcludesConfigNamedFilesInsideContentTrees(t *testing.T) {
 			files, _ := HostFiles(a, hostHome, true)
 
 			want := []string{filepath.Join(hostHome, filepath.FromSlash(tc.topLevel))}
-			if !slices.Equal(files, want) {
-				t.Errorf("HostFiles = %v, want only the top-level config %v", files, want)
+			if diff := cmp.Diff(want, files); diff != "" {
+				t.Errorf("HostFiles = %v, want only the top-level config %v (-want +got):\n%s", files, want, diff)
 			}
 		})
 	}
@@ -172,8 +172,8 @@ func TestHostFilesFindsProvisionedConfig(t *testing.T) {
 	want := []string{
 		filepath.Join(hostHome, ".config/widget/a.json"),
 	}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want the top-level config only %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles = %v, want the top-level config only %v (-want +got):\n%s", files, want, diff)
 	}
 	if sourceHash == "" {
 		t.Error("HostFiles returned an empty source hash for non-empty host config")
@@ -309,8 +309,8 @@ func TestHostFilesExcludesNonConfigFormats(t *testing.T) {
 	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want only the JSON config %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles = %v, want only the JSON config %v (-want +got):\n%s", files, want, diff)
 	}
 }
 
@@ -328,8 +328,8 @@ func TestHostFilesSkipsOverCapFile(t *testing.T) {
 	files, sourceHash := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want the small seedable config only %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf("HostFiles = %v, want the small seedable config only %v (-want +got):\n%s", files, want, diff)
 	}
 	if sourceHash == "" {
 		t.Error("the seedable small file must still produce a non-empty hash")
@@ -356,8 +356,13 @@ func TestHostSourceHashIndependentOfRuleOrder(t *testing.T) {
 	if forwardHash != reverseHash {
 		t.Errorf("source hash depends on provision-rule order: %q != %q", reverseHash, forwardHash)
 	}
-	if !slices.Equal(forwardFiles, reverseFiles) {
-		t.Errorf("host file order depends on provision-rule order: %v != %v", reverseFiles, forwardFiles)
+	if diff := cmp.Diff(forwardFiles, reverseFiles); diff != "" {
+		t.Errorf(
+			"host file order depends on provision-rule order: %v != %v (-want +got):\n%s",
+			reverseFiles,
+			forwardFiles,
+			diff,
+		)
 	}
 }
 
@@ -376,8 +381,13 @@ func TestHostFilesContinuesPastAnOverCapFile(t *testing.T) {
 	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
-	if !slices.Equal(files, want) {
-		t.Errorf("HostFiles = %v, want the seedable file after the skipped over-cap one %v", files, want)
+	if diff := cmp.Diff(want, files); diff != "" {
+		t.Errorf(
+			"HostFiles = %v, want the seedable file after the skipped over-cap one %v (-want +got):\n%s",
+			files,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -434,8 +444,8 @@ func TestSelectHostPathsNarrowsBroadGlobToTopLevel(t *testing.T) {
 	want := []string{
 		filepath.Join(hostHome, ".config/widget/a.json"),
 	}
-	if !slices.Equal(paths, want) {
-		t.Errorf("selectHostPaths = %v, want only the top-level managed file %v", paths, want)
+	if diff := cmp.Diff(want, paths); diff != "" {
+		t.Errorf("selectHostPaths = %v, want only the top-level managed file %v (-want +got):\n%s", paths, want, diff)
 	}
 }
 

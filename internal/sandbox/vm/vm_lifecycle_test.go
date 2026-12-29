@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
@@ -231,8 +232,8 @@ func TestEnsureProjectVMCreatesAMissingVM(t *testing.T) {
 		t.Errorf("boot = %v, want VMBootCreated", boot)
 	}
 	name := ProjectVMName(testVMKey())
-	if !reflect.DeepEqual(client.CreatedSandboxes, []string{name}) {
-		t.Fatalf("created sandboxes = %v, want only %q", client.CreatedSandboxes, name)
+	if diff := cmp.Diff([]string{name}, client.CreatedSandboxes); diff != "" {
+		t.Fatalf("created sandboxes = %v, want only %q (-want +got):\n%s", client.CreatedSandboxes, name, diff)
 	}
 	cfg := createdProjectVMConfig(t, client, name)
 	if cfg.Labels[naming.LabelProject] == "" || cfg.Labels[naming.LabelImage] == "" {
@@ -466,8 +467,8 @@ func TestEnsureProjectVMRecreatesTheHeldVM(t *testing.T) {
 				t.Errorf("result = %v, %v, want a created sandbox", sb, boot)
 			}
 			name := ProjectVMName(testVMKey())
-			if !reflect.DeepEqual(client.CreatedSandboxes, []string{name}) {
-				t.Errorf("created sandboxes = %v, want only %q", client.CreatedSandboxes, name)
+			if diff := cmp.Diff([]string{name}, client.CreatedSandboxes); diff != "" {
+				t.Errorf("created sandboxes = %v, want only %q (-want +got):\n%s", client.CreatedSandboxes, name, diff)
 			}
 			if !verboseContains(ui.VerboseCalls, tc.wantVerbose) {
 				t.Errorf("verbose output = %v, want %q", ui.VerboseCalls, tc.wantVerbose)
@@ -756,8 +757,8 @@ func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
 		t.Errorf("keepalive idle timeout = %v, want 7s", gotIdleTimeout)
 	}
 	wantEvents := []string{"connect", "keepalive-start", "config", "keepalive-stop"}
-	if !slices.Equal(events, wantEvents) {
-		t.Errorf("events = %v, want %v", events, wantEvents)
+	if diff := cmp.Diff(wantEvents, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, wantEvents, diff)
 	}
 }
 
@@ -1241,8 +1242,16 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 				if spec.RootDiskMiB != 0 {
 					t.Errorf("RootDiskMiB = %d, want none without a disk size", spec.RootDiskMiB)
 				}
-				if !slices.Equal(spec.Network.Profiles, []msb.NetworkProfile{msb.NetworkProfilePublic}) {
-					t.Errorf("network profiles = %v, want the default public profile", spec.Network.Profiles)
+				if diff := cmp.Diff(
+					[]msb.NetworkProfile{msb.NetworkProfilePublic},
+					spec.Network.Profiles,
+					cmpopts.EquateEmpty(),
+				); diff != "" {
+					t.Errorf(
+						"network profiles = %v, want the default public profile (-want +got):\n%s",
+						spec.Network.Profiles,
+						diff,
+					)
 				}
 				if len(spec.Ports) != 0 {
 					t.Errorf("ports = %v, want none outside serve-only mode", spec.Ports)
@@ -1322,8 +1331,8 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			opts: ProjectVMConfig{Memory: "1G", ServeOnly: true, ServeHostPort: ports.ServeOnlyBasePort + 17},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.ServeOnlyBindings(ports.ServeOnlyBasePort + 17)
-				if !reflect.DeepEqual(spec.Ports, want) {
-					t.Errorf("port bindings = %#v, want %#v", spec.Ports, want)
+				if diff := cmp.Diff(want, spec.Ports); diff != "" {
+					t.Errorf("port bindings = %#v, want %#v (-want +got):\n%s", spec.Ports, want, diff)
 				}
 			},
 		},
@@ -1332,8 +1341,8 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			opts: ProjectVMConfig{Memory: "1G", Ports: []ports.PortMapping{{HostPort: 3000, GuestPort: 8080}}},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 8080}})
-				if !reflect.DeepEqual(spec.Ports, want) {
-					t.Errorf("port bindings = %#v, want the user mapping %#v", spec.Ports, want)
+				if diff := cmp.Diff(want, spec.Ports); diff != "" {
+					t.Errorf("port bindings = %#v, want the user mapping %#v (-want +got):\n%s", spec.Ports, want, diff)
 				}
 			},
 		},
@@ -1351,8 +1360,8 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			if sb == nil {
 				t.Fatal("createProjectVM returned no sandbox")
 			}
-			if !reflect.DeepEqual(client.CreatedSandboxes, []string{name}) {
-				t.Fatalf("created sandboxes = %v, want only %q", client.CreatedSandboxes, name)
+			if diff := cmp.Diff([]string{name}, client.CreatedSandboxes); diff != "" {
+				t.Fatalf("created sandboxes = %v, want only %q (-want +got):\n%s", client.CreatedSandboxes, name, diff)
 			}
 			// The cached-image check and the VM start each finish their spinner.
 			if ui.SpinnerStops != 2 || len(ui.SpinnerStopErrors) != 0 {

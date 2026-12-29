@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestLaterConfigLearnJourneyRunsDiscardThenLaterReview(t *testing.T) {
@@ -11,8 +13,8 @@ func TestLaterConfigLearnJourneyRunsDiscardThenLaterReview(t *testing.T) {
 	if journey.Name != "later-config-learn" {
 		t.Fatalf("journey name = %q, want later-config-learn", journey.Name)
 	}
-	if !slices.Equal(journey.Harnesses, []string{opencode2AgentName}) {
-		t.Fatalf("harnesses = %v, want only %s", journey.Harnesses, opencode2AgentName)
+	if diff := cmp.Diff([]string{opencode2AgentName}, journey.Harnesses); diff != "" {
+		t.Fatalf("harnesses (-want +got):\n%s", diff)
 	}
 	if !journey.LearnMode {
 		t.Fatal("the later-config-learn journey is not marked as a learn-mode journey")

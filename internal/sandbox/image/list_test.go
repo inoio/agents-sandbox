@@ -3,10 +3,11 @@ package image
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -56,8 +57,8 @@ func TestListImagesIncludesBothSchemes(t *testing.T) {
 	if len(result) != len(expected) {
 		t.Fatalf("expected %d images, got %d (%+v)", len(expected), len(result), result)
 	}
-	if !reflect.DeepEqual(result, expected) {
-		t.Errorf("ListImages() mismatch\n  got:  %+v\n  want: %+v", result, expected)
+	if diff := cmp.Diff(expected, result); diff != "" {
+		t.Errorf("ListImages() mismatch\n  got:  %+v\n  want: %+v (-want +got):\n%s", result, expected, diff)
 	}
 }
 
@@ -82,8 +83,8 @@ func TestListImagesPreservesRawSizes(t *testing.T) {
 		{Reference: "negative-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(-1)},
 		{Reference: "zero-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(0)},
 	}
-	if !reflect.DeepEqual(result, want) {
-		t.Errorf("ListImages() = %+v, want raw sizes preserved %+v", result, want)
+	if diff := cmp.Diff(want, result); diff != "" {
+		t.Errorf("ListImages() = %+v, want raw sizes preserved %+v (-want +got):\n%s", result, want, diff)
 	}
 }
 
@@ -131,8 +132,13 @@ func TestListImagesOmitsSingleSegmentRefsWithoutHash(t *testing.T) {
 		SizeBytes: nil,
 		CreatedAt: time.Time{},
 	}}
-	if !reflect.DeepEqual(result, want) {
-		t.Errorf("ListImages() = %+v, want only the hash-bearing runner image %+v", result, want)
+	if diff := cmp.Diff(want, result); diff != "" {
+		t.Errorf(
+			"ListImages() = %+v, want only the hash-bearing runner image %+v (-want +got):\n%s",
+			result,
+			want,
+			diff,
+		)
 	}
 }
 

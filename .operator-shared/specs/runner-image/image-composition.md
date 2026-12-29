@@ -416,7 +416,9 @@ The node stage exists to install/run npm-based agents.
 ## User-provided detection and provenance
 
 Detection ("leave alone if the base already provides node/agent/dockerd") and the
-`agent-source`/`docker-source` provenance files are resolved in the **adoption step after the user body**. The install
+`agent-source`/`docker-source` provenance files are resolved in the **adoption step after the user body**.
+`agentBinary` reads the profile's `ImageSpec.BinaryName` for the `command -v` probe and provenance file, falling back
+to the profile name when empty; it never derives the binary from the version probe (`VersionCmd`). The install
 stages do not probe the base: they build on the tool base, which cannot see it, so they always install into `/opt`. Because
 the runner's `PATH` prefers base binaries, `command -v` in the adoption step still sees a base-provided tool, and the
 tool's copy is left unused. `user-provided` provenance semantics are unchanged. This relies on `PATH` order, so a

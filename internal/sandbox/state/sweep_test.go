@@ -5,10 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -40,8 +41,8 @@ func TestProjectSlugsExcludesLocksLearnAndFiles(t *testing.T) {
 		t.Fatalf("ProjectSlugs: %v", err)
 	}
 	want := []string{"alpha-project", "mid-project", "zeta-project"}
-	if !slices.Equal(slugs, want) {
-		t.Fatalf("ProjectSlugs = %v, want %v", slugs, want)
+	if diff := cmp.Diff(want, slugs); diff != "" {
+		t.Fatalf("ProjectSlugs = %v, want %v (-want +got):\n%s", slugs, want, diff)
 	}
 }
 
@@ -77,8 +78,8 @@ func TestClaimTokensReturnsSettledTokenNames(t *testing.T) {
 		t.Fatalf("ClaimTokens: %v", err)
 	}
 	want := []string{"alpha", "zeta"}
-	if !slices.Equal(tokens, want) {
-		t.Fatalf("ClaimTokens = %v, want %v", tokens, want)
+	if diff := cmp.Diff(want, tokens); diff != "" {
+		t.Fatalf("ClaimTokens = %v, want %v (-want +got):\n%s", tokens, want, diff)
 	}
 
 	// A missing claims dir yields an empty list, not an error.

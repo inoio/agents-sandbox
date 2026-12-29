@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -101,8 +102,8 @@ func TestRecordImageProvenancePreservesUnrelatedFields(t *testing.T) {
 	want := seed
 	want.AgentSource = state.AgentSourceUser
 	want.DockerSource = state.AgentSourceUser
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("provenance changed unrelated fields:\n got %+v\nwant %+v", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("provenance changed unrelated fields:\n got %+v\nwant %+v (-want +got):\n%s", *got, want, diff)
 	}
 }
 

@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
@@ -732,8 +733,13 @@ func TestObserverStopIsIdempotent(t *testing.T) {
 		t.Fatalf("Stop returned no proxy log, want the rejected upstream's warning: %+v", first)
 	}
 	second := observer.Stop()
-	if !reflect.DeepEqual(first, second) {
-		t.Errorf("second Stop returned a different artefact:\n first %+v\nsecond %+v", first, second)
+	if diff := cmp.Diff(second, first); diff != "" {
+		t.Errorf(
+			"second Stop returned a different artefact:\n first %+v\nsecond %+v (-want +got):\n%s",
+			first,
+			second,
+			diff,
+		)
 	}
 	if second.ProxyLog == "" {
 		t.Errorf("second Stop cleared ProxyLog: %+v", second)

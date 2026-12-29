@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -443,8 +445,8 @@ func TestDockerInSandboxJourneyIsRegisteredForOpencode2(t *testing.T) {
 	) {
 		t.Fatalf("%q is not in Journeys", dockerInSandboxJourney.Name)
 	}
-	if !slices.Equal(dockerInSandboxJourney.Harnesses, []string{opencode2AgentName}) {
-		t.Errorf("harnesses = %v, want only %q", dockerInSandboxJourney.Harnesses, opencode2AgentName)
+	if diff := cmp.Diff([]string{opencode2AgentName}, dockerInSandboxJourney.Harnesses); diff != "" {
+		t.Errorf("harnesses (-want +got):\n%s", diff)
 	}
 	if _, ok := Exemptions[dockerInSandboxJourney.Name]; !ok {
 		t.Errorf("%q has no exemptions for the other registered harnesses", dockerInSandboxJourney.Name)

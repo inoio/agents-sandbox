@@ -7,9 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor"
@@ -93,8 +95,8 @@ func TestDoctorPointsTheSDKAtThePrivateRuntimeBeforeItsChecks(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("doctor: %v", err)
 	}
-	if !slices.Equal(events, []string{"home", "checks"}) {
-		t.Errorf("events = %v, want the private home applied before the checks", events)
+	if diff := cmp.Diff([]string{"home", "checks"}, events, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("events = %v, want the private home applied before the checks (-want +got):\n%s", events, diff)
 	}
 }
 

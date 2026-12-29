@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // writeStateDocument writes a state.yaml under root at the given relative path,
@@ -50,8 +52,8 @@ func TestVolumeReferencesUnionBothStateFieldsAndEveryStateRoot(t *testing.T) {
 	want := []string{"vol-adopted", "vol-both", "vol-legacy", "vol-recovered"}
 	got := mapKeys(references)
 	sort.Strings(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("references = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("references = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -302,8 +304,8 @@ func TestPersistentStateRootsCoversTheRootAndEveryRunHome(t *testing.T) {
 		filepath.Join(root, stateDirName, launcherStateDirName),
 		filepath.Join(root, runsDirName, "opencode", stateDirName, launcherStateDirName),
 	}
-	if !slices.Equal(stateRoots, want) {
-		t.Errorf("state roots = %v, want %v", stateRoots, want)
+	if diff := cmp.Diff(want, stateRoots); diff != "" {
+		t.Errorf("state roots = %v, want %v (-want +got):\n%s", stateRoots, want, diff)
 	}
 }
 

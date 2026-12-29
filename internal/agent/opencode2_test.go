@@ -6,11 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -161,8 +162,8 @@ func TestOpencode2DaemonHealthRequest(t *testing.T) {
 		FailOnStatus: false,
 		Body:         nil,
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("DaemonHealthRequest() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("DaemonHealthRequest() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 	if hint := daemon.DaemonAuthHint(); !strings.Contains(hint, `user "opencode"`) ||
 		!strings.Contains(hint, `password "opencode"`) {
@@ -186,8 +187,8 @@ func TestOpencode2DirectoryLoadRequest(t *testing.T) {
 		Timeout:      5 * time.Second,
 		FailOnStatus: false,
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("DirectoryLoadRequest() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("DirectoryLoadRequest() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -229,8 +230,8 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 		Timeout: 30 * time.Second,
 		Include: true,
 	}
-	if !reflect.DeepEqual(resolve, wantResolve) {
-		t.Errorf("WorktreeResolveRequest() = %+v, want %+v", resolve, wantResolve)
+	if diff := cmp.Diff(wantResolve, resolve); diff != "" {
+		t.Errorf("WorktreeResolveRequest() = %+v, want %+v (-want +got):\n%s", resolve, wantResolve, diff)
 	}
 
 	list := worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"})
@@ -241,8 +242,8 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 		Timeout: 30 * time.Second,
 		Include: true,
 	}
-	if !reflect.DeepEqual(list, wantList) {
-		t.Errorf("WorktreeListRequest() = %+v, want %+v", list, wantList)
+	if diff := cmp.Diff(wantList, list); diff != "" {
+		t.Errorf("WorktreeListRequest() = %+v, want %+v (-want +got):\n%s", list, wantList, diff)
 	}
 
 	create := worktree.WorktreeCreateRequest(
@@ -259,8 +260,8 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 		Timeout: 30 * time.Second,
 		Include: true,
 	}
-	if !reflect.DeepEqual(create, wantCreate) {
-		t.Errorf("WorktreeCreateRequest() = %+v, want %+v", create, wantCreate)
+	if diff := cmp.Diff(wantCreate, create); diff != "" {
+		t.Errorf("WorktreeCreateRequest() = %+v, want %+v (-want +got):\n%s", create, wantCreate, diff)
 	}
 
 	createWithBase := worktree.WorktreeCreateRequest(
@@ -353,8 +354,16 @@ func TestParseOpencode2WorktreeList(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := worktree.WorktreeParseList(tc.in, project)
-			if ok != tc.ok || !slices.Equal(got, tc.want) {
-				t.Errorf("WorktreeParseList(%q) = %v, %v; want %v, %v", tc.in, got, ok, tc.want, tc.ok)
+			if ok != tc.ok || cmp.Diff(tc.want, got) != "" {
+				t.Errorf(
+					"WorktreeParseList(%q) = %v, %v; want %v, %v (-want +got):\n%s",
+					tc.in,
+					got,
+					ok,
+					tc.want,
+					tc.ok,
+					cmp.Diff(tc.want, got),
+				)
 			}
 		})
 	}
@@ -509,8 +518,8 @@ func TestOpencode2ConfigFileNames(t *testing.T) {
 		"opencode.yaml",
 		"opencode.yml",
 	}
-	if !slices.Equal(names, want) {
-		t.Errorf("ConfigFileNames = %v, want %v", names, want)
+	if diff := cmp.Diff(want, names); diff != "" {
+		t.Errorf("ConfigFileNames = %v, want %v (-want +got):\n%s", names, want, diff)
 	}
 }
 
@@ -559,8 +568,13 @@ func TestOpencode2EventStream(t *testing.T) {
 		Timeout:      30 * time.Second,
 		FailOnStatus: true,
 	}
-	if !reflect.DeepEqual(got.SessionList.Request(), wantSessionList) {
-		t.Errorf("SessionList.Request() = %+v, want %+v", got.SessionList.Request(), wantSessionList)
+	if diff := cmp.Diff(wantSessionList, got.SessionList.Request()); diff != "" {
+		t.Errorf(
+			"SessionList.Request() = %+v, want %+v (-want +got):\n%s",
+			got.SessionList.Request(),
+			wantSessionList,
+			diff,
+		)
 	}
 	if children := got.SessionList.Parse([]byte(
 		`{"data":[{"id":"ses_child","parentID":"ses_top"}]}`,
@@ -587,8 +601,8 @@ func TestOpencode2EventStream(t *testing.T) {
 		InterruptedEvents:  []string{"session.execution.interrupted"},
 		Name:               "opencode2",
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("EventStream() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("EventStream() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 

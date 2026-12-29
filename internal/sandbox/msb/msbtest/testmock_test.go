@@ -3,9 +3,11 @@ package msbtest
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -179,8 +181,8 @@ func TestMockSandboxHandleConfigPorts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigPorts() error = %v", err)
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("ConfigPorts() = %+v, want the seeded bindings", got)
+	if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ConfigPorts() = %+v, want the seeded bindings (-want +got):\n%s", got, diff)
 	}
 
 	failing := &MockSandboxHandle{PortsErr: errors.New("ports boom")}

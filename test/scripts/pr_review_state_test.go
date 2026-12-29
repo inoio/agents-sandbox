@@ -3,9 +3,10 @@ package scripts
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestPrReviewState drives `devtool pr-review-state` through a fake gh: every
@@ -384,11 +385,21 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		if !pull.ReviewBody.AtHead {
 			t.Error("review_body.at_head = false, want true")
 		}
-		if want := []string{summaryFinding}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{summaryFinding}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"review_body.findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{summaryFinding},
+				diff,
+			)
 		}
-		if want := []string{"Out of Scope Changes check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
-			t.Errorf("review_body.failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Out of Scope Changes check"}, pull.ReviewBody.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"review_body.failed_pre_merge_checks = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.FailedPreMergeChecks,
+				[]string{"Out of Scope Changes check"},
+				diff,
+			)
 		}
 		if got := prReviewStateTableCell(
 			t,
@@ -439,8 +450,13 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the detailed CodeRabbit review")
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: Marker finding continues here."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"review_body.findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"trivial: Marker finding continues here."},
+				diff,
+			)
 		}
 	})
 
@@ -481,8 +497,13 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 				head,
 			)
 		}
-		if want := []string{"Out of Scope Changes check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
-			t.Errorf("failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Out of Scope Changes check"}, pull.ReviewBody.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed_pre_merge_checks = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.FailedPreMergeChecks,
+				[]string{"Out of Scope Changes check"},
+				diff,
+			)
 		}
 	})
 
@@ -515,8 +536,13 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the detailed review body")
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: Marker finding continues here."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"review_body.findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"trivial: Marker finding continues here."},
+				diff,
+			)
 		}
 	})
 
@@ -592,8 +618,13 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the reviewed summary comment")
 		}
-		if want := []string{"**Major:** Retained concern finding."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"**Major:** Retained concern finding."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"review_body.findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"**Major:** Retained concern finding."},
+				diff,
+			)
 		}
 	})
 }
@@ -633,13 +664,12 @@ func TestPrReviewStateSummaryNotices(t *testing.T) {
 				head,
 			)
 		}
-		if want := []string{
+		if diff := cmp.Diff([]string{
 			"**Minor:** Retained skip summary finding.",
-		}; !slices.Equal(
-			pull.ReviewBody.Findings,
-			want,
-		) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf("review_body.findings = %v, want %v (-want +got):\n%s", pull.ReviewBody.Findings, []string{
+				"**Minor:** Retained skip summary finding.",
+			}, diff)
 		}
 	})
 

@@ -5,9 +5,10 @@ import (
 	"errors"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestIsInteractive(t *testing.T) {
@@ -105,8 +106,8 @@ func TestHasTerminalProbeTargetsStdin(t *testing.T) {
 			if !p.HasTerminal() {
 				t.Fatal("HasTerminal() = false, want the isTerminal result")
 			}
-			if want := []int{tc.wantFD}; !slices.Equal(probed, want) {
-				t.Errorf("HasTerminal probed fds %v, want %v", probed, want)
+			if diff := cmp.Diff([]int{tc.wantFD}, probed); diff != "" {
+				t.Errorf("HasTerminal probed fds %v, want %v (-want +got):\n%s", probed, []int{tc.wantFD}, diff)
 			}
 		})
 	}

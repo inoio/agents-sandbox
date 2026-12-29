@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -269,8 +272,8 @@ func TestWarnRunningContainersUsesDockerSocketAPI(t *testing.T) {
 
 	warnRunningContainers(context.Background(), sb, ui)
 
-	if !slices.Equal(execCalls, []string{runningContainersExecKey}) {
-		t.Errorf("Exec calls = %v, want the Docker API probe", execCalls)
+	if diff := cmp.Diff([]string{runningContainersExecKey}, execCalls, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Exec calls = %v, want the Docker API probe (-want +got):\n%s", execCalls, diff)
 	}
 	if len(shellCalls) != 0 {
 		t.Errorf("Shell calls = %v, want none", shellCalls)

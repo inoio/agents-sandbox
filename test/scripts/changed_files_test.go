@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestChangedFiles ports every case of the bash harness scripts/test-changed-files.sh.
@@ -198,7 +200,7 @@ func assertFileList(t *testing.T, result ScriptResult, want ...string) {
 	}
 	slices.Sort(got)
 	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("paths = %v, want %v\nstderr:\n%s", got, want, result.Stderr)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("paths (-want +got):\n%s\nstderr:\n%s", diff, result.Stderr)
 	}
 }
