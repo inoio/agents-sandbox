@@ -460,6 +460,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 		return "", true, false
 	}
 	if status != 0 {
+		writeCommandStderr(r.stderr, err)
 		if r.prIsClosed(pr) {
 			fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d was closed while waiting for its checks\n", pr)
 			return "", true, false
@@ -492,6 +493,7 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 		return "", true, false
 	}
 	if confirmStatus == 1 {
+		writeCommandStderr(r.stderr, confirmErr)
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d checks did not pass\n", pr)
 		return "", true, false
 	}

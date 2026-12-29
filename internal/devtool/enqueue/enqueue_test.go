@@ -927,6 +927,26 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 	})
 }
 
+func TestRunCheckWaitConfirmationPendingRewatch(t *testing.T) {
+	fake := newSingle(
+		checksWatchRoute(42, failResult(1, "")),
+		checksPlainRoute(42, failResult(8, "")),
+	)
+	gate := &gateStub{calls: nil, results: nil}
+
+	result := runSingle(t, fake, gate)
+
+	assertStatus(t, result, 1)
+	assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
+	if fake.countWatchCalls() != 3 {
+		t.Errorf("watches = %d, want 3", fake.countWatchCalls())
+	}
+	assertContains(t, "stderr", result.stderr, "gave up after 3 watches")
+	if fake.hasCall("merge-async") {
+		t.Errorf("merge-async called while checks kept changing")
+	}
+}
+
 func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 	t.Run("watch failure reports gh stderr", func(t *testing.T) {
 		fake := newSingle(checksWatchRoute(42, failResult(4, "gh: HTTP 401: Bad credentials\n")))
@@ -948,6 +968,43 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after an unexpected watch failure")
+		}
+	})
+
+	t.Run("watch status one reports gh stderr", func(t *testing.T) {
+		fake := newSingle(
+			checksWatchRoute(42, failResult(1, "gh: HTTP 502: bad gateway\n"), okResult("pass")),
+			checksPlainRoute(42, okResult("pass")),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.stderr, "gh: HTTP 502: bad gateway")
+		assertNotContains(t, "stderr", result.stderr, "could not read its required checks")
+		assertContains(t, "stdout", result.stdout, "its checks changed after the watch; watching again")
+		if fake.countWatchCalls() != 2 {
+			t.Errorf("watches = %d, want 2", fake.countWatchCalls())
+		}
+	})
+
+	t.Run("confirmation status one reports gh stderr", func(t *testing.T) {
+		fake := newSingle(
+			checksWatchRoute(42, failResult(1, "")),
+			checksPlainRoute(42, failResult(1, "gh: HTTP 500: server error\n")),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: HTTP 500: server error")
+		assertContains(t, "stderr", result.stderr, "checks did not pass")
+		assertNotContains(t, "stderr", result.stderr, "could not read its required checks")
+		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
 		}
 	})
 
