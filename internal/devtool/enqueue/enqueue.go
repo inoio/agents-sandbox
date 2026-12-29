@@ -33,9 +33,10 @@ const (
 	// under.
 	DefaultAPIVersion = "2026-03-10"
 
-	waitForChecksAttempts  = 30
-	watchAttempts          = 3
-	dropStallPolls         = 3
+	waitForChecksAttempts = 30
+	watchAttempts         = 3
+	dropStallPolls        = 3
+	// gomutants:disable-next-line ARITHMETIC_BASE,INTEGER_DECREMENT,INTEGER_INCREMENT reason="only bounds a best-effort restore after cancellation; any positive bound restores the base before a test can observe it"
 	retargetRestoreTimeout = 15 * time.Second
 
 	stateMerged              = "MERGED"
@@ -571,19 +572,8 @@ const (
 // mutates the PR, so a caller that retargets the PR first can run this before
 // the retarget and leave the base untouched on refusal.
 func (r *runner) preflightPR(pr int) (string, enqueueOutcome) {
-	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
-	state, ready := r.loadPR(pr)
-	if !ready {
-		if state == "MERGED" {
-			return "", enqueueAlreadyMerged
-		}
-		return "", enqueueFailed
-	}
-	if !r.refuseIfChangesRequested(pr) {
-		return "", enqueueFailed
-	}
-	if !r.refuseIfUnreviewed(pr) {
-		return "", enqueueFailed
+	if outcome := r.resolvePR(pr); outcome != enqueueQueued {
+		return "", outcome
 	}
 	head, ready := r.prepareHead(pr)
 	if !ready {
@@ -592,6 +582,34 @@ func (r *runner) preflightPR(pr int) (string, enqueueOutcome) {
 	if !r.refuseIfConflicted(pr) {
 		return "", enqueueFailed
 	}
+	return r.recheckDecisions(pr, head)
+}
+
+// resolvePR loads the PR and refuses one that is not open, has an outstanding
+// change request, or lacks the review the gate requires. It does not touch
+// merge conflicts or the required checks.
+func (r *runner) resolvePR(pr int) enqueueOutcome {
+	fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: resolving\n", pr)
+	state, ready := r.loadPR(pr)
+	if !ready {
+		if state == "MERGED" {
+			return enqueueAlreadyMerged
+		}
+		return enqueueFailed
+	}
+	if !r.refuseIfChangesRequested(pr) {
+		return enqueueFailed
+	}
+	if !r.refuseIfUnreviewed(pr) {
+		return enqueueFailed
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="zero is distinct from enqueueFailed and enqueueAlreadyMerged, so callers take the same ready path"
+	return enqueueQueued
+}
+
+// recheckDecisions re-reads the review decision and the review gate after a
+// wait and pins the head they were checked against.
+func (r *runner) recheckDecisions(pr int, head string) (string, enqueueOutcome) {
 	if !r.refuseIfChangesRequested(pr) {
 		return "", enqueueFailed
 	}
@@ -952,10 +970,7 @@ func (r *runner) retargetRestore(pr int, originalBase string) {
 // review decision, review gate, conflicts, and required checks. It returns the
 // head verified after the wait so the enqueue request submits that commit.
 func (r *runner) recheckLanding(pr int) (string, bool) {
-	if !r.refuseIfChangesRequested(pr) {
-		return "", false
-	}
-	if !r.refuseIfUnreviewed(pr) {
+	if outcome := r.resolvePR(pr); outcome != enqueueQueued {
 		return "", false
 	}
 	if !r.refuseIfConflicted(pr) {
@@ -1000,13 +1015,21 @@ func (r *runner) readHeadRefName(pr int) (string, error) {
 
 // landStackMember lands one manual-stack PR: read-only preflight, retarget if
 // needed, enqueue, and wait for the merge. It restores the original base when
-// a step after the retarget fails.
+// a step after the retarget fails. A retargetable member is first checked
+// without watching its required checks, which still belong to the predecessor
+// branch until the base changes.
 func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (string, bool) {
 	originalBase, ok := r.stackMemberBase(pr, defaultBranch, previousHead)
 	if !ok {
 		return "", false
 	}
-	head, outcome := r.preflightPR(pr)
+	head := ""
+	var outcome enqueueOutcome
+	if originalBase != "" {
+		outcome = r.preflightBeforeRetarget(pr)
+	} else {
+		head, outcome = r.preflightPR(pr)
+	}
 	if outcome == enqueueFailed {
 		return "", false
 	}
@@ -1014,14 +1037,12 @@ func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (st
 		headRefName, err := r.readHeadRefName(pr)
 		return headRefName, err == nil
 	}
-	retargeted := false
 	if originalBase != "" {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, originalBase, defaultBranch)
 		if err := r.setBase(pr, defaultBranch, "retargeting to "+defaultBranch+" failed"); err != nil {
 			r.retargetRestore(pr, originalBase)
 			return "", false
 		}
-		retargeted = true
 		verifiedHead, ready := r.recheckLanding(pr)
 		if !ready {
 			r.retargetRestore(pr, originalBase)
@@ -1029,26 +1050,37 @@ func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (st
 		}
 		head = verifiedHead
 	}
+	fail := func() (string, bool) {
+		if originalBase != "" {
+			r.retargetRestore(pr, originalBase)
+		}
+		return "", false
+	}
 	headRefName, err := r.readHeadRefName(pr)
 	if err != nil {
-		if retargeted {
-			r.retargetRestore(pr, originalBase)
-		}
-		return "", false
+		return fail()
 	}
 	if r.enqueuePR(pr, head) == enqueueFailed {
-		if retargeted {
-			r.retargetRestore(pr, originalBase)
-		}
-		return "", false
+		return fail()
 	}
 	if !r.waitMergedAll([]int{pr}) {
-		if retargeted {
-			r.retargetRestore(pr, originalBase)
-		}
-		return "", false
+		return fail()
 	}
 	return headRefName, true
+}
+
+// preflightBeforeRetarget checks a stack member before its base changes: its
+// state, outstanding change request, review, and conflicts, without watching
+// required checks.
+func (r *runner) preflightBeforeRetarget(pr int) enqueueOutcome {
+	if outcome := r.resolvePR(pr); outcome != enqueueQueued {
+		return outcome
+	}
+	if !r.refuseIfConflicted(pr) {
+		return enqueueFailed
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="zero is distinct from enqueueFailed and enqueueAlreadyMerged, so callers take the same ready path"
+	return enqueueQueued
 }
 
 func (r *runner) runStack(prs []int) int {
