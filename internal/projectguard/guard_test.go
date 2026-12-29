@@ -776,6 +776,7 @@ func TestCoversAndInside(t *testing.T) {
 		{root: "/a/b", path: "/a", want: false},
 		{root: "/a/b", path: "/a/bc", want: false},
 		{root: "", path: "/a/b", want: false},
+		{root: "", path: "", want: false},
 		{root: "/a/b", path: "", want: false},
 	} {
 		if got := covers(test.root, test.path); got != test.want {

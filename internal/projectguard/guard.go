@@ -174,9 +174,9 @@ func (g *guard) guarded(path string) bool {
 }
 
 // covers reports whether path lies at or below root. Both paths are absolute,
-// so Rel cannot fail; an empty root or path lies under nothing.
+// so Rel only fails for an empty path, whose relative result lies under nothing.
 func covers(root, path string) bool {
-	if root == "" || path == "" {
+	if root == "" {
 		return false
 	}
 	rel, _ := filepath.Rel(root, path)
@@ -207,7 +207,7 @@ func (g *guard) relocated(lexicalPath string) bool {
 			continue
 		}
 		got := locationOf(root)
-		if !got.known || got != want {
+		if got != want {
 			return true
 		}
 	}
@@ -380,7 +380,7 @@ type directoryIdentity struct {
 func identityOf(dir string) (directoryIdentity, bool) {
 	info, statErr := os.Stat(dir)
 	resolved, resolveErr := filepath.EvalSymlinks(dir)
-	// gomutants:disable-next-line INVERT_LOGICAL reason="Stat and EvalSymlinks fail for the same missing, looping or unreadable path"
+	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL reason="Stat and EvalSymlinks fail for the same missing, looping or unreadable path, so either check alone rejects it"
 	if statErr != nil || resolveErr != nil {
 		return directoryIdentity{}, false
 	}
