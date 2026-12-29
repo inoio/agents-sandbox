@@ -33,9 +33,10 @@ const (
 	// under.
 	DefaultAPIVersion = "2026-03-10"
 
-	waitForChecksAttempts = 30
-	watchAttempts         = 3
-	dropStallPolls        = 3
+	waitForChecksAttempts  = 30
+	watchAttempts          = 3
+	dropStallPolls         = 3
+	retargetRestoreTimeout = 15 * time.Second
 
 	stateMerged              = "MERGED"
 	stateClosed              = "CLOSED"
@@ -911,8 +912,12 @@ func (r *runner) stackMemberBase(pr int, defaultBranch, previousHead string) (st
 }
 
 func (r *runner) setBase(pr int, base, detail string) error {
+	return r.setBaseWithContext(r.ctx, pr, base, detail)
+}
+
+func (r *runner) setBaseWithContext(ctx context.Context, pr int, base, detail string) error {
 	if _, err := r.ghRunner.Run(
-		r.ctx,
+		ctx,
 		"pr",
 		"edit",
 		strconv.Itoa(pr),
@@ -933,11 +938,33 @@ func (r *runner) setBase(pr int, base, detail string) error {
 }
 
 // retargetRestore puts a retargeted member back on its original base after a
-// later step failed, so a refused enqueue does not leave its base changed.
+// later step failed, so a refused enqueue does not leave its base changed. It
+// runs on a fresh bounded context so cancellation still restores the base.
 func (r *runner) retargetRestore(pr int, originalBase string) {
-	if err := r.setBase(pr, originalBase, "restoring the original base failed"); err != nil {
+	restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), retargetRestoreTimeout)
+	defer cancel()
+	if err := r.setBaseWithContext(restoreCtx, pr, originalBase, "restoring the original base failed"); err != nil {
 		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not restore base %s\n", pr, originalBase)
 	}
+}
+
+// recheckLanding repeats the landing checks on a retargeted PR's new base:
+// review decision, review gate, conflicts, and required checks.
+func (r *runner) recheckLanding(pr int) bool {
+	if !r.refuseIfChangesRequested(pr) {
+		return false
+	}
+	if !r.refuseIfUnreviewed(pr) {
+		return false
+	}
+	if !r.refuseIfConflicted(pr) {
+		return false
+	}
+	if !r.options.Force {
+		_, ready := r.prepareHead(pr)
+		return ready
+	}
+	return true
 }
 
 func (r *runner) readHeadRefName(pr int) (string, error) {
@@ -983,6 +1010,10 @@ func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (st
 			return "", false
 		}
 		retargeted = true
+		if !r.recheckLanding(pr) {
+			r.retargetRestore(pr, originalBase)
+			return "", false
+		}
 	}
 	headRefName, err := r.readHeadRefName(pr)
 	if err != nil {
