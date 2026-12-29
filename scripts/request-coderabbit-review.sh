@@ -38,6 +38,7 @@
 # and does not wait out a spent allowance. Each pass triggers at most one pull
 # request, so when both slots are free a later pass uses the second.
 # REQUEST_CODERABBIT_REVIEW_ALLOWANCE overrides the allowance command.
+# Messages carry a local HH:MM:SS timestamp.
 #
 # Exit status: 0 when a trigger was written, dry-run printed, or nothing was
 # needed; 1 on a read/write/allowance failure; 2 on a usage error.
@@ -59,13 +60,13 @@ usage() {
 }
 
 usage_error() {
-  printf 'request-coderabbit-review: %s\n' "$1" >&2
+  print_error "$1"
   usage >&2
   exit 2
 }
 
 fail() {
-  printf 'request-coderabbit-review: %s\n' "$1" >&2
+  print_error "$1"
   exit 1
 }
 
@@ -79,6 +80,18 @@ run_allowance() {
 
 first_line() {
   sed -n '1p' "$1"
+}
+
+timestamp() {
+  date '+%H:%M:%S'
+}
+
+print_message() {
+  printf '%s %s\n' "$(timestamp)" "$*"
+}
+
+print_error() {
+  print_message "$@" >&2
 }
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
@@ -107,9 +120,9 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/request-coderabbit-review.XXXXXX")" ||
 trap "rm -rf '$tmp'" EXIT
 
 if ! login="$(gh api user --jq .login 2>"$tmp/gh.err")"; then
-  fail "could not read the gh account: $(first_line "$tmp/gh.err")"
+  fail "could not read gh account: $(first_line "$tmp/gh.err")"
 fi
-[[ -n "$login" ]] || fail "the gh account login is empty"
+[[ -n "$login" ]] || fail "gh account login is empty"
 
 if [[ "$list_eligible" != true ]]; then
   while :; do
@@ -120,24 +133,24 @@ if [[ "$list_eligible" != true ]]; then
     fi
     if [[ "$allowance_status" -ne 3 ]]; then
       reason="$(first_line "$tmp/allowance.err")"
-      [[ -n "$reason" ]] || reason="coderabbit allowance check failed (exit $allowance_status)"
+      [[ -n "$reason" ]] || reason="CodeRabbit allowance check failed (exit $allowance_status)"
       fail "$reason"
     fi
     spent_line="$(printf '%s\n' "$allowance_output" | sed -n '1p')"
     if [[ "$wait_for_allowance" != true || "$dry_run" == true ]]; then
-      printf 'request-coderabbit-review: nothing - %s\n' "$spent_line"
+      print_message "nothing: $spent_line"
       exit 0
     fi
     until_text="$(printf '%s\n' "$spent_line" | sed -n 's/.*spent until \([^ ]*\).*/\1/p')"
-    [[ -n "$until_text" ]] || fail "could not parse the CodeRabbit allowance reset time: $spent_line"
+    [[ -n "$until_text" ]] || fail "could not parse CodeRabbit allowance reset time: $spent_line"
     if ! until_epoch="$(jq -rn --arg at "$until_text" '$at | fromdateiso8601' 2>"$tmp/jq.err")"; then
-      fail "could not parse the CodeRabbit allowance reset time: $(first_line "$tmp/jq.err")"
+      fail "could not parse CodeRabbit allowance reset time: $(first_line "$tmp/jq.err")"
     fi
     [[ "$until_epoch" =~ ^[0-9]+$ ]] ||
-      fail "the CodeRabbit allowance reset time is not a timestamp: $until_text"
+      fail "CodeRabbit allowance reset time is not a timestamp: $until_text"
     now="$(date +%s)"
     if ((until_epoch > now)); then
-      printf 'request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n' "$until_text"
+      print_message "waiting until $until_text for CodeRabbit allowance"
       sleep $((until_epoch - now))
     fi
   done
@@ -146,13 +159,13 @@ fi
 if ! gh pr list --state open --limit 1000 \
   --json number,isDraft,headRefOid,baseRefName,author,labels,changedFiles \
   >"$tmp/prs.json" 2>"$tmp/gh.err"; then
-  fail "could not list open pull requests: $(first_line "$tmp/gh.err")"
+  fail "could not list open PRs: $(first_line "$tmp/gh.err")"
 fi
 if ! count="$(jq 'length' "$tmp/prs.json" 2>"$tmp/jq.err")"; then
-  fail "could not parse the open pull request list: $(first_line "$tmp/jq.err")"
+  fail "could not parse open PR list: $(first_line "$tmp/jq.err")"
 fi
 if [[ "$count" -ge 1000 ]]; then
-  fail "open pull requests reach the 1000-row discovery limit"
+  fail "open PRs reach the 1000-row limit"
 fi
 if ! jq -r --arg login "$login" '
   def label_names: [.labels[]? | .name];
@@ -171,7 +184,7 @@ if ! jq -r --arg login "$login" '
     ]
   | @tsv
 ' "$tmp/prs.json" >"$tmp/candidates" 2>"$tmp/jq.err"; then
-  fail "could not filter the open pull request list: $(first_line "$tmp/jq.err")"
+  fail "could not filter open PR list: $(first_line "$tmp/jq.err")"
 fi
 
 now="$(date +%s)"
@@ -180,20 +193,20 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
   [[ -n "$pr" ]] || continue
 
   if ! gh api "repos/{owner}/{repo}/commits/$head" >"$tmp/commit.json" 2>"$tmp/gh.err"; then
-    fail "could not read head commit $head of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr head commit $head: $(first_line "$tmp/gh.err")"
   fi
   if ! head_epoch="$(jq -r '.commit.committer.date | fromdateiso8601' \
     "$tmp/commit.json" 2>"$tmp/jq.err")"; then
-    fail "could not parse head commit $head of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not parse PR #$pr head commit $head: $(first_line "$tmp/jq.err")"
   fi
-  [[ "$head_epoch" =~ ^[0-9]+$ ]] || fail "head commit $head of PR #$pr has no timestamp"
+  [[ "$head_epoch" =~ ^[0-9]+$ ]] || fail "PR #$pr head commit $head has no timestamp"
   if ((now - head_epoch < settle_seconds)); then
     continue
   fi
 
   if ! gh api "repos/{owner}/{repo}/pulls/$pr/reviews" --paginate \
     >"$tmp/reviews.raw" 2>"$tmp/gh.err"; then
-    fail "could not read reviews of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr reviews: $(first_line "$tmp/gh.err")"
   fi
   if ! reviewed="$(jq -s -r --arg head "$head" '
     (add // [])
@@ -201,16 +214,16 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
         and (((.body // "") | test("\\S")) or (.state // "") == "APPROVED")
         and ((.commit_id // "") == $head))
   ' "$tmp/reviews.raw" 2>"$tmp/jq.err")"; then
-    fail "could not classify reviews of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not classify PR #$pr reviews: $(first_line "$tmp/jq.err")"
   fi
   [[ "$reviewed" == "false" ]] || continue
 
   if ! gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
     >"$tmp/comments.raw" 2>"$tmp/gh.err"; then
-    fail "could not read comments of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr comments: $(first_line "$tmp/gh.err")"
   fi
   if ! jq -s 'add // []' "$tmp/comments.raw" >"$tmp/comments.json" 2>"$tmp/jq.err"; then
-    fail "could not parse comments of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not parse PR #$pr comments: $(first_line "$tmp/jq.err")"
   fi
   if ! summarized="$(jq -r -L "$script_dir" --arg commit "$head" '
     include "coderabbit-summary";
@@ -218,13 +231,13 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
       (.user.login // "") == "coderabbitai[bot]"
       and (((.body // "") | coderabbit_summary_commit) == $commit))
   ' "$tmp/comments.json" 2>"$tmp/jq.err")"; then
-    fail "could not classify the summary of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not classify PR #$pr summary: $(first_line "$tmp/jq.err")"
   fi
   [[ "$summarized" == "false" ]] || continue
 
   if ! gh pr view "$pr" --json statusCheckRollup \
     >"$tmp/checks.json" 2>"$tmp/gh.err"; then
-    fail "could not read checks of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr checks: $(first_line "$tmp/gh.err")"
   fi
   if ! pending="$(jq -r '
     any(.statusCheckRollup[]?;
@@ -235,16 +248,16 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
             and (((.state // "") == "PENDING") or ((.state // "") == "EXPECTED")))
       ))
   ' "$tmp/checks.json" 2>"$tmp/jq.err")"; then
-    fail "could not parse checks of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not parse PR #$pr checks: $(first_line "$tmp/jq.err")"
   fi
   [[ "$pending" == "false" ]] || continue
 
   if ! gh api "repos/{owner}/{repo}/issues/$pr/events" --paginate \
     >"$tmp/events.raw" 2>"$tmp/gh.err"; then
-    fail "could not read events of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr events: $(first_line "$tmp/gh.err")"
   fi
   if ! jq -s 'add // []' "$tmp/events.raw" >"$tmp/events.json" 2>"$tmp/jq.err"; then
-    fail "could not parse events of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not parse PR #$pr events: $(first_line "$tmp/jq.err")"
   fi
   after="$head_epoch"
   if ((now - inflight_seconds > after)); then
@@ -270,23 +283,23 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
       and ((.actor.login // "") == $login)
       and ((.created_at | fromdateiso8601) > $after)))
   ' 2>"$tmp/jq.err")"; then
-    fail "could not inspect activity of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not inspect PR #$pr activity: $(first_line "$tmp/jq.err")"
   fi
   [[ "$recent" == "false" ]] || continue
 
   if ! gh api "repos/{owner}/{repo}/pulls/$pr/files" --paginate --slurp \
     >"$tmp/files.raw" 2>"$tmp/gh.err"; then
-    fail "could not read changed files of PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not read PR #$pr changed files: $(first_line "$tmp/gh.err")"
   fi
   if ! listed="$(jq '[.[][]] | length' "$tmp/files.raw" 2>"$tmp/jq.err")"; then
-    fail "could not parse changed files of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not parse PR #$pr changed files: $(first_line "$tmp/jq.err")"
   fi
   if [[ "$listed" -lt "$changed_files" ]]; then
-    fail "GitHub listed $listed of the changed files of PR #$pr"
+    fail "GitHub listed $listed of $changed_files changed files for PR #$pr"
   fi
   if ! jq -r '[.[][]] | .[] | .filename, (.previous_filename // empty)' \
     "$tmp/files.raw" >"$tmp/changed" 2>"$tmp/jq.err"; then
-    fail "could not read changed file names of PR #$pr: $(first_line "$tmp/jq.err")"
+    fail "could not read PR #$pr file names: $(first_line "$tmp/jq.err")"
   fi
   if ! classification="$("$classify_script" "$tmp/changed" 2>"$tmp/classify.err")"; then
     fail "could not classify PR #$pr: $(first_line "$tmp/classify.err")"
@@ -295,14 +308,14 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
   case "$code" in
     false) continue ;;
     true) ;;
-    *) fail "ci/classify-changes.sh printed no code= line for PR #$pr" ;;
+    *) fail "ci/classify-changes.sh printed no code= for PR #$pr" ;;
   esac
 
   printf '%s\t%s\t%s\t%s\n' "$ready" "$head_epoch" "$pr" "$head" >>"$tmp/eligible"
 done 3<"$tmp/candidates"
 
 if [[ ! -s "$tmp/eligible" ]]; then
-  printf 'request-coderabbit-review: nothing - no pull request needs a CodeRabbit review\n'
+  print_message "nothing: no PR needs a CodeRabbit review"
   exit 0
 fi
 
@@ -311,9 +324,9 @@ LC_ALL=C sort -t "$tab" -k1,1nr -k2,2n -k3,3n "$tmp/eligible" >"$tmp/sorted"
 if [[ "$list_eligible" == true ]]; then
   while IFS=$'\t' read -r ready head_epoch pr selected_head <&3; do
     if [[ "$ready" == "1" ]]; then
-      printf 'request-coderabbit-review: PR #%s - would comment @coderabbitai review\n' "$pr"
+      print_message "PR #$pr: would comment @coderabbitai review"
     else
-      printf 'request-coderabbit-review: PR #%s - would label review-ready\n' "$pr"
+      print_message "PR #$pr: would label review-ready"
     fi
   done 3<"$tmp/sorted"
   exit 0
@@ -321,32 +334,32 @@ fi
 IFS=$'\t' read -r ready head_epoch pr selected_head <"$tmp/sorted"
 
 if ! gh pr view "$pr" --json headRefOid >"$tmp/head.json" 2>"$tmp/gh.err"; then
-  fail "could not re-read the head of PR #$pr: $(first_line "$tmp/gh.err")"
+  fail "could not re-read PR #$pr head: $(first_line "$tmp/gh.err")"
 fi
 if ! current_head="$(jq -r '.headRefOid // ""' "$tmp/head.json" 2>"$tmp/jq.err")"; then
-  fail "could not parse the head of PR #$pr: $(first_line "$tmp/jq.err")"
+  fail "could not parse PR #$pr head: $(first_line "$tmp/jq.err")"
 fi
 if [[ "$current_head" != "$selected_head" ]]; then
-  printf 'request-coderabbit-review: nothing - PR #%s head moved before trigger\n' "$pr"
+  print_message "nothing: PR #$pr head moved before trigger"
   exit 0
 fi
 
 if [[ "$ready" == "1" ]]; then
   if [[ "$dry_run" == true ]]; then
-    printf 'request-coderabbit-review: PR #%s - would comment @coderabbitai review\n' "$pr"
+    print_message "PR #$pr: would comment @coderabbitai review"
     exit 0
   fi
   if ! gh pr comment "$pr" --body '@coderabbitai review' >/dev/null 2>"$tmp/gh.err"; then
     fail "could not comment on PR #$pr: $(first_line "$tmp/gh.err")"
   fi
-  printf 'request-coderabbit-review: PR #%s - commented @coderabbitai review\n' "$pr"
+  print_message "PR #$pr: commented @coderabbitai review"
 else
   if [[ "$dry_run" == true ]]; then
-    printf 'request-coderabbit-review: PR #%s - would label review-ready\n' "$pr"
+    print_message "PR #$pr: would label review-ready"
     exit 0
   fi
   if ! gh pr edit "$pr" --add-label review-ready >/dev/null 2>"$tmp/gh.err"; then
-    fail "could not add review-ready to PR #$pr: $(first_line "$tmp/gh.err")"
+    fail "could not label PR #$pr review-ready: $(first_line "$tmp/gh.err")"
   fi
-  printf 'request-coderabbit-review: PR #%s - labelled review-ready\n' "$pr"
+  print_message "PR #$pr: labelled review-ready"
 fi
