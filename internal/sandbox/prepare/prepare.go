@@ -1666,7 +1666,7 @@ func (plan *reconfigPlan) beginLiveModify(
 	if kindErr != nil {
 		return "", false, kindErr
 	}
-	token, resumed, beginErr := beginPendingLiveModify(k, stateKind)
+	token, resumed, beginErr := beginPendingLiveModify(k, stateKind, plan.liveModifyBasis)
 	if beginErr != nil {
 		return "", false, beginErr
 	}

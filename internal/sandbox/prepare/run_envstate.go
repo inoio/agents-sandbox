@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 )
 
 // newPendingLiveModifyToken returns the ownership token stamped on a pending
@@ -37,16 +38,29 @@ func persistFingerprints(k state.Key, fingerprints state.Fingerprints) error {
 // beginPendingLiveModify writes the durable pre-mutation record for kind with a
 // fresh ownership token, leaving the fingerprints untouched. It returns the
 // token written and whether a pending record of the same kind was already
-// present. An unfinished record of the opposite kind is rejected fail-closed
-// without changing state, and missing or unreadable state fails closed so no
-// live mutation can start without a durable obligation.
-func beginPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind) (string, bool, error) {
+// present. The planning basis is compared against the persisted state inside
+// the same home-state transaction before writing, so a completion from another
+// launch between the early check and this write cannot be overwritten by stale
+// desired values. An unfinished record of the opposite kind is rejected
+// fail-closed without changing state, and missing or unreadable state fails
+// closed so no live mutation can start without a durable obligation.
+func beginPendingLiveModify(
+	k state.Key,
+	kind state.PendingLiveModifyKind,
+	planned liveModifyBasis,
+) (string, bool, error) {
 	token := newPendingLiveModifyToken()
 	resumed := false
 	wrote := false
 	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists {
 			return false, nil
+		}
+		if !planned.matches(*cur) {
+			return false, fmt.Errorf(
+				"%w; re-run to plan the live modification against the current state",
+				vm.ErrLiveModifyBasisChanged,
+			)
 		}
 		if cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind != kind {
 			return false, fmt.Errorf(
@@ -157,11 +171,15 @@ func (basis liveModifyBasis) matches(hs state.HomeState) bool {
 func checkLiveModifyBasis(k state.Key, planned liveModifyBasis) error {
 	cur, err := state.ReadState(k)
 	if err != nil {
-		return fmt.Errorf("re-read state before live modify: %w", err)
+		return fmt.Errorf(
+			"re-read state before live modify: %w; re-run to plan the live modification against the current state",
+			err,
+		)
 	}
 	if !planned.matches(*cur) {
 		return fmt.Errorf(
-			"persisted state changed since planning; re-run to plan the live modification against the current state",
+			"%w; re-run to plan the live modification against the current state",
+			vm.ErrLiveModifyBasisChanged,
 		)
 	}
 	return nil

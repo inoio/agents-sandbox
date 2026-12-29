@@ -154,10 +154,14 @@ type ProjectVMCreation struct {
 	// error lets the modification proceed, and any other error aborts the run
 	// fail-closed before a pending record is written or the VM is changed.
 	CheckLiveModifyBasis func() error
-	// BeginLiveModify persists the durable pending live-modify record for kind
-	// with a fresh ownership token before a live Modify or owed follow-up runs.
-	// resumed reports whether a record of the same kind was already present
-	// before this write. A failed write aborts the live action fail-closed.
+	// BeginLiveModify validates the planning basis against the persisted state
+	// and persists the durable pending live-modify record for kind with a fresh
+	// ownership token in one home-state transaction before a live Modify or owed
+	// follow-up runs. resumed reports whether a record of the same kind was
+	// already present before this write. A basis mismatch returns an error
+	// wrapping ErrLiveModifyBasisChanged and aborts the run fail-closed without
+	// fallback recreation; any other failed write aborts the live action
+	// fail-closed.
 	BeginLiveModify func(LiveModifyKind) (token string, resumed bool, err error)
 	// CompleteLiveModify commits the verified fingerprint for kind and clears
 	// the pending record in one token-checked transaction. It is used when no
