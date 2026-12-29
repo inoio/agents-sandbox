@@ -767,7 +767,7 @@ check-branch-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $(base_assignment) || status=$$?; \
 	if [ "$$status" -eq 0 ]; then \
 		printf 'note: run make coverage-patch'; \
-		if [ -n "$(value BASE)" ]; then printf ' %s' $(base_assignment); fi; \
+		if [ -n $(call shell_quote,$(value BASE)) ]; then printf ' %s' $(call shell_quote,$(base_assignment)); fi; \
 		printf ' before pushing\n'; \
 	fi; \
 	exit $$status

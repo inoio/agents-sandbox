@@ -985,12 +985,39 @@ func TestCheckBranchChangesPrintsCoveragePatchReminder(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name       string
+		base       string
 		runnerExit string
 		wantStatus int
-		wantNote   bool
+		wantNote   string
 	}{
-		{name: "passing selection reminds", runnerExit: "0", wantStatus: 0, wantNote: true},
-		{name: "failing selection does not remind", runnerExit: "1", wantStatus: 2, wantNote: false},
+		{
+			name:       "passing selection reminds",
+			base:       "HEAD",
+			runnerExit: "0",
+			wantStatus: 0,
+			wantNote:   "note: run make coverage-patch BASE='HEAD' before pushing",
+		},
+		{
+			name:       "failing selection does not remind",
+			base:       "HEAD",
+			runnerExit: "1",
+			wantStatus: 2,
+			wantNote:   "",
+		},
+		{
+			name:       "single quote stays escaped in reminder",
+			base:       "refs/heads/topic'quoted",
+			runnerExit: "0",
+			wantStatus: 0,
+			wantNote:   "note: run make coverage-patch BASE='refs/heads/topic'\\''quoted' before pushing",
+		},
+		{
+			name:       "double quote stays quoted in reminder",
+			base:       `refs/heads/topic"quoted`,
+			runnerExit: "0",
+			wantStatus: 0,
+			wantNote:   `note: run make coverage-patch BASE='refs/heads/topic"quoted' before pushing`,
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -1021,12 +1048,17 @@ func TestCheckBranchChangesPrintsCoveragePatchReminder(t *testing.T) {
 				dir,
 				map[string]string{"CHECK_RUNNER": runner},
 				"check-branch-changes",
-				"BASE=HEAD",
+				"BASE="+testCase.base,
 			)
 			assertStatus(t, result, testCase.wantStatus)
-			hasNote := strings.Contains(result.Stdout, "note: run make coverage-patch BASE=HEAD before pushing")
-			if hasNote != testCase.wantNote {
-				t.Errorf("stdout = %q, has reminder = %v, want %v", result.Stdout, hasNote, testCase.wantNote)
+			if testCase.wantNote == "" {
+				if strings.Contains(result.Stdout, "note: run make coverage-patch") {
+					t.Errorf("stdout = %q, want no reminder", result.Stdout)
+				}
+				return
+			}
+			if !strings.Contains(result.Stdout, testCase.wantNote) {
+				t.Errorf("stdout = %q, want reminder %q", result.Stdout, testCase.wantNote)
 			}
 		})
 	}
