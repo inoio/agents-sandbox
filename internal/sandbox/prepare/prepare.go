@@ -1137,8 +1137,10 @@ func assessReconfig(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
+	bindMountTargets := mounts.MountTargets(opts.Mounts)
+	configFiles.BindMountTargets = bindMountTargets
 	reprovision.WarnUnprovisionedDependencies(
-		session.agent, configFiles, mounts.MountTargets(opts.Mounts), opts.ProvisionsHostConfig(), ui,
+		session.agent, configFiles, bindMountTargets, opts.ProvisionsHostConfig(), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {

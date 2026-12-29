@@ -32,8 +32,9 @@ a theme, a plugin — is never a managed file.
 ## Switching the copy off
 
 With `provision-host-config` off, setup does not wipe an existing home volume. It still reconciles the main config
-(`main-config-ownership.md`) and removes other files in its config-file family (`ConfigFiles.Remove`); copied files
-outside that family may remain because the launcher keeps no inventory of the full host copy. Instead, `run` and `shell`
+(`main-config-ownership.md`) and removes other files in its config-file family (`ConfigFiles.Remove`), except that cleanup
+leaves paths at or beneath configured bind-mount targets untouched; copied files outside that family may remain because
+the launcher keeps no inventory of the full host copy. Instead, `run` and `shell`
 offer a home volume that never had the copy (`volume.OfferHomeWithoutHostCopy`, at the end of `ensure-image`, never
 under `--dry-run-vm`):
 
@@ -68,8 +69,8 @@ under `--dry-run-vm`):
 Narrowing a rule leaves an earlier copy in existing home volumes. An agent names such files through
 `agent.ProvisionRetirer` (opencode2's host-service `service.json`), and `LoadConfigFilesForHost` lists
 them in `ConfigFiles.Retired` on every run, with provisioning on or off. `Provision` deletes them from
-the VM; `Materialize` (`config provision --target`) does not, because its target is a machine where the
-agent runs directly and may write that file itself. A retired path must be one the agent
+the VM except when a path is at or beneath a configured bind-mount target; `Materialize` (`config provision --target`)
+does not, because its target is a machine where the agent runs directly and may write that file itself. A retired path must be one the agent
 never writes inside the VM, since the removal cannot tell a copy from an in-VM file. A path a `home:`
 entry or the mirror writes is not removed: the explicit target owns it, and removing it first would
 defeat a `keep-login` check or leave the file missing if the write later fails.
