@@ -27,7 +27,7 @@ and 16 non-test `configpaths.Get()` sites. The rule is the same for all three:
   identity helper (`ReadProjectDockerfile`, `WarnIgnoredProjectConfig`,
   `RunnerDockerfileID`) take the `configpaths.ConfigPaths` instead of reading
   the global; the renderer and the diagnostics helper
-  (`RenderProjectDockerfile`, `EmitProjectDockerfileDiagnostics`) take the
+  (`RenderDockerfile`, `EmitProjectDockerfileDiagnostics`) take the
   project Dockerfile's bytes, which the boundary read once. So does
   `vm.StopProjectVM`/`KillProjectVM`, which now take the msb client as an
   explicit parameter from their `cmd` callers: no `msb.Get()` resolves below the

@@ -293,9 +293,9 @@ func TestRunnerDockerfileIDMatchesTheRenderedPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunnerDockerfileID: %v", err)
 	}
-	rendered, err := RenderProjectDockerfile(a, testAgentVersion, nil, dockerOff)
+	rendered, err := RenderDockerfile(a, testAgentVersion, nil, dockerOff)
 	if err != nil {
-		t.Fatalf("RenderProjectDockerfile: %v", err)
+		t.Fatalf("RenderDockerfile: %v", err)
 	}
 	if want := computeDockerfileID(rendered, testAgentVersion); id != want {
 		t.Errorf("RunnerDockerfileID = %q, want %q", id, want)

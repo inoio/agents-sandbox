@@ -402,7 +402,7 @@ func buildDockerfileCmd(ui dockerfileUI) *cobra.Command {
 			projectDockerfile := image.ReadProjectDockerfile(paths)
 			image.EmitProjectDockerfileDiagnostics(ui, projectDockerfile, setting)
 			agentVersion, _ := cmd.Flags().GetString(flagAgentVersion)
-			out, err := image.RenderProjectDockerfile(a, agentVersion, projectDockerfile, setting)
+			out, err := image.RenderDockerfile(a, agentVersion, projectDockerfile, setting)
 			if err != nil {
 				return err
 			}

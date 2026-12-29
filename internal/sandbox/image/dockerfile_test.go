@@ -2765,10 +2765,10 @@ func TestDevUserBlockCreatesDevGroupUnconditionally(t *testing.T) {
 	}
 }
 
-// TestRenderProjectDockerfileRendersProjectFile pins that the caller-read
-// project Dockerfile bytes reach the rendered output: the reader is the
-// boundary, and RenderProjectDockerfile renders only what it is given.
-func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
+// TestRenderDockerfileRendersProjectFile pins that the caller-read project
+// Dockerfile bytes reach the rendered output: the reader is the boundary, and
+// RenderDockerfile renders only what it is given.
+func TestRenderDockerfileRendersProjectFile(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 	projectFile := filepath.Join(dir, configpaths.DockerFileName)
@@ -2780,9 +2780,9 @@ func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
 	configpaths.Get = func() configpaths.ConfigPaths { return &projectDockerfilePaths{dir: dir} }
 	t.Cleanup(func() { configpaths.Get = orig })
 
-	out, err := RenderProjectDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
+	out, err := RenderDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
 	if err != nil {
-		t.Fatalf("RenderProjectDockerfile: %v", err)
+		t.Fatalf("RenderDockerfile: %v", err)
 	}
 	for _, want := range []string{"FROM ubuntu:24.04 AS agents-sandbox-base", "RUN echo custom"} {
 		if !strings.Contains(string(out), want) {
@@ -2794,7 +2794,7 @@ func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
 	}
 }
 
-func TestRenderProjectDockerfileNoProjectFile(t *testing.T) {
+func TestRenderDockerfileNoProjectFile(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 
@@ -2802,9 +2802,9 @@ func TestRenderProjectDockerfileNoProjectFile(t *testing.T) {
 	configpaths.Get = func() configpaths.ConfigPaths { return &projectDockerfilePaths{dir: dir} }
 	t.Cleanup(func() { configpaths.Get = orig })
 
-	out, err := RenderProjectDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
+	out, err := RenderDockerfile(a, testAgentVersion, ReadProjectDockerfile(configpaths.Get()), dockerOff)
 	if err != nil {
-		t.Fatalf("RenderProjectDockerfile: %v", err)
+		t.Fatalf("RenderDockerfile: %v", err)
 	}
 	if !strings.Contains(string(out), "FROM docker.io/library/debian:trixie-slim AS agents-sandbox-base") {
 		t.Errorf("without a project Dockerfile the embedded debian base is used; got:\n%s", out)

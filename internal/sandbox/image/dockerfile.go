@@ -435,6 +435,12 @@ func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int,
 // renders from the resulting value, so the renderer cannot re-derive the docker
 // signals the diagnostics and identity already read.
 //
+// It renders the runner Dockerfile exactly as it would be built for a project:
+// the agent profile, the pinned agent version, the project Dockerfile's bytes
+// (see ReadProjectDockerfile), and the docker switch. It is the single source
+// of truth for previewing and building the image. An empty version renders the
+// agent instance stage without a pinned default.
+//
 // It returns an error when the project Dockerfile declares a reserved stage
 // alias, builds its final stage on a reserved stage, or uses the removed dind
 // managed base.
@@ -1075,20 +1081,6 @@ LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
 		hostOpenerBlock(), managedLabelKey, managedLabelValue, guestHelperLabelKey, guestHelperLabelValue)
-}
-
-// RenderProjectDockerfile renders the runner Dockerfile exactly as it would be
-// built for a project: the agent profile, the pinned agent version, the project
-// Dockerfile's bytes (see ReadProjectDockerfile), and the docker switch. It is
-// the single source of truth for previewing and building the image. An empty
-// version renders the agent instance stage without a pinned default.
-func RenderProjectDockerfile(
-	a agent.Agent,
-	agentVersion string,
-	projectDockerfile []byte,
-	docker options.DockerSetting,
-) ([]byte, error) {
-	return RenderDockerfile(a, agentVersion, projectDockerfile, docker)
 }
 
 // ReadProjectDockerfile returns the project Dockerfile bytes, or nil when none

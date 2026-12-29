@@ -78,7 +78,7 @@ func RunnerDockerfileID(
 	agentVersion string,
 	docker options.DockerSetting,
 ) (string, error) {
-	rendered, err := RenderProjectDockerfile(a, agentVersion, ReadProjectDockerfile(paths), docker)
+	rendered, err := RenderDockerfile(a, agentVersion, ReadProjectDockerfile(paths), docker)
 	if err != nil {
 		return "", err
 	}
