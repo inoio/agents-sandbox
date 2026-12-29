@@ -119,9 +119,9 @@ type trigger struct {
 type timelineEvent struct {
 	Event     string `json:"event"`
 	CreatedAt string `json:"created_at"`
-	Author    struct {
+	Committer struct {
 		Date string `json:"date"`
-	} `json:"author"`
+	} `json:"committer"`
 }
 
 func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceResult, error) {
@@ -349,6 +349,7 @@ const (
 	pullRequestEventMove
 	pullRequestEventNotice
 	pullRequestEventReview
+	pullRequestEventReviewedNotice
 )
 
 type pullRequestEvent struct {
@@ -471,15 +472,10 @@ func pullRequestCommentEvent(
 	if !prreview.IsCodeRabbitAuthor(comment.User.Login) {
 		return pullRequestEvent{}, false, nil
 	}
-	kind := pullRequestEventNotice
-	commit := prreview.CodeRabbitSummaryCommit(comment.Body)
-	switch {
-	case commit != "":
-		if reviewedCommits[commit] {
-			return pullRequestEvent{}, false, nil
-		}
-		kind = pullRequestEventReview
-	case !codeRabbitNoReviewNotice(comment.Body):
+	commit := prreview.CodeRabbitReviewedCommit(comment.Body)
+	reviewed := commit != "" && !reviewedCommits[commit]
+	notice := codeRabbitNoReviewNotice(comment.Body)
+	if !reviewed && !notice {
 		return pullRequestEvent{}, false, nil
 	}
 	at, err := commentTimestamp(comment)
@@ -488,6 +484,13 @@ func pullRequestCommentEvent(
 	}
 	if at.Unix() <= cutoff {
 		return pullRequestEvent{}, false, nil
+	}
+	kind := pullRequestEventNotice
+	switch {
+	case reviewed && notice:
+		kind = pullRequestEventReviewedNotice
+	case reviewed:
+		kind = pullRequestEventReview
 	}
 	return pullRequestEvent{at: at, kind: kind, trigger: trigger{at: time.Time{}, url: ""}}, true, nil
 }
@@ -507,6 +510,12 @@ func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 			}
 			charged = append(charged, pending[len(pending)-1])
 			pending = pending[:0]
+		case pullRequestEventReviewedNotice:
+			if len(pending) == 0 {
+				continue
+			}
+			charged = append(charged, pending[max(len(pending)-2, 0)])
+			pending = pending[:0]
 		}
 	}
 	return charged, pending
@@ -524,7 +533,7 @@ func moveEvent(event string) bool {
 func timelineEventTime(event timelineEvent) (time.Time, error) {
 	value := event.CreatedAt
 	if value == "" {
-		value = event.Author.Date
+		value = event.Committer.Date
 	}
 	return parseTimestamp(value)
 }

@@ -146,3 +146,20 @@ func TestRunCoderabbitAllowance(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCoderabbitAllowanceUnknownFlag(t *testing.T) {
+	var capture allowanceCapture
+	stubAllowance(t, &capture)
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"coderabbit-allowance", "-x"}, &stdout, &stderr, envMap())
+	if status != 2 || capture.called {
+		t.Fatalf("status = %d called = %v, want usage error", status, capture.called)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "unexpected argument: -x") ||
+		!strings.Contains(stderr.String(), "Usage:") {
+		t.Errorf("stderr = %q, want unexpected-argument usage error", stderr.String())
+	}
+}
