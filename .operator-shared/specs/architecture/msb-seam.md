@@ -17,10 +17,10 @@ types" below.
 Issue #196 narrows the adapter to that contract. Phase 0 (dead surface + the `realVolumeHandle`
 silent-zero fix), Phase 1 (role interfaces), Phase 2 (launcher-owned option types), Phase 3
 (launcher-owned value types and lifecycle enums), Phase 4a (the launcher-owned creation model) and
-Phase 4b (the launcher-owned read-back config model) have all landed, followed by the runtime-residue
-follow-up that re-homed the runtime install/version surface behind `msb`. The SDK is now an
-implementation detail of `internal/sandbox/msb` alone, with no exceptions. The sections below are the
-durable contract, stated as the end state; the "Status" note at the end records what is already true.
+Phase 4b (the launcher-owned read-back config model), the runtime-residue follow-up, and the later
+capability and boundary follow-ups have all landed. The SDK is an implementation detail of
+`internal/sandbox/msb` alone, with no exceptions. The sections below state the durable contract as the
+current end state.
 
 ## Roles and composites
 
@@ -199,105 +199,3 @@ double; they are never embedded in `MockMsbClient`. The isolation helpers (the p
 the post-run sandbox sweep) live in the `msbtest/runtime` leaf. `failFastMsbClient` keeps its role.
 The mock files carry a `//deadcode:ignore` marker because they are referenced only by `_test.go`
 files.
-
-## Status
-
-- **Landed (#196 Phase 0):** the dead adapter methods deleted (`Sandbox.Stop`, `Job.ID`,
-  `SandboxFS.Stat`/`ReadStream`, `VolumeHandle.IsDefault`; docker `ImageTag`/`ImageRemove`);
-  `CreateVolume` resolves the created volume through `getVolume` so `realVolumeHandle` wraps one
-  `*msbSdk.VolumeHandle` with direct delegation (no silent-zero type switch).
-- **Landed (#196 Phase 1):** the roles and composites above; `roles_boundary_test.go` pins
-  composite == role-union; the standalone role doubles; `notify`, `image`, `reprovision` and the
-  narrowing-capable `session` helpers accept roles (`storage` needed none — its only contact was an
-  internal seam).
-- **Landed (#196 Phase 2):** the dependency-free option families flow as launcher-owned request
-  types — `Shell`/`Exec`/`ShellStream` take `ExecRequest`, `AttachWith` takes `AttachRequest`,
-  `ExecDetached` takes `JobSpec`, `ListJobs` takes `JobQuery`, `Stop`/`Kill`/`Destroy` take
-  `LifecycleOptions`, `Logs` takes `LogQuery`, `Compact` takes `CompactionRequest` — with the
-  adapter translating each through `translate.go` (defaults omitted, so a zero request emits no
-  option).
-- **Landed (#196 Phase 3):** the interfaces now return launcher-owned value types:
-  `*StorageReport`/`StorageCategory`/`StorageItem` and `PruneRequest`/`PruneReport` (`StorageStore`);
-  `JobInfo`/`JobLogEntry`/`JobLogQuery`/`LogEntry`/`Metrics` (`SandboxJobs`, `Job`, `SandboxObserver`,
-  `SandboxResourceControl`); `ImageConfig`/`ImageLayer`/`ImagePruneReport` (`ImageStore`, and the
-  `ImageDetail` fields); and the string-backed lifecycle enums `SandboxStatus`/`BackendKind`/
-  `VolumeKind` (`SandboxIdentity.Status`/`BackendKind`, `VolumeHandle.Kind`). The `JobLogOptions` and
-  `StoragePruneOptions` inputs joined the reflection register. `realVolumeHandle` wraps the SDK
-  volume handle, translating only `Kind()`. `Modify`/`msbSdk.ModifyOptions` and the compaction result
-  were still SDK types until Phase 4b.
-- **Landed (#196 Phase 4a):** the creation path no longer speaks the SDK.
-  `CreateSandbox(name, SandboxSpec)` and `CreateVolume(name, VolumeSpec)` take launcher-owned specs;
-  `translate.go` gained `sandboxOptions`, the mount/port/secret/network translators (`networkConfig`
-  composes gateway-DNS → deny → profile → allow), and `volumeOptions`/`volumeKindTo`. New value
-  types: `SandboxSpec`/`VolumeSpec`, the mount model (`MountConfig` + the `Mount` factory for
-  bind/named/tmpfs; disk/owned descriptors come from read-back), `PortBinding`/`PortProtocol`,
-  `SecretEntry`/`SecretSubstitution`/`SecretEnvOptions`/`ViolationAction` + `Secret.Env`, and
-  `NetworkSpec`/`NetworkProfile`. `vm` project-VM creation, the `volume`/`runtimemigration` create
-  paths, and the `network`/`envsecret`/`ports`/`state/fingerprint` producers are SDK-free. The
-  `SandboxConfig`/`VolumeConfig` inputs joined the reflection register.
-- **Landed (#196 Phase 4b):** the read-back path no longer speaks the SDK.
-  `SandboxConfigReader.Config` returns the launcher `SandboxConfig`, `ConfigMounts`/`ConfigPorts`
-  return launcher `MountConfig`/`PortBinding` (translated by `sandboxConfigFrom`/`mountConfigFrom`/
-  `portBindingsFrom`), and `SandboxResourceControl.Modify`/`Compact` take `ModifyOptions` and return
-  `SandboxModificationPlan`/`DiskCompactionResult` (translated by `modifyOptions`/
-  `modificationPlanFrom`/`diskCompactionResultFrom`). `ParseConfigMounts`/`ParseConfigPorts` build
-  launcher values directly. The `ModifyOptions`/`SandboxModificationPlan`/`DiskCompactionResult`/
-  `DiskCompactionDiskResult` structs joined the reflection register. Consumers migrated:
-  `reconfig/plan`, `prepare/reconfig`, `pruning/compact`, `vm/inspect`/`vm_resources`/`vm_name`,
-  `volume/operations`, `image/references`, `ports.ResolveServeHostPort` (and the transitional
-  `ports.BindingsFromSDK` was removed). `msb.IsJobNotRunning` re-homed `vm/detached`'s `JobError`
-  check, so `vm` is SDK-free. `phase4_boundary_test.go` pins the whole-module end state.
-- **Landed (#196 runtime-residue follow-up):** the last exemption is gone. `msb` gained
-  `PinnedRuntimeVersion()`, `EnsureRuntime(ctx)` and `InstallRuntime(ctx)` (in `msb.go`, reusing the
-  private-home `runtimeConfig()` seam), and `realMsbClient.EnsureInstalled` delegates to
-  `EnsureRuntime`. `internal/sandbox/runtime` retargets its `ensureRuntime`/`installRuntime` seams at
-  those wrappers, drops its `msbSdk` import and `runtimeConfig()`, and `phase4_boundary_test.go` scans
-  with zero residue, with `TestSDKBoundaryDetectsAnImporter` as the positive control.
-- **Landed (#22):** the test doubles and the fail-fast installer left the production import graph for
-  `internal/sandbox/msb/msbtest` (isolated-runtime helpers in the `msbtest/runtime` leaf), so the
-  shipped binary links neither `testing` nor the mock. The mock contract above is unchanged — wide
-  composite, roles never embedded, `failFastMsbClient` — only its location moved.
-- **Landed (#906):** the SDK moved to the v0.8 line. `realSandboxHandle` wraps the unified
-  `*msbSdk.Sandbox` and captures its identity (`Info`) and persisted-config (`ConfigJSON`) observations
-  when it is resolved; `realVolumeHandle` wraps `*msbSdk.Volume` and captures its `Info` observation.
-  `sandboxConfigFrom` now projects the read-back `SandboxConfigInspection` (image source, resources,
-  labels), with the image reference and root-disk size decoded from the persisted `RootfsSource`; the
-  `ConfigMounts`/`ConfigPorts` parsers descend into the inspection's `spec`. The launcher-owned
-  interfaces, value types, and the reflection drift register are unchanged in shape, with new registers
-  for the inspection, resource, `VolumeInfo` and `SandboxInfo` structs. `Connect` is status-gated so a
-  read of live VM state never starts a stopped VM, and `Remove` delegates to the resource's
-  identity-bearing `Destroy` so a same-name replacement fails closed.
-- **Landed (#924):** the value-projection layer was cut to the behavior-bearing types. The full-mirror,
-  pure-data observations are now SDK aliases (`ImageConfig`, `ImageLayer`, `ImagePruneReport`,
-  `StorageReport`/`StorageCategory`/`StorageItem`, `Metrics`, `ExecFailure`, `DiskCompactionDiskResult`,
-  `ModificationConflict`), so their launcher structs and `XFrom` projectors are gone and their register
-  pairs with them. The register also dropped the pairs for the SDK structs the adapter only reads
-  internally (`VolumeInfo`, `SandboxInfo`, and the inspection envelope), so it now covers only the
-  launcher-owned input and read-back mirrors. `ImageInspect`/`ImageInspectDetail`/`ImagePrune`/
-  `StorageUsage`/`Metrics` pass the SDK value through unchanged. Consumers are untouched: the aliases
-  keep the launcher names, pinned by `alias_contract_test.go` and the unchanged
-  `phase4_boundary_test.go`.
-- **Landed (#920):** `SandboxFS` gained `CopyFromHost`/`CopyToHost`, implemented by the new
-  `realSandboxFS` adapter wrapping `*msbSdk.SandboxFSOps` (returned by `realSandbox.FS`).
-  Their consumer is the cwd-scoped `sandbox cp`/`copy` command
-  (specs/volumes/runtime-management-commands.md).
-- **Landed (#1009):** `SandboxFS.List` returns the launcher-owned `FsEntry` (SDK `FsEntry` → launcher
-  `FsEntry`), projecting the SDK enum `Kind` onto a launcher string. `fsEntryProjected`/
-  `fsEntryNotModeled` cover the SDK struct; the dockerd residue cleanup is the consumer.
-- **Landed (#921):** `SandboxSpec` gained `NestedVirt`, projected by `sandboxOptions` to
-  `msbSdk.WithNestedVirt(true)` only when set, with the field moved from `sandboxConfigNotModeled` to
-  the projected set. It is a create-time option reached through the `nested-virt` config key /
-  `--nested-virt` / `AGENTS_SANDBOX_NESTED_VIRT`. The read-back `SandboxConfig` gained a matching
-  `NestedVirt *bool` (nil = unknown), projected by `sandboxConfigFrom` from
-  `inspection.Spec.Resources.NestedVirt`; any known live `NestedVirt` that differs
-  from the desired value is a recreate trigger (`reconfig.nestedVirtChange`) —
-  enabling and disabling both recreate — while a `nil` (unknown) live value never
-  does. The remaining create-time knobs (flat
-  root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed
-  creation progress are recorded as declines in `guides/msb-sdk-integration.md` §1.7.
-- **Landed (#1109):** `ModifyOptions` projects `Env`/`EnvRemove` and `Mounts`/`MountsRemove`
-  (`modifyProjected`); `Workdir` stays `notModeled` because the launcher's workdir is fixed at
-  `/workspace`. `SandboxConfigReader` gained `ConfigEnv`, backed by `ParseConfigEnv` over the
-  persisted inspection envelope; `MockSandboxHandle` carries seeded `Env`/`EnvErr` and records
-  `ModifiedOptions`. Live apply re-resolves the handle and reads `ConfigEnv`/`ConfigMountsStrict` again to
-  verify the modification rather than trusting the captured observation.

@@ -15,8 +15,9 @@ for declarations, and fail naming the offending package, import, or identifier.
 
 `internal/view/boundary_contract_test.go` pins:
 
-- Non-test source in `internal/sandbox/image`, `internal/sandbox/vm`, and `internal/sandbox/volume`
-  imports neither `internal/humanize` nor `internal/view`.
+- The domain results and import prohibitions of
+  [presentation-raw-data.md](presentation-raw-data.md) are pinned here for `internal/sandbox/image`,
+  `internal/sandbox/vm`, and `internal/sandbox/volume`.
 - Raw result fields keep their types through compile-time references: `image.Info.SizeBytes` is
   `*int64`, `image.Info.CreatedAt` is `time.Time`, `image.ImageDetail.SizeBytes` is `*int64`,
   `image.LayerInfo.CompressedSizeBytes` and `ErofsSizeBytes` are `*int64`; `vm.Info.CreatedAt`,

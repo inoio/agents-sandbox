@@ -39,8 +39,8 @@
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: The review reference: accepted sources, request budget, records/freshness, enqueue gate, rounds, behaviour-flip rules, CodeRabbit config.
-  - Read If: Review before PRs land; a PR refused by `scripts/devtool.sh pr-review-gate`; a round (`scripts/devtool.sh wait-for-review`); `scripts/devtool.sh pr-review-state` columns; a behaviour flip.
+  - Description: The review procedure: sources, request order and budget, recording steps, reviewer rounds, behaviour flips, CodeRabbit limits and config; the gate contract lives in `specs/ci/review-gate.md`.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/request-coderabbit-review.sh`.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -72,8 +72,8 @@
   - Description: Assessment of the microsandbox SDK integration: migration, unused capabilities, seam simplification, declined surfaces.
   - Read If: Changing `internal/sandbox/msb`; planning warm start, pause/resume, resize, drain, or metrics; looking for seam simplification.
 - `guides/mutation-testing.md`
-  - Description: Triage of gomutants survivors and the multi-turn sweep runbook; the tool choice lives in `specs/ci/mutation-testing.md`.
-  - Read If: Triaging LIVED mutants or choosing a `SINCE` scope; coordinating a survivor sweep; sweep OOM/worker tuning.
+  - Description: Gomutants survivor-triage field guide: recurring mutant types and their kills, equivalent-mutant traps, and the record-with-a-reason fallback.
+  - Read If: Triaging LIVED mutants or choosing a `SINCE` scope for a branch/PR sweep; the tool, contract, and `make mutation` target live in `specs/ci/mutation-testing.md`.
 - `guides/operator-brain-maintenance.md`
   - Description: Conventions for keeping the brain small and findable, and the structural/budget rules `make brain-check` enforces.
   - Read If: Adding or editing a catalog entry, spec, plan, or guide; curating the brain; a red `make brain-check`.
@@ -205,12 +205,6 @@
 - `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
   - Description: TDD plan for 0.8.0 Part A (release mechanics + learn gate) and 0.9.0-beta Part B (read-back rewrite).
   - Read If: Executing the 0.8/0.9-beta plan or learn gate; #849 read-back rewrite and coverage.
-- `plans/2026-12-17-docker-buildx-compose-plan.md`
-  - Description: TDD plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, verification.
-  - Read If: Docker buildx/compose work; `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-25-codex-strict-transfer.md`
-  - Description: Plan for codex strict transfer: provider credentials, path table and PR steps.
-  - Read If: #1405 or #873 for codex: transfer policy, `env_key`, TOML transfer, no codex write-back; next harness.
 - `plans/2026-12-25-strict-default-readiness.md`
   - Description: Hub for making learn mode and the strict config transfer the default: criterion, save and import strands, issue order.
   - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode`/`strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.

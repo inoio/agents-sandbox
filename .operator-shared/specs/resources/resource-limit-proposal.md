@@ -55,19 +55,6 @@ unexplained session death) rather than leaving the user to diagnose them.
   unprompted. (The opt-in supervisor of `specs/resources/memory-autogrow.md` acts on the user's
   earlier enablement instead.)
 
-## Design decisions (approaches considered)
-
-- **A — catch on the way out, remember per project.** Trigger on an abnormal end of the
-  attached session (or a dead service at re-ensure), attribute it with metrics + kernel log,
-  then prompt (terminal reset first) and persist an accepted raise to the per-project user
-  config; the existing reconfig path applies it. *(chosen)*
-- **B — watch and prevent.** A host-side `MetricsStream` watcher acts during the session
-  (warn / auto-raise). Rejected as the primary mechanism: it cannot prompt mid-session (the
-  TUI owns the terminal), and auto-raise is out of scope. **Its watcher is adopted into A**
-  because post-mortem metrics show no pressure — the pressure must be sampled while it exists.
-- **C — symptoms only.** Terminal auto-reset plus a daemon-restart reason, no detection/prompt.
-  Rejected: does not deliver the raise proposal.
-
 ## Design
 
 ### 1. Detection pipeline
@@ -332,9 +319,7 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   leaves out the memory it reclaims on demand and would understate what is available — so no
   warning is given there.
 
-### 8. Design decisions settled during review (builder calls)
-
-These are the author's calls, not user decisions; a builder may follow them as written.
+### 8. Detection, provenance, and timing decisions
 
 - **Metrics vs attach concurrency.** Assume `Metrics` may be called concurrently with `AttachWith`
   on the same `Sandbox`: the notify watcher (`session.startNotifyWatcher` →
@@ -383,36 +368,3 @@ These are the author's calls, not user decisions; a builder may follow them as w
   same reason). An accepted post-attach raise states that it applies on the **next** run.
 - **huh** stays out of scope (see Non-goals); the prompt is built on `termio.Prompter` only.
 
-## Seams changed (summary)
-
-- `msb.Sandbox` and/or `msb.SandboxHandle`: add `Metrics` and `Logs` (real + mock), plus the
-  tracked-resize surface (`ModifyWithResizeTracking`/`WaitForResizeOperations`/`ResizeOperations`).
-- `session`: a metrics watcher; abnormal-end classification; terminal reset emission; signal
-  handling around attach; the post-attach memory-raise offer; the post-attach disk probe.
-- `prepare`: the next-launch memory and disk offers (in the plan-reconfig stage, before the
-  reconfig decision) and the plan's resource limits that ensure-vm applies.
-- `resourceproposal`: the shared `DetectAndOfferMemoryRaise` and `DetectAndOfferDiskRaise` cores
-  (classify, dedup against the marker, offer, persist) used by both paths, with one raise prompt.
-- `pressure`: the OOM and headroom classifiers; the helper `disk` probe command, its parser and the
-  disk threshold.
-- `vm`: the live root-disk grow in `buildModifyOptions`; `reconfig.rootDiskChange` recreates only
-  for a decrease or an unrecorded disk.
-- `configpaths`/`viperconfig`: a "which file layer owns key K" helper; write the raise to the
-  right layer.
-- `state`: `HomeState` markers for the memory hit and per disk limit.
-- `sysinfo`: available host memory (`AvailableMemoryMiB`) and host free disk space
-  (`FreeDiskMiB`).
-
-## Testing
-
-- Unit: watcher sampling/stop/summary; OOM attribution (log line present/absent, headroom
-  threshold, inconclusive → no proposal); layer-ownership selection; persistence round-trip;
-  prompt + non-interactive fallback; terminal reset emission; the `Metrics`/`Logs` seams via the
-  msb mocks.
-- CLI: an OOM-like abnormal end, a next-launch marker, a full `/tmp` after a clean exit and a
-  disk size set by its flag are exercised in the `cmd/agents-sandbox/cli_*_test.go` style with
-  mocked seams.
-- Real VM (`msb` tag / KVM host): that an OOM writes a parseable kernel-log line; that
-  `Metrics` headroom reflects a near-limit guest; that the helper `disk` probe reports all three
-  disk limits and a filled `/tmp` trips; that a live root-disk grow applies and persists; that the
-  emitted reset clears the actual harness residue.
