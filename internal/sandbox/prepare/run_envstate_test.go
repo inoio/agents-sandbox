@@ -547,7 +547,7 @@ func TestCheckLiveModifyBasisFailsClosedOnChangedOrMissingState(t *testing.T) {
 		t.Errorf("checkLiveModifyBasis after state change = %v, want a changed-since-planning error", err)
 	}
 	missing := state.Key{Slug: "live-basis-missing", Agent: "opencode2"}
-	if err := checkLiveModifyBasis(missing, basis); err == nil {
-		t.Error("checkLiveModifyBasis on missing state = nil, want an error")
+	if err := checkLiveModifyBasis(missing, basis); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("checkLiveModifyBasis on missing state = %v, want ErrStateNotFound", err)
 	}
 }

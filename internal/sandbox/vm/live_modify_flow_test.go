@@ -1798,13 +1798,17 @@ func TestEnsureProjectVMLiveModifyStaleBasisAbortsBeforeMutation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
 			f.connect(f.post)
+			staleBasisErr := errors.New("state changed since planning")
 			f.creation.CheckLiveModifyBasis = func() error {
-				return errors.New("state changed since planning")
+				return staleBasisErr
 			}
 
 			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err == nil {
 				t.Fatalf("EnsureProjectVM = %v, %v, nil; want a fail-closed error", sb, boot)
+			}
+			if !errors.Is(err, staleBasisErr) {
+				t.Errorf("error = %v, want the basis failure %v wrapped", err, staleBasisErr)
 			}
 			if !strings.Contains(err.Error(), "stale state") ||
 				!strings.Contains(err.Error(), "state changed since planning") {
