@@ -68,8 +68,10 @@ type MemoryRaiseRequest struct {
 }
 
 // MemoryRaiseOutcome reports what a memory-raise offer persisted or answered.
-// PersistedMemorySetting is the memory setting written (e.g. "8192M"), or "";
-// RaisePersisted reports whether the offer path persisted any raise;
+// PersistedMemorySetting is the effective persisted memory setting the offer
+// returns (e.g. "8192M"), or ""; it may report an equal or higher value another
+// client saved while the prompt was open, with RaisePersisted false.
+// RaisePersisted reports whether this call wrote a raise;
 // EnableAccepted reports whether the user accepted the enable-auto-grow offer;
 // PersistedCeilingSetting is the memory-autogrow.max setting a ceiling raise
 // wrote, or ""; and CeilingAnswered reports whether an explicit-ceiling offer
