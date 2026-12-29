@@ -123,7 +123,7 @@ sequenceDiagram
     L->>You: Save what agents-sandbox learned?
     alt Review and save (default), or Save all
         V->>L: Read what changed
-        L->>You: Choose setting by setting (plan, issue 1459)
+        L->>You: Choose setting by setting (wip, issue 1459)
         You->>L: Your answers
         L->>C: Settings, keys, network rules
     else Later
@@ -135,28 +135,28 @@ sequenceDiagram
 
 What you changed stays in the home volume whatever you answer, but a later start puts back the settings your
 agents-sandbox config holds. An OAuth sign-in you make in the sandbox stays there as a real token; an API key you accept becomes a secret.
-For Codex, only secrets and network rules are saved today.
+For Codex, only secrets, network rules and plain settings such as the model are saved today.
 
 ### What a session saves
 
-This is for opencode2, Claude Code, and Codex. Today one question covers all config changes, and
-Codex settings are not saved.
+This is for opencode2, Claude Code, and Codex. Today one question covers all config changes, and for Codex it covers
+only plain settings such as the model.
 
 ```mermaid
 flowchart TD
     A["A change from the session"] --> B{"What kind?"}
-    B -- "model, display and<br/>other harmless settings" --> S["Preselected (plan, issue 1459)"]
+    B -- "model, display and<br/>other harmless settings" --> S["Preselected (wip, issue 1459)"]
     B -- "widens what the agent may do,<br/>or a new provider with its key" --> Q["You are asked"]
     B -- "not reviewed" --> U["Offered one by one,<br/>not preselected (plan, issue 1459)"]
     B -- "runs a program" --> P["Add it by hand"]
     B -- "removes a restriction, or changes<br/>an existing endpoint or key" --> R["Nothing is saved"]
 ```
 
-Not built yet, all planned in [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
+Not built yet, all part of [#1459](https://github.com/inoio/agents-sandbox/issues/1459):
 
-- A numbered list in which you choose setting by setting, with harmless settings preselected
+- A numbered list in which you choose setting by setting, with harmless settings preselected (being built)
 - Settings that are not reviewed, offered one by one
-- Saving Codex settings
+- Saving Codex's sandbox, approval and web search settings
 - Saving a new provider with its key for Claude Code and Codex
 
 opencode2's reviewed MCP
