@@ -59,8 +59,8 @@ func IsBroadGlobPattern(pattern string) bool {
 }
 
 // SelectManagedProvisionFile reports whether the path relative to rule.Dir is a
-// single launcher-managed file — a config or credential file the stale-removal
-// set or the first-run host probe may act on — rather than nested user content.
+// single launcher-managed file — a config or credential file the first-run host
+// probe may act on — rather than nested user content.
 // It is SelectProvisionRule narrowed for a broad-glob rule: a broad recursive
 // glob ("**") selects every file under the rule dir, including the agent's
 // skills, themes, and plugins, but the launcher manages only the config and
@@ -83,8 +83,8 @@ func ruleHasBroadGlob(rule ProvisionRule) bool {
 // ProvisionRulesWithoutContentTrees returns rules with every content-tree
 // pattern removed, dropping a rule left with no patterns. It is for callers
 // that must consider only the single files the launcher manages (config and
-// credential files) and never the user-authored trees beneath them: the
-// disabled drop-in's stale-removal set and the first-run host probe. A
+// credential files) and never the user-authored trees beneath them, as the
+// first-run host probe does. A
 // broad-glob rule survives this filter; SelectManagedProvisionFile narrows it
 // to the rule dir's top level when a caller walks it.
 func ProvisionRulesWithoutContentTrees(rules []ProvisionRule) []ProvisionRule {
@@ -122,34 +122,13 @@ func EvalProvisionRules(
 	hostHome, vmHome string,
 	onCopy func(dstPath string, data []byte, mode os.FileMode) error,
 ) (int, error) {
-	return evalProvisionRules(rules, hostHome, vmHome, SelectProvisionRule, onCopy)
-}
-
-// EvalManagedProvisionRules is EvalProvisionRules narrowed to each rule's single
-// launcher-managed files (SelectManagedProvisionFile): a broad-glob rule
-// contributes only its dir's top-level files, so nested user content is never
-// copied. It backs the disabled drop-in's stale-removal set.
-func EvalManagedProvisionRules(
-	rules []ProvisionRule,
-	hostHome, vmHome string,
-	onCopy func(dstPath string, data []byte, mode os.FileMode) error,
-) (int, error) {
-	return evalProvisionRules(rules, hostHome, vmHome, SelectManagedProvisionFile, onCopy)
-}
-
-func evalProvisionRules(
-	rules []ProvisionRule,
-	hostHome, vmHome string,
-	selectFile func(rule ProvisionRule, rel string, isDir bool) bool,
-	onCopy func(dstPath string, data []byte, mode os.FileMode) error,
-) (int, error) {
 	total := 0
 	for _, rule := range rules {
 		if rule.Dir == "" {
 			continue
 		}
 		srcRoot := filepath.Join(hostHome, rule.Dir)
-		n, err := walkRule(rule, srcRoot, vmHome, selectFile, onCopy)
+		n, err := walkRule(rule, srcRoot, vmHome, onCopy)
 		if err != nil {
 			return total, err
 		}
@@ -180,13 +159,12 @@ func ValidateProvisionRules(rules []ProvisionRule) []string {
 func walkRule(
 	rule ProvisionRule,
 	srcRoot, vmHome string,
-	selectFile func(rule ProvisionRule, rel string, isDir bool) bool,
 	onCopy func(string, []byte, os.FileMode) error,
 ) (int, error) {
 	var count int
 	err := filewalk.Walk(
 		srcRoot,
-		func(rel string, isDir bool) bool { return selectFile(rule, rel, isDir) },
+		func(rel string, isDir bool) bool { return SelectProvisionRule(rule, rel, isDir) },
 		func(entry filewalk.Entry) error {
 			dst := filepath.Join(vmHome, rule.Dir, entry.Rel)
 			if onCopy != nil {

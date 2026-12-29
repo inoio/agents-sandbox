@@ -141,7 +141,7 @@ func TestEffectFingerprintMarksThePathsThePolicyCompares(t *testing.T) {
 	}
 
 	require.Equal(t, map[string]bool{
-		"share": true, "model": false, "permission": true, "permission.bash": true, "provider": false,
+		"share": false, "model": false, "permission": true, "permission.bash": true, "provider": false,
 		"provider.x": false, "provider.x.options": false, "provider.x.options.baseURL": true,
 	}, fixed)
 	require.False(t, fingerprint[pathDigest(nil)].Fixed, "the root is never compared whole")
@@ -150,7 +150,11 @@ func TestEffectFingerprintMarksThePathsThePolicyCompares(t *testing.T) {
 		pathDigest([]string{"permission", "bash"}):                  true,
 		pathDigest([]string{"provider", "x", "options", "baseURL"}): true,
 	}))
-	require.True(t, fingerprint.lacksFixed(map[string]bool{pathDigest([]string{"share"}): true}))
+	require.False(t, fingerprint.lacksFixed(map[string]bool{
+		pathDigest([]string{"permission"}):                          true,
+		pathDigest([]string{"permission", "bash"}):                  true,
+		pathDigest([]string{"provider", "x", "options", "baseURL"}): true,
+	}), "share is not fixed")
 }
 
 // TestFingerprintReportsANodeItCannotEncode pins the error path for a tree no
@@ -285,7 +289,7 @@ func TestFingerprintOfARecordedSidecarIsUnchanged(t *testing.T) {
 	for name, recorded := range map[string]struct{ config, sidecar string }{
 		"opencode2": {
 			config:  `{"model":"p/m","share":"manual","provider":{"p":{"options":{"baseURL":"https://h.test/v1","headers":{"a":"b"}}}}}`,
-			sidecar: `{"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945":{"value":"d6b0575f4dc8f8c4005ed7b1ea69576c14c04de4a9b7098c2891b18818ff6642"},"5a07dabde138857140f9ba744697c7b83502b7dae09318379c6054d80ba5c4ee":{"value":"773dc30a35f94149ef4b515d579d980c6f8b059eccf0f5a86c339bd2daa5f818"},"80c05cedd3431d184612a6c4a808841b9f28b7b8ac2ebd2e117b543f9b889d85":{"value":"1b118bd9666df519365d2501a0f007f5de3b399786b964df8848480887d7599f"},"8678caee92d817891a87294e084e651c76065c09975a44fdbbd76a4aceb75ee5":{"value":"077510db888a157077140bdc5a9b675da2e96d746b6d1e02b0f834998e10b180"},"a4226181b332f1e7cbc54d4dda0cf4e3b97144f956dae03d821293807132132d":{"value":"c12574554cc882dee163b2e08766c68eedf1b85123eb93a6806f6030b2c0bbe4"},"c245567cf1543faf6e731158a5b037020df179415e1ee41b736ec03b4c44eed1":{"value":"a140bd6d8685541c9e3ef8156c9904ad00cd6cc46593af2b4dca19f2744702ec"},"c513e945ff45081e31577275818b24914009c838d41c25066c03cad1ecb5d32a":{"value":"115978ee19a00244ccfccc6a9a4a773bc40d10e2c77ff76ec5032b77be5bf1ad","fixed":true},"dc2385f1b4cb432601a5523e692f17c3f2909eba741a7e0646ef426062e56c44":{"value":"113d530f401320c41e14fb130a885a910d9d0d6bb468f164f4304e93db033c9c"},"f7a86c80a89a301189713b0072b11d71a9a51bee0fceeb13c60b3e237e7b4fd0":{"value":"baef9e89ab58135f6c6192b05d213bce29dad5bb8418a276a8e70715caef3391","fixed":true}}`,
+			sidecar: `{"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945":{"value":"d6b0575f4dc8f8c4005ed7b1ea69576c14c04de4a9b7098c2891b18818ff6642"},"5a07dabde138857140f9ba744697c7b83502b7dae09318379c6054d80ba5c4ee":{"value":"773dc30a35f94149ef4b515d579d980c6f8b059eccf0f5a86c339bd2daa5f818"},"80c05cedd3431d184612a6c4a808841b9f28b7b8ac2ebd2e117b543f9b889d85":{"value":"1b118bd9666df519365d2501a0f007f5de3b399786b964df8848480887d7599f"},"8678caee92d817891a87294e084e651c76065c09975a44fdbbd76a4aceb75ee5":{"value":"077510db888a157077140bdc5a9b675da2e96d746b6d1e02b0f834998e10b180"},"a4226181b332f1e7cbc54d4dda0cf4e3b97144f956dae03d821293807132132d":{"value":"c12574554cc882dee163b2e08766c68eedf1b85123eb93a6806f6030b2c0bbe4"},"c245567cf1543faf6e731158a5b037020df179415e1ee41b736ec03b4c44eed1":{"value":"a140bd6d8685541c9e3ef8156c9904ad00cd6cc46593af2b4dca19f2744702ec"},"c513e945ff45081e31577275818b24914009c838d41c25066c03cad1ecb5d32a":{"value":"115978ee19a00244ccfccc6a9a4a773bc40d10e2c77ff76ec5032b77be5bf1ad"},"dc2385f1b4cb432601a5523e692f17c3f2909eba741a7e0646ef426062e56c44":{"value":"113d530f401320c41e14fb130a885a910d9d0d6bb468f164f4304e93db033c9c"},"f7a86c80a89a301189713b0072b11d71a9a51bee0fceeb13c60b3e237e7b4fd0":{"value":"baef9e89ab58135f6c6192b05d213bce29dad5bb8418a276a8e70715caef3391","fixed":true}}`,
 		},
 		"claude-code": {
 			config:  `{"model":"opus","apiKeyHelper":"h","env":{"ANTHROPIC_CUSTOM_HEADERS":"a: b"},"permissions":{"allow":["Read"]}}`,

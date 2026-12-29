@@ -107,7 +107,23 @@ func TestClearSessionRemovesAManagedBaselineWithoutASession(t *testing.T) {
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }
 
-const provisionedPath = "/home/dev/.config/opencode/opencode.jsonc"
+const (
+	provisionedPath      = "/home/dev/.config/opencode/opencode.jsonc"
+	codexProvisionedPath = "/home/dev/.codex/config.toml"
+)
+
+func testCodexBaseline(t *testing.T, content string) transfer.EffectFingerprint {
+	t.Helper()
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: ".codex/config.toml", Content: []byte(content),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	require.NoError(t, err)
+	return fingerprint
+}
 
 func TestRunRecordsTheProvisionedConfigAsTheManagedBaseline(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
@@ -138,6 +154,37 @@ func TestRunRecordsAnEmptyBaselineWhenNothingWasProvisioned(t *testing.T) {
 	got, err := ReadManagedBaseline(k)
 	require.NoError(t, err)
 	require.Equal(t, testBaseline(t, `{}`), got)
+}
+
+func TestRunRecordsCodexBaselineWithoutCodexOwnedState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "codex"}
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	content := `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:abc"
+`
+	//exhaustruct:ignore // a run that has not continued a session
+	run := &Run{}
+
+	require.NoError(t, run.RecordManagedBaseline(k, map[string][]byte{
+		codexProvisionedPath: []byte(content),
+	}, true, drawGeneration(t, k), policy, nil))
+
+	got, err := ReadManagedBaseline(k)
+	require.NoError(t, err)
+	require.Equal(t, testCodexBaseline(t, `model = "gpt-5"`), got)
+	require.False(t, got.Holds([]string{"projects"}))
+	require.False(t, got.Holds([]string{"notice"}))
+	require.False(t, got.Holds([]string{"tui", "model_availability_nux"}))
+	require.False(t, got.Holds([]string{"hooks"}))
 }
 
 // TestRunRecordsEveryProvisionedUnitMember pins that a member the launcher

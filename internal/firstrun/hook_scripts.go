@@ -206,14 +206,23 @@ func executable(content []byte, shebangs []string) bool {
 	})
 }
 
+// targetRelative is where the script at path goes, relative to targetDir.
+func (s *hookScripts) targetRelative(path string) string {
+	return filepath.Join(filepath.Base(filepath.FromSlash(s.agent.ScriptsDir)), filepath.FromSlash(path))
+}
+
 // target is where the script at path goes.
 func (s *hookScripts) target(path string) string {
-	return filepath.Join(s.targetDir, filepath.Base(filepath.FromSlash(s.agent.ScriptsDir)), filepath.FromSlash(path))
+	return filepath.Join(s.targetDir, s.targetRelative(path))
 }
 
 // holdsOther reports whether something else than a regular file with content
-// is where the script goes, which the hook would then run.
+// is where the script goes, which the hook would then run: a file, a link, or
+// a symlinked directory on the way.
 func (s *hookScripts) holdsOther(path string, content []byte) bool {
+	if hasSymlinkedDirectory(s.targetDir, s.targetRelative(path)) {
+		return true
+	}
 	info, err := os.Lstat(s.target(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false

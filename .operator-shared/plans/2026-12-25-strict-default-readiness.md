@@ -15,12 +15,12 @@ the setting.
 For claude-code, codex and opencode2, with `provision-host-config` off and the strict transfer on:
 
 1. **Set up.** The import takes over the host's settings, instruction files and skills, or names what it leaves out
-   and how to add it. Logins are not imported: the user signs in inside the sandbox. I4, I5.
+   and how to add it. Logins are not imported: the user signs in inside the sandbox. I5.
 2. **Keep.** What a session sets up is there in a fresh home volume: models, preferences, unknown settings the user
    chose, a new provider with its key. Programs, codex's and claude-code's MCP servers, and a changed endpoint are named
    and added by hand. Save PRs 1 to 9 and 11, with a journey per harness.
 3. **Safe.** No journey finds a host credential in the VM with a new home volume. Switching the host copy off offers one
-   for an existing volume; a user who keeps the old one has been told what it may hold. I4, I5. Host cleanup through bind
+   for an existing volume, or names the command while a project VM runs; a user who keeps the old one has been told what it may hold. I5. Host cleanup through bind
    mounts is #1538.
 4. **Current.** Policies are re-reviewed against the current releases (#1453), the docs match (#1456), and one release has
    shipped the strict transfer as opt-in, with the findings from it fixed.
@@ -47,20 +47,13 @@ The [save plan](2026-12-28-save-selection.md#prs) has the contents.
 
 | PR | Size | Risk | Needs |
 |---|---|---|---|
-| I4 (#1524) New home volume on switch-off | M | high | - |
-| I5 (#1525) Offer to switch the host copy off | M | high | I4 |
+| I5 (#1525) Offer to switch the host copy off | M | high | - |
 | I6 (#1526) Import again after host edits | L | high | save 5 and 7 |
 | I7 (#1527) Import for all repositories | M | high | after I6 |
 
-**I4.** Switching the host copy off takes nothing back out of an existing home volume: the launcher keeps no record of
-copied files and removes none, so today's per-start removal of host-named config files goes. At a start with the switch
-off, on a volume that may have had the copy (state marks the volumes that never did), it says that the volume may hold
-host credentials and, after the user confirms, starts with a new one, as `volume reset` does. A second confirmation
-removes the old volume and names what goes with it: sessions, logins, changes made in the sandbox. `--yes` answers
-neither. Non-interactive, and while the VM runs, it only warns and changes nothing.
-
 **I5.** After an import with the switch on, one question offers to write `provision-host-config: false` to the
-repository's config and applies it to this run, which leads into I4.
+repository's config and applies it to this run, which leads into the
+[new home volume](../specs/configuration/drop-in-provisioning.md#switching-the-copy-off).
 
 - It lists what only the raw copy supplies, from `ConfigFiles.Provisioned` after precedence, also for the
   repository's other agents, since the setting is not per agent. The default is yes only when that list is empty.
@@ -86,14 +79,14 @@ config wins over it, as a repository's own does.
 - **Import before switching off.** A new home volume has none of the copied settings. Until I5, messages name both steps
   in this order.
 - **Import before the first save**, until I6.
-- Save 1, 2, 5 and I4 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
+- Save 1, 2 and 5 are independent. Run one PR per strand at a time: save 8 and I5 to I7 share the import
   dialog's files.
 - The opt-in release needs save PR 1. Everything else can follow it.
 - From slice 1 of the group scopes (#1554) until #1555, learn mode and seeding do not see group secrets, so a per-slug
   secret they write can override a group's without a warning. A release in that state, and the default switch (#1227),
   waits for #1555 or documents the gap.
 
-Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I4 to I7 need a safety review.
+Behaviour PRs follow the save plan's [rules](2026-12-28-save-selection.md#rules-for-every-pr); I5 to I7 need a safety review.
 
 ## Changing the defaults
 

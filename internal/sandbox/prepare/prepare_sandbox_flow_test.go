@@ -1038,6 +1038,75 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	}
 }
 
+func TestPrepareSandboxLeavesAgentConfigInConfiguredBindMountUntouched(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
+
+	snippetDir := filepath.Join(configpaths.Get().UserConfigDir(), "opencode2")
+	if err := os.MkdirAll(snippetDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll snippet dir: %v", err)
+	}
+	testutil.WritePath(t, filepath.Join(snippetDir, "opencode-test.jsonc"), `{"theme":"dark"}`)
+
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(key)
+	created, ok := mock.CreatedSandbox.(*msbtest.MockSandbox)
+	if !ok {
+		t.Fatalf("created sandbox is %T, want *msbtest.MockSandbox", mock.CreatedSandbox)
+	}
+	mainConfig := "/home/dev/.config/opencode/opencode.jsonc"
+	mainConfigBase := "/home/dev/.local/state/agents-sandbox/config-base/.config/opencode/opencode.jsonc"
+	siblingConfig := "/home/dev/.config/opencode/opencode.json"
+	mainContent := `{"model":"host","theme":"light"}`
+	baseContent := `{"model":"previous"}`
+	siblingContent := `{"legacy":"host"}`
+	fs := newPrepareTestFS(map[string][]byte{
+		mainConfig:     []byte(mainContent),
+		mainConfigBase: []byte(baseContent),
+		siblingConfig:  []byte(siblingContent),
+	})
+	created.FSValue_ = fs
+	msbtest.WithMsbMock(t, mock)
+	seedPrepareHomeState(t, key, "1.5.0")
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent:  "opencode2",
+			Mounts: mounts.Mounts{"/home/dev/.config/opencode": {Source: t.TempDir()}},
+		}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if got := string(fs.Contents[mainConfig]); got != mainContent {
+		t.Errorf("main config = %q, want mounted host config %q unchanged", got, mainContent)
+	}
+	if _, written := fs.Writes[mainConfig]; written {
+		t.Error("the mounted main config was rewritten")
+	}
+	if got := string(fs.Contents[mainConfigBase]); got != baseContent {
+		t.Errorf("base = %q, want %q unchanged", got, baseContent)
+	}
+	if _, written := fs.Writes[mainConfigBase]; written {
+		t.Error("the base was rewritten")
+	}
+	if got := string(fs.Contents[siblingConfig]); got != siblingContent {
+		t.Errorf("sibling = %q, want mounted host config %q unchanged", got, siblingContent)
+	}
+	if slices.Contains(fs.Removed, siblingConfig) {
+		t.Error("the mounted sibling config was removed")
+	}
+}
+
 // TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation pins that
 // fresh-VM fingerprints are written and a stale pending live-modify record is
 // cleared while the exclusive project lock is still held, before ensure-vm

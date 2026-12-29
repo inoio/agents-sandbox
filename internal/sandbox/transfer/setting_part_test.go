@@ -9,6 +9,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 )
 
+type unpartitionedWriteBackPolicy struct{ WriteBackPolicy }
+
+type renamedWriteBackPolicy struct{ opencode2Policy }
+
+func (renamedWriteBackPolicy) Name() string { return "other" }
+
 // settingParts are the parts the policy's table divides content into.
 func settingParts(t *testing.T, policy, content string) []settingPart {
 	t.Helper()
@@ -17,6 +23,7 @@ func settingParts(t *testing.T, policy, content string) []settingPart {
 	parts := policyTables()[policy].parts(document)
 	for _, part := range parts {
 		require.Len(t, part.nodes, len(part.paths), "a part holds the value of each of its paths")
+		require.Len(t, part.effects, len(part.paths), "a part holds the effect of each of its paths")
 	}
 	return parts
 }
@@ -105,6 +112,56 @@ func TestPartsAreTheSmallestSettingsThatAreValidAlone(t *testing.T) {
 			require.Equal(t, test.parts, partNames(settingParts(t, test.policy, test.content)))
 		})
 	}
+}
+
+func TestWriteBackPartsGroupOpenCode2MCPAsOnePart(t *testing.T) {
+	t.Parallel()
+	content := `{"model":"openai/gpt-4o","mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false},` +
+		`"unknown":{"type":"remote","url":"https://unknown.example"}},` +
+		`"snapshot":true}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
+	require.NoError(t, err)
+	opencodePolicy, ok := WriteBackPolicyFor(opencode2PolicyName)
+	require.True(t, ok)
+
+	require.Equal(t, []string{"model", "mcp", "snapshot"}, partNames(writeBackParts(opencodePolicy, document)))
+}
+
+func TestWriteBackPartsKeepClaudeMCPServersSeparate(t *testing.T) {
+	t.Parallel()
+	document, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"mcpServers":{"docs":{"url":"https://docs.example"},"jira":{"url":"https://jira.example"}}}`),
+		1<<20,
+	)
+	require.NoError(t, err)
+	claudePolicy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+
+	require.Equal(t, []string{"mcpServers.docs", "mcpServers.jira"}, partNames(writeBackParts(claudePolicy, document)))
+}
+
+func TestWriteBackPartsDoesNotGroupAnotherPolicyNamedMCP(t *testing.T) {
+	t.Parallel()
+	policy, ok := opencode2TransferPolicy().(opencode2Policy)
+	require.True(t, ok)
+	content := `{"mcp":{"one":{"type":"remote","url":"https://one.example"},` +
+		`"two":{"type":"remote","url":"https://two.example"}}}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), 1<<20)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"mcp.one", "mcp.two"},
+		partNames(writeBackParts(renamedWriteBackPolicy{opencode2Policy: policy}, document)))
+}
+
+func TestWriteBackPartsReturnNoneForAPolicyWithoutPartRows(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor(opencode2PolicyName)
+	require.True(t, ok)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"model":"openai/gpt-4o"}`), 1<<20)
+	require.NoError(t, err)
+
+	require.Nil(t, writeBackParts(unpartitionedWriteBackPolicy{WriteBackPolicy: policy}, document))
 }
 
 func TestAPathNoRowMatchesIsOnePartAlsoAboveADeeperRow(t *testing.T) {

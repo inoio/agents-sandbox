@@ -26,7 +26,7 @@ strand and names what the default needs. The import's selection, whose dialog th
 |---|---|
 | Rows, effects, parts | Shared: all three policies decide through a `rowTable` |
 | Import | Shared: `WalkUnit`, `ReviewImport`, one summary dialog |
-| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`), but JSON only, and codex has no `WriteBackPolicy` |
+| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; codex has a `WriteBackPolicy` |
 | What may be saved | On the row (`rule`, `compare`, `consent`); a deciding row without a rule is fixed |
 | Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
 | Consent on save | One yes/no question for the whole proposal |
@@ -143,7 +143,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## Not verified
 
-- What the harnesses write into their config by themselves, above all whether codex stores approval or sandbox changes, which
-  would then block its saves until PR 10.
-- That the TOML codec round-trips everything codex writes; dates and non-finite numbers already refuse.
-- No VM was run; PR sizes are estimates from reading.
+- Codex's source self-writes are recorded in [config transfer](../specs/onboarding/learn-mode/config-transfer.md); the built
+  release artifact was not run, and dynamic config writes were not exhaustively enumerated.
+- That the TOML codec round-trips every Codex-authored value remains unverified; dates and non-finite numbers already refuse.
+- The broader VM journey matrix and remaining PR sizes are unverified.

@@ -56,6 +56,16 @@ func TestReadSetupSnippetReportsAProjectGuardRefusal(t *testing.T) {
 	require.Nil(t, document)
 }
 
+func TestManagedInstructionCopyTreatsASymlinkedTargetDirectoryAsManaged(t *testing.T) {
+	parent := t.TempDir()
+	targetDir := filepath.Join(parent, "claude")
+	require.NoError(t, os.Symlink(t.TempDir(), targetDir))
+
+	lookup := managedInstructionCopy(targetDir, []string{"claude"}, nil)
+
+	require.Equal(t, filepath.Join(targetDir, "CLAUDE.md"), lookup("CLAUDE.md"))
+}
+
 func TestSetupSeedDirectorySnippetsPreservesDirectoryReadError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "opencode2")
 	require.NoError(t, os.WriteFile(path, nil, 0o600))

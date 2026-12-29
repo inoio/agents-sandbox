@@ -66,10 +66,15 @@ func setupInstructionConflict(profile agent.Agent, scopes []configpaths.ConfigSc
 
 func symlinkedDestination(profile agent.Agent, scope configpaths.ConfigScope) error {
 	target := scope.AgentConfigDir(profile.ConfigDirName())
-	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if symlinkAt(target) {
 		return fmt.Errorf("a host import cannot use the symlinked agent config directory %q", target)
 	}
 	return nil
+}
+
+func symlinkAt(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 func displacedLegacyDirectory(dir string) error {
@@ -84,7 +89,7 @@ func managedInstructionCopy(
 	targetDir string, dirNames []string, scopes []configpaths.ConfigScope,
 ) func(string) string {
 	return func(unitName string) string {
-		if hasSymlinkedParent(targetDir, unitName) {
+		if hasSymlinkedDirectory(targetDir, unitName) {
 			return filepath.Join(targetDir, unitName)
 		}
 		for _, scope := range scopes {
@@ -99,11 +104,14 @@ func managedInstructionCopy(
 	}
 }
 
-// hasSymlinkedParent reports whether a directory between root and root/name is
-// a symlink.
-func hasSymlinkedParent(root, name string) bool {
+// hasSymlinkedDirectory reports whether root or a directory between root and
+// root/name is a symlink.
+func hasSymlinkedDirectory(root, name string) bool {
+	if symlinkAt(root) {
+		return true
+	}
 	for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
-		if info, err := os.Lstat(filepath.Join(root, parent)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if symlinkAt(filepath.Join(root, parent)) {
 			return true
 		}
 	}

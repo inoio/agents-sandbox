@@ -56,6 +56,10 @@ type Analysis struct {
 	// ManagedBaselineHeld are the path digests the user patterns held in the
 	// provisioned config (transfer.HeldPaths).
 	ManagedBaselineHeld []string
+	// SelectedParts limits the strict managed-config write-back to these parts.
+	// Nil keeps every eligible change.
+	//exhaustruct:optional
+	SelectedParts *transfer.WriteBackSelection
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
@@ -94,6 +98,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		StrictTransfer:  a.StrictTransfer,
 		Baseline:        a.ManagedBaseline,
 		BaselineMembers: a.ManagedBaselineMembers, BaselineHeld: a.ManagedBaselineHeld,
+		SelectedParts:       a.SelectedParts,
 		ProvisionHostConfig: a.ProvisionHostConfig,
 	})
 	if err != nil {

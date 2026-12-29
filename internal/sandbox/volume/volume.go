@@ -128,12 +128,21 @@ func (vm *Manager) ApplyHomeAction(
 
 	// ResolveHomeVolume settles any recovered-volume marker before a home action
 	// runs, so a marker present now was set concurrently and must be kept.
-	if err := commitNewHomeVolume(k, oldVolume, newName, info.Digest, false); err != nil {
+	if err := commitNewHomeVolume(k, oldVolume, newName, info.Digest, false, originOf(action), nil); err != nil {
 		vm.cleanupUncommittedVolume(ctx, client, newName, err, ui)
 		return "", err
 	}
 	ui.Infof("%s to new home volume %q (old %q kept)", label, newName, oldVolume)
 	return newName, nil
+}
+
+// originOf is where the content of a home action's new volume comes from.
+func originOf(action VolumeAction) volumeOrigin {
+	origin := originImage
+	if action == ActionMigrate {
+		origin = originCopy
+	}
+	return origin
 }
 
 // cleanupVolume removes the given volume best-effort after a failed operation

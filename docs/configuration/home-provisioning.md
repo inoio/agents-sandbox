@@ -51,10 +51,9 @@ Removing a `home:` entry leaves the file in the VM, unless the launcher manages 
 the next run, an attach included:
 
 - another file of the agent's main-config family (for opencode2, `config.json` or `opencode.json`) is deleted, so it
-  cannot shadow the merged config;
+  cannot shadow the merged config, unless its VM path is at or beneath a configured bind-mount target;
 - a path covered by the config mirror or the [drop-in copy]({% link configuration/agent.md %}#drop-in-provisioning-opt-in)
-  gets that content;
-- with `provision-host-config` off, a config or credential file the drop-in copy would take from the host is deleted.
+  gets that content.
 
 Example project-level `home:` block in `.agents-sandbox/config.yaml`:
 

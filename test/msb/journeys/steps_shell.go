@@ -227,6 +227,20 @@ func runInShellAsideWithCommandRunner(
 	return runInShellWithCommandRunner(c, command, runCommand)
 }
 
+// requireShellSuccess runs command through runShell and fails when the shell
+// could not run or the command exited non-zero, naming activity and quoting the
+// session's output.
+func requireShellSuccess(c *Context, runShell worktreeShellRunner, command, activity string) error {
+	code, session, err := runShell(c, command)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("%s exited %d: %s", activity, code, session.OutputTail())
+	}
+	return nil
+}
+
 // logHarnessDiagnostics prints the harness's own view of its sessions
 // (Driving.Diagnostics) from the journey's VM, read through a shell client, so
 // a failure the launcher's output does not explain carries the harness's view

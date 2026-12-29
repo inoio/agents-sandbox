@@ -269,6 +269,27 @@ func TestStrictSeedImportsAHookWithItsScript(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "unused.sh"))
 }
 
+func TestStrictSeedWritesNoHookScriptThroughASymlinkedHooksDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	const slug = "widget-abc"
+	slugDir := paths.UserSlugConfigDir(slug)
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, "claude"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(slugDir, "claude", "hooks")))
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", scriptHooks)
+	writeHostFile(t, hostHome, ".claude/hooks/done.sh", "#!/bin/sh\necho done\n")
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{SelectHooks: importAllHooks})
+
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(outside, "done.sh"))
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "hooks", "done.sh"))
+}
+
 func TestStrictSeedCopiesNoScriptWhenTheHooksAreDeclined(t *testing.T) {
 	slugDir, _, _ := claudeCodeStrictSeedIn(t, scriptHooks,
 		map[string]string{".claude/hooks/done.sh": "#!/bin/sh\n"},

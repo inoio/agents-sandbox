@@ -395,8 +395,9 @@ func provisionBaseline(
 	}, nil
 }
 
-// provisionedEffect parses the provisioned unit as the write-back parses its
-// candidate. Its error names the file and the reason, never a value.
+// provisionedEffect parses the provisioned unit as the write-back compares its
+// candidate, excluding harness-owned state before either is fingerprinted. Its
+// error names the file and the reason, never a value.
 func provisionedEffect(
 	files []transfer.UnitFile, policy transfer.WriteBackPolicy,
 ) (*configdecode.TransferDocument, error) {

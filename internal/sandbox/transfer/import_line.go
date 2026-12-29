@@ -35,18 +35,22 @@ type lineTexts struct {
 }
 
 func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
+	return newLineTexts(u.settings, u.request.Files, walk)
+}
+
+func newLineTexts(settings []unitSetting, files []UnitFile, walk UnitWalk) *lineTexts {
 	texts := &lineTexts{
 		files:   map[string][]byte{},
 		secrets: nil,
 		stored:  map[string][]HeaderSecret{},
 		unnamed: 0,
 	}
-	for _, file := range u.request.Files {
+	for _, file := range files {
 		texts.files[file.Path] = file.Content
 	}
 	paths := map[string][][]string{}
 	documents := map[string]*configdecode.TransferDocument{}
-	for _, setting := range u.settings {
+	for _, setting := range settings {
 		paths[setting.file] = append(paths[setting.file], setting.part.paths...)
 		documents[setting.file] = setting.document
 	}
@@ -63,15 +67,82 @@ func (u *importUnit) lineTexts(walk UnitWalk) *lineTexts {
 	return texts
 }
 
+func writeBackSettingLines(
+	policy WriteBackPolicy,
+	document *configdecode.TransferDocument,
+	walk UnitWalk,
+	files []UnitFile,
+	parts []settingPart,
+	changes [][]string,
+) []ImportSetting {
+	unitSettings := make([]unitSetting, 0, len(parts))
+	for _, part := range parts {
+		unitSettings = append(unitSettings,
+			unitSetting{file: policy.ManagedFile(), document: document, part: part})
+	}
+	texts := newLineTexts(unitSettings, files, walk)
+	var settings []ImportSetting
+	for _, setting := range unitSettings {
+		if !slices.ContainsFunc(changes, setting.part.containsChange) {
+			continue
+		}
+		narrowed := narrowWriteBackPart(setting.part, changes)
+		narrowedSetting := setting
+		narrowedSetting.part = narrowed
+		line := ImportSetting{
+			File: setting.file, Paths: narrowed.paths,
+			Name: "", Line: 0, Shown: "", Value: "", Commands: nil, CopiesScript: false, CommandHidden: false,
+			Secrets: nil, Consent: nil, Advice: AdviseNothing, Effect: EffectUndecided,
+			Default: "", Reason: "", Warning: "", LeftOutWarning: "", MentionedBy: nil,
+			Refusal: nil, Missing: nil, Invalid: nil, Needs: nil,
+		}
+		texts.describeWriteBack(&line, narrowedSetting)
+		line.Effect = narrowed.effect.kind
+		settings = append(settings, line)
+	}
+	return settings
+}
+
+// narrowWriteBackPart keeps part's paths, nodes, and effects that a change covers;
+// its caller offers only a part that holds a change.
+func narrowWriteBackPart(part settingPart, changes [][]string) settingPart {
+	var narrowed settingPart
+	for index, path := range part.paths {
+		if !slices.ContainsFunc(changes, func(change []string) bool { return pathWithin(change, path) }) {
+			continue
+		}
+		narrowed.paths = append(narrowed.paths, path)
+		narrowed.nodes = append(narrowed.nodes, part.nodes[index])
+		narrowed.effects = append(narrowed.effects, part.effects[index])
+	}
+	narrowed.effect = strongestEffect(narrowed.effects)
+	return narrowed
+}
+
 // describe fills in what the summary shows of setting. A refused setting shows
 // no value.
 func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
+	t.describeSetting(line, setting, true)
+}
+
+func (t *lineTexts) describeWriteBack(line *ImportSetting, setting unitSetting) {
+	t.describeSetting(line, setting, false)
+	for index := range line.Secrets {
+		if !t.showable(line.Secrets[index].Host) {
+			line.Secrets[index].Host = ""
+		}
+	}
+}
+
+func (t *lineTexts) describeSetting(line *ImportSetting, setting unitSetting, includeSourceDetails bool) {
 	names := make([]string, 0, len(setting.part.paths))
 	for _, path := range setting.part.paths {
 		names = append(names, t.name(path))
 	}
 	line.Name = strings.Join(names, ", ")
-	line.Line = t.line(setting)
+	if includeSourceDetails {
+		line.Line = t.line(setting)
+	}
 	if line.Refusal != nil {
 		return
 	}
@@ -83,7 +154,9 @@ func (t *lineTexts) describe(line *ImportSetting, setting unitSetting) {
 	line.Shown = t.shown(setting, len(line.Consent) == 0)
 	line.Commands, line.CommandHidden = t.commands(setting)
 	line.CopiesScript = setting.part.effect.copiesScript
-	line.Value = t.value(setting, names)
+	if includeSourceDetails {
+		line.Value = t.value(setting, names)
+	}
 }
 
 // name is path as a line prints it: a segment that is no plain name shows as
@@ -97,7 +170,12 @@ func (t *lineTexts) name(path []string) string {
 		}
 		segments = append(segments, segment)
 	}
-	return strings.Join(segments, ".")
+	name := strings.Join(segments, ".")
+	if t.hides(name) {
+		t.unnamed++
+		return "entry " + strconv.Itoa(t.unnamed)
+	}
+	return name
 }
 
 // line is the line the setting starts on, or 0 for TOML, whose parse gives no

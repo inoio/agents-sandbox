@@ -114,6 +114,54 @@ func TestRowTableComparesAFixedDecidingRowExactly(t *testing.T) {
 	require.Equal(t, CompareExact, table.compareMode([]string{"below", "x"}))
 }
 
+func TestRowTableLeavesOutThePolicyRowsMarksAsLeftOutDuringWriteBack(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{row(boolRow, named("setting")).leftOut()}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"}
+	document := &configdecode.TransferDocument{
+		Format: configdecode.FormatJSON,
+		Root: &configdecode.TransferValue{
+			Kind: configdecode.TransferObject,
+			Members: []configdecode.TransferMember{{
+				Key: "setting", Value: node,
+			}},
+		},
+	}
+
+	seed := table.decide([]string{"setting"}, node, &PolicyContext{
+		Direction: TransferSeed, Document: document,
+	})
+	writeBack := table.decide([]string{"setting"}, node, &PolicyContext{
+		Direction: TransferWriteBack, Document: document,
+	})
+
+	require.Equal(t, Allow, seed.Disposition)
+	require.Equal(t, Unreviewed, writeBack.Disposition)
+}
+
+func TestRowTableLeavesASettingOutWithoutTransferContext(t *testing.T) {
+	table := rowTable{rows: []policyRow{row(boolRow, named("setting")).leftOut()}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"}
+
+	decision := table.decide([]string{"setting"}, node, nil)
+
+	require.Equal(t, Allow, decision.Disposition)
+}
+
+func TestRowTableKeepsARefusedLeftOutValueAsARefusal(t *testing.T) {
+	t.Parallel()
+	table := rowTable{rows: []policyRow{
+		row(refuseRow(ReasonExcludedPath), named("helper")).leftOut(),
+	}}
+	node := &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "/bin/helper"}
+	context := &PolicyContext{Direction: TransferWriteBack}
+
+	decision := table.decide([]string{"helper"}, node, context)
+
+	require.Equal(t, Refuse, decision.Disposition)
+	require.Equal(t, ReasonExcludedPath, decision.Reason)
+}
+
 func TestRowTableTakesTheDefaultComparisonFromTheDecidingRowOnly(t *testing.T) {
 	t.Parallel()
 	table := rowTable{
@@ -204,21 +252,22 @@ var pinnedRows = map[string][]string{
 	},
 	codexPolicyName: {
 		"cli_auth_credentials_store|mcp_oauth_credentials_store: fixed",
-		"model|review_model: fixed",
+		"model|review_model: saved",
 		"model_provider: fixed",
-		"model_reasoning_effort|plan_mode_reasoning_effort: fixed",
-		"model_reasoning_summary: fixed",
-		"model_verbosity: fixed",
+		"profile: fixed, exact",
+		"model_reasoning_effort|plan_mode_reasoning_effort: saved",
+		"model_reasoning_summary: saved",
+		"model_verbosity: saved",
 		"web_search: fixed",
-		"file_opener: fixed",
-		"model_context_window|tool_output_token_limit|model_auto_compact_token_limit|project_doc_max_bytes: fixed",
-		"hide_agent_reasoning|show_raw_agent_reasoning: fixed",
-		"tui: fixed",
-		"tui.animations|show_tooltips|vim_mode_default: fixed",
-		"tui.theme: fixed",
-		"features: fixed",
-		"features.shell_tool: fixed",
-		"features.shell_tool|view_image|sleep_tool|unified_exec|shell_snapshot|multi_agent|goals|fast_mode|ultrafast_mode|image_generation|mentions_v2|prevent_idle_sleep|enable_request_compression|unbounded_connection_retries|default_mode_request_user_input: fixed",
+		"file_opener: saved",
+		"model_context_window|tool_output_token_limit|model_auto_compact_token_limit|project_doc_max_bytes: left out",
+		"hide_agent_reasoning|show_raw_agent_reasoning: saved",
+		"tui: saved",
+		"tui.animations|show_tooltips|vim_mode_default: saved",
+		"tui.theme: saved",
+		"features: saved",
+		"features.shell_tool: saved",
+		"features.view_image|sleep_tool|unified_exec|shell_snapshot|multi_agent|goals|fast_mode|ultrafast_mode|image_generation|mentions_v2|prevent_idle_sleep|enable_request_compression|unbounded_connection_retries|default_mode_request_user_input: left out",
 		"approval_policy: fixed",
 		"sandbox_mode: fixed",
 		"model_providers: fixed",
@@ -247,6 +296,7 @@ var pinnedRows = map[string][]string{
 		"model_providers.*.*: named",
 		"tui.*: named",
 		"features.*: named",
+		"profiles: named, exact below",
 		"*: named",
 	},
 	opencode2PolicyName: {
@@ -289,14 +339,14 @@ var pinnedRows = map[string][]string{
 		"permission.*.*: fixed",
 		"permission: fixed",
 		"shell: fixed, exact below",
-		"share: fixed, exact below",
+		"share: left out",
 		"default_agent: fixed, exact below",
 		"compaction: saved",
 		"compaction.auto|prune: saved",
 		"compaction.reserved|buffer: saved",
 		"snapshot|snapshots: saved",
 		"formatter: fixed, exact below",
-		"lsp: fixed, exact below",
+		"lsp: left out",
 		"mcp: fixed, exact below",
 		"mcp.servers: fixed",
 		"mcp.servers.*.headers: fixed",

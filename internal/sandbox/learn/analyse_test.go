@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -122,6 +123,7 @@ func TestFindingsPassTheStrictSwitchToTheSecretFindings(t *testing.T) {
 		ReadBack: readback.ReadBack{Static: []readback.Credential{{
 			Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
 			EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example.com"},
+			Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 		}}},
 	}
 
@@ -246,6 +248,35 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 	if strings.Contains(string(written.Content), secret) {
 		t.Errorf("managed config = %q, want no secret value", written.Content)
 	}
+}
+
+func TestAnalysisFindingsPassSelectedPartsToStrictWriteBack(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const configPath = ".config/opencode/opencode.jsonc"
+	paths := configpaths.Get()
+	home := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, configPath)), 0o700))
+	testutil.WriteFile(t, home, configPath, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+
+	findings := findingsOf(t, Analysis{
+		Agent: "opencode2", Paths: paths, Slug: "proj", Home: home, StrictTransfer: true,
+		ManagedBaseline: testBaseline(t, `{}`), ManagedBaselineMembers: []string{},
+		SelectedParts: &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+			Paths: [][]string{{"compaction", "buffer"}},
+		}}},
+	}, &termiotest.Mock{})
+
+	var managed *analyser.ManagedConfigWrite
+	for _, finding := range findings {
+		for _, write := range finding.Writes {
+			if config := write.ManagedConfig(); config != nil {
+				managed = config
+			}
+		}
+	}
+	require.NotNil(t, managed, "the selected setting is saved through the shared Analysis path")
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, string(managed.Content))
+	require.NotContains(t, string(managed.Content), "auto")
 }
 
 // TestFindingsMovesAQwenAuthKey drives the real qwen settings shape end to end:

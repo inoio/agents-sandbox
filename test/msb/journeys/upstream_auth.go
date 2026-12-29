@@ -366,6 +366,7 @@ func StepAssertImportedSecretScope() Step {
 			}
 			return assertSecretScope(dir, scopeExpectation{
 				envVar:       facts.envVar,
+				value:        facts.value,
 				hosts:        []string{facts.host},
 				headerFields: facts.headerFields,
 			})
