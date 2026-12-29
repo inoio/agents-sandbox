@@ -200,7 +200,7 @@ Prerequisite: base branch includes the allowance-accounting work (`pairChargedTr
   func CheckRuns(ctx context.Context, runner Runner, commit string) ([]CheckRun, error)
   ```
 
-- [ ] **Step 1: Write failing reader tests**
+- [x] **Step 1: Write failing reader tests**
 
 In `internal/devtool/gh/checkruns_test.go`, add `TestCheckRunsPaginatesAndDeduplicates`,
 `TestCheckRunsDecodesNullableStartedAt`, and `TestCheckRunsReadError`. Use `RunnerFunc` to assert:
@@ -209,23 +209,23 @@ and one new; `CheckRuns` returns 101 unique runs and requests page 1/page 2 with
 `repos/{owner}/{repo}/commits/<sha>/check-runs?check_name=CodeRabbit&filter=all&per_page=100&page=<n>`;
 a run with `"started_at": null` yields `StartedAt == nil`; a runner error is returned.
 
-- [ ] **Step 2: Run tests and verify they fail**
+- [x] **Step 2: Run tests and verify they fail**
 
 Run: `go test ./internal/devtool/gh -run TestCheckRuns -v`
 Expected: FAIL with `undefined: CheckRun` / `undefined: CheckRuns`.
 
-- [ ] **Step 3: Implement `CheckRun` and `CheckRuns`**
+- [x] **Step 3: Implement `CheckRun` and `CheckRuns`**
 
 In `internal/devtool/gh/checkruns.go`, decode `{"total_count": N, "check_runs": [...]}` from the endpoint
 above, paging from 1 until a page is short, empty, or the unique count reaches `total_count`. Deduplicate by
 `CheckRun.ID` before appending; return `RunJSON` errors unchanged.
 
-- [ ] **Step 4: Run tests and verify they pass**
+- [x] **Step 4: Run tests and verify they pass**
 
 Run: `go test ./internal/devtool/gh -run TestCheckRuns -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/devtool/gh/checkruns.go internal/devtool/gh/checkruns_test.go
@@ -250,7 +250,7 @@ git commit -m "feat(devtool): read commit check runs"
   func IsCodeRabbitReviewCheckRun(name, appSlug, title string) bool
   ```
 
-- [ ] **Step 1: Write the failing classifier test**
+- [x] **Step 1: Write the failing classifier test**
 
 Add `TestIsCodeRabbitReviewCheckRun` in `summary_test.go` with table cases. Accept `CodeRabbit` /
 `coderabbitai` with titles `Finished`, `Review in progress`, `Review failed`, `Review cancelled`, and an
@@ -258,22 +258,22 @@ unrecognised future title. Refuse another name, another app slug, an empty title
 (`Review skipped`, `Review skipped: excluded by label configuration`, `Review paused`,
 `No files to review`, `Too many files to review`, `Incremental review skipped`, `Review rate limited`).
 
-- [ ] **Step 2: Run test and verify it fails**
+- [x] **Step 2: Run test and verify it fails**
 
 Run: `go test ./internal/devtool/prreview -run TestIsCodeRabbitReviewCheckRun -v`
 Expected: FAIL with `undefined: IsCodeRabbitReviewCheckRun`.
 
-- [ ] **Step 3: Implement constants and classifier**
+- [x] **Step 3: Implement constants and classifier**
 
 In `summary.go`, match the exact name and app slug, reject an empty title, reject titles whose trimmed
 prefix matches the documented no-review titles above, and accept the rest.
 
-- [ ] **Step 4: Run test and verify it passes**
+- [x] **Step 4: Run test and verify it passes**
 
 Run: `go test ./internal/devtool/prreview -run TestIsCodeRabbitReviewCheckRun -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/devtool/prreview/summary.go internal/devtool/prreview/summary_test.go
@@ -309,7 +309,7 @@ git commit -m "feat(devtool): classify CodeRabbit review check runs"
   ) ([]trigger, error)
   ```
 
-- [ ] **Step 1: Write failing resolver tests**
+- [x] **Step 1: Write failing resolver tests**
 
 Create `checkruns_test.go` with a fake `RunnerFunc` serving check-run responses and PR head responses.
 Add tests `TestResolveSlotAnchorsCharged`, `TestResolveSlotAnchorsOneToOne`,
@@ -325,12 +325,12 @@ Add tests `TestResolveSlotAnchorsCharged`, `TestResolveSlotAnchorsOneToOne`,
   `head` is empty, falls back without a run; malformed non-empty `started_at`, failed listing, and failed
   head read return errors.
 
-- [ ] **Step 2: Run tests and verify they fail**
+- [x] **Step 2: Run tests and verify they fail**
 
 Run: `go test ./internal/devtool/coderabbit -run TestResolveSlotAnchors -v`
 Expected: FAIL because `resolveSlotAnchors` and the new `trigger` fields do not exist.
 
-- [ ] **Step 3: Implement the resolver**
+- [x] **Step 3: Implement the resolver**
 
 In `checkruns.go`, cache `gh.CheckRuns` by commit and PR head by pull request for one call. Process slots in
 ascending `(at, url)` order. For each slot choose the earliest unused eligible run whose parsed UTC
@@ -340,12 +340,12 @@ used set; set `anchor = started_at`, else `anchor = slot.at`. Parse a non-empty 
 and wrap errors with the run ID; nil/empty is ignored. Extend `trigger` in `allowance.go` with the fields
 above.
 
-- [ ] **Step 4: Run tests and verify they pass**
+- [x] **Step 4: Run tests and verify they pass**
 
 Run: `go test ./internal/devtool/coderabbit -run TestResolveSlotAnchors -v`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/devtool/coderabbit/checkruns.go internal/devtool/coderabbit/checkruns_test.go internal/devtool/coderabbit/allowance.go
@@ -369,7 +369,7 @@ git commit -m "feat(devtool): resolve CodeRabbit allowance slot anchors"
 - Produces: same `Allowance` / `AllowanceForPullRequest` / `Request` signatures; `evaluatePullRequestTriggers`
   gains `now time.Time` and uses `scanCutoff`; `allowanceFromTriggers` sorts by `anchor`.
 
-- [ ] **Step 1: Extend the fake and write failing allowance scenarios**
+- [x] **Step 1: Extend the fake and write failing allowance scenarios**
 
 Extend `fakeCoderabbitGH` with `checkRuns map[string][]gh.CheckRun`, a check-runs route, and a PR-head
 route for `pr view <n> --json headRefOid`. Add `TestAllowanceAnchorsAtCheckRunStartedAt` covering:
@@ -379,12 +379,12 @@ a trigger older than 24 hours or an anchor at exactly one hour is excluded; pend
 malformed timestamp and check-run read error exit `1` with no verdict. Update existing pairing tests to
 serve empty check-run lists (trigger-time fallback) and add `anchor` expectations where needed.
 
-- [ ] **Step 2: Run tests and verify they fail**
+- [x] **Step 2: Run tests and verify they fail**
 
 Run: `go test ./internal/devtool/coderabbit -run TestAllowance -v`
 Expected: FAIL on the new anchor/lookback expectations.
 
-- [ ] **Step 3: Wire the resolver and lookback**
+- [x] **Step 3: Wire the resolver and lookback**
 
 In `evaluateAllowance`, compute `now := deps.Clock.Now()`, `scanCutoff := now.Unix() - triggerLookbackSeconds`
 with `triggerLookbackSeconds = 24 * 60 * 60`, use `scanCutoff` for `readRecent`, `collectTriggers`, and
@@ -394,7 +394,7 @@ pending results with `pending = true`. Resolve all slots with `resolveSlotAnchor
 `(now - 3600s, now]`, then sort by `anchor` in `allowanceFromTriggers` and compute `until = anchor + 1h`.
 Wrap resolver failures as `cannot resolve check runs: %w` (or the head-read diagnostic) behind exit `1`.
 
-- [ ] **Step 4: Update request tests and the fake CLI script tests**
+- [x] **Step 4: Update request tests and the fake CLI script tests**
 
 Add a `request-coderabbit` case where the author's charged check-run anchor makes the pool spent until the
 check-run start plus an hour. Extend the shell-script fake `gh` to answer the check-runs route and assert
@@ -403,7 +403,7 @@ the same verdict line/status. Run:
 and `go test ./test/scripts -run 'TestCoderabbitAllowance|TestRequestCoderabbit' -v`
 Expected: PASS.
 
-- [ ] **Step 5: Update help, script header, brain docs, and changelog**
+- [x] **Step 5: Update help, script header, brain docs, and changelog**
 
 Change `cmd/devtool` help and `scripts/request-coderabbit-review.sh` header from trigger-time to matching
 CodeRabbit check-run `started_at` with trigger-time fallback and 24-hour lookback. Update
@@ -411,12 +411,12 @@ CodeRabbit check-run `started_at` with trigger-time fallback and 24-hour lookbac
 `.operator-shared/research/coderabbit-oss-plan-limits.md` with the same rule. Add
 `changelog.d/<PR>.fixed.md`; update the help-text assertion in `cmd/devtool/coderabbit_allowance_test.go`.
 
-- [ ] **Step 6: Run formatting, lint, and docs checks**
+- [x] **Step 6: Run formatting, lint, and docs checks**
 
 Run: `make fmt && make lint-changed && make check-docs`
 Expected: all report PASS.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add internal/devtool/coderabbit cmd/devtool scripts/request-coderabbit-review.sh test/scripts \
