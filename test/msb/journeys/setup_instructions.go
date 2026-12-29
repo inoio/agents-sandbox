@@ -202,7 +202,9 @@ func answerScriptedSkillOffers(
 			return err
 		}
 		delete(pending, choice.offer.name)
-		outputOffset = len(ses.Output())
+		// The next offer may arrive before Write returns, so resume at the end of
+		// what was read, not at the end of the transcript.
+		outputOffset += len(output)
 	}
 	return nil
 }
