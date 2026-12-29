@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -202,6 +203,11 @@ func TestRootForms(t *testing.T) {
 	}
 	if got := rootForms(missing); len(got) != 1 || got[0] != missing {
 		t.Errorf("rootForms(missing parent) = %q, want [%s]", got, missing)
+	}
+	missingChild := filepath.Join(link, "child")
+	if got := rootForms(missingChild); len(got) != 2 || got[0] != missingChild ||
+		got[1] != filepath.Join(physical, "target", "child") {
+		t.Errorf("rootForms(missing child under symlinked parent) = %q, want spelled and parent-resolved", got)
 	}
 	if got := rootForms(loopA); len(got) != 1 || got[0] != loopA {
 		t.Errorf("rootForms(symlink loop) = %q, want [%s]", got, loopA)
@@ -614,6 +620,12 @@ func TestReadFileUnderAMissingRootReadsAsMissing(t *testing.T) {
 	if _, err := ReadFile(root, os.ReadFile); !errors.Is(err, fs.ErrNotExist) || Violation() != nil {
 		t.Errorf("ReadFile(missing root) = %v, violation %v; want not-exist and no violation", err, Violation())
 	}
+	write(t, filepath.Join(root, "env"), "A=1\n")
+	_, err := ReadFile(filepath.Join(root, "env"), os.ReadFile)
+	if !errors.Is(err, ErrNotApproved) || strings.Contains(err.Error(), "changed location") ||
+		!strings.Contains(err.Error(), "not part of the approved project config") {
+		t.Errorf("ReadFile under a root created later = %v, want an unapproved-file refusal", err)
+	}
 }
 
 // TestReadFileRefusesAnUnapprovedPathWhoseGuardedDirectoryEscaped pins the
@@ -869,17 +881,89 @@ func TestGroupRelocationChecksOnlyCoveringGroups(t *testing.T) {
 	if _, err := ReadFile(filepath.Join(otherDir, "env"), os.ReadFile); err != nil {
 		t.Errorf("ReadFile(other group) = %v, want approved bytes", err)
 	}
+	if data, err := ReadFile(filepath.Join(groupDir, "env"), os.ReadFile); err != nil ||
+		string(data) != "A=1\n" {
+		t.Errorf("ReadFile(unchanged group) = %q, %v, want approved bytes", data, err)
+	}
 	if Violation() != nil {
 		t.Errorf("Violation() = %v, want none", Violation())
 	}
 	// Relink the group dir; a read under it is refused as relocated.
-	other := filepath.Join(base, "replacement")
-	write(t, filepath.Join(other, "env"), "A=1\n")
+	replacement := filepath.Join(base, "replacement")
+	write(t, filepath.Join(replacement, "env"), "A=1\n")
 	require.NoError(t, os.RemoveAll(groupDir))
-	require.NoError(t, os.Symlink(other, groupDir))
+	require.NoError(t, os.Symlink(replacement, groupDir))
 	if _, err := ReadFile(filepath.Join(groupDir, "env"), os.ReadFile); !errors.Is(err, ErrNotApproved) {
 		t.Errorf("ReadFile(relinked group) = %v, want ErrNotApproved", err)
 	}
+	if !errors.Is(Missing(filepath.Join(groupDir, "env")), ErrNotApproved) {
+		t.Errorf("Missing(relinked group) = %v, want ErrNotApproved", Missing(filepath.Join(groupDir, "env")))
+	}
+	if data, err := ReadFile(filepath.Join(otherDir, "env"), os.ReadFile); err != nil ||
+		string(data) != "A=1\n" {
+		t.Errorf("ReadFile(other group after unrelated relink) = %q, %v, want approved bytes", data, err)
+	}
+	if err := Missing(filepath.Join(otherDir, "env")); err != nil {
+		t.Errorf("Missing(other group after unrelated relink) = %v, want nil", err)
+	}
+}
+
+// TestGroupRelocationRefusesAnUnknownGroup pins that a group directory whose
+// identity could not be recorded fails closed, even while it remains missing.
+func TestGroupRelocationRefusesAnUnknownGroup(t *testing.T) {
+	groupDir := filepath.Join(t.TempDir(), "missing")
+	t.Cleanup(InstallWithGroups(nil, nil, []string{groupDir}, nil))
+	path := filepath.Join(groupDir, "env")
+
+	if _, err := ReadFile(path, os.ReadFile); !errors.Is(err, ErrNotApproved) ||
+		!strings.Contains(err.Error(), "changed location") {
+		t.Errorf("ReadFile(unknown group) = %v, want relocation refusal", err)
+	}
+	if err := Missing(path); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("Missing(unknown group) = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestGroupRelocationChecksLaterGroupsAfterANonCoveringOne pins that a group
+// directory outside the read path does not stop the search for a covering
+// group whose identity changed.
+func TestGroupRelocationChecksLaterGroupsAfterANonCoveringOne(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	otherDir := filepath.Join(physical, "other")
+	groupDir := filepath.Join(physical, "group")
+	write(t, filepath.Join(otherDir, "env"), "A=1\n")
+	write(t, filepath.Join(groupDir, "env"), "A=1\n")
+	path := filepath.Join(groupDir, "env")
+	reads := map[string]Approval{path: ApprovalOf([]byte("A=1\n"))}
+	t.Cleanup(InstallWithGroups(nil, nil, []string{otherDir, groupDir}, reads))
+
+	oldGroup := filepath.Join(physical, "old-group")
+	require.NoError(t, os.Rename(groupDir, oldGroup))
+	write(t, path, "A=1\n")
+	_, err = ReadFile(path, os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+	require.Contains(t, err.Error(), "changed location")
+}
+
+// TestRelocatedChecksLaterRootsAfterAnUnknownOne pins that an unknown root
+// location does not stop the relocation check of a later covering root.
+func TestRelocatedChecksLaterRootsAfterAnUnknownOne(t *testing.T) {
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	rootDir := filepath.Join(physical, "root")
+	require.NoError(t, os.MkdirAll(rootDir, 0o750))
+	missingRoot := filepath.Join(rootDir, "missing")
+	path := filepath.Join(missingRoot, "env")
+	reads := map[string]Approval{path: ApprovalOf([]byte("A=1\n"))}
+	t.Cleanup(Install([]string{missingRoot, rootDir}, reads))
+
+	oldRoot := filepath.Join(physical, "old-root")
+	require.NoError(t, os.Rename(rootDir, oldRoot))
+	write(t, path, "A=1\n")
+	_, err = ReadFile(path, os.ReadFile)
+	require.ErrorIs(t, err, ErrNotApproved)
+	require.Contains(t, err.Error(), "changed location")
 }
 
 // TestInstallWithGroupsAddsExactFileRootsWithoutTheirSymlinkTarget pins the
@@ -904,5 +988,22 @@ func TestInstallWithGroupsAddsExactFileRootsWithoutTheirSymlinkTarget(t *testing
 	}
 	if Violation() != nil {
 		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}
+
+// TestInstallWithGroupsGuardsEveryExactFileRoot pins that every exact-file
+// root is installed, not only the first.
+func TestInstallWithGroupsGuardsEveryExactFileRoot(t *testing.T) {
+	base := t.TempDir()
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	write(t, first, "A=1\n")
+	write(t, second, "B=2\n")
+	t.Cleanup(InstallWithGroups(nil, []string{first, second}, nil, nil))
+
+	for _, path := range []string{first, second} {
+		if _, err := ReadFile(path, os.ReadFile); !errors.Is(err, ErrNotApproved) {
+			t.Errorf("ReadFile(%s) = %v, want ErrNotApproved under its exact-file root", path, err)
+		}
 	}
 }

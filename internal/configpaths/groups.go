@@ -104,11 +104,10 @@ func canonicalGroupPath(path string) string {
 	if err != nil {
 		return ""
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return ""
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return resolved
 	}
-	return resolved
+	return ""
 }
 
 func pathWithin(parent, child string) bool {

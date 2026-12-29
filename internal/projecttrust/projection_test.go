@@ -1033,3 +1033,27 @@ func TestGuardLayersKeepsAGroupInputSymlinkedToADirectoryExactFileScoped(t *test
 	require.Equal(t, "memory: 8G\n", string(data))
 	require.NoError(t, projectguard.Violation())
 }
+
+// TestGuardLayersPreservesEveryExactFileRoot pins that all non-empty exact-file
+// roots reach the guard.
+func TestGuardLayersPreservesEveryExactFileRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	base := t.TempDir()
+	writeGroupFile(t, base, "first", "A=1\n")
+	writeGroupFile(t, base, "second", "B=2\n")
+	first := filepath.Join(base, "first")
+	second := filepath.Join(base, "second")
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GuardLayer{
+		Projection:     Projection{},
+		Roots:          nil,
+		ExactFileRoots: []string{"", first, second},
+		GroupDirs:      nil,
+	})
+
+	for _, path := range []string{first, second} {
+		if _, err := projectguard.ReadFile(path, os.ReadFile); !errors.Is(err, projectguard.ErrNotApproved) {
+			t.Errorf("ReadFile(%s) = %v, want ErrNotApproved under its exact-file root", path, err)
+		}
+	}
+}

@@ -97,7 +97,7 @@ func (run seedRun) providedVariables(
 
 // variableNames are the env and secret variable names a merged load provides.
 func variableNames(loaded envsecret.EnvSecrets) map[string]bool {
-	names := make(map[string]bool, len(loaded.Vars)+len(loaded.Secrets))
+	names := map[string]bool{}
 	for name := range loaded.Vars {
 		names[name] = true
 	}
