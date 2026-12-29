@@ -620,7 +620,11 @@ func TestBeginPendingLiveModifyRejectsCompletionBetweenCheckAndWrite(t *testing.
 				t.Fatalf("ReadState: %v", err)
 			}
 			if !reflect.DeepEqual(*got, *afterCompletion) {
-				t.Errorf("state after rejected begin = %+v, want the concurrent completion %+v untouched", *got, *afterCompletion)
+				t.Errorf(
+					"state after rejected begin = %+v, want the concurrent completion %+v untouched",
+					*got,
+					*afterCompletion,
+				)
 			}
 			if kind == state.PendingLiveModifyEnv && got.EnvState.Hash != "env-new" {
 				t.Errorf("EnvState.Hash = %q, want the concurrently committed env-new", got.EnvState.Hash)
