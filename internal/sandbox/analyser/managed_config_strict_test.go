@@ -25,7 +25,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
-const strictSlug = "widget-abc"
+const (
+	strictSlug       = "widget-abc"
+	codexSettingsRel = ".codex/config.toml"
+)
 
 // strictFacts builds the facts of an opencode2 session whose home holds
 // candidate as opencode.jsonc, started from baseline.
@@ -65,6 +68,311 @@ func writePerSlugConfig(t *testing.T, paths configpaths.ConfigPaths, content str
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode.jsonc"), []byte(content), 0o600))
 }
 
+func codexStrictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, *termiotest.Mock) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	home := t.TempDir()
+	writeManagedConfig(t, home, codexSettingsRel, candidate)
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	require.True(t, ok)
+	effect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: codexSettingsRel, Content: []byte(baseline),
+	}})
+	require.Nil(t, refusal)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	require.NoError(t, err)
+	ui := &termiotest.Mock{}
+	return ManagedConfigFacts{
+		Paths: configpaths.Get(), Slug: strictSlug, Home: home, Agent: "codex",
+		ReadBack: changedConfigBack(codexSettingsRel), Logger: ui, StrictTransfer: true,
+		Baseline: fingerprint, BaselineMembers: []string{codexSettingsRel},
+	}, ui
+}
+
+func writeCodexManagedSnippet(t *testing.T, paths configpaths.ConfigPaths, content string) string {
+	t.Helper()
+	dir := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: paths.UserSlugConfigDir(strictSlug)}.
+		AgentConfigDir("codex")
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func codexManagedContent(t *testing.T, findings []Finding) string {
+	t.Helper()
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotNil(t, managed)
+	require.Equal(t, "config.toml", managed.Name)
+	return string(managed.Content)
+}
+
+func TestStrictCodexWriteBackSavesPlainSettingsAndKeepsManagedState(t *testing.T) {
+	const baseline = `model = "gpt-5"
+model_provider = "openai"
+[projects."/workspace"]
+trust_level = "trusted"
+[notice]
+hide_full_access_warning = true
+[tui.model_availability_nux]
+gpt_5 = 1
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:managed"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "openai"
+[projects."/workspace"]
+trust_level = "untrusted"
+[notice]
+hide_full_access_warning = false
+[tui.model_availability_nux]
+gpt_5 = 2
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:guest"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	content := codexManagedContent(t, findings)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(content))
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Equal(t, map[string]any{
+		"/workspace": map[string]any{"trust_level": "trusted"},
+	}, saved["projects"])
+	require.Equal(t, map[string]any{"hide_full_access_warning": true}, saved["notice"])
+	require.Contains(t, content, "sha256:managed")
+	require.NotContains(t, content, "sha256:guest")
+	require.NotEqual(t, "untrusted", saved["projects"].(map[string]any)["/workspace"].(map[string]any)["trust_level"])
+	require.Equal(t, ScopePerSlugUser, findings[0].Writes[0].Scope)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictCodexWriteBackIgnoresStateOnlyChanges(t *testing.T) {
+	const baseline = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "trusted"
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:old"
+`
+	const candidate = `model = "gpt-5"
+[projects."/workspace"]
+trust_level = "untrusted"
+[hooks.state."/workspace:session_start:0:0"]
+trusted_hash = "sha256:new"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictCodexModelWriteBackRequiresTheLaunchProviderToStayAtBaseline(t *testing.T) {
+	const baseline = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const current = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://new.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	managedPath := writeCodexManagedSnippet(t, facts.Paths, current)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.NotEmpty(t, ui.WarnCalls)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "model")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.Equal(t, current, string(content))
+}
+
+func TestStrictCodexModelWriteBackRequiresProfileRoutingToStayAtBaseline(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://top.corp.example/v1"
+[profiles.work]
+model_provider = "work-corp"
+openai_base_url = "https://openai.good.example/v1"
+chatgpt_base_url = "https://chatgpt.good.example/v1"
+[profiles.work.model_providers.work-corp]
+base_url = "https://profile.good.example/v1"
+[profiles.work.model_providers.work-corp.auth]
+command = "/bin/profile-token"
+[profiles.work.mcp_servers.docs]
+headers_helper = "/bin/profile-mcp-token"
+[profiles.work.otel]
+headers_helper = "/bin/profile-otel-token"
+`
+	for name, current := range map[string]string{
+		"active profile": strings.Replace(baseline, `profile = "work"`, `profile = "other"`, 1),
+		"profile provider": strings.Replace(
+			baseline, `model_provider = "work-corp"`, `model_provider = "openai"`, 1),
+		"profile provider endpoint": strings.Replace(
+			baseline, `https://profile.good.example/v1`, `https://profile.changed.example/v1`, 1),
+		"profile OpenAI endpoint": strings.Replace(
+			baseline, `https://openai.good.example/v1`, `https://openai.changed.example/v1`, 1),
+		"profile ChatGPT endpoint": strings.Replace(
+			baseline, `https://chatgpt.good.example/v1`, `https://chatgpt.changed.example/v1`, 1),
+		"profile provider auth": strings.Replace(
+			baseline, `command = "/bin/profile-token"`, `command = "/bin/changed-token"`, 1),
+		"profile MCP helper": strings.Replace(
+			baseline, `headers_helper = "/bin/profile-mcp-token"`, `headers_helper = "/bin/changed-mcp-token"`, 1),
+		"profile telemetry helper": strings.Replace(
+			baseline, `headers_helper = "/bin/profile-otel-token"`, `headers_helper = "/bin/changed-otel-token"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, _ := codexStrictFacts(t, baseline, baseline)
+			currentDocument, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(current), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+
+			require.False(t, facts.codexModelProviderHoldsBaseline(currentDocument, []string{"model"}))
+		})
+	}
+}
+
+func TestStrictCodexModelWriteBackDoesNotSaveAfterProfileProviderChange(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const current = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "openai"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	managedPath := writeCodexManagedSnippet(t, facts.Paths, current)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	require.NotEmpty(t, ui.WarnCalls)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "model")
+	content, err := os.ReadFile(managedPath)
+	require.NoError(t, err)
+	require.Equal(t, current, string(content))
+}
+
+func TestStrictCodexModelWriteBackSavesWhenProfileRoutingIsUnchanged(t *testing.T) {
+	const baseline = `model = "gpt-5"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const candidate = `model = "gpt-5.6"
+profile = "work"
+[profiles.work]
+model_provider = "corp"
+[profiles.work.model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(codexManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, "gpt-5.6", saved["model"])
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestCodexModelProviderBaselineDecision(t *testing.T) {
+	const customProvider = `model = "gpt-5"
+model_provider = "corp"
+[model_providers.corp]
+base_url = "https://llm.corp.example/v1"
+`
+	const changedProvider = `model = "gpt-5"
+model_provider = "openai"
+`
+	for _, test := range []struct {
+		name     string
+		agent    string
+		baseline string
+		current  string
+		change   []string
+		want     bool
+	}{
+		{
+			name: "another harness does not use the Codex provider guard", agent: "opencode2",
+			baseline: customProvider, current: changedProvider, change: []string{"model"}, want: true,
+		},
+		{
+			name: "unrelated Codex setting does not use the provider guard", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"model_reasoning_effort"}, want: true,
+		},
+		{
+			name: "model change requires the launch provider", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"model"}, want: false,
+		},
+		{
+			name: "review model change requires the launch provider", agent: "codex",
+			baseline: customProvider, current: changedProvider, change: []string{"review_model"}, want: false,
+		},
+		{
+			name: "default provider has no user entry", agent: "codex",
+			baseline: `model = "gpt-5"`, current: `model = "gpt-5"`, change: []string{"model"}, want: true,
+		},
+		{
+			name: "built-in provider has no user entry", agent: "codex",
+			baseline: `model_provider = "openai"`, current: `model_provider = "openai"`,
+			change: []string{"model"}, want: true,
+		},
+		{
+			name: "configured provider remains at baseline", agent: "codex",
+			baseline: customProvider, current: customProvider, change: []string{"model"}, want: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			facts, _ := codexStrictFacts(t, test.baseline, test.baseline)
+			facts.Agent = test.agent
+			current, err := configdecode.ParseTransfer(
+				configdecode.FormatTOML, []byte(test.current), readback.MaxHashedBytes,
+			)
+			require.NoError(t, err)
+
+			require.Equal(t, test.want, facts.codexModelProviderHoldsBaseline(current, test.change))
+		})
+	}
+}
+
 func managedContent(t *testing.T, findings []Finding) string {
 	t.Helper()
 	require.Len(t, findings, 1)
@@ -87,6 +395,138 @@ func TestStrictWriteBackPatchesTheChangedSettingsIntoThePerSlugConfig(t *testing
 	require.Equal(t, ScopePerSlugUser, findings[0].Writes[0].Scope)
 	require.False(t, findings[0].AlwaysAsk)
 	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackWritesOnlySelectedParts(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+		Paths: [][]string{{"compaction", "buffer"}},
+	}}}
+	writePerSlugConfig(t, facts.Paths, `{"snapshot":false}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"snapshot":false,"compaction":{"buffer":"2%"}}`, managedContent(t, findings))
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:\n  compaction.buffer: 2%")
+	require.NotContains(t, findings[0].Evidence.Summary, "compaction.auto")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackDoesNotStoreASecretForAnUnselectedPart(t *testing.T) {
+	const secret = "sk-ant-unique-unselected-123456"
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}},`+
+		`"compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+		Paths: [][]string{{"compaction", "auto"}},
+	}}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	require.Nil(t, findings[0].Writes[0].Secret())
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.NotContains(t, findings[0].Evidence.Summary, secret)
+}
+
+func TestStrictWriteBackSummaryDoesNotNameAnUnchangedCredentialHost(t *testing.T) {
+	const credential = "zqxwvutsrqp"
+	baseline := `{"provider":{"p":{"options":{"apiKey":"` + credential +
+		`","baseURL":"https://api.example.com"}}}}`
+	candidate := `{"provider":{"p":{"options":{"apiKey":"` + credential +
+		`","baseURL":"https://api.example.com"},"models":{"m":{"name":"Model"}}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "the unchanged credential is not written")
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:\n  provider.p")
+	require.NotContains(t, findings[0].Evidence.Summary, "stored as a secret for api.example.com")
+}
+
+func TestStrictWriteBackRevalidatesTheSelectedSubset(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"provider":{"custom":{"models":{"mymodel":{}}}},`+
+		`"model":"custom/mymodel","compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"model"}}},
+		{Paths: [][]string{{"compaction", "auto"}}},
+	}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings, "the selected model cannot be written without its new provider")
+	require.NotEmpty(t, ui.WarnCalls)
+	_, err := os.Stat(filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestStrictWriteBackWithNoSelectedPartsWritesNothing(t *testing.T) {
+	const secret = "sk-ant-unique-never-write-123456"
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}},`+
+		`"compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	_, err := os.Stat(filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(facts.Paths.UserSlugConfigDir(facts.Slug), "env.secret.yaml"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestChangedSettingsSummaryRedactsAndDeduplicatesSecretHosts(t *testing.T) {
+	t.Parallel()
+	credentialSetting := transfer.ImportSetting{
+		Name: "provider.anthropic", Shown: "a table with 1 entry",
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com"},
+			{Path: []string{"provider", "other", "options", "apiKey"}, Host: "api.anthropic.com"},
+			{Path: []string{"provider", "local", "options", "apiKey"}, Host: ""},
+		},
+	} //exhaustruct:ignore // the summary reads only the setting name, shown line, and secret hosts
+	hiddenHostSetting := transfer.ImportSetting{
+		Name:    "provider.local",
+		Secrets: []transfer.HeaderSecret{{Path: []string{"provider", "local", "options", "apiKey"}, Host: ""}},
+	} //exhaustruct:ignore // only the name and redacted secret host are rendered
+	valueLessSetting := transfer.ImportSetting{Name: "permission"} //exhaustruct:ignore // only the name is rendered
+
+	require.Equal(t, "the session authored settings.json\nChanged settings:\n"+
+		"  permission\n"+
+		"  provider.anthropic: stored as a secret for api.anthropic.com, a table with 1 entry\n"+
+		"  provider.local: stored as a secret", changedSettingsSummary("the session authored settings.json",
+		[]transfer.ImportSetting{credentialSetting, hiddenHostSetting, valueLessSetting}))
+	require.Equal(
+		t,
+		"the session authored settings.json",
+		changedSettingsSummary("the session authored settings.json", nil),
+	)
+}
+
+func TestChangedSettingsSummaryOrdersSettingsByCanonicalPaths(t *testing.T) {
+	t.Parallel()
+	setting := func(name string, paths ...[]string) transfer.ImportSetting {
+		//exhaustruct:ignore // only the name and paths are ordered
+		return transfer.ImportSetting{Name: name, Paths: paths}
+	}
+	for _, test := range []struct {
+		name          string
+		first, second transfer.ImportSetting
+		want          int
+	}{
+		{"path before name", setting("a", []string{"b"}), setting("z", []string{"a"}), 1},
+		{
+			"second path decides", setting("a", []string{"d"}, []string{"b"}),
+			setting("z", []string{"d"}, []string{"a"}), 1,
+		},
+		{"shorter path list first", setting("z", []string{"a"}), setting("a", []string{"a"}, []string{"b"}), -1},
+		{"longer path list last", setting("a", []string{"a"}, []string{"b"}), setting("z", []string{"a"}), 1},
+		{"name breaks path tie", setting("b", []string{"a"}), setting("a", []string{"a"}), 1},
+	} {
+		require.Equal(t, test.want, compareSettingPaths(test.first, test.second), test.name)
+	}
 }
 
 func TestStrictWriteBackWritesANewPerSlugConfig(t *testing.T) {
@@ -125,12 +565,12 @@ func TestStrictWriteBackRefusesWithoutABaseline(t *testing.T) {
 }
 
 func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
-	facts, ui := strictFacts(t, `{"share":"manual"}`, `{"share":"auto"}`)
+	facts, ui := strictFacts(t, `{"shell":"bash"}`, `{"shell":"zsh"}`)
 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "(at `share`)")
-	require.NotContains(t, ui.WarnCalls[0], "auto")
+	require.Contains(t, ui.WarnCalls[0], "(at `shell`)")
+	require.NotContains(t, ui.WarnCalls[0], "zsh")
 }
 
 func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
@@ -146,6 +586,10 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.Equal(t, secret, findings[0].Writes[0].Secret().Value)
 	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[1].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:")
+	require.Contains(t, findings[0].Evidence.Summary, "provider.anthropic")
+	require.Contains(t, findings[0].Evidence.Summary, "stored as a secret for api.anthropic.com")
+	require.NotContains(t, findings[0].Evidence.Summary, secret)
 	require.Empty(t, ui.WarnCalls)
 }
 
@@ -434,6 +878,25 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 
 	require.Equal(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"2%"}}`))
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
+}
+
+func TestStrictWriteBackDeclineHashIgnoresSettingOrder(t *testing.T) {
+	const baseline = `{"snapshot":false,"compaction":{"auto":false}}`
+	findingOf := func(candidate string) Finding {
+		facts, _ := strictFacts(t, baseline, candidate)
+		writePerSlugConfig(t, facts.Paths, baseline)
+		findings := managedConfigFindings(t, facts)
+		require.Len(t, findings, 1)
+		return findings[0]
+	}
+
+	first := findingOf(`{"snapshot":true,"compaction":{"auto":true}}`)
+	second := findingOf(`{"compaction":{"auto":true},"snapshot":true}`)
+
+	require.Equal(t, managedContent(t, []Finding{first}), managedContent(t, []Finding{second}))
+	require.Equal(t, first.Evidence.Digest, second.Evidence.Digest)
+	require.Equal(t, first.Evidence.Summary, second.Evidence.Summary)
+	require.Equal(t, first.EvidenceHash, second.EvidenceHash)
 }
 
 func TestStrictWriteBackWritesNothingForARemovalAlone(t *testing.T) {
@@ -856,8 +1319,8 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic",
-		findings[0].Evidence.Summary)
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic\n"+
+		"Changed settings:\n  model: anthropic/claude-fable-5", findings[0].Evidence.Summary)
 }
 
 func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T) {
@@ -1566,7 +2029,7 @@ func TestStrictWriteBackPatchesAClaudeCodeSettingIntoTheSnippet(t *testing.T) {
 		claudeManagedContent(t, findings))
 	require.True(t, findings[0].AlwaysAsk)
 	require.Contains(t, findings[0].Evidence.Summary, "the permission rule Edit(src/**)")
-	require.NotContains(t, findings[0].Evidence.Summary, "Bash(ls)")
+	require.Contains(t, findings[0].Evidence.Summary, "permissions.allow: Bash(ls), Edit(src/**)")
 	require.Empty(t, ui.WarnCalls)
 }
 

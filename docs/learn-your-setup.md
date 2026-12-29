@@ -91,9 +91,9 @@ key refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `otelHeadersHelper`,
 `customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
 `extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
-telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
-it names a changed one and saves the other settings, or refuses the save when one of your saved patterns covers the
-changed helper. What Claude Code saves itself is
+telemetry, in a profile too, and a profile provider's `auth` command. Those profile-scoped Codex settings refuse the
+whole save. Other credential helpers are never saved: a changed one is named while the other settings are saved, unless
+one of your saved patterns covers it, in which case the whole save is refused. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
 `modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
@@ -173,8 +173,11 @@ are missing. Define needed values in the launcher's `env` or secret files; see
   a hook script passes. A script that holds a secret, a credential of your settings or the value of a variable your
   config names is not copied, and the line says why. The check knows the values it can tell from your config by their
   name, flag or shape, not values under 8 bytes or in another encoding, so read a script for secrets before you take it
-  over. If the sandbox already has a file at that path, from an earlier
-  import, the project or a `home:` entry, the line says that the command runs it. Scripts of other settings are not
+  over. When the per-repository agent config directory is usable, a symlink at any component of the managed script
+  destination, including the final file, prevents the copy. agents-sandbox reports only that it did not copy the script
+  because of the symlink. Otherwise, if the sandbox already has a file at that path from an earlier import, the project
+  or a `home:` entry, the line says that the command runs it.
+  Scripts of other settings are not
   copied.
 
 The check reads the command only and does not run it, so a line without a note is no promise that it works. A command that
@@ -220,11 +223,14 @@ A command that only calls a script of yours under `~/.claude/hooks/`, such as `~
 `python3 $HOME/.claude/hooks/format.py`, is runnable too (through `sh`, `bash` or `python3`), and accepting copies that
 script with the hook. A script the command executes itself needs a shebang for one of the three, such as `#!/bin/bash`
 or `#!/usr/bin/env python3`. Python packages your script imports beyond the standard library are not installed for you. The dialog does not show what the script contains. A script stays
-out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings name, or looks like it holds a secret or a webhook URL, if the imported copy already holds a different
-script of that name, and if your project's `.agents-sandbox` config or a `home:` entry puts a different file at the
-script's path in the sandbox (or, for a script the command executes itself, a non-executable one), since that file takes
-the copy's place.
-This is checked at import; a file you add at that path later runs instead of the copy.
+out if it is missing, links out of the directory, is not a text file, is very large, holds a credential your settings
+name, or looks like it holds a secret or a webhook URL. If the per-repository agent config directory is usable, a symlink
+at any component of the managed script destination, including the final file, prevents the copy. agents-sandbox reports
+only that it did not copy the script because of the symlink. When the destination path has no symlink, an earlier
+managed copy with different content, or your project's `.agents-sandbox` config or a `home:` entry supplying a different
+file at the script's path in the sandbox, also keeps the host script out. For a script the command executes itself, a
+non-executable supplied file does too. A copied script is checked at import; a file you add at that path later runs
+instead of the copy.
 Other files in the directory are not copied, so a script that reads or sources a neighbour misses it. The copy goes one
 way: what the agent changes in the sandbox never reaches your host.
 
@@ -305,7 +311,8 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
 - Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
   [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
   [env secret]({% link configuration/secrets.md %}), which you add by hand.
-- Any other setting, `approval_policy = "never"` included, is yours to decide in the summary.
+- Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string
+  `approval_policy`, including a `granular` table, refuses the import.
 - `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
 
 A provider needs a `base_url` with `https` and a host name, or one that points to your own machine, and a path of
@@ -331,13 +338,31 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 - A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
-After a learning session, agents-sandbox saves no change to `config.toml`. When the file holds other settings than the
-ones agents-sandbox provides, hooks and codex's own records aside, one line says that they are not saved. The next run
-resets the settings your agents-sandbox config holds; others stay in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
-`$XDG_CONFIG_HOME` when set). A setting that `<slug>/codex/config.toml` beside it already holds merges later, so change
-it there. The line also appears when `provision-host-config` or a `home:` mapping provides the file instead. If you
-typed a token into the file inside the sandbox, learn mode still proposes to store it as a secret; name it with
-`env_key` in your own `config.toml`, in place of the token.
+With `experimental.strict-config-transfer` on, agents-sandbox saves changed `model`, `review_model`,
+`model_reasoning_effort`, `plan_mode_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
+`hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed TUI settings (`tui.theme`,
+`tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session. It names
+and leaves out size limits and other reviewed `features`. A removed setting is not removed from your managed config.
+
+Every other reviewed setting is fixed. If the session changes or removes `model_provider`, a `model_providers` entry,
+`approval_policy`, `sandbox_mode`, `web_search`, or another fixed setting, agents-sandbox saves nothing from that session.
+The `profile` selector and the full `profiles` table are fixed too, so any session change under them refuses the whole
+save. Profile `openai_base_url` and `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse
+the save. Settings agents-sandbox has not reviewed are named and left out.
+
+A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
+provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
+started, the model stays out.
+
+Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`, and `[hooks]` records are not saved and do not block
+other settings. The managed file keeps its own records. A successful save patches only the changed settings into the
+per-slug user config for this repository; it never writes a project or group config file. If you typed a token into the
+file inside the sandbox, learn mode still proposes to store it as a secret; name it with `env_key` in your own
+`config.toml`, in place of the token.
+
+If `provision-host-config: true` copies your host `~/.codex/config.toml` into the sandbox and no agents-sandbox config
+for Codex exists yet, learn mode does not save a new one because it would replace the copied file. In that case, import
+the host config with `agents-sandbox run --agent codex --setup`, then set `provision-host-config: false`.
 
 ### Codex hooks
 
@@ -509,11 +534,15 @@ use a skipped skill, copy it yourself or use
 hook script is also left out when it holds the value of a host variable your config names (`{env:NAME}`, `${NAME}`,
 Codex's `env_key`) or of a credential written in the config, and agents-sandbox names the file and the variable. Values
 shorter than eight bytes and variables that hold the path of a directory are not searched. A symlink into your home, such as a dotfiles
-checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. A file or skill
-that already has a managed copy is kept. A Claude Code skill, subagent, or command can declare
+checkout, is followed for Markdown files and for a skill's directory; one pointing outside it is skipped. If the path to
+the per-repository agent config directory goes through a symlink, the host import is refused before its import
+questions. Otherwise, a symlink at any component of a managed destination path, including the final file or skill
+directory, prevents that copy. The report says only that agents-sandbox did not copy it because of the symlink. At a
+symlink-free destination, a file or skill
+with an existing managed copy is left in place and named. A Claude Code skill, subagent, or command can declare
 `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` in the YAML block at its top. Such a file is copied unchanged and not
-reviewed, and agents-sandbox names it. This is a one-time copy into the per-checkout config
-directory, and later edits on the host do not follow. The copy is mirrored into the sandbox and takes precedence over a
+reviewed, and agents-sandbox names it. This is a one-time copy into the per-repository config
+directory, and later edits on the host do not follow. A copy made to a symlink-free destination takes precedence over a
 drop-in copy of the same file, so edit it there, or delete it to fall back to the drop-in. Editing the host files does
 not bring the menu back.
 
@@ -534,12 +563,14 @@ Opening the menu keeps your existing launcher configuration. If a config import 
 imports no config. A conflict detected later also prevents it.
 
 The host import then still copies your instruction files and skills, also when your host has nothing else, and asks
-again about each skill with scripts. It copies a
-file, or a skill as a whole, only if no managed copy of it exists in your user or project config, and names each one it
-keeps. A file inside a symlinked subdirectory of your agent config dir is not written and is named as kept too. A copy is
-mirrored into the sandbox like on the first run, so it replaces a file of the same path that you or the agent created
-there. Nothing is copied where that would displace a legacy agent config directory or go through a
-symlinked agent config directory, and for opencode2, Claude Code, and Codex, nothing is copied while a config file of
+again about each skill with scripts. If the path to the per-repository agent config directory goes through a symlink, the
+host import is refused before its questions. Otherwise, a symlink at any component of a managed destination path,
+including the final file or skill directory, prevents that copy; agents-sandbox reports only that it did not copy there
+because of the symlink. At a symlink-free destination, it copies a file or skill as a whole only if no managed copy exists in your user
+or project config, and names each one it leaves in place. A copy to a symlink-free destination can replace a file of the
+same path that you or the agent created in the sandbox. Nothing is copied where that would displace a legacy agent config
+directory. For opencode2, Claude Code, and Codex,
+nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 
 The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
@@ -660,11 +691,15 @@ so every clone of it shares the same settings. It proposes:
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
   deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
-  One question names the additions even under **Save all** and defaults
-  to **Skip**. The saved config applies to future sandboxes for the repo, including other clones.
+  When the question appears, it lists the changed settings with the same redaction as the [import summary](#choosing-what-to-import);
+  stored credentials are noted, with their host shown only when it passes the import summary's display checks. The credential
+  value is never shown. It remains one Apply/Skip choice for the whole candidate.
+  Under **Save all**, the question appears when a change needs consent, names those additions, and defaults to **Skip**.
+  The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
-  setting the session removed is not removed from your config, but a list is saved as one value, so a list the
+  change to OpenCode 2's `share` or `lsp` is named and left out because v2.2.5 ignores those settings. A setting the
+  session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
   session's changes were saved, it saves nothing. When two config files set the same setting, the launch warning names
@@ -682,16 +717,17 @@ so every clone of it shares the same settings. It proposes:
   A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
   started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or
   `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
-  session to change it.
+  session to change it. For Codex, a model or review model also stays out when its `model_provider` or configured provider
+  entry no longer matches the launch baseline.
 
-  For both agents, a key the session added or changed in the agent's config is stored as a secret only with the setting
+  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the setting
   that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
   no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
 
-  For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
+  For opencode2 and Claude Code, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
   one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule

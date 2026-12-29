@@ -171,32 +171,6 @@ func TestMergedCodexHooksInstallOnlyWhatIsKept(t *testing.T) {
 		"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo pre"}]}]}}`, string(content))
 }
 
-func TestSameSettingsIgnoresCodexsStateAndHooks(t *testing.T) {
-	t.Parallel()
-	policy, ok := PolicyFor("codex")
-	require.True(t, ok)
-	const state = "[projects.\"/workspace\"]\ntrust_level = \"trusted\"\n[notice]\nhide_x = true\n" +
-		"[tui.model_availability_nux]\ngpt = 1\n[hooks.state.x]\ntrusted_hash = \"h\"\n"
-	for name, test := range map[string]struct {
-		session, launcher string
-		same              bool
-	}{
-		"only state":                {session: "model = \"a\"\n" + state, launcher: "model = \"a\"\n", same: true},
-		"only state, no launcher":   {session: state, same: true},
-		"empty":                     {same: true},
-		"another order and comment": {session: "# x\nb = 1\na = 2\n", launcher: "a = 2\nb = 1\n", same: true},
-		"hooks on either side":      {session: "model = \"a\"\n", launcher: "model = \"a\"\n[[hooks.Stop]]\n", same: true},
-		"a changed setting":         {session: "model = \"b\"\n" + state, launcher: "model = \"a\"\n"},
-		"a removed setting":         {session: state, launcher: "model = \"a\"\n"},
-		"another tui setting":       {session: "[tui]\nanimations = false\n" + state},
-		"not TOML":                  {session: "model =", launcher: "model ="},
-		"broken launcher":           {launcher: "model ="},
-	} {
-		same := SameSettings(policy, configdecode.FormatTOML, []byte(test.session), []byte(test.launcher))
-		require.Equal(t, test.same, same, name)
-	}
-}
-
 func TestSeparatesHooksOnlyForStrictCodex(t *testing.T) {
 	t.Parallel()
 	require.True(t, SeparatesHooks("codex", true))

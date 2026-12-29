@@ -295,10 +295,12 @@ func TestSeedScreensNoSwitchPathNumberOrShortValueOfASecretNamedKey(t *testing.T
 func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 	const runsThere = "; the command then runs the file already there"
 	for name, test := range map[string]struct {
-		existing string
-		home     bool
-		files    map[string]string
-		note     string
+		existing      string
+		home          bool
+		symlinkedDir  bool
+		symlinkedFile bool
+		files         map[string]string
+		note          string
 	}{
 		"managed": {
 			existing: "claude/hooks/status.sh",
@@ -324,6 +326,18 @@ func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 			files: map[string]string{},
 			note:  "its script is not copied: the script is missing",
 		},
+		"below a symlinked managed directory": {
+			existing:     "project",
+			symlinkedDir: true,
+			files:        map[string]string{".claude/hooks/status.sh": "#!/bin/sh\n"},
+			note:         "its script is not copied: the managed destination path goes through a symlink",
+		},
+		"at a symlinked managed script file": {
+			existing:      "project",
+			symlinkedFile: true,
+			files:         map[string]string{".claude/hooks/status.sh": "#!/bin/sh\n"},
+			note:          "its script is not copied: the managed destination path goes through a symlink",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := scriptsHome(t, nil)
@@ -331,6 +345,18 @@ func TestSeedSaysThatAProgramRunsTheFileAlreadyAtItsScript(t *testing.T) {
 				writeScriptFile(t, filepath.Join(home, path), content)
 			}
 			targetDir := filepath.Join(t.TempDir(), "claude")
+			if test.symlinkedDir {
+				outside := t.TempDir()
+				writeScriptFile(t, filepath.Join(outside, "status.sh"), "#!/bin/sh\n")
+				require.NoError(t, os.MkdirAll(targetDir, 0o700))
+				require.NoError(t, os.Symlink(outside, filepath.Join(targetDir, "hooks")))
+			}
+			if test.symlinkedFile {
+				outside := filepath.Join(t.TempDir(), "status.sh")
+				writeScriptFile(t, outside, "#!/bin/sh\n")
+				require.NoError(t, os.MkdirAll(filepath.Join(targetDir, "hooks"), 0o700))
+				require.NoError(t, os.Symlink(outside, filepath.Join(targetDir, "hooks", "status.sh")))
+			}
 			scopeDir := t.TempDir()
 			scopes := []configpaths.ConfigScope{{Kind: configpaths.ScopeProject, Dir: scopeDir}}
 			switch {

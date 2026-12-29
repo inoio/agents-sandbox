@@ -423,8 +423,8 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 }
 
 // TestLoadConfigFilesProvisioningDisabled verifies that with host config
-// provisioning disabled the drop-in copy is skipped entirely, the config-file
-// family and auth.json are marked for removal, and snippet merging still works.
+// provisioning disabled the drop-in copy is skipped entirely, only the main
+// config's siblings are marked for removal, and snippet merging still works.
 func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -473,123 +473,39 @@ func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 		}
 	}
 	authPath := filepath.Join(vmHome, ".local", "share", "opencode", "auth.json")
-	if !slices.Contains(cf.Remove, authPath) {
-		t.Errorf("expected auth.json in Remove when provisioning disabled, got %v", cf.Remove)
+	if slices.Contains(cf.Remove, authPath) {
+		t.Errorf("Remove = %v, want the copied auth.json left in the home volume", cf.Remove)
 	}
 	if !cf.HasSnippets || len(cf.Merged) == 0 {
 		t.Error("expected merged config to be built despite disabled provisioning")
 	}
 }
 
-// TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths
-// pins the stale-removal scope when host provisioning is off: only the
-// launcher-managed config and credential files are removed. The instruction
-// files and content trees the widened drop-in now names — claude-code's
-// CLAUDE.md and its commands/agents/skills trees, codex's AGENTS.md,
-// AGENTS.override.md, and skills tree — are not removed, because the agent may
-// have written them inside the sandbox (/memory, an in-sandbox skill); deleting
-// them would discard in-VM content the launcher never wrote. opencode declares a
-// broad "**" rule rather than named trees, so a config-shaped file it selects
-// under themes/, skills/, or plugins/ must be kept by the broad-glob narrowing.
-// The config files (settings.json, config.toml, opencode.json) and the
-// credential file (auth.json) are still removed.
-func TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths(t *testing.T) {
+// TestLoadConfigFilesProvisioningDisabledTakesNothingBack pins that switching
+// the host copy off removes no file the copy may have written: the launcher
+// keeps no record of them, so it cannot tell a copy from the agent's own file.
+func TestLoadConfigFilesProvisioningDisabledTakesNothingBack(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
-
-	writeProvisionHostFile := func(rel string) {
-		t.Helper()
-		path := filepath.Join(hostHome, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, rel := range []string{
-		".claude/settings.json",
-		".claude/CLAUDE.md",
-		".claude/skills/foo/SKILL.md",
-		".claude/commands/bar.md",
-		".claude/agents/baz.md",
-		".codex/config.toml",
-		".codex/AGENTS.md",
-		".codex/AGENTS.override.md",
-		".codex/skills/foo/config.toml",
-		".config/opencode/opencode.json",
-		".config/opencode/themes/mytheme.json",
-		".config/opencode/skills/foo/config.json",
-		".config/opencode/plugins/x.yaml",
-		".local/share/opencode/auth.json",
+	for agentName, copied := range map[string]string{
+		"claude-code": ".claude/.credentials.json",
+		"codex":       ".codex/auth.json",
+		"opencode2":   ".local/share/opencode/auth.json",
+		"pi":          ".pi/agent/keybindings.json",
 	} {
-		writeProvisionHostFile(rel)
-	}
+		t.Run(agentName, func(t *testing.T) {
+			hostFile := filepath.Join(hostHome, copied)
+			require.NoError(t, os.MkdirAll(filepath.Dir(hostFile), 0o755))
+			testutil.WritePath(t, hostFile, `{"a":1}`)
+			a, ok := agent.Lookup(agentName)
+			require.True(t, ok)
+			ui := termiotest.NewTestMock(t)
 
-	ui := termiotest.NewTestMock(t)
-	cases := []struct {
-		agentName string
-		removed   []string
-		kept      []string
-	}{
-		{
-			agentName: "claude-code",
-			removed:   nil,
-			kept: []string{
-				// The main config is reconciled, never removed (see
-				// main-config-ownership.md); its drop-in copy leaves by the
-				// reconciliation dropping the launcher's keys.
-				filepath.Join(vmHome, ".claude", "settings.json"),
-				filepath.Join(vmHome, ".claude", "CLAUDE.md"),
-				filepath.Join(vmHome, ".claude", "skills", "foo", "SKILL.md"),
-				filepath.Join(vmHome, ".claude", "commands", "bar.md"),
-				filepath.Join(vmHome, ".claude", "agents", "baz.md"),
-			},
-		},
-		{
-			agentName: "codex",
-			removed:   nil,
-			kept: []string{
-				filepath.Join(vmHome, ".codex", "config.toml"),
-				filepath.Join(vmHome, ".codex", "AGENTS.md"),
-				filepath.Join(vmHome, ".codex", "AGENTS.override.md"),
-				filepath.Join(vmHome, ".codex", "skills", "foo", "config.toml"),
-			},
-		},
-		{
-			agentName: "opencode2",
-			removed: []string{
-				filepath.Join(vmHome, ".config", "opencode", "opencode.json"),
-				filepath.Join(vmHome, ".local", "share", "opencode", "auth.json"),
-			},
-			kept: []string{
-				filepath.Join(vmHome, ".config", "opencode", "themes", "mytheme.json"),
-				filepath.Join(vmHome, ".config", "opencode", "skills", "foo", "config.json"),
-				filepath.Join(vmHome, ".config", "opencode", "plugins", "x.yaml"),
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.agentName, func(t *testing.T) {
-			a, ok := agent.Lookup(tc.agentName)
-			if !ok {
-				t.Fatalf("%s is not registered", tc.agentName)
-			}
 			cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, false)
-			if err != nil {
-				t.Fatalf("LoadConfigFilesForHost: %v", err)
-			}
-			for _, path := range tc.removed {
-				if !slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, want to include config file %s", cf.Remove, path)
-				}
-			}
-			for _, path := range tc.kept {
-				if slices.Contains(cf.Remove, path) {
-					t.Errorf("Remove = %v, must not include in-VM instruction/content path %s", cf.Remove, path)
-				}
-			}
+
+			require.NoError(t, err)
+			require.NotContains(t, cf.Remove, filepath.Join(vmHome, copied))
 		})
 	}
 }
@@ -2143,24 +2059,6 @@ func TestLoadProvisionedNoProvisionerYieldsNothing(t *testing.T) {
 	}
 	if len(provisioned) != 0 || len(modes) != 0 {
 		t.Errorf("loadProvisioned without a provisioner = %v / %v, want empty", provisioned, modes)
-	}
-}
-
-// TestProvisionDestinationsNoProvisionerYieldsNone verifies the subject's
-// provisioner guard for the removal destinations.
-func TestProvisionDestinationsNoProvisionerYieldsNone(t *testing.T) {
-	hostHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(hostHome, ".config", "tool"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WritePath(t, filepath.Join(hostHome, ".config", "tool", "config.json"), `{"a":1}`)
-
-	subject := configSubject{
-		provisionRules: []agent.ProvisionRule{{Dir: ".config/tool", Patterns: []string{"**"}}},
-		vmHome:         "/home/dev",
-	}
-	if dsts := subject.provisionDestinations(hostHome); len(dsts) != 0 {
-		t.Errorf("provisionDestinations without a provisioner = %v, want none", dsts)
 	}
 }
 

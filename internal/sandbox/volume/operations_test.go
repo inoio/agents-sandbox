@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -1011,5 +1014,36 @@ func TestVolumeOpReportsAFailedVolumeCreate(t *testing.T) {
 func TestLoginShellProbeTimeout(t *testing.T) {
 	if loginShellProbeTimeout != 10*time.Second {
 		t.Errorf("loginShellProbeTimeout = %v, want 10s", loginShellProbeTimeout)
+	}
+}
+
+func TestCmdMigrateFromAnotherVolumeLeavesTheNewHomeUnsettled(t *testing.T) {
+	_, ui := setupVolumeOpsFixtures(t)
+	k := state.Key{Slug: "testproj-aBc1234D", Agent: "opencode"}
+	require.NoError(t, seedHomeState(k, state.HomeState{HomeVolume: "current", HostCopySettledVolume: "current"}))
+
+	require.NoError(t, CmdMigrate(context.Background(), docker.Get(), k, "older-volume",
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}, false, false, ui))
+
+	st, err := state.ReadState(k)
+	require.NoError(t, err)
+	assert.NotEqual(t, "current", st.HomeVolume)
+	assert.NotEqual(t, st.HomeVolume, st.HostCopySettledVolume)
+}
+
+func TestSourceOrigin(t *testing.T) {
+	cases := map[string]struct {
+		origin           volumeOrigin
+		source, recorded string
+		want             volumeOrigin
+	}{
+		"a copy of the recorded volume keeps its origin": {originCopy, "a", "a", originCopy},
+		"a copy of another volume is unknown":            {originCopy, "a", "b", originUnknown},
+		"the image alone does not depend on the source":  {originImage, "a", "b", originImage},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sourceOrigin(tc.origin, tc.source, tc.recorded))
+		})
 	}
 }

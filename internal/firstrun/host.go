@@ -113,8 +113,7 @@ func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, s
 // selectHostPaths returns the host paths under hostHome the provision rule
 // selects as managed single files, in lexical order and without reading file
 // contents. It mirrors filewalk's rule walk (prune an unselected directory, skip
-// an unselected file) so the enumeration matches what EvalManagedProvisionRules
-// would copy.
+// an unselected file).
 func selectHostPaths(rule agent.ProvisionRule, hostHome string) []string {
 	srcRoot := filepath.Join(hostHome, rule.Dir)
 	var paths []string

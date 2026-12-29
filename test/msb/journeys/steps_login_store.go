@@ -12,6 +12,11 @@ import (
 
 const renewingLoginStore = `{"tokens":{"refresh_token":"journeys-renewing-login"}}`
 
+const (
+	oldHomeSentinelPath    = guestHome + "/.agents-sandbox-old-home-sentinel"
+	oldHomeSentinelContent = "strict-save-restart-old-home"
+)
+
 // StepAssertRenewingLoginPreserved replaces the static store with a renewing
 // login, then provisions again through a second shell client.
 func StepAssertRenewingLoginPreserved() Step {
@@ -46,6 +51,14 @@ func StepResetProvisionedLoginHome() Step {
 		if err := StepStopVM().Run(c); err != nil {
 			return err
 		}
+		return StepResetHomeVolume().Run(c)
+	}}
+}
+
+// StepResetHomeVolume runs volume reset for the stopped journey VM. Restart
+// journeys verify the replacement home instead of trusting the command's exit.
+func StepResetHomeVolume() Step {
+	return Step{Name: "the user resets the home volume", Run: func(c *Context) error {
 		ctx, cancel := context.WithTimeout(context.Background(), scaled(vmStopTimeout))
 		defer cancel()
 		command := exec.CommandContext(ctx, c.Binary, "volume", "reset", "--rm", "--agent", c.Agent)
@@ -56,6 +69,22 @@ func StepResetProvisionedLoginHome() Step {
 			return fmt.Errorf("reset the journey home: %w\n%s", err, output)
 		}
 		return nil
+	}}
+}
+
+// StepPlantOldHomeSentinel writes and verifies a file in the current VM home,
+// so the restart check can distinguish a replacement home from a reused one.
+func StepPlantOldHomeSentinel() Step {
+	return stepPlantOldHomeSentinelWithRunner(runInShellAside)
+}
+
+func stepPlantOldHomeSentinelWithRunner(runShell worktreeShellRunner) Step {
+	return Step{Name: "the old home holds a reset sentinel", Run: func(c *Context) error {
+		sentinelPath := shellQuote(oldHomeSentinelPath)
+		sentinelContent := shellQuote(oldHomeSentinelContent)
+		command := "printf '%s\\n' " + sentinelContent + " > " + sentinelPath +
+			" && grep -qFx " + sentinelContent + " " + sentinelPath
+		return requireShellSuccess(c, runShell, command, "planting and verifying the old-home sentinel")
 	}}
 }
 

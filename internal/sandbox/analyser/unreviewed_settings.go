@@ -17,7 +17,7 @@ const maxNamedSettings = 5
 // reviewed it, and the changes that depend on such a setting.
 func (f ManagedConfigFacts) warnLeftOut(result transfer.WriteBackResult) {
 	if len(result.LeftOut) > 0 {
-		f.warnf("Did not save %s: agents-sandbox has not reviewed what it does. To keep it, add it to your "+
+		f.warnf("Did not save %s: agents-sandbox does not save this setting automatically. To keep it, add it to your "+
 			"agents-sandbox config yourself.", namedSettings(result.LeftOut))
 	}
 	if len(result.Dependent) > 0 {

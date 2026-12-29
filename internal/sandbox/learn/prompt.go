@@ -281,6 +281,19 @@ func (r *Run) consumeSession(in FinishInput, artefactPath string) bool {
 // config learn command. A session without a capture would be offered at the
 // next run as one that did not finish, so a passive run saves its empty observation.
 func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learnapply.ApplyResult) error {
+	recordedSession, pending, err := ReadSession(in.Key)
+	if err != nil {
+		return fmt.Errorf("check the learning session before keeping it: %w", err)
+	}
+	if !pending || !sameSession(&recordedSession, r.record) {
+		in.UI.Warnf("%s", sessionDiscarded)
+		if capturePath := cmp.Or(r.record.ArtefactPath, artefactPath); capturePath != "" {
+			if err := channel.Delete(capturePath); err != nil {
+				in.UI.Warnf("learn mode: deleting the capture failed: %v", err)
+			}
+		}
+		return nil
+	}
 	if artefactPath == "" {
 		//exhaustruct:ignore // a passive run observed nothing
 		path, err := saveArtefact(in.Key.Slug, r.startedAt.Unix(), channel.Observation{})
@@ -295,14 +308,6 @@ func (r *Run) keepForLater(in FinishInput, artefactPath string, results []learna
 			in.UI.Warnf("%s", sessionDiscarded)
 			return nil
 		}
-	}
-	recordedSession, pending, err := ReadSession(in.Key)
-	if err != nil {
-		return fmt.Errorf("check the learning session before keeping it: %w", err)
-	}
-	if !pending || !sameSession(&recordedSession, r.record) {
-		in.UI.Warnf("%s", sessionDiscarded)
-		return nil
 	}
 	if ApplyFailed(results) {
 		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +

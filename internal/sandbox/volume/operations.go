@@ -20,12 +20,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// checkForActiveVMs checks if there are active VMs for the given key.
-func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) error {
+// projectSandboxes returns the sandboxes of the key's project VM, in any state.
+func projectSandboxes(ctx context.Context, client msb.Client, k state.Key) ([]msb.SandboxHandle, error) {
 	sandboxes, err := client.ListSandboxes(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("list sandboxes: %w", err)
+		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
+	var owned []msb.SandboxHandle
 	for _, handle := range sandboxes {
 		cfg, _ := handle.Config()
 		var labels map[string]string
@@ -33,24 +34,33 @@ func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) erro
 			labels = cfg.Labels
 		}
 		artifact := naming.SandboxIdentity(handle.Name(), labels)
-		if artifact.Task {
-			continue
+		if !artifact.Task && artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "") {
+			owned = append(owned, handle)
 		}
-		if artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "") {
-			status := handle.Status()
-			if !msb.IsSandboxInactive(status) {
-				if msb.IsSandboxActive(status) {
-					return fmt.Errorf(
-						"VM still running for slug %q -- quit all sessions before migrating or resetting",
-						k.Slug,
-					)
-				}
+	}
+	return owned, nil
+}
+
+// checkForActiveVMs checks if there are active VMs for the given key.
+func checkForActiveVMs(ctx context.Context, client msb.Client, k state.Key) error {
+	sandboxes, err := projectSandboxes(ctx, client, k)
+	if err != nil {
+		return err
+	}
+	for _, handle := range sandboxes {
+		status := handle.Status()
+		if !msb.IsSandboxInactive(status) {
+			if msb.IsSandboxActive(status) {
 				return fmt.Errorf(
-					"VM status %q is not safely inactive for slug %q -- quit all sessions before migrating or resetting",
-					status,
+					"VM still running for slug %q -- quit all sessions before migrating or resetting",
 					k.Slug,
 				)
 			}
+			return fmt.Errorf(
+				"VM status %q is not safely inactive for slug %q -- quit all sessions before migrating or resetting",
+				status,
+				k.Slug,
+			)
 		}
 	}
 	return nil
@@ -77,6 +87,9 @@ type volCallbacks struct {
 	// already have moved files out of the source; migrate and reset have no
 	// session, so their replacement is safe to remove.
 	preserveReplacementOnCommitFailure bool
+	origin                             volumeOrigin
+	// guard, if set, can refuse the commit under the state lock.
+	guard func(*state.HomeState) error
 }
 
 // OpsUI is the role set home-volume operations need to prefill, copy, and clean
@@ -122,6 +135,8 @@ func CmdMigrate(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		origin:                             originCopy,
+		guard:                              nil,
 	}, ui)
 }
 
@@ -132,6 +147,18 @@ func CmdReset(
 	k state.Key, volumeName string,
 	info image.ImageInfo,
 	rmOld, dryRun bool,
+	ui OpsUI,
+) error {
+	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, ui)
+}
+
+func resetHome(
+	ctx context.Context,
+	dclient docker.Client,
+	k state.Key, volumeName string,
+	info image.ImageInfo,
+	rmOld, dryRun bool,
+	guard func(*state.HomeState) error,
 	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
@@ -147,6 +174,8 @@ func CmdReset(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: false,
+		origin:                             originImage,
+		guard:                              guard,
 	}, ui)
 }
 
@@ -194,7 +223,18 @@ func CmdEdit(
 			return nil
 		},
 		preserveReplacementOnCommitFailure: true,
+		origin:                             originUnknown,
+		guard:                              nil,
 	}, ui)
+}
+
+// sourceOrigin narrows a copy from another volume than the recorded one, whose
+// mark says nothing about that source.
+func sourceOrigin(origin volumeOrigin, source, recorded string) volumeOrigin {
+	if origin == originCopy && source != recorded {
+		return originUnknown
+	}
+	return origin
 }
 
 // volumeOp is the shared implementation for migrate, reset, and edit operations.
@@ -270,7 +310,15 @@ func volumeOp(
 
 	// The operation replaced the volume a pending recovered-volume marker may
 	// still record, so commitNewHomeVolume clears it.
-	if err := commitNewHomeVolume(k, st.HomeVolume, newVolumeName, info.Digest, true); err != nil {
+	if err := commitNewHomeVolume(
+		k,
+		st.HomeVolume,
+		newVolumeName,
+		info.Digest,
+		true,
+		sourceOrigin(cbs.origin, oldVolume, st.HomeVolume),
+		cbs.guard,
+	); err != nil {
 		return handleCommitFailure(
 			ctx, client, vm, newVolumeName, err, cbs.preserveReplacementOnCommitFailure, ui,
 		)

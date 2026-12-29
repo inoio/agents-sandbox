@@ -28,6 +28,18 @@ type partRule struct {
 	warning func(node *configdecode.TransferValue) string
 }
 
+// PartSelection names one setting part by all of its paths.
+type PartSelection struct {
+	Paths [][]string
+}
+
+// WriteBackSelection is the parts a write-back accepts. A nil selection keeps
+// every eligible changed part; a non-nil selection with no parts keeps none.
+type WriteBackSelection struct {
+	//exhaustruct:optional
+	Parts []PartSelection
+}
+
 // dividedByRows is the rule of a row that states none: what it matches is
 // divided further where the table has rows below it.
 var dividedByRows = partRule{whole: false, joint: false, mcpServer: false, warning: nil}
@@ -57,11 +69,13 @@ func (r policyRow) leftOutWarning(warning func(node *configdecode.TransferValue)
 }
 
 // settingPart is the smallest piece of a config that is valid alone, which an
-// import takes over or leaves out as a whole.
+// import takes over or leaves out and a write-back selects as a whole.
 type settingPart struct {
 	// paths are the members to remove when the part is left out.
 	paths [][]string
 	nodes []*configdecode.TransferValue
+	// effects are the effect of each path and node, aligned with them.
+	effects []settingEffect
 	// effect is the strongest effect of anything the part holds.
 	effect settingEffect
 	// leftOut warns what leaving the part out changes; empty when there is
@@ -95,11 +109,91 @@ func (t rowTable) parts(document *configdecode.TransferDocument) []settingPart {
 				parts[joint].effect = strongestEffect([]settingEffect{parts[joint].effect, part.effect})
 				parts[joint].paths = append(parts[joint].paths, part.paths...)
 				parts[joint].nodes = append(parts[joint].nodes, part.nodes...)
+				parts[joint].effects = append(parts[joint].effects, part.effects...)
 			}
 		}
 	}
 	divide(nil, document.Root)
 	return parts
+}
+
+// writeBackParts returns the policy's setting parts for a save. OpenCode 2's
+// MCP configuration is one save part, even though import reviews each server.
+func writeBackParts(policy WriteBackPolicy, document *configdecode.TransferDocument) []settingPart {
+	tabled, ok := policy.(tabledPolicy)
+	if !ok {
+		return nil
+	}
+	parts := tabled.table().parts(document)
+	if policy.Name() != opencode2PolicyName {
+		return parts
+	}
+	return groupOpenCode2MCP(parts, document)
+}
+
+func groupOpenCode2MCP(parts []settingPart, document *configdecode.TransferDocument) []settingPart {
+	var mcpParts []settingPart
+	for _, part := range parts {
+		if part.underMCP() {
+			mcpParts = append(mcpParts, part)
+		}
+	}
+	if len(mcpParts) == 0 {
+		return parts
+	}
+
+	effects := make([]settingEffect, 0, len(mcpParts))
+	for _, part := range mcpParts {
+		effects = append(effects, part.effect)
+	}
+	effect := strongestEffect(effects)
+	mcp := settingPart{
+		paths: [][]string{{keyMCP}}, nodes: []*configdecode.TransferValue{lookupMember(document, keyMCP)},
+		effects: []settingEffect{effect}, effect: effect, leftOut: "", mcpServer: "",
+	}
+
+	var grouped []settingPart
+	inserted := false
+	for _, part := range parts {
+		if part.underMCP() {
+			if !inserted {
+				grouped = append(grouped, mcp)
+				inserted = true
+			}
+			continue
+		}
+		grouped = append(grouped, part)
+	}
+	return grouped
+}
+
+func (part settingPart) underMCP() bool {
+	return slices.ContainsFunc(part.paths, func(path []string) bool { return pathWithin(path, []string{keyMCP}) })
+}
+
+func (part settingPart) containsChange(change []string) bool {
+	return slices.ContainsFunc(part.paths, func(path []string) bool {
+		return pathWithin(change, path)
+	})
+}
+
+func (selection WriteBackSelection) selects(paths [][]string) bool {
+	return slices.ContainsFunc(selection.Parts, func(part PartSelection) bool {
+		return slices.EqualFunc(part.Paths, paths, slices.Equal[[]string])
+	})
+}
+
+func selectedWriteBackChanges(
+	selection *WriteBackSelection, parts []settingPart, changes [][]string,
+) [][]string {
+	if selection == nil {
+		return changes
+	}
+	return slices.DeleteFunc(slices.Clone(changes), func(change []string) bool {
+		return !slices.ContainsFunc(parts, func(part settingPart) bool {
+			return selection.selects(part.paths) && part.containsChange(change)
+		})
+	})
 }
 
 // rowFor is the first row that matches keyPath, or an empty one, which decides
@@ -128,10 +222,12 @@ func (t rowTable) partAt(
 	if decisive.part.whole {
 		effects = t.effectsWithin(keyPath, node, document)
 	}
+	effect := strongestEffect(effects)
 	part := settingPart{
 		paths:     [][]string{keyPath},
 		nodes:     []*configdecode.TransferValue{node},
-		effect:    strongestEffect(effects),
+		effects:   []settingEffect{effect},
+		effect:    effect,
 		leftOut:   "",
 		mcpServer: "",
 	}

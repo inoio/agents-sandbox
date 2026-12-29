@@ -107,6 +107,61 @@ func TestProvisionDropsTheLauncherKeysOfRemovedSnippets(t *testing.T) {
 	}
 }
 
+func TestProvisionLeavesMainConfigInBindMountUntouched(t *testing.T) {
+	live := "model = \"gpt-5\"\n" + agentTrust
+	base := "model = \"gpt-5\"\n"
+	fs := newProvisionTestFS(map[string][]byte{
+		codexMainConfig: []byte(live),
+		codexBase:       []byte(base),
+	})
+	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
+	cf.BindMountTargets = []string{filepath.Dir(codexMainConfig)}
+
+	provisionInto(t, fs, cf)
+
+	if got := string(fs.Contents[codexMainConfig]); got != live {
+		t.Errorf("main config = %q, want mounted host config %q unchanged", got, live)
+	}
+	if _, written := fs.Writes[codexMainConfig]; written {
+		t.Error("the mounted main config was rewritten")
+	}
+	if got := string(fs.Contents[codexBase]); got != base {
+		t.Errorf("base = %q, want %q unchanged while its main config is mounted", got, base)
+	}
+	if _, written := fs.Writes[codexBase]; written {
+		t.Error("the base of a mounted main config was rewritten")
+	}
+	if cf.homeProvisioned {
+		t.Error("homeProvisioned = true when the mounted main config was not reconciled")
+	}
+}
+
+func TestProvisionLeavesMainConfigAloneWhenItsBaseIsInBindMount(t *testing.T) {
+	live := "model = \"gpt-5\"\n" + agentTrust
+	base := "model = \"gpt-5\"\n"
+	fs := newProvisionTestFS(map[string][]byte{
+		codexMainConfig: []byte(live),
+		codexBase:       []byte(base),
+	})
+	cf := codexConfigFiles("sandbox_mode = \"workspace-write\"\n")
+	cf.BindMountTargets = []string{filepath.Dir(codexBase)}
+
+	provisionInto(t, fs, cf)
+
+	if got := string(fs.Contents[codexMainConfig]); got != live {
+		t.Errorf("main config = %q, want %q unchanged when its base is mounted", got, live)
+	}
+	if _, written := fs.Writes[codexMainConfig]; written {
+		t.Error("the main config was rewritten using a mounted base")
+	}
+	if got := string(fs.Contents[codexBase]); got != base {
+		t.Errorf("base = %q, want mounted base %q unchanged", got, base)
+	}
+	if _, written := fs.Writes[codexBase]; written {
+		t.Error("the mounted base was rewritten")
+	}
+}
+
 func TestProvisionReconcilesTheDropInCopyOfTheMainConfig(t *testing.T) {
 	fs := newProvisionTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
 	cf := codexConfigFiles("")

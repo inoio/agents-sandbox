@@ -26,8 +26,8 @@ import (
 
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
-// the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was.
+// the session started from, and its selected changed parts are written into
+// the per-slug managed config, leaving every other setting there as it was.
 // Without any config snippet that file is created only if it displaces no
 // config the sandbox gets now. The finding stores the secrets of the literal
 // credentials it writes, before the config. An
@@ -52,7 +52,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	result := transfer.WriteBack(transfer.WriteBackRequest{
 		Policy:   policy,
 		Baseline: f.Baseline,
-		Files:    files,
+		Files:    files, SelectedParts: f.SelectedParts,
 		UserPatterns: learnpatterns.Load(
 			f.Paths,
 			f.Slug,
@@ -121,8 +121,51 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
+	finding.Evidence.Summary = changedSettingsSummary(finding.Evidence.Summary, result.SettingsFor(write.changes))
 	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
+}
+
+func changedSettingsSummary(summary string, settings []transfer.ImportSetting) string {
+	if len(settings) == 0 {
+		return summary
+	}
+	ordered := slices.Clone(settings)
+	slices.SortStableFunc(ordered, compareSettingPaths)
+	lines := []string{summary, "Changed settings:"}
+	for _, setting := range ordered {
+		var values []string
+		var hosts []string
+		for _, secret := range setting.Secrets {
+			if secret.Host != "" && !slices.Contains(hosts, secret.Host) {
+				hosts = append(hosts, secret.Host)
+			}
+		}
+		if len(setting.Secrets) > 0 {
+			stored := "stored as a secret"
+			if len(hosts) > 0 {
+				stored += " for " + strings.Join(hosts, ", ")
+			}
+			values = append(values, stored)
+		}
+		if setting.Shown != "" {
+			values = append(values, setting.Shown)
+		}
+		line := "  " + setting.Name
+		if len(values) > 0 {
+			line += ": " + strings.Join(values, ", ")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func compareSettingPaths(first, second transfer.ImportSetting) int {
+	order := slices.CompareFunc(first.Paths, second.Paths, slices.Compare)
+	if order != 0 {
+		return order
+	}
+	return strings.Compare(first.Name, second.Name)
 }
 
 func addsIntegration(result transfer.WriteBackResult, changes [][]string) bool {
@@ -614,7 +657,8 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 		// The MCP group is added only to an empty slot, which the integration
 		// conflicts check, and another unit file may hold the empty one.
 		if slices.Equal(change, []string{"mcp"}) ||
-			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) {
+			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) &&
+				f.codexModelProviderHoldsBaseline(current, change) {
 			kept = append(kept, change)
 		} else {
 			outdated = append(outdated, change)
@@ -625,6 +669,25 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 			"started: %s. Start a new learning session to change them.", len(outdated), joinedPaths(outdated))
 	}
 	return kept
+}
+
+// codexModelProviderHoldsBaseline keeps model changes tied to the profile and
+// complete provider configuration that produced the session.
+func (f ManagedConfigFacts) codexModelProviderHoldsBaseline(
+	current *configdecode.TransferDocument, change []string,
+) bool {
+	if f.Agent != "codex" || !slices.Equal(change, []string{"model"}) &&
+		!slices.Equal(change, []string{"review_model"}) {
+		return true
+	}
+	for _, keyPath := range [][]string{
+		{"profile"}, {"profiles"}, {"model_provider"}, {"model_providers"},
+	} {
+		if !f.holdsBaseline(current, keyPath) {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsBaseline reports whether current holds keyPath, absence included, as the
