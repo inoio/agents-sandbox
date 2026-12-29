@@ -1463,9 +1463,9 @@ func TestRunManualStack(t *testing.T) {
 		if fake.hasCall("-F n=41") {
 			t.Errorf("already merged PR was polled in the queue")
 		}
-		// The gate ran only for PR 42 (twice in the preflight and once after the retarget).
-		if !slices.Equal(gate.pullRequests(), []int{42, 42, 42}) {
-			t.Errorf("gate PRs = %v, want [42 42 42]", gate.pullRequests())
+		// The gate ran only for PR 42 (twice in the preflight and twice in the post-retarget recheck).
+		if !slices.Equal(gate.pullRequests(), []int{42, 42, 42, 42}) {
+			t.Errorf("gate PRs = %v, want [42 42 42 42]", gate.pullRequests())
 		}
 	})
 
@@ -1729,6 +1729,10 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 	t.Run("cancellation after retarget restores the base", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		restoreRoute := newRoute(
+			containsArgs("pr edit 42 --base feat-a"),
+			okResult(""),
+		)
 		fake := newMulti([]int{41, 42},
 			baseRoute(42, "feat-a"),
 			branchRoute(41, "feat-a"),
@@ -1740,10 +1744,7 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 				containsArgs("pr edit 42 --base main"),
 				okResult(""),
 			),
-			newRoute(
-				containsArgs("pr edit 42 --base feat-a"),
-				okResult(""),
-			),
+			restoreRoute,
 		)
 		fake.onCall = func(args []string) {
 			if strings.Contains(strings.Join(args, " "), "pr edit 42 --base main") {
@@ -1755,8 +1756,158 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 		result := runEnqueue(ctx, stackOptions(41, 42), fake, gate, nil)
 
 		assertStatus(t, result, 1)
+		if restoreRoute.calls != 1 {
+			t.Errorf(
+				"restore route calls = %d, want 1 (reached after cancel): %v",
+				restoreRoute.calls,
+				fake.joinedCalls(),
+			)
+		}
 		if fake.countCalls("pr edit 42 --base feat-a") != 1 {
 			t.Errorf("base was not restored after cancellation: %v", fake.joinedCalls())
+		}
+		assertNotContains(t, "stderr", result.stderr, "could not restore base")
+	})
+
+	t.Run("enqueue uses the head verified after retarget", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "pre-retarget", "post-retarget"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			queueRoute(42, queuedOpen, mergedQueue),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 0)
+		if fake.hasCall("sha=pre-retarget") {
+			t.Errorf("enqueue submitted the pre-retarget head: %v", fake.joinedCalls())
+		}
+		if !fake.hasCall("sha=post-retarget") {
+			t.Errorf("enqueue did not submit the post-retarget head: %v", fake.joinedCalls())
+		}
+	})
+
+	t.Run("watch failure after retarget restores the base", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42", "b42", "b42"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			checksWatchRoute(42, okResult("pass"), failResult(8, "")),
+			newRoute(
+				containsArgs("pr edit 42 --base feat-a"),
+				okResult(""),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		if !fake.hasCall("pr edit 42 --base feat-a") {
+			t.Errorf("base was not restored after the post-retarget watch failure: %v", fake.joinedCalls())
+		}
+		if fake.hasCall("pulls/42/merge-async") {
+			t.Errorf("upper PR enqueued after its post-retarget watch failed")
+		}
+	})
+
+	t.Run("decision changed after the post-retarget wait restores the base", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42"),
+			decisionRoute(42, "APPROVED", "APPROVED", "CHANGES_REQUESTED"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			newRoute(
+				containsArgs("pr edit 42 --base feat-a"),
+				okResult(""),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "CHANGES_REQUESTED")
+		if !fake.hasCall("pr edit 42 --base feat-a") {
+			t.Errorf("base was not restored after the post-watch decision refusal: %v", fake.joinedCalls())
+		}
+		if fake.hasCall("pulls/42/merge-async") {
+			t.Errorf("upper PR enqueued after the post-watch decision refusal")
+		}
+	})
+
+	t.Run("gate failure after the post-retarget wait restores the base", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42", "b42", "b42"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			newRoute(
+				containsArgs("pr edit 42 --base feat-a"),
+				okResult(""),
+			),
+		)
+		gate := &gateStub{
+			calls: nil,
+			results: func(call int, options prreview.GateOptions) (int, string) {
+				if options.PullRequest == 42 && call >= 5 {
+					return 1, "review-gate: PR #42: fail (no-review)\n"
+				}
+				return 0, ""
+			},
+		}
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "review-gate: PR #42: fail (no-review)")
+		if !fake.hasCall("pr edit 42 --base feat-a") {
+			t.Errorf("base was not restored after the post-watch gate refusal: %v", fake.joinedCalls())
+		}
+		if fake.hasCall("pulls/42/merge-async") {
+			t.Errorf("upper PR enqueued after the post-watch gate refusal")
+		}
+	})
+
+	t.Run("failed retarget edit restores the base", func(t *testing.T) {
+		fake := newMulti([]int{41, 42},
+			baseRoute(42, "feat-a"),
+			branchRoute(41, "feat-a"),
+			branchRoute(42, "feat-b"),
+			headRoute(41, "a41"),
+			headRoute(42, "b42"),
+			queueRoute(41, queuedOpen, mergedQueue),
+			newRoute(
+				containsArgs("pr edit 42 --base main"),
+				failResult(1, "gh: edit failed after applying\n"),
+			),
+			newRoute(
+				containsArgs("pr edit 42 --base feat-a"),
+				okResult(""),
+			),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runEnqueue(context.Background(), stackOptions(41, 42), fake, gate, nil)
+
+		assertStatus(t, result, 1)
+		if !fake.hasCall("pr edit 42 --base feat-a") {
+			t.Errorf("base was not restored after the failed retarget edit: %v", fake.joinedCalls())
+		}
+		if fake.countCalls("pulls/42/merge-async") != 0 {
+			t.Errorf("upper PR enqueued after the failed retarget edit: %v", fake.joinedCalls())
 		}
 	})
 
@@ -1778,6 +1929,9 @@ func TestRunManualStackRetargetRestore(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.stdout, "PR #42: skipping check wait (--force)")
+		if fake.hasCall("pr checks 42") {
+			t.Errorf("check wait ran under --force: %v", fake.joinedCalls())
+		}
 	})
 
 	t.Run("wait failure after retarget restores the base", func(t *testing.T) {

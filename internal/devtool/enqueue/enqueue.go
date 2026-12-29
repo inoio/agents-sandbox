@@ -949,22 +949,33 @@ func (r *runner) retargetRestore(pr int, originalBase string) {
 }
 
 // recheckLanding repeats the landing checks on a retargeted PR's new base:
-// review decision, review gate, conflicts, and required checks.
-func (r *runner) recheckLanding(pr int) bool {
+// review decision, review gate, conflicts, and required checks. It returns the
+// head verified after the wait so the enqueue request submits that commit.
+func (r *runner) recheckLanding(pr int) (string, bool) {
 	if !r.refuseIfChangesRequested(pr) {
-		return false
+		return "", false
 	}
 	if !r.refuseIfUnreviewed(pr) {
-		return false
+		return "", false
 	}
 	if !r.refuseIfConflicted(pr) {
-		return false
+		return "", false
 	}
-	if !r.options.Force {
-		_, ready := r.prepareHead(pr)
-		return ready
+	head, ready := r.prepareHead(pr)
+	if !ready {
+		return "", false
 	}
-	return true
+	if !r.refuseIfChangesRequested(pr) {
+		return "", false
+	}
+	if !r.refuseIfUnreviewed(pr) {
+		return "", false
+	}
+	if head == "" {
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its head commit\n", pr)
+		return "", false
+	}
+	return head, true
 }
 
 func (r *runner) readHeadRefName(pr int) (string, error) {
@@ -1007,13 +1018,16 @@ func (r *runner) landStackMember(pr int, defaultBranch, previousHead string) (st
 	if originalBase != "" {
 		fmt.Fprintf(r.stdout, "enqueue-pr: PR #%d: retargeting from %s to %s\n", pr, originalBase, defaultBranch)
 		if err := r.setBase(pr, defaultBranch, "retargeting to "+defaultBranch+" failed"); err != nil {
-			return "", false
-		}
-		retargeted = true
-		if !r.recheckLanding(pr) {
 			r.retargetRestore(pr, originalBase)
 			return "", false
 		}
+		retargeted = true
+		verifiedHead, ready := r.recheckLanding(pr)
+		if !ready {
+			r.retargetRestore(pr, originalBase)
+			return "", false
+		}
+		head = verifiedHead
 	}
 	headRefName, err := r.readHeadRefName(pr)
 	if err != nil {
