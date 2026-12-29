@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -303,30 +304,15 @@ func (run seedRun) seedStrict(
 	_, statErr := os.Lstat(run.targetDir)
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
-	createdNames, secretRefusal := run.admitSecrets(decl, admitted)
-	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
-	existingCopy := decl.existingCopy
-	if copies := run.existingCopies(policy); len(copies) > 0 {
-		existingCopy = copies[0]
-	}
+	createdNames, secretRefusal := run.admitSecrets(decl, admitted, unit.declared)
+	refusal := run.transferUnitRefusal(admitted, decl, policy)
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
 	case secretRefusal != "":
 		skips.refused = append(skips.refused, secretRefusal)
-	case invalidSecretFile != nil:
-		// A session refuses to start on it, and which declaration wins is
-		// unknown until it is fixed.
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile))
-	case existingCopy != "":
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: the managed config `%s` already exists.", existingCopy))
-	case writesSecrets(admitted) && run.secretFileIsLink():
-		skips.refused = append(skips.refused, fmt.Sprintf(
-			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+
-				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
-				"declare the secrets yourself.", run.secretFile()))
+	case refusal != "":
+		skips.refused = append(skips.refused, refusal)
 	default:
 		outcome, err := run.installTransferred(admitted, &unit, decl.scripts)
 		skips.addInstall(outcome)
@@ -381,6 +367,38 @@ func (run seedRun) seedStrict(
 		ProjectReferenceWarnings: nil,
 	}
 	return result, skips, nil
+}
+
+// transferUnitRefusal returns why the strict transfer unit must be refused
+// before its install, empty when it may install.
+func (run seedRun) transferUnitRefusal(
+	admitted []admittedTransfer, decl declarations, policy transfer.TransferPolicy,
+) string {
+	if violation := projectguard.Violation(); violation != nil {
+		// A guarded read already refused changed bytes; a session would refuse
+		// to start, so do not persist managed config for it.
+		return fmt.Sprintf("Did not copy the transfer unit: %v; fix it and run again.", violation)
+	}
+	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopesWithGroups(run.paths, run.slug))
+	if invalidSecretFile != nil {
+		// A session refuses to start on it, and which declaration wins is
+		// unknown until it is fixed.
+		return fmt.Sprintf("Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile)
+	}
+	existingCopy := decl.existingCopy
+	if copies := run.existingCopies(policy); len(copies) > 0 {
+		existingCopy = copies[0]
+	}
+	if existingCopy != "" {
+		return fmt.Sprintf("Did not copy the transfer unit: the managed config `%s` already exists.", existingCopy)
+	}
+	if writesSecrets(admitted) && run.secretFileIsLink() {
+		return fmt.Sprintf(
+			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+
+				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
+				"declare the secrets yourself.", run.secretFile())
+	}
+	return ""
 }
 
 // seedStrictInstructions copies the instruction files after the unit's install,

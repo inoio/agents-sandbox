@@ -115,7 +115,7 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 // policy is not judged.
 func previewSecrets(paths configpaths.ConfigPaths, opts options.RunOptions) error {
 	env, err := envsecret.LoadEnvAndSecrets(
-		termio.DiscardLogger(), configpaths.ConfigScopes(paths, opts.ConfigSlug), nil,
+		termio.DiscardLogger(), configpaths.ConfigScopesWithGroups(paths, opts.ConfigSlug), nil,
 	)
 	if err != nil || opts.Learn {
 		return err

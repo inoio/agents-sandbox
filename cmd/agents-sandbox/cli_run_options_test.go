@@ -1923,6 +1923,67 @@ func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
 	return prompts[0]
 }
 
+func TestSelectRunnableHooksWarnsOfAGroupOnlyVariable(t *testing.T) {
+	hook := transfer.Hook{Event: "Stop", Matcher: "", Shown: "echo $GROUP_TOKEN", Reason: ""}
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent:              "codex",
+		Runnable:           []transfer.Hook{hook},
+		GroupOnlyVariables: map[transfer.Hook][]string{hook: {"GROUP_TOKEN"}},
+	})
+
+	for _, want := range []string{
+		"  Stop: echo $GROUP_TOKEN\n    reads GROUP_TOKEN, which only a project group of this project supplies",
+		"other projects of this repo get the same hook without it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
+func TestSelectRunnableHooksNamesAGroupOnlyVariableOnlyUnderItsHook(t *testing.T) {
+	groupHook := transfer.Hook{Event: "Stop", Shown: "echo $GROUP_TOKEN"}
+	plainHook := transfer.Hook{Event: "Stop", Shown: "echo done"}
+	offer := firstrun.HookOffer{
+		Agent:              "codex",
+		Runnable:           []transfer.Hook{groupHook, plainHook},
+		GroupOnlyVariables: map[transfer.Hook][]string{groupHook: {"GROUP_TOKEN"}},
+	}
+
+	prompt := hookOfferPrompt(t, offer)
+
+	if count := strings.Count(prompt, "reads GROUP_TOKEN"); count != 1 {
+		t.Errorf("prompt = %q, names GROUP_TOKEN %d times, want once", prompt, count)
+	}
+	if !strings.Contains(prompt, "  Stop: echo $GROUP_TOKEN\n    reads GROUP_TOKEN") {
+		t.Errorf("prompt = %q, want the warning under the hook that reads it", prompt)
+	}
+	if strings.Contains(prompt, "  Stop: echo done\n    reads") {
+		t.Errorf("prompt = %q, group-only warning leaked under the plain hook", prompt)
+	}
+
+	var prompts []string
+	var hookPrompts []string
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn:            answerHooks(&prompts, "c"),
+		ConfirmFn: func(prompt string) bool {
+			hookPrompts = append(hookPrompts, prompt)
+			return true
+		},
+	}
+	chosen, accepted := selectRunnableHooks(ui, offer)
+	if !accepted || len(chosen) != 2 || len(hookPrompts) != 2 {
+		t.Fatalf("accepted = %v, chosen = %v, prompts = %q, want both hooks chosen", accepted, chosen, hookPrompts)
+	}
+	if !strings.Contains(hookPrompts[0], "reads GROUP_TOKEN") {
+		t.Errorf("first hook question = %q, want its group-only warning", hookPrompts[0])
+	}
+	if strings.Contains(hookPrompts[1], "reads GROUP_TOKEN") {
+		t.Errorf("second hook question = %q, must not name the first hook's group-only variable", hookPrompts[1])
+	}
+}
+
 func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:"

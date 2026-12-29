@@ -13,7 +13,7 @@ After slices 1 and 2, group scopes apply to runtime env/secrets/config/agent/hom
 
 ## Foundation
 
-Consumes the approved foundation in [group-shared env and secrets](2026-12-28-group-shared-env-secrets.md) and the readers in [group-shared project config](2026-12-28-group-shared-project-config.md).
+Consumes the approved foundation in [Config paths and scopes](../specs/configuration/config-scopes.md) and the readers in [group-shared project config](2026-12-28-group-shared-project-config.md).
 
 ## Contract
 

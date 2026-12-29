@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher''s config path resolution and scope order - `internal/configpaths` is the one authority for host paths (the `ConfigPaths` seam, home included), and `configpaths.ConfigScopes` is the one ordered list of file-based config dirs (generic user < per-slug user < project) that the launcher config file, env/secret files, `home:` sources, and agent config dirs all derive from.'
-read_if: 'Changing config-scope order or precedence, per-slug user config, host config/home path resolution, `configpaths.ConfigPaths`/`ConfigScopes`, `viperconfig.ConfigLayers`, `envsecret.LoadEnvAndSecrets`, `homeconfig` layer loading, `reprovision.ResolveConfigSource`; or diagnosing a per-slug user file that is silently ignored, or a test that must not touch the real home.'
+description: 'Contract for the launcher''s config path resolution and scope order - `internal/configpaths` is the one authority for host paths (the `ConfigPaths` seam, home and workspace root included), and `configpaths.ConfigScopes`/`ConfigScopesWithGroups` are the ordered file-based config dirs (generic user < group scopes outer to inner < per-slug user < project) that the launcher derives its config inputs from.'
+read_if: 'Changing config-scope order or precedence, project-group env/secrets, per-slug user config, host config/home path resolution, `configpaths.ConfigPaths`/`ConfigScopes`/`ConfigScopesWithGroups`/`WorkspaceRoot`/`ScopeGroup`, `viperconfig.ConfigLayers`, `envsecret.LoadEnvAndSecrets`, `homeconfig` layer loading, `reprovision.ResolveConfigSource`; or diagnosing a per-slug or group config file that is silently ignored, or a test that must not touch the real home.'
 ---
 
 # Config paths and scopes
@@ -9,7 +9,7 @@ read_if: 'Changing config-scope order or precedence, per-slug user config, host 
 
 `internal/configpaths` is the single authority for the **host** paths agents-sandbox resolves. `configpaths.Get()` returns a `ConfigPaths`; production code obtains host paths through it, never by hand-building them. The resolver is also injected below each entry point (image render helpers, `viperconfig`, the prepare/upgrade migrations) so those call sites take a `ConfigPaths` parameter; `Get()` remains the boundary factory and the process-root residue (`state`, `runtime`/`MSBHome`, `homeconfig`) — see `specs/architecture/client-injection.md`.
 
-- Methods cover the tool's XDG dirs (`UserConfigDir`/`UserSlugConfigDir`/`UserCacheDir`/`UserStateDir`/`UserDataDir`), the project config dir and env/secret/Dockerfile paths, `IgnoredWorktreeConfigDir`, and `UserHomeDir() (string, error)` — the host user's home, the root the home-relative agent config and `home:` manifests resolve against.
+- Methods cover the tool's XDG dirs (`UserConfigDir`/`UserSlugConfigDir`/`UserCacheDir`/`UserStateDir`/`UserDataDir`), the project config dir and env/secret/Dockerfile paths, `IgnoredWorktreeConfigDir`, `WorkspaceRoot()`, and `UserHomeDir() (string, error)` — the host user's home, the root the home-relative agent config and `home:` manifests resolve against. `WorkspaceRoot()` returns the host directory the current directory binds at `/workspace` through the injected `WorkspaceRootLocator` (`configpaths.UseWorkspaceRootLocator`; the composition root installs `git.BindRoot`, and the default canonicalizes the CWD), anchored per launch: checkout root, bare root, outside-worktree root, or resolved CWD for a non-repo directory. Its results and group discoveries are cached per locator installation.
 - The per-agent config-dir candidates are resolved by `agent.ConfigDirNames(a) ([]string, error)` (the primary name then each `ConfigDirAliaser` alias), joined under each config scope's agent config dir by `ConfigScope.AgentConfigDir` via `reprovision.absoluteAgentConfigDir` inside `reprovision.ResolveConfigSource`. `agent.validateConfigDirName` is the one guard: it returns an error when a profile's config-dir name is not a single clean path element (`""`, `"."`, `".."`, or one containing a path separator), so a malformed profile fails at the resolution boundary (`reprovision.ResolveConfigSource` / `LoadConfigFilesForHost`) with a message naming the agent, rather than panicking deep inside a path join.
 - `MSBHome()` is a free function (not a method) so the low-level `sandbox/msb` adapter can resolve the private microsandbox home without importing the higher-level runtime package.
 - Config-file discovery (`FindConfigFile`, with `ExtJSONC`/`ExtJSON5`) is a free function here too: the launcher-config and home-manifest loaders both call it, so the extension order and the first-existing-file lookup have one definition and the two loaders cannot silently read different `config.<ext>` files from one directory.
@@ -25,13 +25,13 @@ Under tests `configpaths.Get()` defaults to a fail-fast implementation that pani
 
 `configpaths.ConfigScopes(paths, slug)` is the one list of file-based config dirs, lowest precedence first. It is the single authority for "which config dirs exist, in what order"; no reader owns a copy. The per-slug user dir (`~/.config/agents-sandbox/<repo-slug>/`) is a full configuration scope — a layer in `config paths` — not a launcher-config-file-only dir.
 
-- All file-based inputs read the same ordered scopes with the same precedence: **generic user < per-slug user < project**.
-- One authority for the scope list and its order. Adding a scope or a file input is a one-site change, and a reader cannot carry a stale order because it does not own one.
-- Absent per-slug files change nothing: no new fingerprint, recreate, or restart prompt for an existing project.
+- The full ordered chain is **generic user < group scopes (outer to inner) < per-slug user < project**. `ConfigScopesWithGroups(paths, slug)` includes the group scopes; `ConfigScopes(paths, slug)` stays group-free as the staging split for readers not yet switched to project groups.
+- All file-based inputs share one authority for the scope list and its order. Adding a scope or a file input is a one-site change, and a reader cannot carry a stale order because it does not own one.
+- Absent per-slug or group files change nothing: no new fingerprint, recreate, or restart prompt for an existing project.
 
 Non-goals:
 
-- The project layer's trust gate (`specs/configuration/project-config-trust.md`) is unchanged. The per-slug user dir is in the trusted user layer and is never gated. An unapproved project layer is left out of the scope list itself: `ConfigScopes` omits the project scope when the paths carry no project config dir (`configpaths.WithoutProjectLayer`), so every reader loses it at once.
+- The project layer's trust gate (`specs/configuration/project-config-trust.md`) is unchanged. The per-slug user dir is trusted user-layer config; project-group dirs are approved per group by content (see [Project group scopes](#project-group-scopes)). An unapproved project layer is left out of the scope list itself: `ConfigScopes`/`ConfigScopesWithGroups` omit the project scope when the paths carry no project config dir (`configpaths.WithoutProjectLayer`), so every reader loses it at once while approved group scopes stay.
 - No user-level Dockerfile; the project Dockerfile stays project-only.
 - No new config-file formats or new file-based inputs beyond the existing four.
 - No change to the `config paths` displayed layer names or the relative project row.
@@ -53,6 +53,7 @@ const (
     ScopeGenericUser ScopeKind = iota
     ScopePerSlugUser
     ScopeProject
+    ScopeGroup
 )
 
 // ConfigScope is one ordered layer of file-based config inputs: the base dir and
@@ -66,10 +67,25 @@ type ConfigScope struct {
 Free function over the seam (no new interface method, so the mock stays a mock of host paths):
 
 ```go
-// ConfigScopes returns the file-based config scopes lowest precedence first:
-// generic user, per-slug user (when slug is non-empty), project.
+// ConfigScopes returns the group-free file-based config scopes lowest precedence
+// first: generic user, per-slug user (when slug is non-empty), project.
 func ConfigScopes(paths ConfigPaths, slug string) []ConfigScope
+
+// ConfigScopesWithGroups inserts the discovered ScopeGroup dirs outer to inner
+// between generic user and per-slug user.
+func ConfigScopesWithGroups(paths ConfigPaths, slug string) []ConfigScope
 ```
+
+### Project group scopes
+
+A project group is a directory strictly inside canonical host `$HOME` (never `$HOME` itself) that contains an existing `.agents-sandbox/` directory and is neither a git checkout/worktree root nor inside one. Candidates with a `.git` entry or a bare git-dir marker at or above them (up to home) are excluded, including subdirectories of an outer checkout. A symlinked `.agents-sandbox` must resolve inside home and outside the workspace root.
+
+- **Anchor:** discovery walks the ancestors of `ConfigPaths.WorkspaceRoot()` (from `git.Identity.BindRoot`), not the CWD: a checkout's root, a bare checkout's root, an outside worktree's own root, or the resolved CWD for a non-repo directory. A bare checkout launched from any worktree inside the bare checkout anchors on the bare root, so a group above the bare root applies and the bare root's own `.agents-sandbox` stays project config; an outside worktree inherits only groups above its own location.
+- **Order and layering:** nested groups apply outer to inner, between generic user and per-slug user. `WithoutProjectLayer` drops only the project scope; approved group scopes survive so an unapproved project layer keeps group config.
+- **Trust and approval:** group scopes have their own per-group trust gate separate from project-config approval and are never part of `projecttrust.Compute`, `RootState.project_trust`, or `project_trust` decisions. A group is approved by content keyed by its canonical config dir: `projecttrust.ComputeGroup` projects the group inputs consumed in this slice (`env`, `env.secret`, `env.secret.yaml`, never secret values), `Evaluate` compares it with `LoadGroupApproval`, `ApproveGroup` asks interactively and records `RootState.GroupTrust` (`RootStateSchema` 5), and approved reads are verified through `projectguard` with only the three consumed group files guarded, not the whole directory (a shared directory may also be the generic user config dir). The guard rejects an unapproved group path whose symlink-resolved location leaves the guarded boundary and verifies the guarded files' content by digest; it does not detect a directory identity change that keeps the same paths and digests. Unapproved or changed groups are left out of `ConfigScopesWithGroups` by the CLI-installed `configpaths.WithApprovedGroupDirs` filter (mirroring `WithoutProjectLayer`): applying commands ask interactively or refuse without a terminal, previews warn and leave the group out, and other commands warn and ignore a group whose projection cannot be read. Slices 2/3 extend the projection/gate to every group input and reader (#1564).
+- **Authority:** discovery, boundary checks, ordering, canonical paths, and the approved-group filter live in `configpaths` (leaf package, no internal imports). The resolved group dirs are cached per workspace-root and home pair, and the cache resets when `UseWorkspaceRootLocator` installs a locator. `WithApprovedGroupDirs` wraps paths so `ConfigScopesWithGroups` drops unapproved groups; `WithProjectLayer` clears both wrappers for a fresh gate decision.
+
+Only `envsecret` consumes group scopes for config content at present (via `ConfigScopesWithGroups`); the launch-equivalent env/secret checks read approved groups too: `DeclaredForTransfer` resolves the launch-equivalent winner, but a group winner authorizes no saved per-slug reference because the per-slug target is shared more broadly than the group; the analyser's OpenCode integration check loads the runtime environment; hook-need checks count group-provided variables; and firstrun/run/preview secret validation checks the same group secret files launch reads so the seed does not commit an import that launch rejects. Launcher config, agent config, home/hooks content, config harden and learn/seed config content, and `config paths` continue to read the group-free `ConfigScopes`.
 
 The project scope's `Dir` is the value its readers already use — `ProjectConfigDir()`, absolute in a bare layout and relative to the CWD otherwise — so the env/secret/home readers and the `config paths` display are unchanged. A consumer that needs an absolute path resolves it there with `filepath.Abs`; the agent-candidate resolver, which already renders and stats absolute paths (`ProjectConfigDirAbs`), is the one such boundary.
 
@@ -84,11 +100,11 @@ func (s ConfigScope) AgentConfigDir(name string) string
 
 ### Per-input wiring
 
-- **Launcher config file** — `viperconfig.ConfigLayers` projects `ConfigScopes(paths, slug)` to the three file layers and appends the non-file `env` / `flags` rows. `NewResolver` merges the same scopes.
-- **`home:` sources** — `NewResolver` and `reprovision` both load layers from `ConfigScopes(paths, slug)` dirs, ending the former double spelling.
-- **env files** — `envsecret.LoadEnvAndSecrets` reads each scope's `EnvFile()` in order, merging so later scopes win: generic < per-slug < project.
-- **secret files** — legacy specs for every scope in order, then YAML specs for every scope in order. This preserves the rule that a YAML entry always beats a legacy entry for the same key even across scopes; within a tier, later scopes win. On the session path (`run`, `shell`, and their `--dry-run` previews) a YAML secret file that exists but cannot be parsed is an error naming the file; `envsecret.ValidateSecretFiles` checks it before the identity stage, so the refusal precedes any VM create or reuse. A missing, oversized, or unapproved file still yields no specs. The loader's diagnostics (`envsecret` reading, not the `config harden`/apply writer) carry the file, the kind of failure, and the position where the parser reports one, never file content: the YAML error is built from the parser's stage and mark, not its message, and a malformed legacy line names only its key. The config and analyser readers (`ParseSecretSpecYAML`) keep warning.
-- **agent config dirs** — `reprovision.ResolveConfigSource` builds user candidates from every user scope (`ScopeGenericUser`, `ScopePerSlugUser`) and project candidates from the project scope; the primary/legacy-namespace selection considers all of them. `ConfigSource` carries the ordered user dirs (`UserDirs []string`) plus `ProjectDir`, and `configmerge.BuildMergedOverriding` / `ScanMirror` take an ordered dir list so generic and per-slug snippets/mirrors both merge with the project dir last.
+- **Launcher config file** — `viperconfig.ConfigLayers` projects `ConfigScopes(paths, slug)` to the three file layers and appends the non-file `env` / `flags` rows. `NewResolver` merges the same scopes; group scopes do not yet appear here.
+- **`home:` sources** — `NewResolver` and `reprovision` both load layers from `ConfigScopes(paths, slug)` dirs, ending the former double spelling; group scopes are not yet read here.
+- **env files** — `envsecret.LoadEnvAndSecrets` reads each scope's `EnvFile()` in order, merging so later scopes win: generic < group (outer to inner) < per-slug < project, using `ConfigScopesWithGroups` at the run and preview call sites.
+- **secret files** — legacy specs for every scope in order, then YAML specs for every scope in order (including group scopes). This preserves the rule that a YAML entry always beats a legacy entry for the same key even across scopes; within a tier, later scopes win. The `allow_any_host_dangerous` warning names generic-user-scope and hostless reports; group secrets are not audited by harden until slice 3 (#1555). On the session path (`run`, `shell`, and their `--dry-run` previews) a YAML secret file that exists but cannot be parsed is an error naming the file; `envsecret.ValidateSecretFiles` checks it before the identity stage, so the refusal precedes any VM create or reuse. A missing, oversized, or unapproved file still yields no specs. The loader's diagnostics (`envsecret` reading, not the `config harden`/apply writer) carry the file, the kind of failure, and the position where the parser reports one, never file content: the YAML error is built from the parser's stage and mark, not its message, and a malformed legacy line names only its key. The config and analyser readers (`ParseSecretSpecYAML`) keep warning.
+- **agent config dirs** — `reprovision.ResolveConfigSource` builds user candidates from every user scope (`ScopeGenericUser`, `ScopePerSlugUser`) and project candidates from the project scope (group scopes are not read until the readers switch); the primary/legacy-namespace selection considers all of them. `ConfigSource` carries the ordered user dirs (`UserDirs []string`) plus `ProjectDir`, and `configmerge.BuildMergedOverriding` / `ScanMirror` take an ordered dir list so generic and per-slug snippets/mirrors both merge with the project dir last.
 
 #### Agent config namespace selection
 

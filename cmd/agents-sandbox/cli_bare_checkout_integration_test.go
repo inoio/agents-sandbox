@@ -52,7 +52,9 @@ func setupBareCheckoutFixtures(t *testing.T, args ...string) (*cobra.Command, *t
 func useMainBareCheckoutLocator(t *testing.T) {
 	t.Helper()
 	configpathstest.WithBareCheckoutLocator(t, func(string) (string, string, bool) { return "", "", false })
+	configpathstest.WithWorkspaceRootLocator(t, func(string) (string, bool) { return "", false })
 	installBareCheckoutLocator()
+	installWorkspaceRootLocator()
 }
 
 // TestBuildDockerfileCommandReadsBareRoot asserts that a bare checkout launched
