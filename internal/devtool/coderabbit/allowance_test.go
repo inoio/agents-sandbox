@@ -731,6 +731,97 @@ func TestAllowanceAnchorsAtCheckRunStartedAt(t *testing.T) {
 			t.Fatalf("status = %d result = %+v, want pending anchor at %s", status, result, wantUntil)
 		}
 	})
+
+	t.Run("a trigger inside the lookback counts when its review started inside the hour", func(t *testing.T) {
+		oldTrigger := now.Add(-(23*time.Hour + 45*time.Minute))
+		oldStarted := now.Add(-25 * time.Minute)
+		oldReview := now.Add(-20 * time.Minute)
+		recentTrigger := now.Add(-15 * time.Minute)
+		recentStarted := now.Add(-10 * time.Minute)
+		recentReview := now.Add(-5 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", oldTrigger, "https://example.test/pull/6#old"),
+			coderabbitComment("me", "@coderabbitai review", recentTrigger, "https://example.test/pull/7#new"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", oldReview, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", recentReview, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &oldStarted)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &recentStarted)}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		wantUntil := oldStarted.Add(time.Hour)
+		if status != 3 || !result.Until.Equal(wantUntil) || result.URL != "https://example.test/pull/6#old" {
+			t.Fatalf("status = %d result = %+v, want spent until %s at the old trigger", status, result, wantUntil)
+		}
+	})
+
+	t.Run("a trigger just outside the 24-hour lookback is ignored", func(t *testing.T) {
+		oldTrigger := now.Add(-(24*time.Hour + 10*time.Minute))
+		oldReview := now.Add(-20 * time.Minute)
+		oldStarted := now.Add(-25 * time.Minute)
+		recentTrigger := now.Add(-15 * time.Minute)
+		recentReview := now.Add(-5 * time.Minute)
+		recentStarted := now.Add(-10 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", oldTrigger, "https://example.test/pull/6#old"),
+			coderabbitComment("me", "@coderabbitai review", recentTrigger, "https://example.test/pull/7#new"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", oldReview, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", recentReview, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &oldStarted)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &recentStarted)}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+}
+
+func TestWindowSlots(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour)
+	slots := []trigger{
+		{anchor: cutoff.Add(-time.Second), url: "before"},
+		{anchor: cutoff, url: "at-cutoff"},
+		{anchor: cutoff.Add(time.Second), url: "inside"},
+		{anchor: now, url: "now"},
+		{anchor: now.Add(time.Second), url: "future"},
+	}
+
+	kept := windowSlots(slots, now)
+	got := make([]string, 0, len(kept))
+	for _, slot := range kept {
+		got = append(got, slot.url)
+	}
+	if !slices.Equal(got, []string{"inside", "now"}) {
+		t.Fatalf("windowSlots = %v, want [inside now]", got)
+	}
+}
+
+func TestAllowanceFromTriggersOrdersByAnchor(t *testing.T) {
+	now := allowanceTestNow
+	earlier := trigger{anchor: now.Add(-20 * time.Minute), url: "earlier"}
+	later := trigger{anchor: now.Add(-10 * time.Minute), url: "later"}
+
+	result := allowanceFromTriggers([]trigger{later, earlier})
+	wantUntil := earlier.anchor.Add(time.Hour).UTC()
+	if result.Free || result.URL != earlier.url || !result.Until.Equal(wantUntil) {
+		t.Fatalf("result = %+v, want spent until %s at earlier URL", result, wantUntil)
+	}
+	if single := allowanceFromTriggers([]trigger{later}); !single.Free {
+		t.Fatalf("single = %+v, want free below the trigger limit", single)
+	}
 }
 
 func TestAllowancePoolAndPairing(t *testing.T) {
@@ -1397,6 +1488,58 @@ func TestAllowanceHeadAwarePairing(t *testing.T) {
 		}
 		if len(pending) != 1 || pending[0].url != "b" {
 			t.Errorf("pending = %+v, want b pending", pending)
+		}
+	})
+}
+
+func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour).Unix()
+
+	t.Run("cleared trigger", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-10*time.Minute), diffA),
+		}
+
+		charged, _, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].commit != diffA {
+			t.Fatalf("charged = %+v, want commit %s", charged, diffA)
+		}
+	})
+
+	t.Run("reviewed notice", func(t *testing.T) {
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+		}
+		comments := []gh.IssueComment{
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-55*time.Minute),
+				now.Add(-5*time.Minute),
+			),
+		}
+
+		charged, _, err := pairChargedTriggers(triggers, nil, comments, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].commit != diffA {
+			t.Fatalf("charged = %+v, want commit %s", charged, diffA)
 		}
 	})
 }
@@ -2277,6 +2420,21 @@ func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
 		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
 		if _, ok := errors.AsType[*time.ParseError](err); !ok {
 			t.Fatalf("err = %v, want wrapped time parse error", err)
+		}
+	})
+
+	t.Run("check runs", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/1#c"),
+		}
+		fake.prReviews[1] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+		}
+		fake.checkRunsErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
 		}
 	})
 }

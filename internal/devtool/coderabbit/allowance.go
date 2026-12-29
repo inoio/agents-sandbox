@@ -126,11 +126,13 @@ type trigger struct {
 }
 
 func emptyTrigger() trigger {
+	// gomutants:disable-next-line RETURN_ZERO reason="the explicit empty trigger is the zero value; exhaustruct requires spelling it out"
 	return trigger{
-		at:          time.Time{},
-		url:         "",
-		head:        "",
-		commit:      "",
+		at:     time.Time{},
+		url:    "",
+		head:   "",
+		commit: "",
+		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="non-trigger events ignore the trigger field, so its zero pullRequest is unobservable"
 		pullRequest: 0,
 		pending:     false,
 		anchor:      time.Time{},

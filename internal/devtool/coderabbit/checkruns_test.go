@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,6 +157,52 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		}
 	})
 
+	t.Run("equal trigger times sort by url", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		slots := []trigger{
+			{at: triggerAt, url: "b", commit: commit},
+			{at: triggerAt, url: "a", commit: commit},
+		}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		if resolved[0].url != "a" || resolved[1].url != "b" {
+			t.Fatalf("resolved urls = [%s %s], want [a b]", resolved[0].url, resolved[1].url)
+		}
+	})
+
+	t.Run("charged slot accepts an in-progress check run", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		started := triggerAt.Add(time.Minute)
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "in_progress", "Review in progress", &started)}
+		slots := []trigger{{at: triggerAt, url: "charged", commit: commit}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, started)
+	})
+
+	t.Run("skips a queued run before a completed one", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		queuedAt := triggerAt.Add(time.Minute)
+		completedAt := triggerAt.Add(2 * time.Minute)
+		fake.runs[commit] = []gh.CheckRun{
+			testRun(1, "queued", "Finished", &queuedAt),
+			testRun(2, "completed", "Finished", &completedAt),
+		}
+		slots := []trigger{{at: triggerAt, url: "charged", commit: commit}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, completedAt)
+	})
+
 	t.Run("boundaries at trigger and now are accepted", func(t *testing.T) {
 		fake := newSlotFakeGH()
 		fake.runs[commit] = []gh.CheckRun{
@@ -199,9 +246,14 @@ func TestResolveSlotAnchorsOneToOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveSlotAnchors: %v", err)
 	}
+	orderedURLs := make([]string, 0, len(resolved))
 	byURL := map[string]trigger{}
 	for _, slot := range resolved {
+		orderedURLs = append(orderedURLs, slot.url)
 		byURL[slot.url] = slot
+	}
+	if !slices.Equal(orderedURLs, []string{"first", "second", "third"}) {
+		t.Fatalf("resolved order = %v, want sorted by trigger time", orderedURLs)
 	}
 	assertAnchor(t, byURL["first"].anchor, firstRun)
 	assertAnchor(t, byURL["second"].anchor, secondRun)
@@ -339,6 +391,31 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		assertAnchor(t, pendingResolved[0].anchor, inProgressAt)
 		assertAnchor(t, chargedResolved[0].anchor, pendingResolved[0].anchor)
 	})
+
+	t.Run("caches the PR head across pending slots", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.heads[7] = head
+		firstStarted := triggerAt.Add(time.Minute)
+		secondStarted := triggerAt.Add(2 * time.Minute)
+		fake.runs[head] = []gh.CheckRun{
+			testRun(4, "in_progress", "Review in progress", &firstStarted),
+			testRun(5, "in_progress", "Review in progress", &secondStarted),
+		}
+		slots := []trigger{
+			{at: triggerAt, url: "a", pullRequest: 7, pending: true},
+			{at: triggerAt, url: "b", pullRequest: 7, pending: true},
+		}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		if fake.headCalls[7] != 1 {
+			t.Fatalf("head calls = %d, want 1 cached read", fake.headCalls[7])
+		}
+		assertAnchor(t, resolved[0].anchor, firstStarted)
+		assertAnchor(t, resolved[1].anchor, secondStarted)
+	})
 }
 
 func TestResolveSlotAnchorsErrors(t *testing.T) {
@@ -432,6 +509,188 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 
 		if err == nil || !strings.Contains(err.Error(), "pull request #8 has no head commit") {
 			t.Fatalf("err = %v, want missing head commit", err)
+		}
+	})
+}
+
+func TestCompareTriggerOrder(t *testing.T) {
+	earlier := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	later := earlier.Add(time.Minute)
+	cases := []struct {
+		name        string
+		left, right trigger
+		wantSign    int
+	}{
+		{
+			name:     "earlier time despite later url",
+			left:     trigger{at: earlier, url: "z"},
+			right:    trigger{at: later, url: "a"},
+			wantSign: -1,
+		},
+		{
+			name:     "later time despite earlier url",
+			left:     trigger{at: later, url: "a"},
+			right:    trigger{at: earlier, url: "z"},
+			wantSign: 1,
+		},
+		{
+			name:     "equal time earlier url",
+			left:     trigger{at: earlier, url: "a"},
+			right:    trigger{at: earlier, url: "b"},
+			wantSign: -1,
+		},
+		{
+			name:     "equal time later url",
+			left:     trigger{at: earlier, url: "b"},
+			right:    trigger{at: earlier, url: "a"},
+			wantSign: 1,
+		},
+		{
+			name:     "identical slot",
+			left:     trigger{at: earlier, url: "a"},
+			right:    trigger{at: earlier, url: "a"},
+			wantSign: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := compareTriggerOrder(tc.left, tc.right)
+			switch {
+			case tc.wantSign < 0 && got >= 0:
+				t.Fatalf("compareTriggerOrder = %d, want negative", got)
+			case tc.wantSign > 0 && got <= 0:
+				t.Fatalf("compareTriggerOrder = %d, want positive", got)
+			case tc.wantSign == 0 && got != 0:
+				t.Fatalf("compareTriggerOrder = %d, want zero", got)
+			}
+		})
+	}
+}
+
+func TestSlotAnchorResolverBestRun(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	slotAt := now.Add(-30 * time.Minute)
+	earlier := slotAt.Add(time.Minute)
+	later := slotAt.Add(2 * time.Minute)
+	newResolver := func() *slotAnchorResolver {
+		return &slotAnchorResolver{now: now, used: map[int64]bool{}}
+	}
+
+	t.Run("malformed started_at returns zero values and the error", func(t *testing.T) {
+		bad := "not-a-time"
+		run := testRun(42, "completed", "Finished", nil)
+		run.StartedAt = &bad
+		bestAt, bestID, found, err := newResolver().bestRun(
+			[]gh.CheckRun{run},
+			trigger{at: slotAt, url: "trigger", commit: "c"},
+		)
+		if err == nil {
+			t.Fatal("bestRun err = nil, want error")
+		}
+		if !bestAt.IsZero() || bestID != 0 || found {
+			t.Fatalf("bestRun = (%s, %d, %t), want zero values and found false", bestAt, bestID, found)
+		}
+	})
+
+	t.Run("missing started_at is skipped before a later run", func(t *testing.T) {
+		started := later
+		runs := []gh.CheckRun{
+			testRun(1, "completed", "Finished", nil),
+			testRun(2, "completed", "Finished", &started),
+		}
+		bestAt, bestID, found, err := newResolver().bestRun(
+			runs,
+			trigger{at: time.Time{}, url: "trigger", commit: "c"},
+		)
+		if err != nil {
+			t.Fatalf("bestRun: %v", err)
+		}
+		if !found || bestID != 2 || !bestAt.Equal(started) {
+			t.Fatalf("bestRun = (%s, %d, %t), want (%s, 2, true)", bestAt, bestID, found, started)
+		}
+	})
+
+	t.Run("equal start times choose the lower run id", func(t *testing.T) {
+		runs := []gh.CheckRun{
+			testRun(20, "completed", "Finished", &earlier),
+			testRun(10, "completed", "Finished", &earlier),
+		}
+		bestAt, bestID, found, err := newResolver().bestRun(
+			runs,
+			trigger{at: slotAt, url: "trigger", commit: "c"},
+		)
+		if err != nil {
+			t.Fatalf("bestRun: %v", err)
+		}
+		if !found || bestID != 10 || !bestAt.Equal(earlier) {
+			t.Fatalf("bestRun = (%s, %d, %t), want (%s, 10, true)", bestAt, bestID, found, earlier)
+		}
+	})
+
+	t.Run("equal start times keep the lower id already chosen", func(t *testing.T) {
+		runs := []gh.CheckRun{
+			testRun(10, "completed", "Finished", &earlier),
+			testRun(20, "completed", "Finished", &earlier),
+		}
+		bestAt, bestID, found, err := newResolver().bestRun(
+			runs,
+			trigger{at: slotAt, url: "trigger", commit: "c"},
+		)
+		if err != nil {
+			t.Fatalf("bestRun: %v", err)
+		}
+		if !found || bestID != 10 || !bestAt.Equal(earlier) {
+			t.Fatalf("bestRun = (%s, %d, %t), want (%s, 10, true)", bestAt, bestID, found, earlier)
+		}
+	})
+
+	t.Run("earlier start time wins over a lower id", func(t *testing.T) {
+		runs := []gh.CheckRun{
+			testRun(20, "completed", "Finished", &earlier),
+			testRun(10, "completed", "Finished", &later),
+		}
+		bestAt, bestID, found, err := newResolver().bestRun(
+			runs,
+			trigger{at: slotAt, url: "trigger", commit: "c"},
+		)
+		if err != nil {
+			t.Fatalf("bestRun: %v", err)
+		}
+		if !found || bestID != 20 || !bestAt.Equal(earlier) {
+			t.Fatalf("bestRun = (%s, %d, %t), want (%s, 20, true)", bestAt, bestID, found, earlier)
+		}
+	})
+}
+
+func TestCheckRunStartedAt(t *testing.T) {
+	empty := ""
+	t.Run("nil started_at is absent", func(t *testing.T) {
+		started, ok, err := checkRunStartedAt(gh.CheckRun{ID: 1})
+		if err != nil || ok || !started.IsZero() {
+			t.Fatalf("checkRunStartedAt = (%s, %t, %v), want zero, false, nil", started, ok, err)
+		}
+	})
+
+	t.Run("blank started_at is absent", func(t *testing.T) {
+		run := gh.CheckRun{ID: 2, StartedAt: &empty}
+		started, ok, err := checkRunStartedAt(run)
+		if err != nil || ok || !started.IsZero() {
+			t.Fatalf("checkRunStartedAt = (%s, %t, %v), want zero, false, nil", started, ok, err)
+		}
+	})
+
+	t.Run("malformed started_at wraps the parse error", func(t *testing.T) {
+		bad := "not-a-time"
+		run := gh.CheckRun{ID: 3, StartedAt: &bad}
+		started, ok, err := checkRunStartedAt(run)
+		if err == nil {
+			t.Fatal("checkRunStartedAt err = nil, want error")
+		}
+		if ok || !started.IsZero() {
+			t.Fatalf("checkRunStartedAt = (%s, %t), want zero, false", started, ok)
+		}
+		if _, matched := errors.AsType[*time.ParseError](err); !matched {
+			t.Fatalf("err = %v, want wrapped parse error", err)
 		}
 	})
 }

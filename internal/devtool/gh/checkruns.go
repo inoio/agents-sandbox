@@ -48,8 +48,7 @@ func CheckRuns(ctx context.Context, runner Runner, commit string) ([]CheckRun, e
 			seen[run.ID] = true
 			runs = append(runs, run)
 		}
-		if len(payload.CheckRuns) == 0 ||
-			len(payload.CheckRuns) < checkRunsPageSize ||
+		if len(payload.CheckRuns) < checkRunsPageSize ||
 			len(runs) >= payload.TotalCount {
 			return runs, nil
 		}

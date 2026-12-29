@@ -33,12 +33,7 @@ func resolveSlotAnchors(
 		used:         map[int64]bool{},
 	}
 	ordered := slices.Clone(slots)
-	slices.SortStableFunc(ordered, func(left, right trigger) int {
-		if compared := left.at.Compare(right.at); compared != 0 {
-			return compared
-		}
-		return strings.Compare(left.url, right.url)
-	})
+	slices.SortStableFunc(ordered, compareTriggerOrder)
 	for index := range ordered {
 		slot := &ordered[index]
 		slot.anchor = slot.at
@@ -47,6 +42,13 @@ func resolveSlotAnchors(
 		}
 	}
 	return ordered, nil
+}
+
+func compareTriggerOrder(left, right trigger) int {
+	if compared := left.at.Compare(right.at); compared != 0 {
+		return compared
+	}
+	return strings.Compare(left.url, right.url)
 }
 
 func (r *slotAnchorResolver) resolve(ctx context.Context, slot *trigger) error {
@@ -92,7 +94,7 @@ func (r *slotAnchorResolver) bestRun(
 	runs []gh.CheckRun,
 	slot trigger,
 ) (time.Time, int64, bool, error) {
-	bestID := int64(0)
+	var bestID int64
 	bestAt := time.Time{}
 	found := false
 	for _, run := range runs {
@@ -117,6 +119,7 @@ func (r *slotAnchorResolver) bestRun(
 		if !ok || started.Before(slot.at) || started.After(r.now) {
 			continue
 		}
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="check-run IDs are unique, so <= and < select the same run"
 		if !found || started.Before(bestAt) || (started.Equal(bestAt) && run.ID < bestID) {
 			found = true
 			bestAt = started

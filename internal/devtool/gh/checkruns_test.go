@@ -96,3 +96,29 @@ func TestCheckRunsReadError(t *testing.T) {
 		t.Fatalf("err = %v, want %v", err, wantErr)
 	}
 }
+
+func TestCheckRunsStopsAtTotalCount(t *testing.T) {
+	var calls int
+	runner := RunnerFunc(func(_ context.Context, args ...string) (string, error) {
+		calls++
+		if len(args) != 2 || args[0] != "api" {
+			t.Fatalf("args = %v, want api <path>", args)
+		}
+		if !strings.HasSuffix(args[1], "&page=1") {
+			t.Fatalf("unexpected path: %s", args[1])
+		}
+		var runs []string
+		for id := int64(1); id <= 100; id++ {
+			runs = append(runs, checkRunJSON(id, "2026-12-29T15:21:59Z"))
+		}
+		return `{"total_count":100,"check_runs":[` + strings.Join(runs, ",") + `]}`, nil
+	})
+
+	runs, err := CheckRuns(context.Background(), runner, "abc")
+	if err != nil {
+		t.Fatalf("CheckRuns: %v", err)
+	}
+	if len(runs) != 100 || calls != 1 {
+		t.Fatalf("len(runs) = %d, calls = %d, want 100 runs in one page", len(runs), calls)
+	}
+}
