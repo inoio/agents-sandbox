@@ -2,8 +2,9 @@ package termio_test
 
 import (
 	"errors"
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -26,12 +27,17 @@ func TestBackgroundProgressMapsLevelsAndSuppressesSpinners(t *testing.T) {
 	spin.Stop()
 	spinf.StopError(errors.New("nope"))
 
-	if want := []string{"info msg", "info 1", "verbose msg", "verbose 4"}; !slices.Equal(reporter.VerboseCalls, want) {
-		t.Errorf("VerboseCalls = %v, want %v", reporter.VerboseCalls, want)
+	if diff := cmp.Diff([]string{"info msg", "info 1", "verbose msg", "verbose 4"}, reporter.VerboseCalls); diff != "" {
+		t.Errorf(
+			"VerboseCalls = %v, want %v (-want +got):\n%s",
+			reporter.VerboseCalls,
+			[]string{"info msg", "info 1", "verbose msg", "verbose 4"},
+			diff,
+		)
 	}
 	wantWarn := []string{"warn msg", "warn 2", "error msg: boom", "error 3"}
-	if !slices.Equal(reporter.WarnCalls, wantWarn) {
-		t.Errorf("WarnCalls = %v, want %v", reporter.WarnCalls, wantWarn)
+	if diff := cmp.Diff(wantWarn, reporter.WarnCalls); diff != "" {
+		t.Errorf("WarnCalls = %v, want %v (-want +got):\n%s", reporter.WarnCalls, wantWarn, diff)
 	}
 	if len(reporter.InfoCalls) != 0 {
 		t.Errorf("InfoCalls = %v, want none", reporter.InfoCalls)

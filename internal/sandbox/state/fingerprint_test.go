@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -238,8 +240,8 @@ func TestBuildSecretStateDescribesTheStructureButNeverTheValue(t *testing.T) {
 	want := []string{
 		"GH_TOKEN: hosts api.github.com, github.com; passthrough proxy.example.com; header fields authorization",
 	}
-	if !slices.Equal(st.Entries, want) {
-		t.Errorf("BuildSecretState.Entries = %q, want %q", st.Entries, want)
+	if diff := cmp.Diff(want, []string(st.Entries)); diff != "" {
+		t.Errorf("BuildSecretState.Entries = %q, want %q (-want +got):\n%s", st.Entries, want, diff)
 	}
 	for _, entry := range st.Entries {
 		if strings.Contains(entry, "ghp_supersecret") {
@@ -290,8 +292,8 @@ func TestBuildNetworkState(t *testing.T) {
 	if st.Hash != policy.Fingerprint() {
 		t.Errorf("BuildNetworkState.Hash = %q, want fingerprint %q", st.Hash, policy.Fingerprint())
 	}
-	if !slices.Equal(st.Entries, policy.Describe()) {
-		t.Errorf("BuildNetworkState.Entries = %v, want %v", st.Entries, policy.Describe())
+	if diff := cmp.Diff(policy.Describe(), []string(st.Entries)); diff != "" {
+		t.Errorf("BuildNetworkState.Entries = %v, want %v (-want +got):\n%s", st.Entries, policy.Describe(), diff)
 	}
 }
 
@@ -353,7 +355,7 @@ func TestBuildMountState(t *testing.T) {
 	if st.Hash != mounts.Fingerprint(desired) {
 		t.Errorf("BuildMountState.Hash = %q, want %q", st.Hash, mounts.Fingerprint(desired))
 	}
-	if !slices.Equal(st.Entries, mounts.Describe(desired)) {
-		t.Errorf("BuildMountState.Entries = %v, want %v", st.Entries, mounts.Describe(desired))
+	if diff := cmp.Diff(mounts.Describe(desired), []string(st.Entries)); diff != "" {
+		t.Errorf("BuildMountState.Entries = %v, want %v (-want +got):\n%s", st.Entries, mounts.Describe(desired), diff)
 	}
 }

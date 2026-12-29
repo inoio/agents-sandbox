@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -46,8 +48,8 @@ func TestEnumerateCandidatesFindsSlugWithNoStateDir(t *testing.T) {
 		t.Errorf("Slug = %q, want %q", got.Slug, slug)
 	}
 	wantKeys := []state.Key{{Slug: slug, Agent: "opencode"}}
-	if !slices.Equal(got.Keys, wantKeys) {
-		t.Errorf("Keys = %v, want %v", got.Keys, wantKeys)
+	if diff := cmp.Diff(wantKeys, got.Keys); diff != "" {
+		t.Errorf("Keys = %v, want %v (-want +got):\n%s", got.Keys, wantKeys, diff)
 	}
 }
 
@@ -258,8 +260,8 @@ func TestEnumerateCandidatesAdmitsLauncherOwnedSandboxes(t *testing.T) {
 		gotSlugs = append(gotSlugs, candidate.Slug)
 	}
 	wantSlugs := []string{"legacyproject", "myproject-1mjusbm3wikhb0"}
-	if !slices.Equal(gotSlugs, wantSlugs) {
-		t.Fatalf("candidate slugs = %v, want %v", gotSlugs, wantSlugs)
+	if diff := cmp.Diff(wantSlugs, gotSlugs); diff != "" {
+		t.Fatalf("candidate slugs = %v, want %v (-want +got):\n%s", gotSlugs, wantSlugs, diff)
 	}
 }
 
@@ -315,8 +317,8 @@ func TestEnumerateCandidatesIncludesStateKeysAndModTime(t *testing.T) {
 		t.Fatalf("candidates = %+v, want exactly one", candidates)
 	}
 	got := candidates[0]
-	if !slices.Equal(got.Keys, []state.Key{key}) {
-		t.Errorf("Keys = %v, want %v", got.Keys, []state.Key{key})
+	if diff := cmp.Diff([]state.Key{key}, got.Keys); diff != "" {
+		t.Errorf("Keys = %v, want %v (-want +got):\n%s", got.Keys, []state.Key{key}, diff)
 	}
 	if !got.NewestActivity.Equal(mod) {
 		t.Errorf("NewestActivity = %v, want the state mtime %v", got.NewestActivity, mod)

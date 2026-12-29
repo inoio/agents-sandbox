@@ -1,8 +1,9 @@
 package network
 
 import (
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // The observation overlay is in-memory only: it carries the paths to the CA
@@ -51,8 +52,8 @@ func TestUpstreamCACertsReturnsACopy(t *testing.T) {
 	policy := Policy{}.WithUpstreamCACerts("/ca.pem", "/other.pem")
 
 	got := policy.UpstreamCACerts()
-	if want := []string{"/ca.pem", "/other.pem"}; !slices.Equal(got, want) {
-		t.Fatalf("UpstreamCACerts() = %v, want %v", got, want)
+	if diff := cmp.Diff([]string{"/ca.pem", "/other.pem"}, got); diff != "" {
+		t.Fatalf("UpstreamCACerts() = %v, want %v (-want +got):\n%s", got, []string{"/ca.pem", "/other.pem"}, diff)
 	}
 	got[0] = "/mutated.pem"
 	if again := policy.UpstreamCACerts(); again[0] != "/ca.pem" {
@@ -74,8 +75,13 @@ func TestSpecCarriesUpstreamCACerts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Spec: %v", err)
 	}
-	if want := []string{"/ca.pem", "/other.pem"}; !slices.Equal(spec.UpstreamCACerts, want) {
-		t.Errorf("spec.UpstreamCACerts = %v, want %v", spec.UpstreamCACerts, want)
+	if diff := cmp.Diff([]string{"/ca.pem", "/other.pem"}, spec.UpstreamCACerts); diff != "" {
+		t.Errorf(
+			"spec.UpstreamCACerts = %v, want %v (-want +got):\n%s",
+			spec.UpstreamCACerts,
+			[]string{"/ca.pem", "/other.pem"},
+			diff,
+		)
 	}
 }
 

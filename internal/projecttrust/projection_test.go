@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/configread"
@@ -119,8 +121,8 @@ func TestComputeLauncherConfigIsOneEntryPerKey(t *testing.T) {
 	path := f.write(t, "config.yaml", "network:\n  profile: public\nmemory: 8G\nmounts:\n  /host: /\n")
 	got := inputAt(t, f.compute(t), path, KindLauncherConfig)
 	want := []string{`memory: "8G"`, `mounts./host: "/"`, `network.profile: "public"`}
-	if !slices.Equal(got.Entries, want) {
-		t.Errorf("config entries = %q, want %q", got.Entries, want)
+	if diff := cmp.Diff(want, got.Entries); diff != "" {
+		t.Errorf("config entries = %q, want %q (-want +got):\n%s", got.Entries, want, diff)
 	}
 
 	before := f.compute(t).Digest()
@@ -141,8 +143,8 @@ func TestComputeHomeManifestKeepsTheKeysCase(t *testing.T) {
 	f := newProjectFixture(t)
 	path := f.write(t, "config.yaml", "home:\n  bin/hook.sh: {source: hook.sh, hook: startup, Root: true}\n")
 	got := inputAt(t, f.compute(t), path, KindHomeManifest)
-	if !slices.Equal(got.Entries, []string{`bin/hook.sh ← "hook.sh" hook="startup" root=false`}) {
-		t.Errorf("home entries = %q", got.Entries)
+	if diff := cmp.Diff([]string{`bin/hook.sh ← "hook.sh" hook="startup" root=false`}, got.Entries); diff != "" {
+		t.Errorf("home entries (-want +got):\n%s", diff)
 	}
 	before := f.compute(t).Digest()
 	f.write(t, "config.yaml", "home:\n  bin/hook.sh: {source: hook.sh, hook: startup, root: true}\n")
@@ -796,8 +798,8 @@ func TestManifestEntriesRenderKeepLoginOnlyWhenSet(t *testing.T) {
 		`.codex/auth.json ← "auth.json" hook="" root=false keep-login`,
 		`.rc ← "rc" hook="" root=false`,
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("manifestEntries = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("manifestEntries = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -818,8 +820,8 @@ func TestManifestEntriesRenderDetachedAndOrderOnlyWhenSet(t *testing.T) {
 		`.ordered ← "preload.sh" hook="docker" root=false order=10`,
 		`.unchanged ← "unchanged.sh" hook="docker" root=true`,
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("manifestEntries = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("manifestEntries = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

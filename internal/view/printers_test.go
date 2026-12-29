@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -81,8 +83,8 @@ func TestImagePrinterTruncatesDigestInCellsOnly(t *testing.T) {
 	created := time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC)
 	info := image.Info{Reference: "ref", Digest: full, SizeBytes: &size, CreatedAt: created}
 	cells := ImagePrinter{}.Cells(info)
-	if !slices.Equal(cells, []string{"ref", "sha256:c9b7a85bcbd8", "1 GiB", "2026-08-17 10:42:36"}) {
-		t.Errorf("cells = %q", cells)
+	if diff := cmp.Diff([]string{"ref", "sha256:c9b7a85bcbd8", "1 GiB", "2026-08-17 10:42:36"}, cells); diff != "" {
+		t.Errorf("cells (-want +got):\n%s", diff)
 	}
 	want := `[{"reference":"ref","digest":"` + full + `","size":"1 GiB","created":"2026-08-17 10:42:36"}]`
 	if got := marshal(t, ImagePrinter{}.JSON([]image.Info{info})); got != want {
@@ -129,8 +131,11 @@ func TestVolumePrinterCellsAndJSON(t *testing.T) {
 	created := time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC)
 	info := volume.VolumeInfo{Name: "vol", Kind: "directory", QuotaMiB: &quota, CreatedAt: created}
 	cells := VolumePrinter{}.Cells(info)
-	if !slices.Equal(cells, []string{"vol", "directory", volumeSize("directory", &quota, nil), "2026-08-17 10:42:36"}) {
-		t.Errorf("cells = %q", cells)
+	if diff := cmp.Diff(
+		[]string{"vol", "directory", volumeSize("directory", &quota, nil), "2026-08-17 10:42:36"},
+		cells,
+	); diff != "" {
+		t.Errorf("cells (-want +got):\n%s", diff)
 	}
 	got := marshal(t, VolumePrinter{}.JSON([]volume.VolumeInfo{info}))
 	want := `[{"name":"vol","kind":"directory","size":"` + cells[2] + `","created":"2026-08-17 10:42:36"}]`

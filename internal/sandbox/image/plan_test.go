@@ -17,6 +17,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -139,8 +140,8 @@ func TestPlanImageReportsCurrentInfoWithoutBuilding(t *testing.T) {
 		AgentVersion:         testAgentVersion,
 		GuestHelperSupported: true,
 	}
-	if !reflect.DeepEqual(plan.Current, wantCurrent) {
-		t.Errorf("Current = %+v, want %+v", plan.Current, wantCurrent)
+	if diff := cmp.Diff(wantCurrent, plan.Current); diff != "" {
+		t.Errorf("Current = %+v, want %+v (-want +got):\n%s", plan.Current, wantCurrent, diff)
 	}
 }
 
@@ -280,8 +281,13 @@ func TestPlanImageReportsMissingImageNeedsBuild(t *testing.T) {
 	if plan.HasCurrent {
 		t.Error("HasCurrent = true, want false when the runner image is absent")
 	}
-	if want := []string{"runner image not present locally"}; !slices.Equal(plan.Reasons, want) {
-		t.Errorf("Reasons = %v, want %v", plan.Reasons, want)
+	if diff := cmp.Diff([]string{"runner image not present locally"}, plan.Reasons); diff != "" {
+		t.Errorf(
+			"Reasons = %v, want %v (-want +got):\n%s",
+			plan.Reasons,
+			[]string{"runner image not present locally"},
+			diff,
+		)
 	}
 	if !reflect.DeepEqual(plan.Current, ImageInfo{}) {
 		t.Errorf("Current = %+v, want the zero ImageInfo", plan.Current)

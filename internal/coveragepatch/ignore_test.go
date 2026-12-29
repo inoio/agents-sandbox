@@ -4,8 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 const codecovIgnoreConfig = `
@@ -31,8 +32,8 @@ func TestParseCodecovIgnoreAndMatch(t *testing.T) {
 		"**/testutil/testgit.go",
 		"test/**",
 	}
-	if !slices.Equal(patterns, wantPatterns) {
-		t.Fatalf("patterns = %q, want %q", patterns, wantPatterns)
+	if diff := cmp.Diff(wantPatterns, patterns); diff != "" {
+		t.Fatalf("patterns = %q, want %q (-want +got):\n%s", patterns, wantPatterns, diff)
 	}
 
 	ignored := newIgnorer(patterns)

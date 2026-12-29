@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
@@ -136,8 +138,8 @@ func TestPIProvisionRulesCopyOnlyCredentialFreeFiles(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := slices.Sorted(slices.Values(copied))
-	if !slices.Equal(got, want) {
-		t.Errorf("copied %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("copied %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

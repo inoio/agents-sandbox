@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/term"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -418,8 +419,8 @@ func TestFinishHarnessImageBuildsPrimesTheCacheAfterSuccessfulBuilds(t *testing.
 	if err := finishHarnessImageBuilds(t, "suite-root", make([]error, 3)); err != nil {
 		t.Fatalf("finishHarnessImageBuilds: %v", err)
 	}
-	if !slices.Equal(primed, []string{"suite-root"}) {
-		t.Errorf("primed %v, want [suite-root]", primed)
+	if diff := cmp.Diff([]string{"suite-root"}, primed); diff != "" {
+		t.Errorf("primed (-want +got):\n%s", diff)
 	}
 }
 

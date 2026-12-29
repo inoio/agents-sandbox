@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
 
@@ -46,8 +48,8 @@ func TestWalkVisitsEveryRegularFile(t *testing.T) {
 
 	got := collectRels(t, root, func(string, bool) bool { return true })
 	want := []string{"a.txt", filepath.Join("sub", "b.txt")}
-	if !slices.Equal(got, want) {
-		t.Errorf("visited %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("visited %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 

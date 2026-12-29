@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
@@ -555,8 +556,13 @@ func TestResolveHomeVolumeExistingStateKeepsFingerprints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveHomeVolume: %v", err)
 	}
-	if !reflect.DeepEqual(hs.NetworkState, stored) {
-		t.Errorf("existing fingerprint was overwritten: got %+v, want %+v", hs.NetworkState, stored)
+	if diff := cmp.Diff(stored, hs.NetworkState); diff != "" {
+		t.Errorf(
+			"existing fingerprint was overwritten: got %+v, want %+v (-want +got):\n%s",
+			hs.NetworkState,
+			stored,
+			diff,
+		)
 	}
 }
 

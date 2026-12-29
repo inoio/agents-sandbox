@@ -3,9 +3,10 @@ package journeys
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -132,8 +133,8 @@ func TestRunNetworkPolicyDerivesTheRunsProfile(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := runNetworkPolicy(&Context{Spec: tc.spec})
-			if !slices.Equal(got.Profiles, tc.want) {
-				t.Errorf("runNetworkPolicy(%+v).Profiles = %v, want %v", tc.spec, got.Profiles, tc.want)
+			if diff := cmp.Diff(tc.want, got.Profiles); diff != "" {
+				t.Errorf("runNetworkPolicy(%+v).Profiles (-want +got):\n%s", tc.spec, diff)
 			}
 		})
 	}
@@ -307,8 +308,8 @@ func TestStringsFromSetting(t *testing.T) {
 			if err != nil {
 				t.Fatalf("stringsFromSetting(%v): %v", tc.in, err)
 			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("stringsFromSetting(%v) = %v, want %v", tc.in, got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("stringsFromSetting(%v) (-want +got):\n%s", tc.in, diff)
 			}
 		})
 	}
@@ -331,8 +332,8 @@ func TestScopeNetworkPostureReadsTheAgentsOwnSection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(posture.profiles, []network.Profile{network.ProfileNone}) ||
-		!slices.Equal(posture.egressAllow, []string{"shared.example", "stub.example"}) {
+	if cmp.Diff([]network.Profile{network.ProfileNone}, posture.profiles) != "" ||
+		cmp.Diff([]string{"shared.example", "stub.example"}, posture.egressAllow) != "" {
 		t.Errorf("posture = %+v, want none with shared.example and stub.example", posture)
 	}
 }

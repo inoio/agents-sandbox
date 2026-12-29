@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -186,8 +188,13 @@ func TestRunDockerFlagOverridesConfig(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want explicit flag off", got)
 	}
 	wantWarning := "docker: off (flag); overrides docker: on (config)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -213,8 +220,13 @@ func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
 		t.Errorf("RunOptions.Docker = %+v, want flag-selected compose and docker", got)
 	}
 	wantWarning := "docker-compose: on (flag); overrides docker: off (env)"
-	if !slices.Equal(got.Warnings, []string{wantWarning}) {
-		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	if diff := cmp.Diff([]string{wantWarning}, got.Warnings); diff != "" {
+		t.Errorf(
+			"RunOptions.Docker.Warnings = %q, want %q (-want +got):\n%s",
+			got.Warnings,
+			[]string{wantWarning},
+			diff,
+		)
 	}
 }
 
@@ -2002,8 +2014,8 @@ func TestSelectRunnableHooksOffersAllSomeOrNone(t *testing.T) {
 
 	selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{{Event: "Stop", Shown: "echo"}}})
 
-	if !slices.Equal(keys, []string{"a", "c", "n"}) || defaultKey != "n" {
-		t.Errorf("keys = %q, default = %q", keys, defaultKey)
+	if diff := cmp.Diff([]string{"a", "c", "n"}, keys); diff != "" || defaultKey != "n" {
+		t.Errorf("keys (-want +got):\n%s, default = %q", diff, defaultKey)
 	}
 }
 
@@ -2024,8 +2036,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		NeedsNode: []transfer.Hook{third},
 	})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{first, third}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{first, third}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 	want := []string{
 		"Import this hook?\n  PreToolUse [Bash]: first\n    calls go, which the default sandbox image lacks\n" +
@@ -2035,8 +2047,8 @@ func TestSelectRunnableHooksAsksAboutEachHookWhenChoosing(t *testing.T) {
 		"Import this hook?\n  Stop: third\n" +
 			"    needs node, which the default sandbox image lacks",
 	}
-	if !slices.Equal(ui.ConfirmCalls, want) {
-		t.Errorf("questions = %q, want %q", ui.ConfirmCalls, want)
+	if diff := cmp.Diff(want, ui.ConfirmCalls); diff != "" {
+		t.Errorf("questions = %q, want %q (-want +got):\n%s", ui.ConfirmCalls, want, diff)
 	}
 	if !strings.Contains(prompts[0], "needs node, which the default sandbox image lacks") {
 		t.Errorf("prompt = %q, want the node note in the list too", prompts[0])
@@ -2341,8 +2353,8 @@ func TestSelectRunnableHooksAcceptsASingleChosenHook(t *testing.T) {
 
 	chosen, accepted := selectRunnableHooks(ui, firstrun.HookOffer{Runnable: []transfer.Hook{hook}})
 
-	if !accepted || !slices.Equal(chosen, []transfer.Hook{hook}) {
-		t.Errorf("chosen = %v, accepted = %v", chosen, accepted)
+	if diff := cmp.Diff([]transfer.Hook{hook}, chosen); diff != "" || !accepted {
+		t.Errorf("chosen (-want +got):\n%s, accepted = %v", diff, accepted)
 	}
 }
 

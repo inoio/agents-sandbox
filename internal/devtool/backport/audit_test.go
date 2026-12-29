@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -873,8 +875,8 @@ func TestExpectedPullsDeduplicates(t *testing.T) {
 	for _, pull := range merged {
 		numbers = append(numbers, pull.Number)
 	}
-	if want := []int{7, 8, 11}; !slices.Equal(numbers, want) {
-		t.Fatalf("pull numbers = %v, want %v", numbers, want)
+	if diff := cmp.Diff([]int{7, 8, 11}, numbers); diff != "" {
+		t.Fatalf("pull numbers = %v, want %v (-want +got):\n%s", numbers, []int{7, 8, 11}, diff)
 	}
 }
 
@@ -899,15 +901,20 @@ func TestIssueLabeledPullsSortsReferences(t *testing.T) {
 		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
 	}
 	wantViews := []string{"2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}
-	if !slices.Equal(views, wantViews) {
-		t.Fatalf("view order = %v, want %v", views, wantViews)
+	if diff := cmp.Diff(wantViews, views); diff != "" {
+		t.Fatalf("view order = %v, want %v (-want +got):\n%s", views, wantViews, diff)
 	}
 	var numbers []int
 	for _, pull := range labeled {
 		numbers = append(numbers, pull.Number)
 	}
-	if want := []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; !slices.Equal(numbers, want) {
-		t.Fatalf("labeled numbers = %v, want %v", numbers, want)
+	if diff := cmp.Diff([]int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, numbers); diff != "" {
+		t.Fatalf(
+			"labeled numbers = %v, want %v (-want +got):\n%s",
+			numbers,
+			[]int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+			diff,
+		)
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -492,8 +494,13 @@ func TestWatchReconnectsOnStreamExit(t *testing.T) {
 		if command != guest.HelperPath {
 			t.Errorf("ExecStream command = %q, want %q", command, guest.HelperPath)
 		}
-		if wantArgs := []string{"sse", spec.StreamRequest.URL}; !slices.Equal(args, wantArgs) {
-			t.Errorf("ExecStream args = %v, want %v", args, wantArgs)
+		if diff := cmp.Diff([]string{"sse", spec.StreamRequest.URL}, args); diff != "" {
+			t.Errorf(
+				"ExecStream args = %v, want %v (-want +got):\n%s",
+				args,
+				[]string{"sse", spec.StreamRequest.URL},
+				diff,
+			)
 		}
 		var events []msb.StreamEvent
 		if n == 1 {
@@ -860,8 +867,15 @@ func TestSandboxStreamOpenerDelegatesTypedRequests(t *testing.T) {
 	wantArgs := []string{
 		"sse", "--header", "Authorization: Basic x", "--timeout", "5s", streamRequest.URL,
 	}
-	if streamCmd != guest.HelperPath || !slices.Equal(streamArgs, wantArgs) {
-		t.Errorf("ExecStream got %q %v, want %q %v", streamCmd, streamArgs, guest.HelperPath, wantArgs)
+	if streamCmd != guest.HelperPath || cmp.Diff(wantArgs, streamArgs) != "" {
+		t.Errorf(
+			"ExecStream got %q %v, want %q %v (-want +got):\n%s",
+			streamCmd,
+			streamArgs,
+			guest.HelperPath,
+			wantArgs,
+			cmp.Diff(wantArgs, streamArgs),
+		)
 	}
 
 	payload, err := streams.Do(context.Background(), seedRequest)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -82,8 +83,13 @@ func TestConfigAllowPlaceholderForFromFile(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"model.example"}
-	if got := r.cfg.Secrets.Common.AllowPlaceholderFor; !slices.Equal(got, want) {
-		t.Errorf("Secrets.Common.AllowPlaceholderFor = %v, want %v", got, want)
+	if diff := cmp.Diff(want, r.cfg.Secrets.Common.AllowPlaceholderFor); diff != "" {
+		t.Errorf(
+			"Secrets.Common.AllowPlaceholderFor = %v, want %v (-want +got):\n%s",
+			r.cfg.Secrets.Common.AllowPlaceholderFor,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -1653,8 +1659,8 @@ func TestNetworkTLSBypassFromConfigFile(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"bypass.example", "*.internal.example"}
-	if got := r.cfg.Network.TLSBypass; !slices.Equal(got, want) {
-		t.Fatalf("Network.TLSBypass = %v, want %v", got, want)
+	if diff := cmp.Diff(want, r.cfg.Network.TLSBypass); diff != "" {
+		t.Fatalf("Network.TLSBypass = %v, want %v (-want +got):\n%s", r.cfg.Network.TLSBypass, want, diff)
 	}
 }
 
@@ -1924,8 +1930,13 @@ func TestPortsUnspecifiedPublishFlagKeepsConfig(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"3000", "8080:5173"}
-	if !slices.Equal(r.cfg.Ports, want) {
-		t.Errorf("Ports = %v, want %v (the config values, untouched by the bound flag default)", r.cfg.Ports, want)
+	if diff := cmp.Diff(want, r.cfg.Ports); diff != "" {
+		t.Errorf(
+			"Ports = %v, want %v (the config values, untouched by the bound flag default) (-want +got):\n%s",
+			r.cfg.Ports,
+			want,
+			diff,
+		)
 	}
 }
 
@@ -1967,8 +1978,8 @@ func TestPortsDocumentedExampleLoads(t *testing.T) {
 		t.Fatalf("NewResolver(%q): %v", example, err)
 	}
 	want := []string{"3000", "8080:3000"}
-	if !slices.Equal(r.cfg.Ports, want) {
-		t.Errorf("Ports = %v, want %v", r.cfg.Ports, want)
+	if diff := cmp.Diff(want, r.cfg.Ports); diff != "" {
+		t.Errorf("Ports = %v, want %v (-want +got):\n%s", r.cfg.Ports, want, diff)
 	}
 }
 

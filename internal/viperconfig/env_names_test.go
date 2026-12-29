@@ -1,8 +1,9 @@
 package viperconfig
 
 import (
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestEnvVarNames pins the single canonical environment variable name a caller
@@ -10,8 +11,8 @@ import (
 func TestEnvVarNames(t *testing.T) {
 	got := EnvVarNames("memory")
 	want := []string{"AGENTS_SANDBOX_MEMORY"}
-	if !slices.Equal(got, want) {
-		t.Errorf("EnvVarNames(memory) = %v; want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("EnvVarNames(memory) = %v; want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -19,7 +20,7 @@ func TestEnvVarNames(t *testing.T) {
 func TestEnvVarNamesDottedKey(t *testing.T) {
 	got := EnvVarNames("network.profile")
 	want := []string{"AGENTS_SANDBOX_NETWORK_PROFILE"}
-	if !slices.Equal(got, want) {
-		t.Errorf("EnvVarNames(network.profile) = %v; want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("EnvVarNames(network.profile) = %v; want %v (-want +got):\n%s", got, want, diff)
 	}
 }

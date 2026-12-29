@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -294,8 +296,8 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 			"--title", "Backport #7 to 0.1",
 			"--body", "first\nsecond\nBackport of #7.\nPart of #42.",
 		}
-		if !slices.Equal(create, wantArgs) {
-			t.Fatalf("gh create args = %v, want %v", create, wantArgs)
+		if diff := cmp.Diff(wantArgs, create); diff != "" {
+			t.Fatalf("gh create args = %v, want %v (-want +got):\n%s", create, wantArgs, diff)
 		}
 	})
 

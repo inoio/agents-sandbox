@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -595,11 +596,16 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	}
 
 	want := []string{"begin", "prepare", "set-credentials", "baseline", "finish", "stop"}
-	if !slices.Equal(events, want) {
-		t.Errorf("learn event order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("learn event order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
-	if want := []msb.SecretEntry{secret}; !reflect.DeepEqual(fakeLearn.secrets, want) {
-		t.Errorf("learn credentials = %+v, want %+v", fakeLearn.secrets, want)
+	if diff := cmp.Diff([]msb.SecretEntry{secret}, fakeLearn.secrets); diff != "" {
+		t.Errorf(
+			"learn credentials = %+v, want %+v (-want +got):\n%s",
+			fakeLearn.secrets,
+			[]msb.SecretEntry{secret},
+			diff,
+		)
 	}
 }
 
@@ -638,11 +644,16 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 	}
 
 	want := []string{"prepare", "baseline", "managed-baseline", "finish", "stop"}
-	if !slices.Equal(events, want) {
-		t.Errorf("learn event order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("learn event order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
-	if !reflect.DeepEqual(fakeLearn.managedBaseline, launcherFiles) {
-		t.Errorf("managed baseline = %q, want the launcher's home files %q", fakeLearn.managedBaseline, launcherFiles)
+	if diff := cmp.Diff(launcherFiles, fakeLearn.managedBaseline); diff != "" {
+		t.Errorf(
+			"managed baseline = %q, want the launcher's home files %q (-want +got):\n%s",
+			fakeLearn.managedBaseline,
+			launcherFiles,
+			diff,
+		)
 	}
 	if fakeLearn.baselineGeneration != 7 {
 		t.Errorf("baseline generation = %d, want the prepared session's 7", fakeLearn.baselineGeneration)
@@ -3814,8 +3825,8 @@ func TestRunReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	want := []string{"prepare", "release-keepalive", "attach"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -3853,8 +3864,8 @@ func TestShellReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		t.Fatalf("Shell: %v", err)
 	}
 	want := []string{"prepare", "release-keepalive", "attach"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -3892,8 +3903,8 @@ func TestRunServeOnlyReleasesStartupKeepAliveBeforeServeKeeper(t *testing.T) {
 		t.Fatalf("Run serve-only = %v, want ExitError code 0", err)
 	}
 	want := []string{"prepare", "release-keepalive", "serve-keeper"}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 

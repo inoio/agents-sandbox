@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
@@ -67,8 +69,8 @@ func TestMergeEnvMapsProjectOverridesUser(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	got := MergeEnvMaps(BuildEnvMap(userFile, &ui), BuildEnvMap(projectFile, &ui))
 	want := map[string]string{"FOO": "project", "BAR": "user"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -168,8 +170,8 @@ func TestLoadEnvAndSecretsMergesUserAndProject(t *testing.T) {
 	}
 
 	wantEnv := map[string]string{"A": "user", "B": "project", "SHARED": "project"}
-	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
-		t.Errorf("env = %#v, want %#v", loaded.Vars, wantEnv)
+	if diff := cmp.Diff(wantEnv, loaded.Vars); diff != "" {
+		t.Errorf("env = %#v, want %#v (-want +got):\n%s", loaded.Vars, wantEnv, diff)
 	}
 
 	secrets := loaded.Secrets
@@ -360,8 +362,8 @@ func TestLoadEnvAndSecretsPerSlugPrecedence(t *testing.T) {
 		"B":      "slug",
 		"C":      "project",
 	}
-	if !reflect.DeepEqual(loaded.Vars, wantEnv) {
-		t.Errorf("env = %#v, want %#v", loaded.Vars, wantEnv)
+	if diff := cmp.Diff(wantEnv, loaded.Vars); diff != "" {
+		t.Errorf("env = %#v, want %#v (-want +got):\n%s", loaded.Vars, wantEnv, diff)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1074,8 +1075,8 @@ func TestPlanRemovalScopesAdoptionClaimsToAgent(t *testing.T) {
 	if want := []string{legacyPi + "/pi"}; !slices.Equal(plan.AdoptionClaims, want) {
 		t.Errorf("AdoptionClaims = %v, want %v", plan.AdoptionClaims, want)
 	}
-	if want := []string{piVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("Volumes = %v, want %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{piVolume}, plan.Volumes); diff != "" {
+		t.Errorf("Volumes = %v, want %v (-want +got):\n%s", plan.Volumes, []string{piVolume}, diff)
 	}
 
 	if err := plan.Execute(context.Background(), false, false, &testUI); err != nil {
@@ -1235,8 +1236,13 @@ func TestPlanRemovalScopesVolumesByAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
-	if want := []string{ownedVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("plan.Volumes = %v, want only the scoped agent's volume %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{ownedVolume}, plan.Volumes); diff != "" {
+		t.Errorf(
+			"plan.Volumes = %v, want only the scoped agent's volume %v (-want +got):\n%s",
+			plan.Volumes,
+			[]string{ownedVolume},
+			diff,
+		)
 	}
 }
 
@@ -1258,8 +1264,8 @@ func TestStateFileExistsMissingStateIsAbsent(t *testing.T) {
 // in stable sorted order rather than map-iteration order.
 func TestSortedStringsOrdersLexicographically(t *testing.T) {
 	got := sortedStrings(map[string]struct{}{"c": {}, "a": {}, "b": {}})
-	if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
-		t.Errorf("sortedStrings = %v, want %v", got, want)
+	if diff := cmp.Diff([]string{"a", "b", "c"}, got); diff != "" {
+		t.Errorf("sortedStrings = %v, want %v (-want +got):\n%s", got, []string{"a", "b", "c"}, diff)
 	}
 }
 
@@ -1322,14 +1328,14 @@ func TestPlanRemovalContinuesPastForeignAndBlockedArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanRemoval: %v", err)
 	}
-	if want := []string{ownedVolume}; !slices.Equal(plan.Volumes, want) {
-		t.Errorf("plan.Volumes = %v, want %v", plan.Volumes, want)
+	if diff := cmp.Diff([]string{ownedVolume}, plan.Volumes); diff != "" {
+		t.Errorf("plan.Volumes = %v, want %v (-want +got):\n%s", plan.Volumes, []string{ownedVolume}, diff)
 	}
-	if want := []string{ownedImage}; !slices.Equal(plan.Images, want) {
-		t.Errorf("plan.Images = %v, want %v", plan.Images, want)
+	if diff := cmp.Diff([]string{ownedImage}, plan.Images); diff != "" {
+		t.Errorf("plan.Images = %v, want %v (-want +got):\n%s", plan.Images, []string{ownedImage}, diff)
 	}
-	if want := []string{ownedSandbox}; !slices.Equal(plan.Sandboxes, want) {
-		t.Errorf("plan.Sandboxes = %v, want %v", plan.Sandboxes, want)
+	if diff := cmp.Diff([]string{ownedSandbox}, plan.Sandboxes); diff != "" {
+		t.Errorf("plan.Sandboxes = %v, want %v (-want +got):\n%s", plan.Sandboxes, []string{ownedSandbox}, diff)
 	}
 }
 
@@ -2057,8 +2063,8 @@ func TestExecuteTakesTheProjectVMLocksInSortedOrder(t *testing.T) {
 	if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !slices.Equal(order, []string{aName, bName}) {
-		t.Errorf("lock order = %v, want the sorted keys %v", order, []string{aName, bName})
+	if diff := cmp.Diff([]string{aName, bName}, order); diff != "" {
+		t.Errorf("lock order = %v, want the sorted keys %v (-want +got):\n%s", order, []string{aName, bName}, diff)
 	}
 }
 
@@ -2365,8 +2371,13 @@ func TestExecuteDestroyRegionPins(t *testing.T) {
 		}
 		want := []string{legacyName, plainName}
 		rereads := reads[len(reads)/2:]
-		if !slices.Equal(rereads, want) {
-			t.Errorf("re-read order = %v, want the stable key order %v, not the plan's name order", rereads, want)
+		if diff := cmp.Diff(want, rereads); diff != "" {
+			t.Errorf(
+				"re-read order = %v, want the stable key order %v, not the plan's name order (-want +got):\n%s",
+				rereads,
+				want,
+				diff,
+			)
 		}
 	})
 

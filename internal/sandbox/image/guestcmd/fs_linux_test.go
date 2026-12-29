@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func stubLinuxChownSeams(
@@ -71,8 +73,8 @@ func TestChownRecursiveWalksPinnedDescriptorsWithoutFollowingSymlinks(t *testing
 		t.Errorf("directory chowns = %d, want root and sub", len(directories))
 	}
 	sort.Strings(entries)
-	if want := []string{"file", "link"}; !slices.Equal(entries, want) {
-		t.Errorf("entry chowns = %v, want %v", entries, want)
+	if diff := cmp.Diff([]string{"file", "link"}, entries); diff != "" {
+		t.Errorf("entry chowns = %v, want %v (-want +got):\n%s", entries, []string{"file", "link"}, diff)
 	}
 }
 
@@ -383,8 +385,8 @@ func TestSortEntriesByNameOrdersAscending(t *testing.T) {
 		for index, entry := range entries {
 			got[index] = entry.Name()
 		}
-		if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
-			t.Errorf("sortEntriesByName(%v) = %v, want %v", order, got, want)
+		if diff := cmp.Diff([]string{"a", "b", "c"}, got); diff != "" {
+			t.Errorf("sortEntriesByName(%v) = %v, want %v (-want +got):\n%s", order, got, []string{"a", "b", "c"}, diff)
 		}
 	}
 }

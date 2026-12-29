@@ -5,9 +5,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -26,8 +27,8 @@ func TestClaudeCodeStubEnvPointsTheMessagesEndpointAtTheStub(t *testing.T) {
 		env["ANTHROPIC_AUTH_TOKEN"] == "" {
 		t.Errorf("env = %v, want the stub's base URL, a token, and its main and small models", env)
 	}
-	if !slices.Equal(claudeCodeHarness.Drive.LaunchArgs, []string{"--permission-mode", "acceptEdits"}) {
-		t.Errorf("LaunchArgs = %v, want acceptEdits so Write runs without a prompt", claudeCodeHarness.Drive.LaunchArgs)
+	if diff := cmp.Diff([]string{"--permission-mode", "acceptEdits"}, claudeCodeHarness.Drive.LaunchArgs); diff != "" {
+		t.Errorf("LaunchArgs (-want +got):\n%s (want acceptEdits so Write runs without a prompt)", diff)
 	}
 }
 

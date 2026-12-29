@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	"github.com/moby/moby/client"
 
 	configpathstest "github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -308,8 +309,8 @@ func TestRefreshReloadsEachRef(t *testing.T) {
 	if !slices.Equal(savedImageIDs, []string{wantImageID, wantImageID}) {
 		t.Errorf("saved Docker images = %v, want the inspected image id %q per ref", savedImageIDs, wantImageID)
 	}
-	if !slices.Equal(report.Reloaded, []string{contentRef, nameRef}) {
-		t.Errorf("report.Reloaded = %v", report.Reloaded)
+	if diff := cmp.Diff([]string{contentRef, nameRef}, report.Reloaded); diff != "" {
+		t.Errorf("report.Reloaded (-want +got):\n%s", diff)
 	}
 	if len(report.Removed) != 0 || len(report.Failed) != 0 {
 		t.Errorf("unexpected removed/failed: %+v", report)
@@ -352,11 +353,11 @@ func TestRefreshRemovesWhenDockerImageGone(t *testing.T) {
 	if loaded {
 		t.Error("a not-found Docker image must not be reloaded")
 	}
-	if !slices.Equal(removedRefs, []string{ref}) || !forced {
-		t.Errorf("removed refs = %v (force=%v), want [%s] force=true", removedRefs, forced, ref)
+	if diff := cmp.Diff([]string{ref}, removedRefs); diff != "" || !forced {
+		t.Errorf("removed refs (-want +got):\n%s (force=%v, want true)", diff, forced)
 	}
-	if !slices.Equal(report.Removed, []string{ref}) {
-		t.Errorf("report.Removed = %v", report.Removed)
+	if diff := cmp.Diff([]string{ref}, report.Removed); diff != "" {
+		t.Errorf("report.Removed (-want +got):\n%s", diff)
 	}
 	if len(report.Reloaded) != 0 || len(report.Failed) != 0 {
 		t.Errorf("unexpected reloaded/failed: %+v", report)
@@ -432,8 +433,8 @@ func TestRefreshRecordsFailedOnSaveError(t *testing.T) {
 	if loaded {
 		t.Error("a failed save must not reach the load")
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) || len(report.Reloaded) != 0 {
-		t.Errorf("report = %+v, want failed=[%s]", report, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report)); diff != "" || len(report.Reloaded) != 0 {
+		t.Errorf("failed refs (-want +got):\n%s (report=%+v, want failed=[%s])", diff, report, ref)
 	}
 	if cause := failureCause(report, ref); cause != "cannot export image" {
 		t.Errorf("failure cause = %q, want the save error %q", cause, "cannot export image")
@@ -462,8 +463,8 @@ func TestRefreshRecordsFailedOnLoadError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refreshRunnerImages: %v", err)
 	}
-	if !slices.Equal(failedRefs(report), []string{ref}) || len(report.Reloaded) != 0 {
-		t.Errorf("report = %+v, want failed=[%s]", report, ref)
+	if diff := cmp.Diff([]string{ref}, failedRefs(report)); diff != "" || len(report.Reloaded) != 0 {
+		t.Errorf("failed refs (-want +got):\n%s (report=%+v, want failed=[%s])", diff, report, ref)
 	}
 	if cause := failureCause(report, ref); cause != "cannot load image" {
 		t.Errorf("failure cause = %q, want the load error %q", cause, "cannot load image")

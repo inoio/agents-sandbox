@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
@@ -269,8 +271,8 @@ func TestProxyDescribe(t *testing.T) {
 		"proxy-username: u",
 		"proxy-password-env: PW",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

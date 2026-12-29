@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -225,8 +225,8 @@ func TestOfferUnfinishedAsks(t *testing.T) {
 					t.Errorf("prompt = %q, want it to contain %q", prompt, want)
 				}
 			}
-			if !slices.Equal(keys, []string{UnfinishedContinue, UnfinishedLater, UnfinishedDiscard}) {
-				t.Errorf("choices = %v", keys)
+			if diff := cmp.Diff([]string{UnfinishedContinue, UnfinishedLater, UnfinishedDiscard}, keys); diff != "" {
+				t.Errorf("choices (-want +got):\n%s", diff)
 			}
 			if _, found, _ := ReadSession(k); found != tc.wantRecord {
 				t.Errorf("record kept = %v, want %v", found, tc.wantRecord)

@@ -1,10 +1,11 @@
 package network
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -89,8 +90,8 @@ func TestSpecComposableProfiles(t *testing.T) {
 		msb.NetworkProfilePrivate,
 		msb.NetworkProfileHost,
 	}
-	if !slices.Equal(spec.Profiles, want) {
-		t.Fatalf("Spec.Profiles = %v, want deduped %v", spec.Profiles, want)
+	if diff := cmp.Diff(want, spec.Profiles); diff != "" {
+		t.Fatalf("Spec.Profiles = %v, want deduped %v (-want +got):\n%s", spec.Profiles, want, diff)
 	}
 }
 
@@ -132,8 +133,8 @@ func TestSpecDNSServersNormalized(t *testing.T) {
 		t.Fatalf("Spec: %v", err)
 	}
 	want := []string{"1.1.1.1:53", "8.8.8.8:5353"}
-	if !slices.Equal(spec.DNSServers, want) {
-		t.Fatalf("DNSServers = %v, want %v", spec.DNSServers, want)
+	if diff := cmp.Diff(want, spec.DNSServers); diff != "" {
+		t.Fatalf("DNSServers = %v, want %v (-want +got):\n%s", spec.DNSServers, want, diff)
 	}
 }
 
@@ -331,8 +332,13 @@ func TestObserveIsNotFingerprintedOrProjected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("withObserve.Spec: %v", err)
 	}
-	if !reflect.DeepEqual(baseSpec, observeSpec) {
-		t.Errorf("toggling network.observe changed the SDK spec:\n base %+v\nobserve %+v", baseSpec, observeSpec)
+	if diff := cmp.Diff(observeSpec, baseSpec); diff != "" {
+		t.Errorf(
+			"toggling network.observe changed the SDK spec:\n base %+v\nobserve %+v (-want +got):\n%s",
+			baseSpec,
+			observeSpec,
+			diff,
+		)
 	}
 }
 
@@ -606,8 +612,8 @@ func TestDescribeNormalizesTLSInterception(t *testing.T) {
 		TLSBypass:    []string{" a.example.com "},
 	}).Describe()
 	want := []string{"profile: none", "intercept-tls: off", "tls-bypass: a.example.com"}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -648,8 +654,8 @@ func TestDescribeListsTheEffectivePolicyEntries(t *testing.T) {
 		"egress-deny: 10.0.0.0/8",
 		"dns-server: 1.1.1.1:53",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -669,8 +675,8 @@ func TestDescribeNormalizesProxy(t *testing.T) {
 		Address:  " 10.0.0.1:1080 ",
 	}}).Describe()
 	want := []string{"profile: none", "proxy: socks5://10.0.0.1:1080"}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

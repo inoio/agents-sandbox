@@ -7,13 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -2007,8 +2007,8 @@ func TestAvailableAgentUpgradeReturnsCandidateWithoutOffering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*hs, seed) {
-		t.Errorf("HomeState = %+v, want unchanged %+v", *hs, seed)
+	if diff := cmp.Diff(seed, *hs); diff != "" {
+		t.Errorf("HomeState = %+v, want unchanged %+v (-want +got):\n%s", *hs, seed, diff)
 	}
 }
 

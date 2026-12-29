@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -23,8 +25,8 @@ func TestNoCoreutilsCustomBaseJourneyUsesTheNoCoreutilsFixture(t *testing.T) {
 	if !bytes.Equal(noCoreutilsJourney.ProjectDockerfile, driver.NoCoreutilsProjectDockerfile) {
 		t.Error("no-coreutils journey does not use the no-coreutils fixture")
 	}
-	if !slices.Equal(noCoreutilsJourney.Harnesses, []string{opencode2AgentName}) {
-		t.Errorf("harnesses = %v, want opencode2", noCoreutilsJourney.Harnesses)
+	if diff := cmp.Diff([]string{opencode2AgentName}, noCoreutilsJourney.Harnesses); diff != "" {
+		t.Errorf("harnesses (-want +got):\n%s", diff)
 	}
 	for index, step := range noCoreutilsJourney.Steps {
 		if strings.TrimSpace(step.Name) == "" || step.Keyword == "" || step.Run == nil {

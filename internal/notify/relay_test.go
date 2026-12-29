@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestRelayDeliversWhatTheGuestSent(t *testing.T) {
@@ -102,8 +104,8 @@ func TestRelayShowsHookEventsAsTheTriggersSay(t *testing.T) {
 			if testCase.title != "" {
 				want = [][2]string{{testCase.title, testCase.body}}
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("shown %q, want %q", got, want)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("shown %q, want %q (-want +got):\n%s", got, want, diff)
 			}
 		})
 	}

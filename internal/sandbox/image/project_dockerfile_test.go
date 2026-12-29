@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 )
 
@@ -771,8 +773,8 @@ func TestDockerDiagnostic(t *testing.T) {
 			if source != tc.wantSource {
 				t.Errorf("source = %q, want %q", source, tc.wantSource)
 			}
-			if !slices.Equal(messages, tc.wantMessages) {
-				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			if diff := cmp.Diff(tc.wantMessages, messages); diff != "" {
+				t.Errorf("messages = %v, want %v (-want +got):\n%s", messages, tc.wantMessages, diff)
 			}
 		})
 	}
@@ -848,8 +850,8 @@ func TestComposeDiagnostic(t *testing.T) {
 			if source != tc.wantSource {
 				t.Errorf("source = %q, want %q", source, tc.wantSource)
 			}
-			if !slices.Equal(messages, tc.wantMessages) {
-				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			if diff := cmp.Diff(tc.wantMessages, messages); diff != "" {
+				t.Errorf("messages = %v, want %v (-want +got):\n%s", messages, tc.wantMessages, diff)
 			}
 		})
 	}

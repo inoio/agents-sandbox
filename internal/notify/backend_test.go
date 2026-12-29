@@ -4,9 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestNewBackendActiveConfigs(t *testing.T) {
@@ -81,8 +82,8 @@ func TestBuildDesktopCommandDarwin(t *testing.T) {
 		"-e",
 		`display notification "Bo\"dy\\" with title "Ti\"tle\\"`,
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("osascript args mismatch:\n got: %#v\nwant: %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("osascript args mismatch:\n got: %#v\nwant: %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -99,8 +100,8 @@ func TestBuildDesktopCommandLinux(t *testing.T) {
 	buildDesktopCommand("linux", `a"b\c`, "plain body")
 
 	want := []string{"notify-send", "--", `a"b\c`, "plain body"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("notify-send args mismatch:\n got: %#v\nwant: %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("notify-send args mismatch:\n got: %#v\nwant: %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -314,8 +315,8 @@ func TestLinuxBodyKeepsBackslashesFromBeingExpanded(t *testing.T) {
 	buildDesktopCommand("linux", `\074t`, `\074a\076`)
 
 	want := []string{"notify-send", "--", `\074t`, `\\074a\\076`}
-	if !reflect.DeepEqual(fake.got, want) {
-		t.Errorf("args = %q, want %q", fake.got, want)
+	if diff := cmp.Diff(want, fake.got); diff != "" {
+		t.Errorf("args = %q, want %q (-want +got):\n%s", fake.got, want, diff)
 	}
 }
 

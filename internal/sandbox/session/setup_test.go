@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/opener"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -27,8 +29,8 @@ func TestCommandSetupCloseRunsCleanupsInReverseOrder(t *testing.T) {
 	}
 	setup.Close()
 	want := []string{"notify-stop", "session-cleanup", "before-prepare"}
-	if !slices.Equal(events, want) {
-		t.Errorf("cleanups = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("cleanups = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -91,8 +93,8 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 	}
 	setup.Close()
 	want := []string{"host-opener-stop", "host-notifier-stop", "notify-stop", "session-cleanup", "learn-close"}
-	if !slices.Equal(events, want) {
-		t.Errorf("teardown order = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("teardown order = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 
@@ -140,8 +142,8 @@ func TestSetupCommandBetweenErrorRunsCleanupsAndNotDone(t *testing.T) {
 	if done || setup != nil {
 		t.Errorf("setupCommand on between error = (%v, done=%v), want (nil, false)", setup, done)
 	}
-	if want := []string{"session-cleanup", "learn-close"}; !slices.Equal(events, want) {
-		t.Errorf("cleanups = %v, want %v", events, want)
+	if diff := cmp.Diff([]string{"session-cleanup", "learn-close"}, events); diff != "" {
+		t.Errorf("cleanups = %v, want %v (-want +got):\n%s", events, []string{"session-cleanup", "learn-close"}, diff)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -57,8 +58,8 @@ func backgroundPlan(t *testing.T, a agent.Agent) ImagePlan {
 
 func assertPendingMarker(t *testing.T, got, want state.PendingImage) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("pending marker = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("pending marker = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -799,8 +800,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Errorf("ImageRemove context error = %v, want the cleanup to outlive cancellation", removeCtxErr)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want %+v", msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf("RemovedImages = %+v, want %+v (-want +got):\n%s", msbClient.RemovedImages, wantRemoved, diff)
 		}
 		if reporterContains(reporter, "could not remove incomplete image") {
 			t.Errorf("reporter warnings = %v, want no removal warning when cleanup succeeded", reporter.WarnCalls)
@@ -855,9 +856,13 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap %v", err, loadErr)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want only the new content ref %+v",
-				msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf(
+				"RemovedImages = %+v, want only the new content ref %+v (-want +got):\n%s",
+				msbClient.RemovedImages,
+				wantRemoved,
+				diff,
+			)
 		}
 		if marker := readPendingImage(t, key); marker.Status != state.PendingImageStatusBuilt {
 			t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
@@ -951,8 +956,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want %+v", msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf("RemovedImages = %+v, want %+v (-want +got):\n%s", msbClient.RemovedImages, wantRemoved, diff)
 		}
 		if !reporterContains(reporter, "remove failed") {
 			t.Errorf("reporter output = (warn %v, verbose %v), want the removal failure reported",

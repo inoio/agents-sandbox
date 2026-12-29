@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func runHTTPForTest(t *testing.T, stdin io.Reader, args ...string) (int, string, string) {
@@ -1888,9 +1890,9 @@ func TestCopyResponseBodyBufferSizeReadsAndErrorPaths(t *testing.T) {
 	if err := copyResponseBody(zeroReadWriter, &zeroReadThenReader{rest: strings.NewReader("ab")}); err != nil {
 		t.Fatalf("copyResponseBody zero read: %v", err)
 	}
-	if zeroReadWriter.buf.String() != "ab" || !slices.Equal(zeroReadWriter.writes, []int{2}) {
-		t.Errorf("zero-read copy writes = %v content = %q, want [2] ab",
-			zeroReadWriter.writes, zeroReadWriter.buf.String())
+	if zeroReadWriter.buf.String() != "ab" || cmp.Diff([]int{2}, zeroReadWriter.writes) != "" {
+		t.Errorf("zero-read copy writes = %v content = %q, want [2] ab (-want +got):\n%s",
+			zeroReadWriter.writes, zeroReadWriter.buf.String(), cmp.Diff([]int{2}, zeroReadWriter.writes))
 	}
 
 	writeFailure := errors.New("copy write failed")

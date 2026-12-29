@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
@@ -756,8 +757,8 @@ func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
 		t.Errorf("keepalive idle timeout = %v, want 7s", gotIdleTimeout)
 	}
 	wantEvents := []string{"connect", "keepalive-start", "config", "keepalive-stop"}
-	if !slices.Equal(events, wantEvents) {
-		t.Errorf("events = %v, want %v", events, wantEvents)
+	if diff := cmp.Diff(wantEvents, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, wantEvents, diff)
 	}
 }
 
@@ -1322,8 +1323,8 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			opts: ProjectVMConfig{Memory: "1G", ServeOnly: true, ServeHostPort: ports.ServeOnlyBasePort + 17},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.ServeOnlyBindings(ports.ServeOnlyBasePort + 17)
-				if !reflect.DeepEqual(spec.Ports, want) {
-					t.Errorf("port bindings = %#v, want %#v", spec.Ports, want)
+				if diff := cmp.Diff(want, spec.Ports); diff != "" {
+					t.Errorf("port bindings = %#v, want %#v (-want +got):\n%s", spec.Ports, want, diff)
 				}
 			},
 		},
@@ -1332,8 +1333,8 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 			opts: ProjectVMConfig{Memory: "1G", Ports: []ports.PortMapping{{HostPort: 3000, GuestPort: 8080}}},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 8080}})
-				if !reflect.DeepEqual(spec.Ports, want) {
-					t.Errorf("port bindings = %#v, want the user mapping %#v", spec.Ports, want)
+				if diff := cmp.Diff(want, spec.Ports); diff != "" {
+					t.Errorf("port bindings = %#v, want the user mapping %#v (-want +got):\n%s", spec.Ports, want, diff)
 				}
 			},
 		},

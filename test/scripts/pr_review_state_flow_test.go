@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestPrReviewStateReviewBody drives the latest CodeRabbit review body the
@@ -95,11 +97,21 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if !pull.ReviewBody.AtHead {
 			t.Error("review_body.at_head = false, want true for a review at the head commit")
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: Marker finding continues here."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"review_body.findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"trivial: Marker finding continues here."},
+				diff,
+			)
 		}
-		if want := []string{"Title check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
-			t.Errorf("review_body.failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Title check"}, pull.ReviewBody.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"review_body.failed_pre_merge_checks = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.FailedPreMergeChecks,
+				[]string{"Title check"},
+				diff,
+			)
 		}
 		if !strings.Contains(pull.ReviewBody.Body, "Marker finding") {
 			t.Error("review_body.body is missing the full review body")
@@ -158,8 +170,13 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the fallback body")
 		}
-		if want := []string{"Title check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
-			t.Errorf("failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Title check"}, pull.ReviewBody.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed_pre_merge_checks = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.FailedPreMergeChecks,
+				[]string{"Title check"},
+				diff,
+			)
 		}
 		if got := prReviewStateTableCell(t, result.Stdout, "42", "BODY"); got != "premerge=Title check" {
 			t.Errorf("BODY = %q, want %q", got, "premerge=Title check")
@@ -260,11 +277,21 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null")
 		}
-		if want := []string{"trivial: First finding continues."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: First finding continues."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"trivial: First finding continues."},
+				diff,
+			)
 		}
-		if want := []string{"Title check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
-			t.Errorf("failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Title check"}, pull.ReviewBody.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed_pre_merge_checks = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.FailedPreMergeChecks,
+				[]string{"Title check"},
+				diff,
+			)
 		}
 	})
 
@@ -309,8 +336,8 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 			"Line 20: Keep the second inline finding.",
 			"Line 3: Tighten the wording.",
 		}
-		if !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff(want, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf("findings = %v, want %v (-want +got):\n%s", pull.ReviewBody.Findings, want, diff)
 		}
 		if got := prReviewStateTableCell(t, result.Stdout, "48", "BODY"); got != "findings=3;premerge=Title check" {
 			t.Errorf("BODY = %q, want %q", got, "findings=3;premerge=Title check")
@@ -382,8 +409,13 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the older page's CodeRabbit body")
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
-			t.Errorf("findings = %v, want %v", pull.ReviewBody.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: Marker finding continues here."}, pull.ReviewBody.Findings); diff != "" {
+			t.Errorf(
+				"findings = %v, want %v (-want +got):\n%s",
+				pull.ReviewBody.Findings,
+				[]string{"trivial: Marker finding continues here."},
+				diff,
+			)
 		}
 		assertContains(t, "argv", h.argv(), "reviews(last:50,before:$cursor)")
 		assertContains(t, "argv", h.argv(), "cursor-old")
@@ -441,8 +473,13 @@ func TestPrReviewStateDiscovery(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "argv", h.argv(), "pr list --author @me --state open --limit 1000 --json number")
 		got := prReviewStateSnapshotNumbers(h.readSnapshot(result.Stdout))
-		if want := []int{3, 12, 57}; !slices.Equal(got, want) {
-			t.Errorf("snapshot PRs = %v, want %v (a duplicate must appear once)", got, want)
+		if diff := cmp.Diff([]int{3, 12, 57}, got); diff != "" {
+			t.Errorf(
+				"snapshot PRs = %v, want %v (a duplicate must appear once) (-want +got):\n%s",
+				got,
+				[]int{3, 12, 57},
+				diff,
+			)
 		}
 		for _, number := range []string{"3", "12", "57"} {
 			if cell := prReviewStateTableCell(t, result.Stdout, number, "GATE"); cell != "-" {
@@ -471,8 +508,8 @@ func TestPrReviewStateDiscovery(t *testing.T) {
 			"pr list --search stack:inoio/agents-sandbox/7 --state open --limit 1000 --json number",
 		)
 		got := prReviewStateSnapshotNumbers(h.readSnapshot(result.Stdout))
-		if want := []int{4, 9}; !slices.Equal(got, want) {
-			t.Errorf("snapshot PRs = %v, want %v", got, want)
+		if diff := cmp.Diff([]int{4, 9}, got); diff != "" {
+			t.Errorf("snapshot PRs = %v, want %v (-want +got):\n%s", got, []int{4, 9}, diff)
 		}
 	})
 
@@ -693,8 +730,8 @@ func TestPrReviewStateAttention(t *testing.T) {
 		got := prReviewStateSnapshotNumbers(snapshot)
 		want := slices.Clone(numbers)
 		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("snapshot PRs = %v, want every PR %v (JSON stays complete)", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("snapshot PRs = %v, want every PR %v (JSON stays complete) (-want +got):\n%s", got, want, diff)
 		}
 	})
 

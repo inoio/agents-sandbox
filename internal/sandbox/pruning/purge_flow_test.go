@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -77,12 +79,12 @@ func TestPlanRemovalListsEveryArtifactForSlug(t *testing.T) {
 		t.Errorf("Slugs = %v, want [%s]", plan.Slugs, slug)
 	}
 	wantKeys := []state.Key{legacyKey, agentKey}
-	if !slices.Equal(plan.Keys, wantKeys) {
-		t.Errorf("Keys = %v, want %v", plan.Keys, wantKeys)
+	if diff := cmp.Diff(wantKeys, plan.Keys); diff != "" {
+		t.Errorf("Keys = %v, want %v (-want +got):\n%s", plan.Keys, wantKeys, diff)
 	}
 	wantSandboxes := []string{projectVM, taskVM}
-	if !slices.Equal(plan.Sandboxes, wantSandboxes) {
-		t.Errorf("Sandboxes = %v, want %v", plan.Sandboxes, wantSandboxes)
+	if diff := cmp.Diff(wantSandboxes, plan.Sandboxes); diff != "" {
+		t.Errorf("Sandboxes = %v, want %v (-want +got):\n%s", plan.Sandboxes, wantSandboxes, diff)
 	}
 	if !slices.Equal(plan.Volumes, []string{volumeName}) {
 		t.Errorf("Volumes = %v, want [%s]", plan.Volumes, volumeName)
@@ -95,8 +97,8 @@ func TestPlanRemovalListsEveryArtifactForSlug(t *testing.T) {
 		filepath.Join(state.KeyDir(agentKey), "state.yaml"),
 	}
 	slices.Sort(wantStateFiles)
-	if !slices.Equal(plan.StateFiles, wantStateFiles) {
-		t.Errorf("StateFiles = %v, want %v", plan.StateFiles, wantStateFiles)
+	if diff := cmp.Diff(wantStateFiles, plan.StateFiles); diff != "" {
+		t.Errorf("StateFiles = %v, want %v (-want +got):\n%s", plan.StateFiles, wantStateFiles, diff)
 	}
 	if !slices.Equal(plan.Claims, []string{slug + "/notify"}) {
 		t.Errorf("Claims = %v, want [%s/notify]", plan.Claims, slug)
@@ -447,8 +449,8 @@ func TestExecuteRemovesPlannedImage(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := []msbtest.MockRemoveImageCall{{Ref: ref, Force: true}}
-	if !slices.Equal(mock.RemovedImages, want) {
-		t.Errorf("RemovedImages = %v, want %v", mock.RemovedImages, want)
+	if diff := cmp.Diff(want, mock.RemovedImages); diff != "" {
+		t.Errorf("RemovedImages = %v, want %v (-want +got):\n%s", mock.RemovedImages, want, diff)
 	}
 }
 

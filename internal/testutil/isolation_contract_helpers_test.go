@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // fixtureFamily builds a family for the isolation fixtures with its installer
@@ -302,8 +304,8 @@ func TestSomething(t *testing.T) {}
 			if err != nil {
 				t.Fatalf("installedSeamFamilies() error = %v", err)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("installedSeamFamilies() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("installedSeamFamilies() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 			if externalTestMain != tt.wantExternal {
 				t.Errorf("installedSeamFamilies() external = %v, want %v", externalTestMain, tt.wantExternal)
@@ -380,8 +382,8 @@ func InitFailFastMocks(m *testing.M) {
 			writeFixtureFile(t, root, filepath.Join(fullSetInstallerPackage, "testutil.go"), tt.wrapper)
 
 			got := wrapperInstalledFamilies(t, root, fullSetInstallerPackage, modulePath, fixtureFamilies)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("wrapperInstalledFamilies() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("wrapperInstalledFamilies() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}

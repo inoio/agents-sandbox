@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
@@ -89,8 +90,11 @@ func TestRunStartupHooksExecutesEachHook(t *testing.T) {
 				t.Errorf("executed as %q with HOME %q, want %q with %q",
 					sb.ExecStreamUser, sb.ExecStreamEnv["HOME"], tc.wantUser, tc.wantHome)
 			}
-			if sb.ExecStreamCmd != tc.wantCmd || !slices.Equal(sb.ExecStreamArgs, tc.wantArgs) {
-				t.Errorf("executed %q %v, want %q %v", sb.ExecStreamCmd, sb.ExecStreamArgs, tc.wantCmd, tc.wantArgs)
+			if sb.ExecStreamCmd != tc.wantCmd {
+				t.Errorf("executed %q, want %q", sb.ExecStreamCmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, sb.ExecStreamArgs); diff != "" {
+				t.Errorf("executed args (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -152,9 +156,11 @@ func TestRunStartupHooksWarnsWhenAHookExitsNonZero(t *testing.T) {
 		{Target: "/home/dev/.second.sh", Source: "x"},
 	}, &ui, false)
 
-	if sb.ExecStreamCmd != "/bin/sh" || !slices.Equal(sb.ExecStreamArgs, []string{"/home/dev/.second.sh"}) {
-		t.Errorf("last executed hook = %q %v, want the second hook to run after the first failed",
-			sb.ExecStreamCmd, sb.ExecStreamArgs)
+	if sb.ExecStreamCmd != "/bin/sh" {
+		t.Errorf("last executed hook = %q, want /bin/sh", sb.ExecStreamCmd)
+	}
+	if diff := cmp.Diff([]string{"/home/dev/.second.sh"}, sb.ExecStreamArgs); diff != "" {
+		t.Errorf("last executed hook args, want the second hook to run after the first failed (-want +got):\n%s", diff)
 	}
 	if len(ui.WarnCalls) != 1 {
 		t.Fatalf("warnings = %v, want one for the failed hook", ui.WarnCalls)
@@ -626,8 +632,11 @@ func TestRunStartupHooksAttachesInteractively(t *testing.T) {
 
 			runStartupHooks(context.Background(), sb, []homeconfig.HookSpec{tc.hook}, &ui, true)
 
-			if sb.AttachCmd != tc.wantCmd || !slices.Equal(sb.AttachArgs, tc.wantArgs) {
-				t.Errorf("attached %q %v, want %q %v", sb.AttachCmd, sb.AttachArgs, tc.wantCmd, tc.wantArgs)
+			if sb.AttachCmd != tc.wantCmd {
+				t.Errorf("attached %q, want %q", sb.AttachCmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, sb.AttachArgs); diff != "" {
+				t.Errorf("attached args (-want +got):\n%s", diff)
 			}
 			if sb.AttachUser != tc.wantUser || sb.AttachEnv["HOME"] != tc.wantHome {
 				t.Errorf("attached as %q with HOME %q, want %q with %q",
@@ -953,8 +962,8 @@ func TestRunHooksInPhaseRunsOnlyMatchingPhase(t *testing.T) {
 			if interrupted := runHooksInPhase(context.Background(), sb, hooks, tc.phase, &ui, false); interrupted {
 				t.Fatal("runHooksInPhase() = true, want no interrupt")
 			}
-			if !slices.Equal(ran, tc.want) {
-				t.Errorf("ran hooks = %v, want %v", ran, tc.want)
+			if diff := cmp.Diff(tc.want, ran); diff != "" {
+				t.Errorf("ran hooks = %v, want %v (-want +got):\n%s", ran, tc.want, diff)
 			}
 			wantLog := "running " + string(tc.phase) + " hook " + tc.want[0] +
 				" (as dev, via " + tc.want[0] + ")"
@@ -986,8 +995,8 @@ func TestRunHooksInPhaseNormalizesEmptyPhase(t *testing.T) {
 		t.Fatal("runHooksInPhase() = true, want no interrupt")
 	}
 	want := []string{"/home/dev/.startup.sh", "/home/dev/.empty.sh"}
-	if !slices.Equal(ran, want) {
-		t.Errorf("ran hooks = %v, want %v", ran, want)
+	if diff := cmp.Diff(want, ran); diff != "" {
+		t.Errorf("ran hooks = %v, want %v (-want +got):\n%s", ran, want, diff)
 	}
 	wantLog := "running startup hook /home/dev/.startup.sh (as dev, via /home/dev/.startup.sh)"
 	if !slices.Contains(ui.InfoCalls, wantLog) {
@@ -1011,8 +1020,8 @@ func TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks(t *testing.T) {
 		"docker hook /home/dev/.docker-a.sh: the runner image has no Docker engine; running it anyway",
 		"docker hook /home/dev/.docker-b.sh: the runner image has no Docker engine; running it anyway",
 	}
-	if !slices.Equal(ui.WarnCalls, want) {
-		t.Errorf("warnings = %v, want %v", ui.WarnCalls, want)
+	if diff := cmp.Diff(want, ui.WarnCalls); diff != "" {
+		t.Errorf("warnings = %v, want %v (-want +got):\n%s", ui.WarnCalls, want, diff)
 	}
 }
 
@@ -1092,8 +1101,11 @@ func TestRunHooksInPhaseLaunchesDetachedHook(t *testing.T) {
 				t.Fatalf("detached calls = %+v, want one", *calls)
 			}
 			got := (*calls)[0]
-			if got.Cmd != tc.wantCmd || !slices.Equal(got.Args, tc.wantArgs) {
-				t.Errorf("launched %q %v, want %q %v", got.Cmd, got.Args, tc.wantCmd, tc.wantArgs)
+			if got.Cmd != tc.wantCmd {
+				t.Errorf("launched %q, want %q", got.Cmd, tc.wantCmd)
+			}
+			if diff := cmp.Diff(tc.wantArgs, got.Args); diff != "" {
+				t.Errorf("launched args (-want +got):\n%s", diff)
 			}
 			if got.Spec.User != tc.wantUser || got.Spec.Env["HOME"] != tc.wantHome {
 				t.Errorf("spec user/HOME = %q/%q, want %q/%q",

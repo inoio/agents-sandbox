@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"reflect"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -170,8 +171,8 @@ func TestNewSessionListKeepsRequestAndParser(t *testing.T) {
 	got := agent.NewSessionList(request, func(payload []byte) []agent.SessionRef {
 		return []agent.SessionRef{{ID: "child:" + string(payload)}}
 	})
-	if !reflect.DeepEqual(got.Request(), request) {
-		t.Errorf("Request() = %+v, want %+v", got.Request(), request)
+	if diff := cmp.Diff(request, got.Request()); diff != "" {
+		t.Errorf("Request() = %+v, want %+v (-want +got):\n%s", got.Request(), request, diff)
 	}
 	if children := got.Parse([]byte("raw")); len(children) != 1 || children[0].ID != "child:raw" {
 		t.Errorf("Parse() = %v, want [child:raw]", children)

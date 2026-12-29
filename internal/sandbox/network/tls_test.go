@@ -2,9 +2,10 @@ package network
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestPolicyFingerprintIncludesTLSInterception(t *testing.T) {
@@ -129,8 +130,8 @@ func TestDescribeListsTLSInterceptionSettings(t *testing.T) {
 		"tls-bypass: b.example.com",
 		"disable-strict: true",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("Describe = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("Describe = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

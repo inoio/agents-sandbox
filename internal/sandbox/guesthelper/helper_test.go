@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -1376,8 +1378,8 @@ func TestOpenStreamDoesNotFallBackWhenHelperPresent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Recv() error = %v", err)
 			}
-			if !reflect.DeepEqual(event, tc.event) {
-				t.Fatalf("Recv() = %+v, want the helper's %+v", event, tc.event)
+			if diff := cmp.Diff(tc.event, event); diff != "" {
+				t.Fatalf("Recv() = %+v, want the helper's %+v (-want +got):\n%s", event, tc.event, diff)
 			}
 			if len(sandbox.streamCalls) != 1 {
 				t.Fatalf("ExecStream calls = %d, want only the helper", len(sandbox.streamCalls))

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -699,8 +700,13 @@ func TestCmdEditProceedsWhenTheLoginShellProbeExitsNonzero(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CmdEdit: %v", err)
 	}
-	if probe.AttachCmd != "/bin/sh" || !slices.Equal(probe.AttachArgs, []string{"-l"}) {
-		t.Errorf("attach = %q %v, want the interactive login shell", probe.AttachCmd, probe.AttachArgs)
+	if probe.AttachCmd != "/bin/sh" || cmp.Diff([]string{"-l"}, probe.AttachArgs) != "" {
+		t.Errorf(
+			"attach = %q %v, want the interactive login shell (-want +got):\n%s",
+			probe.AttachCmd,
+			probe.AttachArgs,
+			cmp.Diff([]string{"-l"}, probe.AttachArgs),
+		)
 	}
 	if !slices.Contains(ui.InfoCalls, "Checking the /bin/sh login shell…") {
 		t.Errorf("info calls = %v, want the login-shell check line before the session", ui.InfoCalls)
