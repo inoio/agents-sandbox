@@ -254,7 +254,7 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 	}
 }
 
-func TestAnswerScriptedSkillOffersWaitsForOutputAfterThePreviousAnswer(t *testing.T) {
+func TestAnswerScriptedSkillOffersSeesAnOfferPrintedBeforeTheAnswerReturns(t *testing.T) {
 	accepted := scriptedSkillOffer{name: "skills/j5-accepted", files: []string{"SKILL.md", "scripts/run.sh"}}
 	declined := scriptedSkillOffer{name: "skills/j5-declined", files: []string{"SKILL.md", "scripts/run.sh"}}
 	completePrompt := func(name string) []byte {
@@ -263,26 +263,43 @@ func TestAnswerScriptedSkillOffersWaitsForOutputAfterThePreviousAnswer(t *testin
   "scripts/run.sh"
 The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. No leaves the skill on your host. [y/N]:`)
 	}
-	acceptedPrompt := completePrompt(accepted.name)
-	declinedPrompt := completePrompt(declined.name)
 	session := &scriptedSkillSequenceTerminal{
-		output:    acceptedPrompt,
-		nextOffer: declinedPrompt,
+		output: completePrompt(accepted.name),
+		later:  [][]byte{completePrompt(declined.name)},
 	}
-	writer := &scriptedSkillSequenceWriter{session: session, staleOffer: declinedPrompt}
 
 	err := answerScriptedSkillOffers(session, []scriptedSkillChoice{
 		{offer: accepted, accepted: true},
 		{offer: declined, accepted: false},
-	}, writer)
+	}, session)
 	if err != nil {
 		t.Fatalf("answer sequential offers: %v", err)
 	}
-	if got, want := strings.Join(writer.answers, ""), "y\nn\n"; got != want {
+	if got, want := strings.Join(session.answers, ""), "y\nn\n"; got != want {
 		t.Errorf("answers = %q, want %q", got, want)
 	}
-	if !session.secondOfferVisible {
-		t.Error("the second answer was written before fresh output showed the second offer")
+}
+
+func TestAnswerScriptedSkillOffersChecksEachOfferOnItsOwnOutput(t *testing.T) {
+	offer := func(name string) scriptedSkillOffer {
+		return scriptedSkillOffer{name: name, files: []string{"SKILL.md"}}
+	}
+	prompt := func(name, listed string) []byte {
+		return []byte(`Copy the skill "` + name + `" from your host? It holds more than Markdown:
+  "` + listed + `"
+agents-sandbox has not reviewed them. No leaves the skill on your host. [y/N]:`)
+	}
+	session := &scriptedSkillSequenceTerminal{
+		output: prompt("skills/a", "SKILL.md"),
+		later:  [][]byte{prompt("skills/b", "SKILL.md"), prompt("skills/c", "other.md")},
+	}
+
+	err := answerScriptedSkillOffers(session, []scriptedSkillChoice{
+		{offer: offer("skills/a")}, {offer: offer("skills/b")}, {offer: offer("skills/c")},
+	}, session)
+
+	if err == nil || !strings.Contains(err.Error(), `did not list "SKILL.md"`) {
+		t.Errorf("error = %v, want the third offer's missing file", err)
 	}
 }
 
@@ -432,22 +449,15 @@ func (writer *scriptedSkillWriterStub) Write(input []byte) error {
 	return writer.err
 }
 
+// scriptedSkillSequenceTerminal prints the next offer as soon as an answer is
+// written, as a fast child does.
 type scriptedSkillSequenceTerminal struct {
-	output                 []byte
-	nextOffer              []byte
-	firstAnswerWritten     bool
-	secondOfferVisible     bool
-	outputReadsAfterAnswer int
+	output  []byte
+	later   [][]byte
+	answers []string
 }
 
 func (session *scriptedSkillSequenceTerminal) Output() []byte {
-	if session.firstAnswerWritten && !session.secondOfferVisible {
-		session.outputReadsAfterAnswer++
-		if session.outputReadsAfterAnswer == 3 {
-			session.output = append(session.output, session.nextOffer...)
-			session.secondOfferVisible = true
-		}
-	}
 	return append([]byte(nil), session.output...)
 }
 
@@ -455,21 +465,11 @@ func (session *scriptedSkillSequenceTerminal) OutputTail() string { return strin
 func (*scriptedSkillSequenceTerminal) HasExited() bool            { return false }
 func (*scriptedSkillSequenceTerminal) ExitStatus() string         { return "" }
 
-type scriptedSkillSequenceWriter struct {
-	session    *scriptedSkillSequenceTerminal
-	staleOffer []byte
-	answers    []string
-}
-
-func (writer *scriptedSkillSequenceWriter) Write(input []byte) error {
-	writer.answers = append(writer.answers, string(input))
-	if len(writer.answers) == 1 {
-		writer.session.firstAnswerWritten = true
-		writer.session.output = append(writer.session.output, writer.staleOffer...)
-		return nil
-	}
-	if !writer.session.secondOfferVisible {
-		return errors.New("second offer answered before fresh output")
+func (session *scriptedSkillSequenceTerminal) Write(input []byte) error {
+	session.answers = append(session.answers, string(input))
+	if len(session.later) > 0 {
+		session.output = append(session.output, session.later[0]...)
+		session.later = session.later[1:]
 	}
 	return nil
 }
