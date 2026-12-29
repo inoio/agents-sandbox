@@ -271,7 +271,9 @@ func StepAssertCodexConfigSaved() Step {
 				return err
 			}
 			scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
-			return codexSeedSavedConfigProblem(scope.AgentConfigDir(codexAgentName))
+			return codexManagedSettingProblem(
+				scope.AgentConfigDir(codexAgentName), codexModelVerbositySetting, codexSeedSessionValue,
+			)
 		},
 	})
 }
@@ -341,7 +343,7 @@ func codexSeedScopeProblem(dir string) error {
 	return nil
 }
 
-func codexSeedSavedConfigProblem(dir string) error {
+func codexManagedSettingProblem(dir, setting, value string) error {
 	content, err := os.ReadFile(filepath.Join(dir, "config.toml"))
 	if err != nil {
 		return fmt.Errorf("read the managed config: %w", err)
@@ -350,8 +352,8 @@ func codexSeedSavedConfigProblem(dir string) error {
 	if err != nil {
 		return fmt.Errorf("decode the managed config: %w", err)
 	}
-	if settings[codexModelVerbositySetting] != codexSeedSessionValue {
-		return fmt.Errorf("the managed config did not save %s", codexModelVerbositySetting)
+	if settings[setting] != value {
+		return fmt.Errorf("the managed config did not save %s", setting)
 	}
 	return nil
 }

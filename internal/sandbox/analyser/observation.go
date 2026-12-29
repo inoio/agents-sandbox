@@ -626,16 +626,14 @@ func (s SessionFacts) scannedSecrets() []readback.Credential {
 	if refusal != nil {
 		return s.scannedSecretsAfterWriteBackRefusal(policy)
 	}
-	effect, refusal := transfer.UnitEffect(policy, files)
-	if refusal != nil {
-		return s.scannedSecretsAfterWriteBackRefusal(policy)
-	}
+	// A refused unit has no trusted effect; only native-indirection credentials may fall back to observation.
+	effect, _ := transfer.UnitEffect(policy, files)
 	if needsManualIndirection {
 		writeBack := transfer.WriteBack(transfer.WriteBackRequest{
 			Policy: policy, Baseline: s.Baseline, Held: nil, Files: files, UserPatterns: nil,
 			SelectedParts: nil, DeclaredEnvVars: nil, HeaderScopes: nil, LiteralPlaceholders: nil,
 		})
-		if len(writeBack.Refusals) > 0 {
+		if writeBack.Effect == nil {
 			return s.scannedSecretsAfterWriteBackRefusal(policy)
 		}
 	}

@@ -1,12 +1,7 @@
 package journeys
 
 import (
-	"fmt"
-	"maps"
-	"path"
-	"slices"
-
-	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 )
 
 const (
@@ -61,40 +56,12 @@ func StepAssertCodexSettingsSaved() Step {
 			if err != nil {
 				return err
 			}
-			files, err := managedConfigFiles(dir, codexAgentName)
-			if err != nil {
-				return err
-			}
-			return codexSavedPlainSettingsProblem(files)
+			scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
+			return codexManagedSettingProblem(
+				scope.AgentConfigDir(codexAgentName), codexModelVerbositySetting, codexSaveModelVerbosity,
+			)
 		},
 	})
-}
-
-// codexSavedPlainSettingsProblem reports a missing or invalid saved Codex
-// model_verbosity in the managed config.toml.
-func codexSavedPlainSettingsProblem(files map[string]string) error {
-	var content string
-	for _, file := range slices.Sorted(maps.Keys(files)) {
-		if path.Base(file) == "config.toml" {
-			content = files[file]
-			break
-		}
-	}
-	if content == "" {
-		return fmt.Errorf("the managed config.toml is missing")
-	}
-	settings, err := configdecode.Decode(configdecode.FormatTOML, []byte(content))
-	if err != nil {
-		return fmt.Errorf("parse the managed config: %w", err)
-	}
-	if settings[codexModelVerbositySetting] != codexSaveModelVerbosity {
-		return fmt.Errorf(
-			"the managed config does not hold %s = %s",
-			codexModelVerbositySetting,
-			codexSaveModelVerbosity,
-		)
-	}
-	return nil
 }
 
 // StepAssertCodexSettingsInNewHome checks the saved setting survived a home reset.

@@ -190,24 +190,43 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 	}
 }
 
-func TestCodexSeedSavedConfigProblemRequiresThePlainSetting(t *testing.T) {
+func TestCodexManagedSettingProblemRequiresTheExpectedRootSetting(t *testing.T) {
 	for name, tc := range map[string]struct {
-		config string
-		want   string
+		config        string
+		value         string
+		wantError     string
+		wantCause     error
+		wantWrapped   bool
+		missingConfig bool
 	}{
-		"saved":       {config: `model_verbosity = "low"`},
-		"missing":     {config: `model = "stub"`, want: "model_verbosity"},
-		"wrong value": {config: `model_verbosity = "high"`, want: "model_verbosity"},
+		"seed setting":           {config: `model_verbosity = "low"`, value: "low"},
+		"write-back setting":     {config: `model_verbosity = "high"`, value: "high"},
+		"missing setting":        {config: `model = "stub"`, value: "low", wantError: "model_verbosity"},
+		"wrong value":            {config: `model_verbosity = "high"`, value: "low", wantError: "model_verbosity"},
+		"setting inside a table": {config: "[tui]\nmodel_verbosity = \"low\"", value: "low", wantError: "model_verbosity"},
+		"invalid TOML":           {config: "model =", value: "low", wantWrapped: true},
+		"missing config":         {value: "low", wantCause: fs.ErrNotExist, missingConfig: true},
 	} {
 		dir := t.TempDir()
-		testutil.WriteFile(t, dir, "config.toml", tc.config)
+		if !tc.missingConfig {
+			testutil.WriteFile(t, dir, "config.toml", tc.config)
+		}
 
-		err := codexSeedSavedConfigProblem(dir)
+		err := codexManagedSettingProblem(dir, codexModelVerbositySetting, tc.value)
 
-		if tc.want == "" {
+		if tc.wantError == "" && tc.wantCause == nil && !tc.wantWrapped {
 			require.NoError(t, err, name)
 		} else {
-			require.ErrorContains(t, err, tc.want, name)
+			require.Error(t, err, name)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError, name)
+			}
+			if tc.wantCause != nil {
+				require.ErrorIs(t, err, tc.wantCause, name)
+			}
+			if tc.wantWrapped {
+				require.Error(t, errors.Unwrap(err), name)
+			}
 		}
 	}
 }
