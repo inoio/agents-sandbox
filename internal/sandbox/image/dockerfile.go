@@ -1005,10 +1005,8 @@ func agentImageConfigBlock(a agent.Agent) string {
 
 // agentBinary returns the command name the agent installs.
 func agentBinary(a agent.Resolved) string {
-	if provider := a.Version; provider != nil {
-		if fields := strings.Fields(provider.VersionCmd()); len(fields) > 0 {
-			return fields[0]
-		}
+	if name := a.Profile.ImageSpec().BinaryName; name != "" {
+		return name
 	}
 	return a.Profile.Name()
 }

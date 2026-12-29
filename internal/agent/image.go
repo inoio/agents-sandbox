@@ -8,6 +8,10 @@ import "strings"
 // present at install and runtime (true only for npm-installed node bundles), and
 // whether the runner hands the tool tree to its dev user.
 type ImageSpec struct {
+	// BinaryName is the executable name used for image provenance (the
+	// agentAdoptionBlock command -v probe and the agent-source file), not the
+	// version probe.
+	BinaryName     string
 	VersionArg     string
 	AgentEnv       map[string]string
 	InstallCommand string

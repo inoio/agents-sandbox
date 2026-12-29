@@ -2704,18 +2704,44 @@ func TestAgentImageConfigBlock(t *testing.T) {
 	}
 }
 
-func TestAgentBinaryFallsBackToProfileName(t *testing.T) {
-	if got := agentBinary(agent.Resolve(versionlessAgent{})); got != "versionless" {
-		t.Errorf("agentBinary without a VersionProvider = %q, want the profile name %q", got, "versionless")
+func TestAgentBinaryUsesProfileBinaryName(t *testing.T) {
+	withProbe := agent.Resolve(imageSpecAgent{
+		name:       "probe-profile",
+		spec:       agent.ImageSpec{BinaryName: "agent-bin"},
+		versionCmd: "agent-bin --version",
+	})
+	changedProbe := agent.Resolve(imageSpecAgent{
+		name:       "probe-profile",
+		spec:       agent.ImageSpec{BinaryName: "agent-bin"},
+		versionCmd: "agent-bin --probe",
+	})
+	if got := agentBinary(withProbe); got != "agent-bin" {
+		t.Errorf("agentBinary = %q, want profile BinaryName %q", got, "agent-bin")
 	}
-	if got := agentBinary(agent.Resolve(emptyVersionCmdAgent{})); got != "empty-cmd" {
-		t.Errorf("agentBinary with an empty VersionCmd = %q, want the profile name %q", got, "empty-cmd")
+	block := agentAdoptionBlock(withProbe)
+	if !strings.Contains(block, "command -v agent-bin") {
+		t.Errorf("agentAdoptionBlock missing %q; got:\n%s", "command -v agent-bin", block)
+	}
+	if changed := agentAdoptionBlock(changedProbe); changed != block {
+		t.Errorf("agentAdoptionBlock changed with VersionCmd; got:\n%s\nwant:\n%s", changed, block)
 	}
 }
 
-func TestAgentBinaryUsesVersionCmdBinary(t *testing.T) {
-	if got := agentBinary(agent.Resolve(binaryNamedAgent{})); got != "agent-bin" {
-		t.Errorf("agentBinary with a version command = %q, want its binary word %q", got, "agent-bin")
+func TestAgentBinaryIgnoresVersionCommand(t *testing.T) {
+	a := agent.Resolve(imageSpecAgent{
+		name:       "binaryless-profile",
+		spec:       agent.ImageSpec{},
+		versionCmd: "foo --version",
+	})
+	if got := agentBinary(a); got != "binaryless-profile" {
+		t.Errorf("agentBinary = %q, want profile name %q", got, "binaryless-profile")
+	}
+	block := agentAdoptionBlock(a)
+	if !strings.Contains(block, "command -v binaryless-profile") {
+		t.Errorf("agentAdoptionBlock missing %q; got:\n%s", "command -v binaryless-profile", block)
+	}
+	if strings.Contains(block, "command -v foo") {
+		t.Errorf("agentAdoptionBlock used VersionCmd binary; got:\n%s", block)
 	}
 }
 
@@ -2861,32 +2887,23 @@ func stageBlock(t *testing.T, rendered, alias string) string {
 	return rest
 }
 
-// versionlessAgent has no VersionProvider, so agentBinary falls back to the
-// profile name.
-type versionlessAgent struct{ agent.Agent }
+// imageSpecAgent pins a profile's ImageSpec and version command independently
+// so tests can exercise image provenance without a built-in profile.
+type imageSpecAgent struct {
+	agent.Agent
 
-func (versionlessAgent) Name() string { return "versionless" }
+	name       string
+	spec       agent.ImageSpec
+	versionCmd string
+}
 
-// emptyVersionCmdAgent exposes a VersionProvider whose command carries no
-// binary word, so agentBinary also falls back to the profile name.
-type emptyVersionCmdAgent struct{ agent.Agent }
+func (a imageSpecAgent) Name() string { return a.name }
 
-func (emptyVersionCmdAgent) Name() string { return "empty-cmd" }
+func (a imageSpecAgent) ImageSpec() agent.ImageSpec { return a.spec }
 
-func (emptyVersionCmdAgent) VersionCmd() string { return "" }
+func (a imageSpecAgent) VersionCmd() string { return a.versionCmd }
 
-func (emptyVersionCmdAgent) ParseVersion(string) (string, error) { return "", nil }
-
-// binaryNamedAgent exposes a VersionProvider whose command names a binary that
-// differs from the profile name, so agentBinary takes the command's first word
-// rather than falling back to the profile.
-type binaryNamedAgent struct{ agent.Agent }
-
-func (binaryNamedAgent) Name() string { return "binary-named" }
-
-func (binaryNamedAgent) VersionCmd() string { return "agent-bin --version" }
-
-func (binaryNamedAgent) ParseVersion(string) (string, error) { return "", nil }
+func (imageSpecAgent) ParseVersion(string) (string, error) { return "", nil }
 
 // projectDockerfilePaths is a minimal configpaths.ConfigPaths pointing at a
 // temp project dir so tests can exercise on-disk Dockerfile reading.
