@@ -938,7 +938,14 @@ func TestIsCodeRabbitReviewCheckRun(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if got := IsCodeRabbitReviewCheckRun(tc.run, tc.appSlug, tc.title); got != tc.want {
-				t.Errorf("IsCodeRabbitReviewCheckRun(%q, %q, %q) = %v, want %v", tc.run, tc.appSlug, tc.title, got, tc.want)
+				t.Errorf(
+					"IsCodeRabbitReviewCheckRun(%q, %q, %q) = %v, want %v",
+					tc.run,
+					tc.appSlug,
+					tc.title,
+					got,
+					tc.want,
+				)
 			}
 		})
 	}

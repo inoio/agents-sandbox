@@ -8,7 +8,8 @@
 # Runs one pass over the open pull requests. It asks `devtool coderabbit-allowance`
 # whether the gh account's own PR pool has a free slot in its hourly CodeRabbit allowance;
 # each charged trigger is anchored at its CodeRabbit check run's started_at, falling back
-# to the trigger time. When both slots are spent, the default mode idles until the reported reset time
+# to the trigger time. Trigger discovery looks back 24 hours so a delayed start counts.
+# When both slots are spent, the default mode idles until the reported reset time
 # (re-checking the allowance after sleeping) and then runs its pass. --once
 # returns immediately with a nothing line when both slots are spent, which is the
 # mode for cron or a systemd timer. --continuous repeats the pass every 5 minutes

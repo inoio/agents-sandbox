@@ -296,6 +296,24 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 			t.Fatalf("head calls = %d, want 1", fake.headCalls[7])
 		}
 	})
+
+	t.Run("charged review keeps the pending anchor", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.runs[head] = []gh.CheckRun{testRun(5, "in_progress", "Review in progress", &inProgressAt)}
+		pendingSlots := []trigger{{at: triggerAt, url: "pending", head: head, pending: true}}
+		pendingResolved, err := resolveSlotAnchors(context.Background(), fake.runner(), pendingSlots, now)
+		if err != nil {
+			t.Fatalf("resolve pending: %v", err)
+		}
+		fake.runs[head] = []gh.CheckRun{testRun(5, "completed", "Finished", &inProgressAt)}
+		chargedSlots := []trigger{{at: triggerAt, url: "pending", commit: head}}
+		chargedResolved, err := resolveSlotAnchors(context.Background(), fake.runner(), chargedSlots, now)
+		if err != nil {
+			t.Fatalf("resolve charged: %v", err)
+		}
+		assertAnchor(t, pendingResolved[0].anchor, inProgressAt)
+		assertAnchor(t, chargedResolved[0].anchor, pendingResolved[0].anchor)
+	})
 }
 
 func TestResolveSlotAnchorsErrors(t *testing.T) {
@@ -304,17 +322,43 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 	const commit = "ffffffffffffffffffffffffffffffffffffffff"
 
 	t.Run("malformed started_at", func(t *testing.T) {
-		fake := newSlotFakeGH()
-		bad := "not-a-timestamp"
-		run := testRun(42, "completed", "Finished", nil)
-		run.StartedAt = &bad
-		fake.runs[commit] = []gh.CheckRun{run}
-		slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
+		for _, tc := range []struct {
+			name string
+			id   int64
+			make func() gh.CheckRun
+		}{
+			{
+				name: "eligible completed run",
+				id:   42,
+				make: func() gh.CheckRun { return testRun(42, "completed", "Finished", nil) },
+			},
+			{
+				name: "queued run",
+				id:   43,
+				make: func() gh.CheckRun { return testRun(43, "queued", "Finished", nil) },
+			},
+			{
+				name: "no-review title",
+				id:   44,
+				make: func() gh.CheckRun {
+					return testRun(44, "in_progress", "Review skipped: excluded by label configuration", nil)
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fake := newSlotFakeGH()
+				bad := "not-a-time"
+				run := tc.make()
+				run.StartedAt = &bad
+				fake.runs[commit] = []gh.CheckRun{run}
+				slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
 
-		_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+				_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
 
-		if err == nil || !strings.Contains(err.Error(), "42") {
-			t.Fatalf("err = %v, want error naming check run 42", err)
+				if err == nil || !strings.Contains(err.Error(), strconv.FormatInt(tc.id, 10)) {
+					t.Fatalf("err = %v, want error naming check run %d", err, tc.id)
+				}
+			})
 		}
 	})
 

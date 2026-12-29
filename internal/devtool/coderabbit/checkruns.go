@@ -96,6 +96,10 @@ func (r *slotAnchorResolver) bestRun(
 	bestAt := time.Time{}
 	found := false
 	for _, run := range runs {
+		started, ok, err := checkRunStartedAt(run)
+		if err != nil {
+			return time.Time{}, 0, false, err
+		}
 		if r.used[run.ID] || !prreview.IsCodeRabbitReviewCheckRun(
 			run.Name,
 			run.App.Slug,
@@ -109,10 +113,6 @@ func (r *slotAnchorResolver) bestRun(
 			}
 		} else if run.Status != "in_progress" && run.Status != "completed" {
 			continue
-		}
-		started, ok, err := checkRunStartedAt(run)
-		if err != nil {
-			return time.Time{}, 0, false, err
 		}
 		if !ok || started.Before(slot.at) || started.After(r.now) {
 			continue
