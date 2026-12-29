@@ -334,7 +334,7 @@ func TestSeedRefusesWhenTheProjectDeclaresTheNameAfterTheOffer(t *testing.T) {
 			CreateSecrets: accept, LookupEnv: hostEnvironment(map[string]string{"P_API_KEY": hostSecretValue}),
 		}, func(configured configpaths.ConfigPaths, _ string) { paths = configured })
 
-	require.ErrorContains(t, err, "overrides a created secret")
+	require.ErrorContains(t, err, "per-slug binding")
 	require.Empty(t, result.CreatedSecrets)
 	_, statErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
 	require.ErrorIs(t, statErr, os.ErrNotExist)

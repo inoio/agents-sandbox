@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
@@ -89,8 +91,8 @@ func TestLogSupervisorOutcomeReportsTheExactStopReason(t *testing.T) {
 
 			logSupervisorOutcome(tc.outcome, ui)
 
-			if !slices.Equal(ui.VerboseCalls, tc.want) {
-				t.Errorf("verbose calls = %q, want %q", ui.VerboseCalls, tc.want)
+			if diff := cmp.Diff(tc.want, ui.VerboseCalls, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("verbose calls = %q, want %q (-want +got):\n%s", ui.VerboseCalls, tc.want, diff)
 			}
 		})
 	}

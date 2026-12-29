@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 )
 
@@ -265,11 +267,21 @@ func TestSelectReviewBody(t *testing.T) {
 		if !selected.AtHead || selected.CommitID != unitHead || selected.Author != "coderabbitai[bot]" {
 			t.Errorf("selected = %+v, want at-head review by coderabbitai[bot]", selected)
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(selected.Findings, want) {
-			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: Marker finding continues here."}, selected.Findings); diff != "" {
+			t.Errorf(
+				"findings = %v, want %v (-want +got):\n%s",
+				selected.Findings,
+				[]string{"trivial: Marker finding continues here."},
+				diff,
+			)
 		}
-		if want := []string{"Title check"}; !slices.Equal(selected.FailedPreMergeChecks, want) {
-			t.Errorf("failed pre-merge checks = %v, want %v", selected.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Title check"}, selected.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed pre-merge checks = %v, want %v (-want +got):\n%s",
+				selected.FailedPreMergeChecks,
+				[]string{"Title check"},
+				diff,
+			)
 		}
 
 		withoutAtHeadReview := selectReviewBody(reviews[1:], comments, unitHead)
@@ -277,8 +289,13 @@ func TestSelectReviewBody(t *testing.T) {
 			withoutAtHeadReview.State != "COMMENTED" {
 			t.Errorf("selected = %+v, want at-head summary to beat older review", withoutAtHeadReview)
 		}
-		if want := []string{"summary at head."}; !slices.Equal(withoutAtHeadReview.Findings, want) {
-			t.Errorf("findings = %v, want %v", withoutAtHeadReview.Findings, want)
+		if diff := cmp.Diff([]string{"summary at head."}, withoutAtHeadReview.Findings); diff != "" {
+			t.Errorf(
+				"findings = %v, want %v (-want +got):\n%s",
+				withoutAtHeadReview.Findings,
+				[]string{"summary at head."},
+				diff,
+			)
 		}
 
 		olderOnly := selectReviewBody(reviews[1:], comments[1:2], unitHead)
@@ -362,8 +379,8 @@ func TestSelectReviewBody(t *testing.T) {
 			"Line 20: Keep the second inline finding.",
 			"Line 3: Tighten the wording.",
 		}
-		if !slices.Equal(selected.Findings, want) {
-			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		if diff := cmp.Diff(want, selected.Findings); diff != "" {
+			t.Errorf("findings = %v, want %v (-want +got):\n%s", selected.Findings, want, diff)
 		}
 	})
 	t.Run("section headings end findings and bound failed checks", func(t *testing.T) {
@@ -388,11 +405,21 @@ func TestSelectReviewBody(t *testing.T) {
 		if selected == nil {
 			t.Fatal("selectReviewBody = nil")
 		}
-		if want := []string{"trivial: First finding continues."}; !slices.Equal(selected.Findings, want) {
-			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		if diff := cmp.Diff([]string{"trivial: First finding continues."}, selected.Findings); diff != "" {
+			t.Errorf(
+				"findings = %v, want %v (-want +got):\n%s",
+				selected.Findings,
+				[]string{"trivial: First finding continues."},
+				diff,
+			)
 		}
-		if want := []string{"Title check"}; !slices.Equal(selected.FailedPreMergeChecks, want) {
-			t.Errorf("failed pre-merge checks = %v, want %v", selected.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Title check"}, selected.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed pre-merge checks = %v, want %v (-want +got):\n%s",
+				selected.FailedPreMergeChecks,
+				[]string{"Title check"},
+				diff,
+			)
 		}
 	})
 	t.Run("summary findings parse architecture and retained concerns bullets", func(t *testing.T) {
@@ -414,8 +441,8 @@ func TestSelectReviewBody(t *testing.T) {
 			t.Fatal("selectReviewBody = nil")
 		}
 		want := []string{"**Minor:** First finding. continued detail.", "**Major:** Retained concern."}
-		if !slices.Equal(selected.Findings, want) {
-			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		if diff := cmp.Diff(want, selected.Findings); diff != "" {
+			t.Errorf("findings = %v, want %v (-want +got):\n%s", selected.Findings, want, diff)
 		}
 	})
 	t.Run("rendered failed pre-merge checks fall back when prompt lists none", func(t *testing.T) {
@@ -433,8 +460,13 @@ func TestSelectReviewBody(t *testing.T) {
 		if selected == nil {
 			t.Fatal("selectReviewBody = nil")
 		}
-		if want := []string{"Out of Scope Changes check"}; !slices.Equal(selected.FailedPreMergeChecks, want) {
-			t.Errorf("failed pre-merge checks = %v, want %v", selected.FailedPreMergeChecks, want)
+		if diff := cmp.Diff([]string{"Out of Scope Changes check"}, selected.FailedPreMergeChecks); diff != "" {
+			t.Errorf(
+				"failed pre-merge checks = %v, want %v (-want +got):\n%s",
+				selected.FailedPreMergeChecks,
+				[]string{"Out of Scope Changes check"},
+				diff,
+			)
 		}
 	})
 }
@@ -456,8 +488,8 @@ func TestSelectReviewBodyCandidateFiltering(t *testing.T) {
 		if selected == nil {
 			t.Fatal("selectReviewBody = nil")
 		}
-		if want := []string{"Prompt finding."}; !slices.Equal(selected.Findings, want) {
-			t.Errorf("findings = %v, want %v", selected.Findings, want)
+		if diff := cmp.Diff([]string{"Prompt finding."}, selected.Findings); diff != "" {
+			t.Errorf("findings = %v, want %v (-want +got):\n%s", selected.Findings, []string{"Prompt finding."}, diff)
 		}
 	})
 	t.Run("a non-candidate review before a CodeRabbit review is skipped", func(t *testing.T) {

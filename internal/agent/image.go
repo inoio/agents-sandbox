@@ -3,11 +3,16 @@ package agent
 import "strings"
 
 // ImageSpec carries the structured bits needed to bake an agent into the runner
-// image: the version build ARG, env vars to set in the image (e.g., to disable
-// runtime auto-update), the install command, whether the agent needs Node.js
-// present at install and runtime (true only for npm-installed node bundles), and
-// which tool-tree paths the runner hands to its dev user.
+// image: the binary name used for image provenance, the version build ARG, env
+// vars to set in the image (e.g., to disable runtime auto-update), the install
+// command, whether the agent needs Node.js present at install and runtime (true
+// only for npm-installed node bundles), and which tool-tree paths the runner
+// hands to its dev user.
 type ImageSpec struct {
+	// BinaryName is the executable name used for image provenance (the
+	// agentAdoptionBlock command -v probe and the agent-source file), not the
+	// version probe.
+	BinaryName     string
 	VersionArg     string
 	AgentEnv       map[string]string
 	InstallCommand string

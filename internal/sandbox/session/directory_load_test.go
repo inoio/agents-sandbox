@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -376,8 +378,8 @@ func TestDirectoryLoaded(t *testing.T) {
 			} else if !errors.Is(err, tc.wantErr) {
 				t.Errorf("directoryLoaded error = %v, want errors.Is %v", err, tc.wantErr)
 			}
-			if want := []string{key}; !slices.Equal(*execCalls, want) {
-				t.Errorf("Exec calls = %v, want %v", *execCalls, want)
+			if diff := cmp.Diff([]string{key}, *execCalls); diff != "" {
+				t.Errorf("Exec calls = %v, want %v (-want +got):\n%s", *execCalls, []string{key}, diff)
 			}
 		})
 	}

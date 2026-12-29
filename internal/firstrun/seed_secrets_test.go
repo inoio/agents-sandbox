@@ -16,7 +16,7 @@ func TestWithCreatedSecretsScopesEachSecretAsOfferedAndLeavesTheInputUntouched(t
 	declared := envsecret.TransferDeclarations{
 		Hosts:               map[string][]string{"OLD": {"old.example.com"}},
 		HeaderBound:         map[string]envsecret.HeaderScope{},
-		LiteralPlaceholders: nil, ProjectOwned: nil, AnyHost: nil,
+		LiteralPlaceholders: nil, AnyHost: nil,
 	}
 
 	result := withCreatedSecrets(declared, []transfer.MissingSecret{
@@ -88,4 +88,29 @@ func TestOfferableSecretsLeavesOutANameTwoReferencesScopeDifferently(t *testing.
 	require.Equal(t, []transfer.MissingSecret{first}, offer(first))
 	require.Empty(t, offer(otherHost))
 	require.Empty(t, offer(otherHeaders))
+}
+
+func TestOfferableSecretsDoesNotOfferAnAlreadyRestrictedName(t *testing.T) {
+	cases := map[string]envsecret.TransferDeclarations{
+		"header-bound": {
+			HeaderBound: map[string]envsecret.HeaderScope{
+				"KEY": {Hosts: []string{"api.example.com"}, Fields: []string{"authorization"}},
+			},
+		},
+		"any-host": {AnyHost: map[string]bool{"KEY": true}},
+	}
+	for name, declared := range cases {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			run := seedRun{
+				paths: configpaths.Get(), slug: "widget-abc",
+				lookupEnv: hostEnvironment(map[string]string{"KEY": hostSecretValue}),
+			}
+			missing := transfer.MissingSecret{
+				EnvVar: "KEY", Host: "api.example.com", HeaderFields: []string{"authorization"}, Path: nil,
+			}
+
+			require.Empty(t, run.offerableSecrets([]transfer.MissingSecret{missing}, declared))
+		})
+	}
 }

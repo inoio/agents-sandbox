@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	gocmp "github.com/google/go-cmp/cmp"
 	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -245,8 +246,8 @@ func TestEnsureLoadedExportsTheInspectedImageID(t *testing.T) {
 			); err != nil {
 				t.Fatalf("EnsureLoaded: %v", err)
 			}
-			if want := []string{tc.wantRef}; !slices.Equal(saved, want) {
-				t.Errorf("ImageSave refs = %v, want %v", saved, want)
+			if diff := gocmp.Diff([]string{tc.wantRef}, saved); diff != "" {
+				t.Errorf("ImageSave refs = %v, want %v (-want +got):\n%s", saved, []string{tc.wantRef}, diff)
 			}
 		})
 	}

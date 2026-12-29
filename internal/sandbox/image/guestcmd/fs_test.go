@@ -7,11 +7,13 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func runFSForTest(t *testing.T, verb string, args ...string) (int, string, string) {
@@ -496,8 +498,8 @@ func TestChownRejectsMalformedRequestsAndSanitizesFailures(t *testing.T) {
 	if stderr != "chown failed: permission denied\n" {
 		t.Errorf("stderr = %q, want sanitized permission diagnostic", stderr)
 	}
-	if !slices.Equal(calls, []string{path, second}) {
-		t.Errorf("failed chown attempted %v, want every path", calls)
+	if diff := cmp.Diff([]string{path, second}, calls, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("failed chown attempted %v, want every path (-want +got):\n%s", calls, diff)
 	}
 }
 
@@ -671,8 +673,8 @@ func TestParseFSFlagsReturnsTheArgumentsAndZeroCodeOnSuccess(t *testing.T) {
 	if code != 0 {
 		t.Errorf("parseFSFlags code = %d, want 0 on success", code)
 	}
-	if !slices.Equal(args, []string{"0755", "/path"}) {
-		t.Errorf("parseFSFlags args = %v, want [0755 /path]", args)
+	if diff := cmp.Diff([]string{"0755", "/path"}, args, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("parseFSFlags args = %v, want [0755 /path] (-want +got):\n%s", args, diff)
 	}
 	if stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty on success", stderr.String())

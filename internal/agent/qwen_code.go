@@ -62,6 +62,7 @@ func (qwenCodeProfile) Experimental() bool    { return true }
 // ships.
 func (qwenCodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "qwen",
 		VersionArg: versionArgFor(qwenCodeName),
 		// The file ReportingHooks returns.
 		AgentEnv: map[string]string{qwenCodeSystemSettingsEnv: qwenCodeSystemSettingsPath},

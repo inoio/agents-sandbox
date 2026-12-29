@@ -55,7 +55,9 @@ func TestDeclaredForTransferIgnoresTheProjectScope(t *testing.T) {
 	declared := DeclaredForTransfer(paths, "widget-abc")
 
 	require.Empty(t, declared.Hosts)
-	require.Equal(t, map[string]bool{"PROJECT": true}, declared.ProjectOwned)
+	require.Empty(t, declared.HeaderBound)
+	require.Empty(t, declared.LiteralPlaceholders)
+	require.Empty(t, declared.AnyHost)
 }
 
 func TestDeclaredForTransferUsesTheRuntimePrecedence(t *testing.T) {
@@ -93,8 +95,6 @@ func TestDeclaredForTransferLeavesAProjectLegacyDeclarationToTheUserScope(t *tes
 
 	declared := DeclaredForTransfer(paths, "widget-abc")
 
-	require.False(t, declared.ProjectOwned["X_API_KEY"],
-		"every env.secret.yaml loads after every env.secret, so the seed's per-slug YAML wins over it")
 	require.NotContains(t, declared.Hosts, "X_API_KEY", "a project declaration authorizes no reference")
 }
 

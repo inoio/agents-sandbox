@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -501,7 +501,7 @@ func TestStepSeedStubSecretConfiguresTheHarnesssKeyForTheStub(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := secrets[stubCredentialEnvVar]
-	if len(secrets) != 1 || secret.Value != stubProviderAPIKey || !slices.Equal(secret.Hosts, []string{host}) ||
+	if len(secrets) != 1 || secret.Value != stubProviderAPIKey || cmp.Diff([]string{host}, secret.Hosts) != "" ||
 		len(secret.HeaderFields) != 0 {
 		t.Errorf("secrets = %+v, want the stub's key for %s in any header", secrets, host)
 	}

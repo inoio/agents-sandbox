@@ -54,6 +54,7 @@ func (ohMyPiProfile) Experimental() bool    { return true }
 // overlay so neither a broken download nor a missing overlay ships.
 func (ohMyPiProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "omp",
 		VersionArg: versionArgFor(ohMyPiName),
 		AgentEnv:   nil,
 		InstallCommand: ohMyPiResolveAsset + ` && ` +

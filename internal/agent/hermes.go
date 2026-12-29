@@ -81,6 +81,7 @@ func (hermesProfile) Experimental() bool    { return true }
 
 func (hermesProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: hermesName,
 		VersionArg: versionArgFor(hermesName),
 		// Hermes publishes no binary: its official installer clones the pinned
 		// release tag and provisions a Python/Node tool store, then writes a

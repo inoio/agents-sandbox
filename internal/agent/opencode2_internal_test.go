@@ -1,8 +1,9 @@
 package agent
 
 import (
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseOpencodeV2Event(t *testing.T) {
@@ -127,8 +128,8 @@ func TestParseOpencodeV2SessionList(t *testing.T) {
 		{ID: "ses_child", ParentID: "ses_top", Title: "c"},
 		{ID: "ses_top", Title: "t"},
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("parseOpencodeV2SessionList() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("parseOpencodeV2SessionList() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	if got := parseOpencodeV2SessionList([]byte("not json")); got != nil {
 		t.Errorf("malformed payload = %v, want nil", got)

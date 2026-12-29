@@ -2,8 +2,10 @@ package ports
 
 import (
 	"net"
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -56,8 +58,8 @@ func TestParsePortMappingsEmpty(t *testing.T) {
 
 func TestHostPorts(t *testing.T) {
 	got := HostPorts([]PortMapping{{HostPort: 3000, GuestPort: 3000}, {HostPort: 8080, GuestPort: 5173}})
-	if !slices.Equal(got, []int{3000, 8080}) {
-		t.Errorf("HostPorts = %v, want [3000 8080]", got)
+	if diff := cmp.Diff([]int{3000, 8080}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("HostPorts = %v, want [3000 8080] (-want +got):\n%s", got, diff)
 	}
 }
 
@@ -112,8 +114,8 @@ func TestServeOnlyBindings(t *testing.T) {
 	want := []msb.PortBinding{{
 		Bind: ServeOnlyBindAddr, HostPort: 4097, GuestPort: ServeOnlyBasePort, Protocol: msb.PortProtocolTCP,
 	}}
-	if !slices.Equal(got, want) {
-		t.Errorf("ServeOnlyBindings(4097) = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ServeOnlyBindings(4097) = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -122,8 +124,8 @@ func TestUserPortBindings(t *testing.T) {
 	want := []msb.PortBinding{{
 		Bind: ServeOnlyBindAddr, HostPort: 8080, GuestPort: 5173, Protocol: msb.PortProtocolTCP,
 	}}
-	if !slices.Equal(got, want) {
-		t.Errorf("UserPortBindings = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("UserPortBindings = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -351,8 +353,8 @@ func TestParsePortMappingsAcceptsValidSpecs(t *testing.T) {
 		{HostPort: 3000, GuestPort: 3000},
 		{HostPort: 8080, GuestPort: 5173},
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("ParsePortMappings() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParsePortMappings() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 

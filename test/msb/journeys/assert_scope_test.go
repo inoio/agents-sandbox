@@ -5,10 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/test/msb/driver"
@@ -252,7 +253,7 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 
 	bare := ScopeWant{ManagedConfig: false, Placeholder: false, HeaderFields: nil}.expectation(learn, "stub.example")
 	if bare.envVar != "STUB_API_KEY" || bare.value != stubProviderAPIKey ||
-		!slices.Equal(bare.hosts, []string{"stub.example"}) || bare.configKeys != nil ||
+		cmp.Diff([]string{"stub.example"}, bare.hosts) != "" || bare.configKeys != nil ||
 		bare.placeholder {
 		t.Errorf("bare expectation = %+v, want only the scoped credential", bare)
 	}
@@ -268,11 +269,11 @@ func TestScopeWantResolvesAgainstTheHarnesssLearnFacts(t *testing.T) {
 		learn,
 		"stub.example",
 	)
-	if !slices.Equal(observed.headerFields, headers) {
-		t.Errorf("header fields = %v, want %v", observed.headerFields, headers)
+	if diff := cmp.Diff(headers, observed.headerFields); diff != "" {
+		t.Errorf("header fields = %v, want %v (-want +got):\n%s", observed.headerFields, headers, diff)
 	}
 	full := ScopeWant{ManagedConfig: true, Placeholder: true, HeaderFields: nil}.expectation(learn, "stub.example")
-	if !slices.Equal(full.configKeys, []string{"baseURL"}) || !full.placeholder {
+	if cmp.Diff([]string{"baseURL"}, full.configKeys) != "" || !full.placeholder {
 		t.Errorf("full expectation = %+v, want the adapter's keys and the placeholder", full)
 	}
 	learn.ManagedConfigHoldsCredential = false

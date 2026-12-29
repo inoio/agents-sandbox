@@ -1,9 +1,9 @@
 package runoptions
 
 import (
-	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -63,8 +63,8 @@ func TestRelaunchFlagsRepeatsTheFlagsTheUserSet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := relaunchFlags(newRelaunchCommand(t, tc.args...))
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("relaunchFlags = %q, want %q", got, tc.want)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("relaunchFlags = %q, want %q (-want +got):\n%s", got, tc.want, diff)
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestBuildCarriesRelaunchFlags(t *testing.T) {
 	if !opts.Setup {
 		t.Error("Build dropped the setup request")
 	}
-	if want := []string{"--memory=8G"}; !slices.Equal(opts.RelaunchFlags, want) {
-		t.Errorf("RelaunchFlags = %q, want %q", opts.RelaunchFlags, want)
+	if diff := cmp.Diff([]string{"--memory=8G"}, opts.RelaunchFlags); diff != "" {
+		t.Errorf("RelaunchFlags = %q, want %q (-want +got):\n%s", opts.RelaunchFlags, []string{"--memory=8G"}, diff)
 	}
 }

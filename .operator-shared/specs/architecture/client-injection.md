@@ -27,7 +27,7 @@ and 16 non-test `configpaths.Get()` sites. The rule is the same for all three:
   identity helper (`ReadProjectDockerfile`, `WarnIgnoredProjectConfig`,
   `RunnerDockerfileID`) take the `configpaths.ConfigPaths` instead of reading
   the global; the renderer and the diagnostics helper
-  (`RenderProjectDockerfile`, `EmitProjectDockerfileDiagnostics`) take the
+  (`RenderDockerfile`, `EmitProjectDockerfileDiagnostics`) take the
   project Dockerfile's bytes, which the boundary read once. So does
   `vm.StopProjectVM`/`KillProjectVM`, which now take the msb client as an
   explicit parameter from their `cmd` callers: no `msb.Get()` resolves below the
@@ -38,10 +38,15 @@ and 16 non-test `configpaths.Get()` sites. The rule is the same for all three:
 `image` must not import `"testing"`, and its agent-release resolution is
 injected, not a package-global hook:
 
-- `BuildOptions.ResolveVersion` (`image.AgentVersionResolver`) carries the
-  resolver. `cmd`'s `agentVersionResolver` (for the build/volume commands) and
-  `prepare.buildVersionResolver` (defaulting to the shared `agentLatestVersion`
-  seam) supply it.
+- `image.AgentVersionResolver` is built by `image.NewAgentVersionResolver(latest)`
+  from an `image.LatestReleaseLookup`: it returns a non-empty requested version,
+  else `latest(ctx, a)`. `image.DefaultLatestReleaseLookup` is the production
+  lookup (`agent.LatestVersion`).
+- `BuildOptions.ResolveVersion` carries the resolver. `cmd`'s
+  `agentVersionResolver` uses
+  `image.NewAgentVersionResolver(image.DefaultLatestReleaseLookup)` for the
+  build/volume commands, and `prepare.buildOptions` injects
+  `image.NewAgentVersionResolver(agentLatestVersionFor(opts.Seams))` for a run.
 - `BuildOptions.resolveAgentVersion` falls back to `defaultAgentVersionResolver`
   when none is injected. Production always injects one; only `image`'s own tests
   override the package default (via `withMockAgentVersion*`).
@@ -58,9 +63,8 @@ gate's process-global installs.
 injected struct of functions, `options.Seams`, carried on
 `options.RunOptions` (#518). Its zero value is production: each consumer
 (`projectVMLock`, `daemonHealth`, `agentLatestVersionFor`,
-`runtimeHomeMigrationOffer`, `hookInteractiveFor`, and `prepare`'s
-`agentVersionResolverFor`) uses the
-package default when its field is nil, so tests stop touching package state.
+`runtimeHomeMigrationOffer`, `hookInteractiveFor`) uses the package default
+when its field is nil, so tests stop touching package state.
 `cmd` threads the struct into the run stages through the boundary seam var
 `runSeams` (the cmd→run route). Unlike the clients, these are behavior seams, not
 per-operation dependencies.

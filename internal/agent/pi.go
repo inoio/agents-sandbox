@@ -25,6 +25,7 @@ func (piProfile) Experimental() bool    { return false }
 
 func (piProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "pi",
 		VersionArg: versionArgFor(piName),
 		// pi checks pi.dev for updates at startup; the sandbox pins the baked
 		// version and resolves upgrades itself, so disable the in-agent check.

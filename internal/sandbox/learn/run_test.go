@@ -7,11 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -92,8 +93,8 @@ func TestHomeKeyLookupKeepsTheValueItResolved(t *testing.T) {
 		{EnvVar: "GROQ_API_KEY", Value: "groq-key"},
 		{EnvVar: "OPENROUTER_API_KEY", Value: "first-key"},
 	}
-	if !reflect.DeepEqual(identities, want) {
-		t.Fatalf("identities = %+v, want %+v", identities, want)
+	if diff := cmp.Diff(want, identities); diff != "" {
+		t.Fatalf("identities = %+v, want %+v (-want +got):\n%s", identities, want, diff)
 	}
 	if got := run.resolvedHomeKeys(); !reflect.DeepEqual(got, map[string]string{
 		"GROQ_API_KEY":       analyser.HomeKeyDigest("groq-key"),
@@ -222,12 +223,16 @@ func TestSetCredentialsProjectsHeaderFieldsAndValues(t *testing.T) {
 	if identity.EnvVar != "TOKEN" || identity.Value != "real" || identity.Placeholder != "${TOKEN}" {
 		t.Fatalf("identity = %+v, want projected secret", identity)
 	}
-	if !slices.Equal(identity.HeaderFields, []string{"Authorization", "X-API-Key"}) {
-		t.Fatalf("header fields = %v, want the secret's fields", identity.HeaderFields)
+	if diff := cmp.Diff(
+		[]string{"Authorization", "X-API-Key"},
+		identity.HeaderFields,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Fatalf("header fields = %v, want the secret's fields (-want +got):\n%s", identity.HeaderFields, diff)
 	}
 	want := analyser.ConfiguredSecret{Value: "real", Hosts: []string{"api.example"}}
-	if got := run.secrets["TOKEN"]; !reflect.DeepEqual(got, want) {
-		t.Fatalf("kept secret = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, run.secrets["TOKEN"]); diff != "" {
+		t.Fatalf("kept secret = %+v, want %+v (-want +got):\n%s", run.secrets["TOKEN"], want, diff)
 	}
 }
 

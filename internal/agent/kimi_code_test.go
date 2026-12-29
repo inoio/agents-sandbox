@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -66,8 +67,13 @@ func TestKimiCodeImageSpec(t *testing.T) {
 			spec.OwnedToolPaths,
 		)
 	}
-	if want := []string{"libstdc++.so.6", "libgcc_s.so.1"}; !slices.Equal(spec.RuntimeLibs, want) {
-		t.Errorf("RuntimeLibs = %v, want %v", spec.RuntimeLibs, want)
+	if diff := cmp.Diff([]string{"libstdc++.so.6", "libgcc_s.so.1"}, spec.RuntimeLibs); diff != "" {
+		t.Errorf(
+			"RuntimeLibs = %v, want %v (-want +got):\n%s",
+			spec.RuntimeLibs,
+			[]string{"libstdc++.so.6", "libgcc_s.so.1"},
+			diff,
+		)
 	}
 }
 
@@ -200,8 +206,13 @@ func TestKimiCodeProvisionRulesCopyNoCredentials(t *testing.T) {
 	}
 	rules := provisioner.ProvisionRules()
 	want := []string{"tui.toml", "AGENTS.md"}
-	if len(rules) != 1 || rules[0].Dir != ".kimi-code" || !slices.Equal(rules[0].Patterns, want) {
-		t.Errorf("ProvisionRules = %+v, want [.kimi-code: %v]", rules, want)
+	if len(rules) != 1 || rules[0].Dir != ".kimi-code" || cmp.Diff(want, rules[0].Patterns) != "" {
+		t.Errorf(
+			"ProvisionRules = %+v, want [.kimi-code: %v] (-want +got):\n%s",
+			rules,
+			want,
+			cmp.Diff(want, rules[0].Patterns),
+		)
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"errors"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 // TestChooseGuestPoolsKeepsTheRuntimeDefaultsOnAClearHost pins that a host whose
@@ -73,8 +75,8 @@ func TestGuestIPv4PoolCandidatesPinThePreferenceOrder(t *testing.T) {
 	for index, candidate := range guestIPv4PoolCandidates {
 		got[index] = candidate.String()
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("IPv4 candidates = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("IPv4 candidates = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	assertUniqueCandidates(t, got)
 	if first := guestIPv4PoolCandidates[0].String(); first != defaultGuestIPv4Pool {
@@ -97,8 +99,8 @@ func TestGuestIPv6PoolCandidatesPinThePreferenceOrder(t *testing.T) {
 	for index, candidate := range guestIPv6PoolCandidates {
 		got[index] = candidate.String()
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("IPv6 candidates = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("IPv6 candidates = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	assertUniqueCandidates(t, got)
 	if first := guestIPv6PoolCandidates[0].String(); first != defaultGuestIPv6Pool {
@@ -168,8 +170,8 @@ func TestUsableInterfaceAddressesKeepsOnlyParsableIPNetworks(t *testing.T) {
 		netip.MustParseAddr("fd42:6d73:62:1::2"),
 		netip.MustParseAddr("192.168.1.10"),
 	}
-	if !slices.Equal(addresses, want) {
-		t.Errorf("usableInterfaceAddresses = %v, want %v", addresses, want)
+	if diff := cmp.Diff(want, addresses, cmpopts.EquateComparable(netip.Addr{})); diff != "" {
+		t.Errorf("usableInterfaceAddresses = %v, want %v (-want +got):\n%s", addresses, want, diff)
 	}
 }
 
@@ -191,8 +193,8 @@ func TestDiscoverHostAddressesKeepsTheParsableInterfaces(t *testing.T) {
 		t.Fatalf("discoverHostAddresses: %v", err)
 	}
 	want := []netip.Addr{netip.MustParseAddr("172.16.0.6"), netip.MustParseAddr("192.168.1.10")}
-	if !slices.Equal(addresses, want) {
-		t.Errorf("discoverHostAddresses = %v, want %v", addresses, want)
+	if diff := cmp.Diff(want, addresses, cmpopts.EquateComparable(netip.Addr{})); diff != "" {
+		t.Errorf("discoverHostAddresses = %v, want %v (-want +got):\n%s", addresses, want, diff)
 	}
 }
 

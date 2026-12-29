@@ -12,6 +12,8 @@ import (
 // claudeCodeName is the canonical registry name of the claude-code agent.
 const claudeCodeName = "claude-code"
 
+const claudeCodeBinaryName = "claude"
+
 // claudeCodeHooksPath is a drop-in of claude-code's managed settings: its hooks
 // merge with the user's and the project's, and neither can turn them off.
 const claudeCodeHooksPath = "/etc/claude-code/managed-settings.d/50-agents-sandbox.json"
@@ -24,6 +26,7 @@ func (claudeCodeProfile) Experimental() bool    { return false }
 
 func (claudeCodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: claudeCodeBinaryName,
 		VersionArg: versionArgFor(claudeCodeName),
 		// claude-code self-updates at startup; the sandbox pins the baked
 		// version and resolves upgrades itself, so disable the in-agent
@@ -111,7 +114,7 @@ func (claudeCodeProfile) StateDefaults() []StateDefault {
 }
 
 func (claudeCodeProfile) AttachCommand(_ string, args []string) string {
-	parts := []string{"claude"}
+	parts := []string{claudeCodeBinaryName}
 	parts = append(parts, shellQuoteArgs(args)...)
 	return strings.Join(parts, " ")
 }

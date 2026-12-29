@@ -60,6 +60,7 @@ func (kimiCodeProfile) Experimental() bool    { return true }
 // ships.
 func (kimiCodeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "kimi",
 		VersionArg: versionArgFor(kimiCodeName),
 		AgentEnv:   map[string]string{kimiCodeNoAutoUpdate: "1"},
 		InstallCommand: kimiCodeResolveAsset + ` && ` +

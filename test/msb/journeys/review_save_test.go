@@ -2,10 +2,11 @@ package journeys
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
@@ -17,8 +18,8 @@ func TestReviewSaveJourneyReviewsSettingsAndKeyProposal(t *testing.T) {
 	if journey.Name != "review-and-save" {
 		t.Fatalf("journey name = %q, want review-and-save", journey.Name)
 	}
-	if !slices.Equal(journey.Harnesses, []string{claudeCodeAgentName}) {
-		t.Fatalf("harnesses = %v, want only %s", journey.Harnesses, claudeCodeAgentName)
+	if diff := cmp.Diff([]string{claudeCodeAgentName}, journey.Harnesses); diff != "" {
+		t.Fatalf("harnesses (-want +got):\n%s", diff)
 	}
 	if !journey.LearnMode {
 		t.Fatal("the review-and-save journey is not marked as a learn-mode journey")

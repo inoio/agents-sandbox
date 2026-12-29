@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
-	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 )
 
 // ProjectWarning returns what to tell the user after a new per-slug secret
@@ -39,17 +38,16 @@ func ProjectWarning(paths configpaths.ConfigPaths, slug, envVar string) string {
 // when the project declares the name itself. A declaration is one the loader
 // reads, so a legacy line without a host is none.
 func projectMentions(paths configpaths.ConfigPaths, envVar string) ([]string, error) {
+	if paths.ProjectConfigDir() == "" {
+		return nil, nil
+	}
+	projectFile, err := ProjectDeclaration(paths, envVar)
+	if err != nil || projectFile != "" {
+		return nil, err
+	}
 	for _, scope := range configpaths.ConfigScopes(paths, "") {
 		if scope.Kind != configpaths.ScopeProject {
 			continue
-		}
-		for _, declaredNames := range []func(string) (map[string]bool, error){
-			envsecret.SecretSpecNames, envsecret.LegacySecretSpecNames,
-		} {
-			names, err := declaredNames(scope.Dir)
-			if err != nil || names[envVar] {
-				return nil, err
-			}
 		}
 		return newReferenceScan(envVar, nil, true).scopes([]configpaths.ConfigScope{scope})
 	}

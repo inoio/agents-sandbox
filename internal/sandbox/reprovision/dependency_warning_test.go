@@ -4,9 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -125,8 +127,8 @@ func TestUnprovisionedDependencyManifestsReportsDeclaredDependencies(t *testing.
 		[]agent.ProvisionRule{opencodeLikeRule}, hostHome, nil, nil,
 	)
 
-	if !slices.Equal(got, []string{manifest}) {
-		t.Errorf("manifests = %v, want [%s]", got, manifest)
+	if diff := cmp.Diff([]string{manifest}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("manifests = %v, want [%s] (-want +got):\n%s", got, manifest, diff)
 	}
 }
 
@@ -227,8 +229,8 @@ func TestUnprovisionedDependencyManifestsNotSuppressedByUnrelatedVMFiles(t *test
 		[]agent.ProvisionRule{opencodeLikeRule}, hostHome, unrelated, nil,
 	)
 
-	if !slices.Equal(got, []string{manifest}) {
-		t.Errorf("manifests = %v, want [%s]", got, manifest)
+	if diff := cmp.Diff([]string{manifest}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("manifests = %v, want [%s] (-want +got):\n%s", got, manifest, diff)
 	}
 }
 
@@ -273,8 +275,8 @@ func TestUnprovisionedDependencyManifestsNotSuppressedByUnrelatedMountTargets(t 
 				[]agent.ProvisionRule{opencodeLikeRule}, hostHome, nil, []string{target},
 			)
 
-			if !slices.Equal(got, []string{manifest}) {
-				t.Errorf("manifests = %v, want [%s]", got, manifest)
+			if diff := cmp.Diff([]string{manifest}, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("manifests = %v, want [%s] (-want +got):\n%s", got, manifest, diff)
 			}
 		})
 	}
@@ -300,8 +302,8 @@ func TestUnprovisionedDependencyManifestsChecksEveryRule(t *testing.T) {
 
 	got := unprovisionedDependencyManifests(rules, hostHome, nil, mountTargets)
 
-	if !slices.Equal(got, []string{manifest}) {
-		t.Errorf("manifests = %v, want [%s]", got, manifest)
+	if diff := cmp.Diff([]string{manifest}, got, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("manifests = %v, want [%s] (-want +got):\n%s", got, manifest, diff)
 	}
 }
 

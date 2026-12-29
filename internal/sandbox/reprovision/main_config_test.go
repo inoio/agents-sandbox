@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -616,12 +618,12 @@ func TestChangedAgentConfigPathsWithAKeylessLauncher(t *testing.T) {
 func TestComparedPathsAddsTheBase(t *testing.T) {
 	cf := codexConfigFiles("x = 1\n")
 	cf.Keys = []string{codexMainConfig}
-	if got := cf.ComparedPaths(); !slices.Equal(got, []string{codexMainConfig, codexBase}) {
-		t.Errorf("ComparedPaths = %v", got)
+	if got := cf.ComparedPaths(); cmp.Diff([]string{codexMainConfig, codexBase}, got) != "" {
+		t.Errorf("ComparedPaths (-want +got):\n%s", cmp.Diff([]string{codexMainConfig, codexBase}, got))
 	}
 	cf.MergedBasePath = ""
-	if got := cf.ComparedPaths(); !slices.Equal(got, []string{codexMainConfig}) {
-		t.Errorf("ComparedPaths without a base = %v", got)
+	if got := cf.ComparedPaths(); cmp.Diff([]string{codexMainConfig}, got) != "" {
+		t.Errorf("ComparedPaths without a base (-want +got):\n%s", cmp.Diff([]string{codexMainConfig}, got))
 	}
 }
 
@@ -686,8 +688,14 @@ func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
 				codexMainConfig: []byte(tc.mainConfig), homeFile: []byte("note"),
 				dropIn: []byte("rules"), mirrorFile: []byte("prompt"),
 			}
-			if got, ok := tc.files.LauncherHomeFiles(); !ok || !maps.EqualFunc(got, want, slices.Equal) {
-				t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", got, ok, want)
+			if got, ok := tc.files.LauncherHomeFiles(); !ok || cmp.Diff(want, got) != "" {
+				t.Errorf(
+					"LauncherHomeFiles() = %q, %v; want %q, true (-want +got):\n%s",
+					got,
+					ok,
+					want,
+					cmp.Diff(want, got),
+				)
 			}
 		})
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/docker/cli/cli/config"
+	"github.com/google/go-cmp/cmp"
 	buildkitclient "github.com/moby/buildkit/client"
 	"github.com/moby/buildkit/client/llb"
 	"github.com/moby/buildkit/session"
@@ -50,8 +51,8 @@ func TestBuildKitSolveOptFrontendAndExports(t *testing.T) {
 		t.Errorf(`FrontendAttrs["filename"] = %q, want "Dockerfile"`, got)
 	}
 	wantExports := []buildkitclient.ExportEntry{{Type: "moby", Attrs: map[string]string{"name": tag}}}
-	if !reflect.DeepEqual(opt.Exports, wantExports) {
-		t.Errorf("Exports = %#v, want %#v", opt.Exports, wantExports)
+	if diff := cmp.Diff(wantExports, opt.Exports); diff != "" {
+		t.Errorf("Exports = %#v, want %#v (-want +got):\n%s", opt.Exports, wantExports, diff)
 	}
 }
 
@@ -149,14 +150,14 @@ func TestBuildKitSolveOptCacheEntriesPassThroughVerbatim(t *testing.T) {
 	wantImports := []buildkitclient.CacheOptionsEntry{
 		{Type: "gha", Attrs: map[string]string{"scope": "runner-image", "mode": "max"}},
 	}
-	if !reflect.DeepEqual(opt.CacheImports, wantImports) {
-		t.Errorf("CacheImports = %#v, want %#v", opt.CacheImports, wantImports)
+	if diff := cmp.Diff(wantImports, opt.CacheImports); diff != "" {
+		t.Errorf("CacheImports = %#v, want %#v (-want +got):\n%s", opt.CacheImports, wantImports, diff)
 	}
 	wantExports := []buildkitclient.CacheOptionsEntry{
 		{Type: "registry", Attrs: map[string]string{"ref": "example.com/cache:main"}},
 	}
-	if !reflect.DeepEqual(opt.CacheExports, wantExports) {
-		t.Errorf("CacheExports = %#v, want %#v", opt.CacheExports, wantExports)
+	if diff := cmp.Diff(wantExports, opt.CacheExports); diff != "" {
+		t.Errorf("CacheExports = %#v, want %#v (-want +got):\n%s", opt.CacheExports, wantExports, diff)
 	}
 }
 
@@ -187,8 +188,8 @@ func TestBuildKitCacheEntriesFillGitHubActionsEnv(t *testing.T) {
 			"token":  "runtime-token",
 		},
 	}}
-	if !reflect.DeepEqual(opt.CacheExports, want) {
-		t.Errorf("CacheExports = %#v, want %#v", opt.CacheExports, want)
+	if diff := cmp.Diff(want, opt.CacheExports); diff != "" {
+		t.Errorf("CacheExports = %#v, want %#v (-want +got):\n%s", opt.CacheExports, want, diff)
 	}
 }
 
@@ -210,8 +211,8 @@ func TestBuildKitCacheEntriesExplicitAttrsBeatGitHubActionsEnv(t *testing.T) {
 		Type:  "gha",
 		Attrs: map[string]string{"token": "explicit-token"},
 	}}
-	if !reflect.DeepEqual(opt.CacheExports, want) {
-		t.Errorf("CacheExports = %#v, want %#v", opt.CacheExports, want)
+	if diff := cmp.Diff(want, opt.CacheExports); diff != "" {
+		t.Errorf("CacheExports = %#v, want %#v (-want +got):\n%s", opt.CacheExports, want, diff)
 	}
 }
 
@@ -233,8 +234,8 @@ func TestBuildKitCacheEntriesLeaveNonGitHubActionsTypesAlone(t *testing.T) {
 	want := []buildkitclient.CacheOptionsEntry{
 		{Type: "registry", Attrs: map[string]string{"ref": "example.com/cache:main"}},
 	}
-	if !reflect.DeepEqual(opt.CacheImports, want) {
-		t.Errorf("CacheImports = %#v, want %#v", opt.CacheImports, want)
+	if diff := cmp.Diff(want, opt.CacheImports); diff != "" {
+		t.Errorf("CacheImports = %#v, want %#v (-want +got):\n%s", opt.CacheImports, want, diff)
 	}
 }
 
@@ -426,8 +427,8 @@ func TestBuildKitClientDialers(t *testing.T) {
 	if gotURL != "/session" || gotProto != "h2c" {
 		t.Errorf("session dialer hijacked (%q, %q), want (/session, h2c)", gotURL, gotProto)
 	}
-	if !reflect.DeepEqual(gotMeta, meta) {
-		t.Errorf("session dialer meta = %v, want %v", gotMeta, meta)
+	if diff := cmp.Diff(meta, gotMeta); diff != "" {
+		t.Errorf("session dialer meta = %v, want %v (-want +got):\n%s", gotMeta, meta, diff)
 	}
 }
 
@@ -1160,8 +1161,8 @@ func TestParseBuildKitCacheSpecSkipsPartsWithoutEqual(t *testing.T) {
 	clearActionsCacheEnv(t)
 	got := parseBuildKitCacheSpec("type=gha,malformed,mode=max")
 	want := buildkitclient.CacheOptionsEntry{Type: "gha", Attrs: map[string]string{"mode": "max"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -1175,8 +1176,8 @@ func TestParseBuildKitCacheSpecQuotedValueKeepsComma(t *testing.T) {
 		Type:  "local",
 		Attrs: map[string]string{"dest": "/tmp/cache,run"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -1187,8 +1188,8 @@ func TestParseBuildKitCacheSpecQuotedValueKeepsComma(t *testing.T) {
 func TestParseBuildKitCacheSpecMalformedQuoteFallsBackToCommaSplit(t *testing.T) {
 	got := parseBuildKitCacheSpec(`type=local,"dest=/tmp/cache`)
 	want := buildkitclient.CacheOptionsEntry{Type: "local", Attrs: map[string]string{`"dest`: "/tmp/cache"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("parseBuildKitCacheSpec = %#v, want %#v (-want +got):\n%s", got, want, diff)
 	}
 }
 

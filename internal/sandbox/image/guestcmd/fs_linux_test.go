@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func stubLinuxChownSeams(
@@ -71,8 +73,8 @@ func TestChownRecursiveWalksPinnedDescriptorsWithoutFollowingSymlinks(t *testing
 		t.Errorf("directory chowns = %d, want root and sub", len(directories))
 	}
 	sort.Strings(entries)
-	if want := []string{"file", "link"}; !slices.Equal(entries, want) {
-		t.Errorf("entry chowns = %v, want %v", entries, want)
+	if diff := cmp.Diff([]string{"file", "link"}, entries); diff != "" {
+		t.Errorf("entry chowns = %v, want %v (-want +got):\n%s", entries, []string{"file", "link"}, diff)
 	}
 }
 
@@ -92,8 +94,8 @@ func TestChownRecursiveChangesDanglingSymlinkWithoutFollowing(t *testing.T) {
 	if err := chownTree(123, 456, true, root); err != nil {
 		t.Fatalf("chownTree error = %v, want nil", err)
 	}
-	if !slices.Equal(names, []string{"dangling"}) {
-		t.Errorf("entry chowns = %v, want dangling symlink only", names)
+	if diff := cmp.Diff([]string{"dangling"}, names, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("entry chowns = %v, want dangling symlink only (-want +got):\n%s", names, diff)
 	}
 }
 
@@ -383,8 +385,8 @@ func TestSortEntriesByNameOrdersAscending(t *testing.T) {
 		for index, entry := range entries {
 			got[index] = entry.Name()
 		}
-		if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
-			t.Errorf("sortEntriesByName(%v) = %v, want %v", order, got, want)
+		if diff := cmp.Diff([]string{"a", "b", "c"}, got); diff != "" {
+			t.Errorf("sortEntriesByName(%v) = %v, want %v (-want +got):\n%s", order, got, []string{"a", "b", "c"}, diff)
 		}
 	}
 }
@@ -446,8 +448,8 @@ func TestChownRecursiveFirstErrorCollectionAndErrors(t *testing.T) {
 		if !errors.Is(err, first) || errors.Is(err, second) {
 			t.Fatalf("chownTree error = %v, want first child error only", err)
 		}
-		if !slices.Equal(attempts, []string{"a", "b"}) {
-			t.Errorf("attempts = %v, want both children", attempts)
+		if diff := cmp.Diff([]string{"a", "b"}, attempts, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("attempts = %v, want both children (-want +got):\n%s", attempts, diff)
 		}
 	})
 }

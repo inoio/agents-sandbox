@@ -1,8 +1,9 @@
 package runtime
 
 import (
-	"reflect"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestWithoutReuseHomeDropsTheReuseVariable pins the child-environment rule: a
@@ -17,8 +18,8 @@ func TestWithoutReuseHomeDropsTheReuseVariable(t *testing.T) {
 
 	got := WithoutReuseHome(env)
 	want := []string{"PATH=/usr/bin", "HOME=/home/dev"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("WithoutReuseHome() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("WithoutReuseHome() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -32,7 +33,7 @@ func TestWithoutReuseHomeKeepsUnrelatedEntries(t *testing.T) {
 	}
 
 	got := WithoutReuseHome(env)
-	if !reflect.DeepEqual(got, env) {
-		t.Errorf("WithoutReuseHome() = %v, want %v unchanged", got, env)
+	if diff := cmp.Diff(env, got); diff != "" {
+		t.Errorf("WithoutReuseHome() = %v, want %v unchanged (-want +got):\n%s", got, env, diff)
 	}
 }

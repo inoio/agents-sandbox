@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -2071,8 +2073,8 @@ func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
 		want := []string{"/home/dev/.startup.sh", "/home/dev/.docker.sh", "/home/dev/.ready.sh"}
-		if !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want %v", events, want)
+		if diff := cmp.Diff(want, events); diff != "" {
+			t.Errorf("hook commands = %v, want %v (-want +got):\n%s", events, want, diff)
 		}
 		if slices.ContainsFunc(
 			ui.InfoCalls,
@@ -2211,8 +2213,13 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
-		if want := []string{"/home/dev/.startup.sh"}; !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want only %v after losing ownership", events, want)
+		if diff := cmp.Diff([]string{"/home/dev/.startup.sh"}, events); diff != "" {
+			t.Errorf(
+				"hook commands = %v, want only %v after losing ownership (-want +got):\n%s",
+				events,
+				[]string{"/home/dev/.startup.sh"},
+				diff,
+			)
 		}
 		if len(*daemonCalls) != 0 {
 			t.Errorf("daemon launches = %d, want no forced restart after losing pending ownership", len(*daemonCalls))
@@ -2287,8 +2294,13 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)
 		}
-		if want := []string{"/home/dev/.docker.sh"}; !slices.Equal(events, want) {
-			t.Errorf("hook commands = %v, want only %v after losing ownership in the docker hook", events, want)
+		if diff := cmp.Diff([]string{"/home/dev/.docker.sh"}, events); diff != "" {
+			t.Errorf(
+				"hook commands = %v, want only %v after losing ownership in the docker hook (-want +got):\n%s",
+				events,
+				[]string{"/home/dev/.docker.sh"},
+				diff,
+			)
 		}
 		if len(*daemonCalls) != 0 {
 			t.Errorf(
@@ -2459,8 +2471,8 @@ func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
 		"daemon-health",
 		"ready-hook",
 	}
-	if !slices.Equal(events, want) {
-		t.Errorf("events = %v, want %v", events, want)
+	if diff := cmp.Diff(want, events); diff != "" {
+		t.Errorf("events = %v, want %v (-want +got):\n%s", events, want, diff)
 	}
 }
 

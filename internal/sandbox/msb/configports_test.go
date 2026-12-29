@@ -3,9 +3,9 @@ package msb
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 )
 
@@ -20,8 +20,8 @@ func TestParseConfigPortsMapsEveryProtocol(t *testing.T) {
 		{Bind: "127.0.0.1", HostPort: 3000, GuestPort: 3000, Protocol: PortProtocolTCP},
 		{Bind: "127.0.0.1", HostPort: 8080, GuestPort: 5173, Protocol: PortProtocolUDP},
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("ParseConfigPorts() = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ParseConfigPorts() = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -70,8 +70,8 @@ func TestParseConfigPortsSkipsUnknownProtocol(t *testing.T) {
 	  {"host_bind":"127.0.0.1","host_port":3000,"guest_port":3000,"protocol":"Tcp"}
 	]}}}`)
 	want := []PortBinding{{Bind: "127.0.0.1", HostPort: 3000, GuestPort: 3000, Protocol: PortProtocolTCP}}
-	if err != nil || !slices.Equal(got, want) {
-		t.Errorf("ParseConfigPorts() = %+v, %v; want %+v", got, err, want)
+	if err != nil || cmp.Diff(want, got) != "" {
+		t.Errorf("ParseConfigPorts() = %+v, %v; want %+v (-want +got):\n%s", got, err, want, cmp.Diff(want, got))
 	}
 }
 

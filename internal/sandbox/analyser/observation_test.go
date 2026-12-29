@@ -1565,6 +1565,17 @@ func TestObservationSecretRefusesAHostOnlyConflict(t *testing.T) {
 	require.Empty(t, findings[0].Writes, "the differing host set refuses the name")
 }
 
+func TestObservationSecretIgnoresHostCaseInANameConflict(t *testing.T) {
+	first := staticCredential("same-value", "API.example")
+	first.Hosts = []string{"API.example", "apple.example"}
+	second := staticCredential("same-value", "api.example")
+	second.Hosts = []string{"APPLE.EXAMPLE", "api.example"}
+	findings := conflictFindings(first, second)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "host-name case does not create a binding conflict")
+}
+
 // TestObservationSecretRefusesAHeaderOnlyConflict: a pair with the same value and
 // the same host scope but a different header field is ambiguous — the merged
 // write would carry both headers for one value, so a differing field alone must
