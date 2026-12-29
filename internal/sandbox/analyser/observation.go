@@ -600,7 +600,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			secret.headerNames,
 			secret.attributed,
 		)
-		if s.namedByHand(name) {
+		if s.needsManualEnvIndirection(name) {
 			finding.Writes[0].Text += fmt.Sprintf(" Your launcher config needs %s = %q for the provider, "+
 				"in place of the literal token.", nativeEnvIndirectionKey(s.Agent), name)
 		}
@@ -658,12 +658,27 @@ func outsideUnit(policy transfer.WriteBackPolicy, credentials []readback.Credent
 	})
 }
 
-// namedByHand reports whether the secret replaces a literal token in a config
-// file that is not written back, so the launcher config must name it by hand.
-func (s SessionFacts) namedByHand(envVar string) bool {
-	policy, seedOnly := seedOnlyPolicy(s.Agent, s.StrictTransfer)
-	return seedOnly && slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
-		return credential.EnvVar == envVar && policy.FileSupported(credential.Source)
+// needsManualEnvIndirection reports whether a config credential is held at a
+// path the strict write-back keeps fixed, so the launcher config must name it
+// by its native environment-variable key.
+func (s SessionFacts) needsManualEnvIndirection(envVar string) bool {
+	if !s.StrictTransfer || nativeEnvIndirectionKey(s.Agent) == "" {
+		return false
+	}
+	policy, reviewed := transfer.PolicyFor(s.Agent)
+	if !reviewed {
+		return false
+	}
+	writeBack, writesBack := transfer.WriteBackPolicyFor(s.Agent)
+	return slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
+		if credential.EnvVar != envVar || !policy.FileSupported(credential.Source) {
+			return false
+		}
+		// gomutants:disable-next-line BRANCH_IF reason="every currently reviewed transfer policy implements WriteBackPolicy; this preserves correct behavior if a seed-only policy is added"
+		if !writesBack {
+			return true
+		}
+		return writeBack.Compare(credential.Path) != transfer.CompareNone
 	})
 }
 

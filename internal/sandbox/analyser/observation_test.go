@@ -67,6 +67,7 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	credential := readback.Credential{
 		Kind: readback.CredentialStatic, Source: ".codex/config.toml", Provider: "corp",
 		EnvVar: "CORP_API_KEY", Value: "v", Hosts: []string{"api.example"},
+		Path: []string{"model_providers", "corp", "experimental_bearer_token"},
 	}
 	for name, test := range map[string]struct {
 		agent  string
@@ -79,6 +80,9 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 		"another file":          {agent: "codex", strict: true, source: ".codex/other.json"},
 		"with a write-back":     {agent: "opencode2", strict: true, source: ".config/opencode/.env"},
 		"an agent with no rows": {agent: "pi", strict: true, source: ".codex/config.toml"},
+		"native indirection without a reviewed policy": {
+			agent: "kimi-code", strict: true, source: ".kimi-code/config.toml",
+		},
 	} {
 		credential.Source = test.source
 		findings := ObservationFindings(SessionFacts{
@@ -102,6 +106,34 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	})
 	require.Len(t, findings, 2)
 	require.NotContains(t, findings[1].Writes[0].Text, "env_key")
+}
+
+func TestNeedsManualEnvIndirectionRequiresNativeProviderKey(t *testing.T) {
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	facts := SessionFacts{
+		Agent: "opencode2", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: policy.ManagedFile(), EnvVar: "CORP_API_KEY",
+			Path: []string{"provider", "corp", "options", "apiKey"},
+		}}},
+	}
+	require.True(t, policy.FileSupported(facts.ReadBack.Static[0].Source))
+	require.NotEqual(t, transfer.CompareNone, policy.Compare(facts.ReadBack.Static[0].Path))
+
+	require.False(t, facts.needsManualEnvIndirection("CORP_API_KEY"))
+}
+
+func TestNeedsManualEnvIndirectionLeavesSavedCodexSettingsWithoutAHint(t *testing.T) {
+	facts := SessionFacts{
+		Agent: "codex", StrictTransfer: true,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: ".codex/config.toml", EnvVar: "CORP_API_KEY",
+			Path: []string{"model"},
+		}}},
+	}
+
+	require.False(t, facts.needsManualEnvIndirection("CORP_API_KEY"))
 }
 
 // TestObservationNetworkDiffNeverWidens: the proposed allow set is the current

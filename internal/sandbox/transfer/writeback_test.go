@@ -99,8 +99,8 @@ func TestWriteBackSelectionKeepsOnlyChosenParts(t *testing.T) {
 func TestWriteBackSelectionDoesNotBypassAChangedFixedSetting(t *testing.T) {
 	t.Parallel()
 	result := writeBackSelecting(t,
-		`{"share":"manual"}`,
-		`{"share":"auto","compaction":{"auto":true}}`,
+		`{"shell":"bash"}`,
+		`{"shell":"zsh","compaction":{"auto":true}}`,
 		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"compaction", "auto"}}}}},
 	)
 
@@ -543,12 +543,12 @@ func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 		baseline, candidate string
 		location            []string
 	}{
-		"a changed value": {`{"share":"manual"}`, `{"share":"auto"}`, []string{"share"}},
+		"a changed value": {`{"shell":"bash"}`, `{"shell":"zsh"}`, []string{"shell"}},
 		"a reordered group": {
 			`{"permission":{"bash":"ask","edit":"deny"}}`, `{"permission":{"edit":"deny","bash":"ask"}}`,
 			[]string{"permission"},
 		},
-		"an added value":  {`{}`, `{"share":"auto"}`, []string{"share"}},
+		"an added value":  {`{}`, `{"shell":"bash"}`, []string{"shell"}},
 		"a removed group": {`{"permission":{"edit":"deny"}}`, `{}`, nil},
 		"a changed baseURL": {
 			`{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,

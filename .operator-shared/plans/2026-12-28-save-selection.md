@@ -143,7 +143,7 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 
 ## Not verified
 
-- What the harnesses write into their config by themselves, above all whether codex stores approval or sandbox changes, which
-  would then block its saves until PR 10.
-- That the TOML codec round-trips everything codex writes; dates and non-finite numbers already refuse.
-- No VM was run; PR sizes are estimates from reading.
+- Codex's source self-writes are recorded in [config transfer](../specs/onboarding/learn-mode/config-transfer.md); the built
+  release artifact was not run, and dynamic config writes were not exhaustively enumerated.
+- That the TOML codec round-trips every Codex-authored value remains unverified; dates and non-finite numbers already refuse.
+- The VM journey and remaining PR sizes are unverified.

@@ -7,7 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
@@ -126,9 +127,9 @@ func TestCodexSeedScopeProblem(t *testing.T) {
 			hooks: hooks, config: config + "[projects.\"" + codexSeedProject + "\"]\ntrust_level = \"trusted\"\n",
 			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
 		},
-		"a setting of the session": {
-			hooks: hooks, config: codexSeedSessionSetting + " = \"low\"\n" + config,
-			scripts: []string{codexSeedNoteScript, codexSeedGuardScript}, fails: true,
+		"a saved plain setting": {
+			hooks: hooks, config: codexModelVerbositySetting + " = \"low\"\n" + config,
+			scripts: []string{codexSeedNoteScript, codexSeedGuardScript},
 		},
 		"the key's variable missing": {
 			hooks: hooks, config: "model = \"" + stubProviderModel + "\"\n",
@@ -189,20 +190,25 @@ func TestCodexSeedScopeProblemNamesTheCause(t *testing.T) {
 	}
 }
 
-func TestStepAssertCodexConfigNotSaved(t *testing.T) {
-	step := StepAssertCodexConfigNotSaved()
-	if err := step.Run(&Context{TB: t}); err == nil {
-		t.Error("no session: want an error")
-	}
-	said := &Context{TB: t, Session: worktreeLauncher(t, codexSeedNotSaved)}
-	if err := said.Session.WaitForMarker(codexSeedNotSaved, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Run(said); err != nil {
-		t.Errorf("the line was printed: %v", err)
-	}
-	if err := step.Run(&Context{TB: t, Session: worktreeLauncher(t, "nothing")}); err == nil {
-		t.Error("the line is missing: want an error")
+func TestCodexSeedSavedConfigProblemRequiresThePlainSetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config string
+		want   string
+	}{
+		"saved":       {config: `model_verbosity = "low"`},
+		"missing":     {config: `model = "stub"`, want: "model_verbosity"},
+		"wrong value": {config: `model_verbosity = "high"`, want: "model_verbosity"},
+	} {
+		dir := t.TempDir()
+		testutil.WriteFile(t, dir, "config.toml", tc.config)
+
+		err := codexSeedSavedConfigProblem(dir)
+
+		if tc.want == "" {
+			require.NoError(t, err, name)
+		} else {
+			require.ErrorContains(t, err, tc.want, name)
+		}
 	}
 }
 

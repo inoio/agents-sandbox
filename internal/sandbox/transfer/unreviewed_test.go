@@ -72,7 +72,7 @@ func TestWriteBackStillRefusesAReviewedChangeInAGroupHoldingAnUnreviewedSetting(
 	for name, tc := range map[string]struct{ baseline, candidate string }{
 		"a reviewed server added":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`},
 		"a reviewed server removed": {`{"mcp":{"servers":{` + jira + `,` + context7 + `}}}`, `{"mcp":{"servers":{` + jira + `}}}`},
-		"another fixed setting":     {`{}`, `{"mcp":{"servers":{` + jira + `}},"share":"auto"}`},
+		"another fixed setting":     {`{}`, `{"mcp":{"servers":{` + jira + `}},"shell":"zsh"}`},
 		"the unreviewed one gone":   {`{"mcp":{"servers":{` + jira + `}}}`, `{"mcp":{"servers":{}}}`},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -435,8 +435,9 @@ literal `experimental_bearer_token` cannot take a placeholder. When the first-ru
 mode finds one, it moves the key into `env.secret.yaml` and rewrites the entry to `env_key` naming a variable derived
 from the provider id (`corp` becomes `CORP_API_KEY`). With the strict transfer, the first-run import also
 [offers to create the secret]({% link learn-your-setup.md %}#codex-config) for an `env_key` nothing declares. With
-[`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session stores the key
-but saves no `config.toml`, so set `env_key` in your own `config.toml`.
+[`experimental.strict-config-transfer`]({% link learn-your-setup.md %}#codex-config), a learning session saves only its
+reviewed plain settings; provider entries and keys stay fixed, and changing either refuses the save. Learn mode still
+offers a literal key as a secret, but set `env_key` in your own `config.toml`.
 
 If you added keys to such a table inside the VM and then removed its snippet, your keys stay behind. Codex does not start
 with a provider table that has no `name`, so delete the leftover `[model_providers.<id>]` table from

@@ -91,9 +91,9 @@ key refused. A
 credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `otelHeadersHelper`,
 `customHeadersHelper`, `proxyAuthHelper`, the `headersHelper` of an MCP server, or of a marketplace or plugin under
 `extraKnownMarketplaces`) or `ANTHROPIC_CUSTOM_HEADERS` is left out, and so are codex's header helpers of MCP servers and
-telemetry, in a profile too, and a profile provider's `auth` command. A learning session never saves a credential helper:
-it names a changed one and saves the other settings, or refuses the save when one of your saved patterns covers the
-changed helper. What Claude Code saves itself is
+telemetry, in a profile too, and a profile provider's `auth` command. Those profile-scoped Codex settings refuse the
+whole save. Other credential helpers are never saved: a changed one is named while the other settings are saved, unless
+one of your saved patterns covers it, in which case the whole save is refused. What Claude Code saves itself is
 taken over and saved: `editorMode`, `tui`, `effortLevel`, the effort level and auto-compact window per model in
 `modelSettings`, and the on/off preferences such as `autoCompactEnabled` or `spinnerTipsEnabled`.
 `hooks`, `statusLine`, `mcpServers` and any other entry are yours to decide in the
@@ -305,7 +305,8 @@ then follows a policy reviewed against codex 0.180.0, and the file is copied who
 - Each MCP server, `notify`, `plugins`, `marketplaces` and `otel` is left out unless you switch it on in the
   [import summary](#choosing-what-to-import), which copies it unchanged. An MCP server taken over that way and reading a token from a variable (`bearer_token_env_var`) needs that variable as an
   [env secret]({% link configuration/secrets.md %}), which you add by hand.
-- Any other setting, `approval_policy = "never"` included, is yours to decide in the summary.
+- Any other setting, `approval_policy = "never"` included, is yours to decide in the summary. A non-string
+  `approval_policy`, including a `granular` table, refuses the import.
 - `approval_policy = "untrusted"` cannot be taken over: codex no longer accepts it and does not start with it.
 
 A provider needs a `base_url` with `https` and a host name, or one that points to your own machine, and a path of
@@ -331,13 +332,30 @@ A provider needs a `base_url` with `https` and a host name, or one that points t
 - A provider with `http_headers`, `env_http_headers`, `query_params`, `auth`, `aws`, `requires_openai_auth = true` or
   `supports_websockets = true` is refused, and so are `openai_base_url` and `chatgpt_base_url`.
 
-After a learning session, agents-sandbox saves no change to `config.toml`. When the file holds other settings than the
-ones agents-sandbox provides, hooks and codex's own records aside, one line says that they are not saved. The next run
-resets the settings your agents-sandbox config holds; others stay in this project's home volume. For a setting in every project, edit `~/.config/agents-sandbox/codex/config.toml` (under
-`$XDG_CONFIG_HOME` when set). A setting that `<slug>/codex/config.toml` beside it already holds merges later, so change
-it there. The line also appears when `provision-host-config` or a `home:` mapping provides the file instead. If you
-typed a token into the file inside the sandbox, learn mode still proposes to store it as a secret; name it with
-`env_key` in your own `config.toml`, in place of the token.
+With `experimental.strict-config-transfer` on, agents-sandbox saves changed `model`, `review_model`,
+`model_reasoning_effort`, `plan_mode_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
+`hide_agent_reasoning`, `show_raw_agent_reasoning`, `file_opener`, the reviewed TUI settings (`tui.theme`,
+`tui.animations`, `tui.show_tooltips`, `tui.vim_mode_default`), and `features.shell_tool` from a Codex session. It names
+and leaves out size limits and other reviewed `features`. A removed setting is not removed from your managed config.
+
+Every other reviewed setting is fixed. If the session changes or removes `model_provider`, a `model_providers` entry,
+`approval_policy`, `sandbox_mode`, `web_search`, or another fixed setting, agents-sandbox saves nothing from that session.
+The `profile` selector and the full `profiles` table are fixed too, so any session change under them refuses the whole
+save. Profile `openai_base_url` and `chatgpt_base_url`, provider `auth`, and MCP or telemetry header helpers also refuse
+the save. Settings agents-sandbox has not reviewed are named and left out.
+
+A saved model also needs the profile selector, the full profile table, the top-level provider setting, and the complete
+provider table unchanged in the launcher config when you accept the save. If any of those changed since the session
+started, the model stays out.
+
+Codex's own `[projects]`, `[notice]`, `tui.model_availability_nux`, and `[hooks]` records are not saved and do not block
+other settings. The managed file keeps its own records. A successful save patches only the changed settings into the
+per-slug user config for this repository; it never writes a project or group config file. If you typed a token into the
+file inside the sandbox, learn mode still proposes to store it as a secret; name it with `env_key` in your own
+`config.toml`, in place of the token.
+
+With `provision-host-config: true` and no agents-sandbox config for Codex, nothing is saved. Import the host config with
+`agents-sandbox run --agent codex --setup`, then set `provision-host-config: false`.
 
 ### Codex hooks
 
@@ -670,7 +688,8 @@ so every clone of it shares the same settings. It proposes:
   The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
-  setting the session removed is not removed from your config, but a list is saved as one value, so a list the
+  change to OpenCode 2's `share` or `lsp` is named and left out because v2.2.5 ignores those settings. A setting the
+  session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
   the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
   session's changes were saved, it saves nothing. When two config files set the same setting, the launch warning names
@@ -688,16 +707,17 @@ so every clone of it shares the same settings. It proposes:
   A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
   started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or
   `permissions.defaultMode`, a warning names the setting and the other settings are still saved. Start a new learning
-  session to change it.
+  session to change it. For Codex, a model or review model also stays out when its `model_provider` or configured provider
+  entry no longer matches the launch baseline.
 
-  For both agents, a key the session added or changed in the agent's config is stored as a secret only with the setting
+  For opencode2 and Claude Code, a key the session added or changed in the agent's config is stored as a secret only with the setting
   that holds it: one question covers both, and a refused config, a setting that is left out or a declined question stores
   no key. A key of an opencode2 provider entry that the session left as it was provisioned is stored on its own. If an
   `.env` entry, a stored login or a secret you declared holds the same name with another value, host or header, neither
   the config nor its key is saved. A `.env` entry names no host, so one of the same name always blocks the save. Should writing the config fail after the key was stored, the warning names the secret;
   it stays on your host and a retry reuses it.
 
-  For both agents, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
+  For opencode2 and Claude Code, a setting agents-sandbox has not reviewed, such as `hooks`, `enabledPlugins` or opencode2's `agents`,
   is never saved from a session. If your config already has one, it stays as you wrote it. If the session added or changed
   one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule

@@ -657,7 +657,8 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 		// The MCP group is added only to an empty slot, which the integration
 		// conflicts check, and another unit file may hold the empty one.
 		if slices.Equal(change, []string{"mcp"}) ||
-			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) {
+			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) &&
+				f.codexModelProviderHoldsBaseline(current, change) {
 			kept = append(kept, change)
 		} else {
 			outdated = append(outdated, change)
@@ -668,6 +669,25 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 			"started: %s. Start a new learning session to change them.", len(outdated), joinedPaths(outdated))
 	}
 	return kept
+}
+
+// codexModelProviderHoldsBaseline keeps model changes tied to the profile and
+// complete provider configuration that produced the session.
+func (f ManagedConfigFacts) codexModelProviderHoldsBaseline(
+	current *configdecode.TransferDocument, change []string,
+) bool {
+	if f.Agent != "codex" || !slices.Equal(change, []string{"model"}) &&
+		!slices.Equal(change, []string{"review_model"}) {
+		return true
+	}
+	for _, keyPath := range [][]string{
+		{"profile"}, {"profiles"}, {"model_provider"}, {"model_providers"},
+	} {
+		if !f.holdsBaseline(current, keyPath) {
+			return false
+		}
+	}
+	return true
 }
 
 // holdsBaseline reports whether current holds keyPath, absence included, as the
