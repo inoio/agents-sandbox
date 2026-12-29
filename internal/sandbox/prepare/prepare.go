@@ -1696,6 +1696,7 @@ func sandboxSetupFor(
 		DockerReadyTimeout: opts.DockerReadyTimeout,
 		DaemonReadyTimeout: opts.DaemonReadyTimeout,
 		Seams: vm.SetupSeams{
+			ProjectVMLock:   opts.Seams.ProjectVMLock,
 			HookInteractive: opts.Seams.HookInteractive,
 			DaemonHealth:    opts.Seams.DaemonHealth,
 		},

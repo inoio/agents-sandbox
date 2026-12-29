@@ -2085,6 +2085,7 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 		DockerReadyTimeout: 7 * time.Second,
 		DaemonReadyTimeout: 11 * time.Second,
 		Seams: options.Seams{
+			ProjectVMLock:   func(k options.ProjectVMKey) (func(), error) { return func() {}, nil },
 			HookInteractive: func() bool { return true },
 			DaemonHealth:    health,
 		},
@@ -2115,6 +2116,14 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 	if setup.Seams.HookInteractive == nil || !setup.Seams.HookInteractive() {
 		t.Error("HookInteractive seam not mapped")
 	}
+	if setup.Seams.ProjectVMLock == nil {
+		t.Fatal("ProjectVMLock seam not mapped")
+	}
+	release, err := setup.Seams.ProjectVMLock(options.ProjectVMKey{Slug: "proj", Agent: "opencode2"})
+	if err != nil {
+		t.Fatalf("ProjectVMLock seam: %v", err)
+	}
+	release()
 	if setup.Seams.DaemonHealth == nil {
 		t.Fatal("DaemonHealth seam not mapped")
 	}
