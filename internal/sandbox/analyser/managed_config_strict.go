@@ -82,11 +82,11 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		f.refusesRestoredProvider(policy, result, missing, changes) {
 		return nil, nil
 	}
-	write, err := f.snippetWrite(layers, result, changes, policy.SpellingPairs())
+	write, err := f.snippetWrite(policy, layers, result, changes, policy.SpellingPairs())
 	if err != nil {
 		return nil, err
 	}
-	write, provisioning, err := f.provisionIntegrations(layers, result, write, policy.SpellingPairs())
+	write, provisioning, err := f.provisionIntegrations(policy, layers, result, write, policy.SpellingPairs())
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +213,8 @@ func newStrictWrite(result transfer.WriteBackResult, changes [][]string) *strict
 //
 //nolint:nilnil // a refused or empty patch has no finding and is not a read error
 func (f ManagedConfigFacts) snippetWrite(
-	layers *snippetLayers, result transfer.WriteBackResult, changes [][]string, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, result transfer.WriteBackResult, changes [][]string,
+	spellingPairs [][2]string,
 ) (*strictWrite, error) {
 	existing, replaces, ok, err := f.perSlugConfig(layers.perSlugFile)
 	if !ok {
@@ -224,7 +225,7 @@ func (f ManagedConfigFacts) snippetWrite(
 			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
 		return nil, nil
 	}
-	changes = f.withoutSettingsChangedSinceBaseline(layers, existing, changes, spellingPairs)
+	changes = f.withoutSettingsChangedSinceBaseline(policy, layers, existing, changes, spellingPairs)
 	changes = f.withoutReplacedSettings(layers, existing, result.Effect, changes)
 	preview := &configdecode.TransferDocument{Format: existing.Format, Root: transfer.CloneTransferValue(existing.Root)}
 	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
@@ -245,7 +246,8 @@ func (f ManagedConfigFacts) snippetWrite(
 // integration additions were verified for. When that launch cannot be verified,
 // it returns the write without them, or nil when nothing else is left.
 func (f ManagedConfigFacts) provisionIntegrations(
-	layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite,
+	spellingPairs [][2]string,
 ) (*strictWrite, string, error) {
 	if write == nil || !addsIntegration(result, write.changes) {
 		return write, "", nil
@@ -258,7 +260,7 @@ func (f ManagedConfigFacts) provisionIntegrations(
 	if len(rest) == 0 {
 		return nil, "", nil
 	}
-	remaining, err := f.snippetWrite(layers, result, rest, spellingPairs)
+	remaining, err := f.snippetWrite(policy, layers, result, rest, spellingPairs)
 	return remaining, "", err
 }
 
@@ -627,7 +629,8 @@ var mergeProvisioned = configmerge.BuildMergedOverriding
 // baseline does: writing it would discard what was set, or removed, since the
 // session started. None after reporting when the merge cannot be read.
 func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
-	layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string, spellingPairs [][2]string,
+	policy transfer.WriteBackPolicy, layers *snippetLayers, existing *configdecode.TransferDocument, changes [][]string,
+	spellingPairs [][2]string,
 ) [][]string {
 	// A document the merge parsed always encodes.
 	encoded, _ := configdecode.Encode(existing)
@@ -641,7 +644,7 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 		// conflicts check, and another unit file may hold the empty one.
 		if slices.Equal(change, []string{"mcp"}) ||
 			f.holdsBaseline(current, change) && f.holdsBaselineSpelling(current, change, spellingPairs) &&
-				f.codexModelProviderHoldsBaseline(current, change) {
+				f.holdsDependenciesAtBaseline(current, policy.Dependencies(change)) {
 			kept = append(kept, change)
 		} else {
 			outdated = append(outdated, change)
@@ -654,19 +657,11 @@ func (f ManagedConfigFacts) withoutSettingsChangedSinceBaseline(
 	return kept
 }
 
-// codexModelProviderHoldsBaseline keeps model changes tied to the profile and
-// complete provider configuration that produced the session.
-func (f ManagedConfigFacts) codexModelProviderHoldsBaseline(
-	current *configdecode.TransferDocument, change []string,
+func (f ManagedConfigFacts) holdsDependenciesAtBaseline(
+	current *configdecode.TransferDocument, dependencies [][]string,
 ) bool {
-	if f.Agent != "codex" || !slices.Equal(change, []string{"model"}) &&
-		!slices.Equal(change, []string{"review_model"}) {
-		return true
-	}
-	for _, keyPath := range [][]string{
-		{"profile"}, {"profiles"}, {"model_provider"}, {"model_providers"},
-	} {
-		if !f.holdsBaseline(current, keyPath) {
+	for _, dependency := range dependencies {
+		if !f.holdsBaseline(current, dependency) {
 			return false
 		}
 	}

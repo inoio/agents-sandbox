@@ -218,7 +218,7 @@ var opencode2Rows = func() []policyRow {
 				rowAndBelow(pathRow(falseOnly), under(server, named(keyOAuth))...).having(harmless),
 				rowAndBelow(pathRow(unsupportedSetting), under(server, named(keyEnvironment))...),
 				// Spelled so a refusal below them can name them.
-				rowAndBelow(nil, under(server, named("command", "cwd"))...),
+				unreviewedRowAndBelow(under(server, named("command", "cwd"))...),
 			)
 		}
 	}
@@ -232,7 +232,7 @@ var opencode2Rows = func() []policyRow {
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey).asMCPServer(mcpServerEffect),
 		rowAndBelow(pathRow(unsupportedSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")).having(harmless),
-		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
+		unreviewedRow(named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)).
 			comparingBelow(CompareExact).consenting(pluginConsent).having(runsProgram("loads code")).
 			leftOutWarning(leftOutPlugins),
@@ -242,7 +242,7 @@ var opencode2Rows = func() []policyRow {
 			anyKey,
 			named(keyPermission, keyPermissions),
 		).comparingBelow(CompareOrderedGroup),
-		rowAndBelow(nil, named("agent", "command", "instructions")),
+		unreviewedRowAndBelow(named("agent", "command", "instructions")),
 	)
 }()
 
@@ -338,6 +338,8 @@ func (p opencode2Policy) Consent(
 ) (Consent, bool) {
 	return p.table().consentFor(p, keyPath, node, ctx)
 }
+
+func (p opencode2Policy) Dependencies([]string) [][]string { return nil }
 
 // ShownSegment reports whether a refusal location may print the last segment of
 // keyPath although no row spells it: a server id or header name of a reviewed
