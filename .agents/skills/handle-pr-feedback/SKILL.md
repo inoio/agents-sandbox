@@ -53,7 +53,7 @@ After the checks settle, inspect the head's advisory quality feedback before rep
   ```
   If the comment or run is not for `HEAD_SHA` or the sweep is still pending, continue other work (including the `scripts/devtool.sh wait-for-checks --required` mergeability wait) rather than holding on the advisory job, then inspect the sweep before reporting the round ready; a docs-only PR has no sweep. Triage every LIVED survivor per `specs/ci/mutation-testing.md` (strengthen the test, delete the redundant construct, or record a reason); do not run mutation tests locally.
 
-Await a review round the same way with `scripts/devtool.sh wait-for-review <PR> <sha>`, never a sleep loop: exit 0 means the gate reported a review of the content (`pass (...)`, or a `fail (unresolved-threads|hosted-review-required)`, whose clauses fire only after it found one), or that the PR passed trivially and needs no review, and the printed verdict and thread count are what remains to handle; only a failing verdict carries a `next:` line. The other exits are 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (a usage error, or three consecutive `review-read-failed`), 6 on a `Too many files!` skip for this round, and 1 on timeout. Await Greptile's in-place summary with `scripts/wait-for-greptile.sh <PR> <sha>` and adopt it with `--record` (or `--body-file` first), rather than waiting for a second comment.
+Await a review round the same way with `scripts/devtool.sh wait-for-review <PR> <sha>`, never a sleep loop: exit 0 means the gate reported a review of the content (`pass (...)`, or a `fail (unresolved-threads|hosted-review-required)`, whose clauses fire only after it found one), or that the PR passed trivially and needs no review, and the printed verdict and thread count are what remains to handle; only a failing verdict carries a `next:` line. The other exits are 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (the gate exited 2, or three consecutive `review-read-failed`), 6 on a `Too many files!` skip for this round, and 1 on timeout. Await Greptile's in-place summary with `scripts/devtool.sh wait-for-greptile <PR> <sha>` and adopt it with `--record` (or `--body-file` first), rather than waiting for a second comment.
 
 Before briefing a fix for a red check, confirm the failure is not already fixed on the base or the PR head. Compare the failing file or path with `origin/main` and the PR head (`git log -S '<symbol>' origin/main -- <path>`, `git show origin/main:<path>`; fetch the PR head first, then `git show <pr-head-sha>:<path>`), and put the result in the subagent brief: either "the fix is absent" with the evidence, or "already fixed upstream, re-run/update the branch instead". For an upper member of a stack, read its own base with `gh pr view <n> --json baseRefName`, fetch that branch, and inspect its tip too: a fix that only the lower PR carries is in neither `origin/main` nor the upper PR's head. A red that reproduces only because the branch predates a merged fix otherwise invites a duplicate PR that has to be closed.
 
@@ -77,7 +77,7 @@ there. Post a delegated or Greptile record with `scripts/devtool.sh pr-review-re
 round on a settled head, reply on each addressed thread with the fixing commit or test, and resolve it
 with `scripts/devtool.sh pr-review-resolve <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, resolves
 the thread, submits the PENDING review that would otherwise hide the reply, and prints the thread's path with
-the last commit that touched it. To name that commit in the reply itself, run the same script with
+the last commit that touched it. To name that commit in the reply itself, run the same command with
 `--print-fixing-commit` first: it only reads the thread and prints the path and commit, so the reply file
 can quote them before `--reply-file` posts it. Check that commit's diff contains the fix before quoting
 it — a later unrelated change to the same file is also the last commit. Run both from the PR's own
@@ -240,7 +240,7 @@ Close the batch with one report, one row per PR: the review source at its head (
 Keep fix rounds in their own commits while a PR is open, and regroup them before landing
 (`.operator-shared/guides/github-workflow.md`, "Commits before landing").
 
-When the user explicitly authorizes landing the selected PRs, land with `scripts/enqueue-pr.sh <PR>` (or
+When the user explicitly authorizes landing the selected PRs, land with `scripts/devtool.sh enqueue-pr <PR>` (or
 `--stack <bottom> … <top>`); it waits for the required checks, and its preflights refuse a conflict, an
 observed `CHANGES_REQUESTED` review decision, and a non-trivial PR without a review at its content
 (`scripts/devtool.sh pr-review-gate`). Required checks are scoped to the head commit, so retargeting a stacked

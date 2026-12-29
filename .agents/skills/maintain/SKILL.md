@@ -53,7 +53,7 @@ and independently of the other:
 - `needs-backport`: the fix must also land on the current `release/<major>.<minor>`
   line. A permanent record — it is not cleared when the port lands; the nightly
   backport audit decides done-ness by patch-id presence. It is the only trigger
-  for a port: a bug without it is intentionally `main`-only. `scripts/enqueue-pr.sh`
+  for a port: a bug without it is intentionally `main`-only. `scripts/devtool.sh enqueue-pr`
   copies the marker onto the PR when the fix is enqueued.
 
 Five **state** roles:

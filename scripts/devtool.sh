@@ -56,7 +56,7 @@ trap 'forward_signal 143 TERM' TERM
 # normally instead of inheriting the ignored SIGINT of an async command.
 honors_cancellation() {
 	case "${1:-}" in
-	backport-audit|open-backport-pr|pr-review-state|pr-review-record|pr-review-resolve|pr-review-gate|coderabbit-allowance|request-coderabbit|wait-for-checks|wait-for-review)
+	backport-audit|open-backport-pr|pr-review-state|pr-review-record|pr-review-resolve|pr-review-gate|coderabbit-allowance|request-coderabbit|request-coderabbit-review|wait-for-checks|wait-for-review|wait-for-greptile|enqueue-pr)
 		return 0
 		;;
 	esac

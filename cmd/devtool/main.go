@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/changed"
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/coderabbit"
+	"github.com/inoio/agents-sandbox/internal/devtool/enqueue"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
@@ -47,9 +48,12 @@ var (
 	coderabbitAllowance               = coderabbit.Allowance
 	coderabbitAllowanceForPullRequest = coderabbit.AllowanceForPullRequest
 	coderabbitRequest                 = coderabbit.Request
+	requestCoderabbitReview           = coderabbit.RequestReview
 
-	waitForChecks = checks.Wait
-	waitForReview = prreview.WaitReview
+	waitForChecks   = checks.Wait
+	waitForReview   = prreview.WaitReview
+	waitForGreptile = prreview.WaitGreptile
+	enqueuePR       = enqueue.Run
 
 	workingDirectory = os.Getwd
 )
@@ -182,8 +186,11 @@ Subcommands:
   coderabbit-allowance  Report whether a pull request author's hourly CodeRabbit allowance is free or spent
                         (with no PR: the gh account's own pool).
   request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
-  wait-for-checks       Wait for a pull request's checks to settle at one head.
-  wait-for-review       Wait, bounded, for a review at one head.
+  request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
+  wait-for-checks           Wait for a pull request's checks to settle at one head.
+  wait-for-review           Wait, bounded, for a review at one head.
+  wait-for-greptile         Wait for Greptile's summary at one head and print its adoption body.
+  enqueue-pr                Enqueue a pull request or stack into the merge queue.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -229,16 +236,19 @@ and exit status.
 `
 
 var cancellationAwareCommands = map[string]struct{}{
-	"backport-audit":       {},
-	"open-backport-pr":     {},
-	"pr-review-state":      {},
-	"pr-review-record":     {},
-	"pr-review-resolve":    {},
-	"pr-review-gate":       {},
-	"coderabbit-allowance": {},
-	"request-coderabbit":   {},
-	"wait-for-checks":      {},
-	"wait-for-review":      {},
+	"backport-audit":            {},
+	"open-backport-pr":          {},
+	"pr-review-state":           {},
+	"pr-review-record":          {},
+	"pr-review-resolve":         {},
+	"pr-review-gate":            {},
+	"coderabbit-allowance":      {},
+	"request-coderabbit":        {},
+	"request-coderabbit-review": {},
+	"wait-for-checks":           {},
+	"wait-for-review":           {},
+	"wait-for-greptile":         {},
+	"enqueue-pr":                {},
 }
 
 func commandHonorsCancellation(args []string) bool {
@@ -322,7 +332,7 @@ func runContext(
 	if len(args) == 0 {
 		fmt.Fprintln(
 			stderr,
-			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, wait-for-checks, wait-for-review",
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr",
 		)
 		return 2
 	}
@@ -354,10 +364,16 @@ func runContext(
 		return runCoderabbitAllowance(ctx, args[1:], stdout, stderr)
 	case "request-coderabbit":
 		return runRequestCoderabbit(ctx, args[1:], stdout, stderr)
+	case "request-coderabbit-review":
+		return runRequestCoderabbitReview(ctx, args[1:], stdout, stderr, getenv)
 	case "wait-for-checks":
 		return runWaitForChecks(ctx, args[1:], stdout, stderr, getenv)
 	case "wait-for-review":
 		return runWaitForReview(ctx, args[1:], stdout, stderr, getenv)
+	case "wait-for-greptile":
+		return runWaitForGreptile(ctx, args[1:], stdout, stderr, getenv)
+	case "enqueue-pr":
+		return runEnqueuePr(ctx, args[1:], stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "devtool: unknown subcommand: %s\n", args[0])
 		return 2
