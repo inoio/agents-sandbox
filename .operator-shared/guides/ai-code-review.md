@@ -179,8 +179,10 @@ The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origi
 tracking ref `fetch-base.sh` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA
 or an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits
-without compiling, so run `make compile-all` separately when you need a fresh-base compile check. Run these checks
-only in a checkout whose working tree, Makefile, and Git configuration you trust: the Git commands honor
+without compiling, so run `make compile-all` separately when you need a fresh-base compile check. A passing trial merge
+needs no branch merge: leave HEAD untouched and push; act only on a reported conflict or compile failure, since the
+merge queue integrates the base. Run these checks only in a checkout whose working tree, Makefile, and Git
+configuration you trust: the Git commands honor
 repository-local configuration, and that default compile command executes the merged tree's Makefile and build
 scripts with your host account's authority. Every uncovered
 added line is a finding under `specs/testing/test-coverage.md`; `coverage-patch` evaluates `BASE...HEAD` against the

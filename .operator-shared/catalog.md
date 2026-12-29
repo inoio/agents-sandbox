@@ -113,6 +113,12 @@
   - Description: CI contracts: pipeline, auxiliary/hosted-msb workflows, changelog fragments, quality gates, mutation testing, review gate.
   - Read If: Workflows/triggers/required checks, `changes` gate, msb jobs, CodeQL/fuzz/backport/scheduled issues, changelog shape, lint/dead-code/shellcheck, `make mutation`, PR review/churn protocol.
 
+#### `specs/cli/` - CLI contracts
+
+- `specs/cli/`
+  - Description: CLI surface contracts (shell completion).
+  - Read If: `completion`, `__complete`, `ValidArgsFunction`, `RegisterFlagCompletionFunc` in `cmd/agents-sandbox`.
+
 #### `specs/configuration/` - Config scopes, keys, decoding, validation, project root and trust
 
 - `specs/configuration/`
@@ -235,6 +241,9 @@
 
 ### `research/` - Findings on external tools and services
 
+- `research/carapace-vs-cobra-completion.md`
+  - Description: Carapace vs Cobra completion for #1605: capabilities, costs, integration.
+  - Read If: Evaluating carapace for shell completion or #1605.
 - `research/coderabbit-oss-plan-limits.md`
   - Description: What CodeRabbit publishes about OSS star thresholds and the evidence that no star-to-limit mapping exists.
   - Read If: Asking about CodeRabbit review allowance; changing CodeRabbit settings or plan assumptions.

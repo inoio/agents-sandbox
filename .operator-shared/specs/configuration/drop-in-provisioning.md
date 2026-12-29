@@ -58,14 +58,16 @@ under `--dry-run-vm`):
   mount the old volume, and keeps that volume; removing it is left to `volume remove` and `volume prune`. The run plans
   as for a project without a VM. The question says a stopped project VM, if present, will be removed. The default is no,
   and type-ahead is discarded before the question.
-- Either answer first takes the project-VM lock without waiting, then is written only if one check holds under the state
-  lock: the recorded volume is the one asked about, no VM is active, no learning session is pending, and
-  `HostCopySettledVolume` still holds this question's unique open marker (`asked:<token>`) written before the question.
-  A host copy or a later question overwrites the marker, so an earlier answer cannot settle. A yes removes the stopped
-  VMs inside that check, before recording the new volume. If a VM is removed or found already gone before a later removal
-  fails, the replacement is dropped and the run stops with an error naming the changed VM(s), the failed removal, and a
-  rerun instruction; the old volume remains. When the project-VM lock is busy or a removal fails before any VM was
-  removed or found already gone, the launcher warns and records nothing.
+- Either answer first takes the project-VM lock without waiting and checks that no VM is active, then is written only
+  if one check holds under the state lock: the recorded volume is the one asked about, no learning session is pending,
+  and `HostCopySettledVolume` still holds this question's unique open marker (`asked:<token>`) written before the
+  question. A host copy or a later question overwrites the marker, so an earlier answer cannot settle. A yes rechecks
+  the state, removes the stopped VMs outside the home-state lock (under the project-VM lock) after the prefill, and
+  rechecks the state again at commit, so slow runtime listing or removal does not block other state transactions of the
+  project. If a VM is removed or found already gone before a later removal fails, the replacement is dropped and the run
+  stops with an error naming the changed VM(s), the failed removal, and a rerun instruction; the old volume remains.
+  The run likewise stops with a rerun instruction when the commit fails after a VM is gone. When the project-VM lock is busy or a removal fails before any VM was removed or found already gone, the launcher
+  warns and records nothing.
 
 ## Retired drop-in copies
 

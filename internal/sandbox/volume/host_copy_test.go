@@ -301,8 +301,8 @@ func TestOfferHomeWithoutHostCopy(t *testing.T) {
 			lists := 0
 			run.mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
 				lists++
-				// The three checks for an active VM list first.
-				if lists == 4 {
+				// The two checks for an active VM list first; the VM removal lists third.
+				if lists == 3 {
 					return nil, errors.New("runtime down")
 				}
 				return nil, nil
@@ -376,11 +376,44 @@ func TestOfferHomeWithoutHostCopy(t *testing.T) {
 	})
 }
 
+// TestOfferHomeWithoutHostCopyDoesNotHoldTheHomeStateLockDuringVMIO pins that
+// listing and removing the stopped project VMs happen under the project-VM lock
+// but outside the home-state lock, so a slow runtime cannot block every other
+// state transaction of the project.
+func TestOfferHomeWithoutHostCopyDoesNotHoldTheHomeStateLockDuringVMIO(t *testing.T) {
+	for _, replace := range []bool{true, false} {
+		t.Run(fmt.Sprintf("replace=%t", replace), func(t *testing.T) {
+			checkStateUnlocked := func(operation string) {
+				err := state.WithHomeState(hostCopyKey, func(*state.HomeState, bool) (bool, error) {
+					return false, nil
+				})
+				if err != nil {
+					t.Errorf("%s ran while the home-state lock was held: %v", operation, err)
+				}
+			}
+			stopped := hostCopyVM(msb.SandboxStatusStopped)
+			stopped.OnRemove = func() { checkStateUnlocked("Remove") }
+			run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
+				answers(replace)(run)
+				run.mock.Sandboxes = []msb.SandboxHandle{stopped}
+				run.mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
+					checkStateUnlocked("ListSandboxes")
+					return run.mock.Sandboxes, nil
+				}
+			})
+
+			require.NoError(t, run.err)
+			assert.Equal(t, replace, run.replaced)
+			assert.Equal(t, replace, stopped.DidRemove())
+		})
+	}
+}
+
 func TestDroppedHostCopyAnswersKeepTheirCause(t *testing.T) {
 	mock, _ := setupVolumeOpsFixtures(t)
 	down := errors.New("runtime down")
 	mock.ListSandboxesErr = down
-	listErr := removeProjectVMs(context.Background(), hostCopyKey)
+	_, listErr := removeProjectVMs(context.Background(), hostCopyKey)
 
 	for _, err := range []error{
 		requireNoActiveVM(context.Background(), hostCopyKey),
@@ -394,7 +427,7 @@ func TestDroppedHostCopyAnswersKeepTheirCause(t *testing.T) {
 	stuck := hostCopyVM(msb.SandboxStatusStopped)
 	stuck.RemoveErr = busy
 	mock.ListSandboxesErr, mock.Sandboxes = nil, []msb.SandboxHandle{stuck}
-	err := removeProjectVMs(context.Background(), hostCopyKey)
+	_, err := removeProjectVMs(context.Background(), hostCopyKey)
 	require.ErrorIs(t, err, busy)
 	require.NotContains(t, err.Error(), "removed stopped VM(s)")
 
@@ -402,7 +435,7 @@ func TestDroppedHostCopyAnswersKeepTheirCause(t *testing.T) {
 	failed := hostCopyVM(msb.SandboxStatusStopped)
 	failed.RemoveErr = busy
 	mock.Sandboxes = []msb.SandboxHandle{removed, failed}
-	err = removeProjectVMs(context.Background(), hostCopyKey)
+	_, err = removeProjectVMs(context.Background(), hostCopyKey)
 	require.NotErrorIs(t, err, errHostCopyAnswerDropped)
 	require.ErrorIs(t, err, busy)
 	require.ErrorContains(t, err, removed.Name())
@@ -417,7 +450,7 @@ func TestDroppedHostCopyAnswersKeepTheirCause(t *testing.T) {
 	err = replaceHome(context.Background(), docker.Get(), hostCopyKey, image.ImageInfo{}, nil, nil)
 	require.ErrorIs(t, err, errHostCopyAnswerDropped)
 	require.ErrorIs(t, err, syscall.ENOTDIR)
-	err = settleHostCopyVolume(hostCopyKey, hostCopyOldVolume, nil)
+	err = settleHostCopyVolume(context.Background(), hostCopyKey, hostCopyOldVolume, nil)
 	require.ErrorIs(t, err, errHostCopyAnswerDropped)
 	require.ErrorIs(t, err, syscall.ENOTDIR)
 }
@@ -428,7 +461,7 @@ func TestRemoveProjectVMsReportsPartialRemoval(t *testing.T) {
 	t.Run("no VMs", func(t *testing.T) {
 		mock.Sandboxes = nil
 
-		err := removeProjectVMs(context.Background(), hostCopyKey)
+		_, err := removeProjectVMs(context.Background(), hostCopyKey)
 
 		require.NoError(t, err)
 	})
@@ -441,7 +474,7 @@ func TestRemoveProjectVMsReportsPartialRemoval(t *testing.T) {
 		failed.RemoveErr = busy
 		mock.Sandboxes = []msb.SandboxHandle{gone, failed}
 
-		err := removeProjectVMs(context.Background(), hostCopyKey)
+		_, err := removeProjectVMs(context.Background(), hostCopyKey)
 
 		require.NotErrorIs(t, err, errHostCopyAnswerDropped)
 		require.ErrorIs(t, err, busy)
@@ -461,7 +494,7 @@ func TestRemoveProjectVMsReportsPartialRemoval(t *testing.T) {
 		failed.RemoveErr = busy
 		mock.Sandboxes = []msb.SandboxHandle{removed, gone, failed}
 
-		err := removeProjectVMs(context.Background(), hostCopyKey)
+		_, err := removeProjectVMs(context.Background(), hostCopyKey)
 
 		require.NotErrorIs(t, err, errHostCopyAnswerDropped)
 		require.ErrorIs(t, err, busy)
@@ -478,7 +511,7 @@ func TestRemoveProjectVMsReportsPartialRemoval(t *testing.T) {
 		stopped := hostCopyVM(msb.SandboxStatusStopped)
 		mock.Sandboxes = []msb.SandboxHandle{stopped}
 
-		err := removeProjectVMs(context.Background(), hostCopyKey)
+		_, err := removeProjectVMs(context.Background(), hostCopyKey)
 
 		require.NoError(t, err)
 		assert.True(t, stopped.DidRemove())
@@ -506,6 +539,26 @@ func TestOfferHomeWithoutHostCopyReportsCommitErrorAfterVMRemoval(t *testing.T) 
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}, ui)
 
 	require.ErrorIs(t, err, writeErr)
+	require.ErrorContains(t, err, "removed the stopped project VM")
+	assert.False(t, result.Replaced)
+	assert.True(t, stopped.DidRemove())
+}
+
+func TestOfferHomeWithoutHostCopyFailsWhenTheAnswerWentStaleAfterVMRemoval(t *testing.T) {
+	mock, ui := setupVolumeOpsFixtures(t)
+	ui.IsInteractiveResult, ui.ConfirmResult = true, true
+	require.NoError(t, seedHomeState(hostCopyKey, seededHome()))
+	stopped := hostCopyVM(msb.SandboxStatusStopped)
+	stopped.OnRemove = func() {
+		require.NoError(t, ForgetHostCopyAnswer(hostCopyKey))
+	}
+	mock.Sandboxes = []msb.SandboxHandle{stopped}
+
+	result, err := OfferHomeWithoutHostCopy(context.Background(), docker.Get(), hostCopyKey,
+		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:new"}, ui)
+
+	require.ErrorContains(t, err, "removed the stopped project VM")
+	require.ErrorContains(t, err, "run agents-sandbox again")
 	assert.False(t, result.Replaced)
 	assert.True(t, stopped.DidRemove())
 }
@@ -514,7 +567,12 @@ func TestSettleHostCopyVolumePreservesTheStateWriteCause(t *testing.T) {
 	setupVolumeOpsFixtures(t)
 	corruptHostCopyState(t)
 
-	err := settleHostCopyVolume(hostCopyKey, hostCopyOldVolume, func(*state.HomeState) error { return nil })
+	err := settleHostCopyVolume(
+		context.Background(),
+		hostCopyKey,
+		hostCopyOldVolume,
+		func(*state.HomeState) error { return nil },
+	)
 
 	require.ErrorContains(t, err, "keep the home volume")
 	require.ErrorIs(t, err, state.ErrStateUnparsable)
@@ -568,7 +626,9 @@ func TestOfferHomeWithoutHostCopyDropsAnAnswerThatWentStale(t *testing.T) {
 		for _, answer := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, answered %t", name, answer), func(t *testing.T) {
 				var changed state.HomeState
+				stopped := hostCopyVM(msb.SandboxStatusStopped)
 				run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
+					run.mock.Sandboxes = []msb.SandboxHandle{stopped}
 					run.ui.ConfirmFn = func(string) bool {
 						change(t, run)
 						changed = homeState(t)
@@ -578,10 +638,43 @@ func TestOfferHomeWithoutHostCopyDropsAnAnswerThatWentStale(t *testing.T) {
 
 				require.NoError(t, run.err)
 				assert.False(t, run.replaced)
+				assert.False(t, stopped.DidRemove(), "a stale answer removed the VM")
+				assert.NotContains(t, strings.Join(run.ui.InfoCalls, "\n"), "reset to new home volume")
 				assert.Contains(t, strings.Join(run.ui.WarnCalls, "\n"), "could not be completed")
 				assert.Equal(t, changed, homeState(t))
 			})
 		}
+	}
+}
+
+func TestOfferHomeWithoutHostCopyHandlesStateLostBeforeRemoval(t *testing.T) {
+	for name, breakState := range map[string]func(*testing.T){
+		"missing": func(t *testing.T) {
+			require.NoError(t, os.Remove(filepath.Join(state.KeyDir(hostCopyKey), "state.yaml")))
+		},
+		"unparsable": corruptHostCopyState,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stopped := hostCopyVM(msb.SandboxStatusStopped)
+			run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
+				answers(true)(run)
+				run.mock.Sandboxes = []msb.SandboxHandle{stopped}
+				run.mock.CreateVolumeFn = func(_ context.Context, volumeName string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+					breakState(t)
+					return msbtest.MockVolumeHandle{Name_: volumeName}, nil
+				}
+			})
+
+			if name == "missing" {
+				require.NoError(t, run.err)
+				assert.Contains(t, strings.Join(run.ui.WarnCalls, "\n"), "could not be completed")
+			} else {
+				require.ErrorIs(t, run.err, state.ErrStateUnparsable)
+			}
+			assert.False(t, run.replaced)
+			assert.False(t, stopped.DidRemove(), "a lost state removed the VM")
+			assert.NotContains(t, strings.Join(run.ui.InfoCalls, "\n"), "reset to new home volume")
+		})
 	}
 }
 
@@ -614,10 +707,16 @@ func TestOfferHomeWithoutHostCopyDoesNotOverwriteAResetVolumeAnswer(t *testing.T
 func TestOfferHomeWithoutHostCopyDoesNotReopenAConcurrentlySettledVolume(t *testing.T) {
 	run := offerHostCopy(t, seededHome(), func(run *hostCopyRun) {
 		run.ui.ConfirmErr = errors.New("unexpected question")
+		settled := false
 		run.mock.ListSandboxesFn = func(context.Context, map[string]string) ([]msb.SandboxHandle, error) {
-			require.NoError(t, settleHostCopyVolume(hostCopyKey, hostCopyOldVolume, func(*state.HomeState) error {
-				return nil
-			}))
+			if !settled {
+				settled = true
+				require.NoError(t, settleHostCopyVolume(context.Background(), hostCopyKey, hostCopyOldVolume,
+					func(*state.HomeState) error {
+						return nil
+					},
+				))
+			}
 			return nil, nil
 		}
 	})

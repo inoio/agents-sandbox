@@ -24,6 +24,12 @@ This page is the hub. The contracts it points at:
 - [Config harden](learn-mode/config-harden.md) — the session-free analyser and its finding set C1–C7.
 - [After-run ownership](learn-mode/after-run.md) — the owner lock and the next-run offer to continue a session.
 
+The human picture of the flows is the docs page [How learn mode flows](../../../docs/learn-mode-flows.md). It shows the
+target; what is not built is marked "(plan, issue N)" or "(wip, issue N)" (no `#`, which Mermaid cuts a label at) and
+listed with its issue under the diagram. The PR that builds such a part removes its mark and list entry. A change to a
+flow (entry choices, what is stored where, the exit prompt, the transfer classes) updates its diagrams in the same
+change; `.operator-shared/` keeps no diagrams of its own.
+
 ## Intent
 
 Learn mode exists so that `provision-host-config: false`, the default, is enough: a user gets a working setup, and keeps

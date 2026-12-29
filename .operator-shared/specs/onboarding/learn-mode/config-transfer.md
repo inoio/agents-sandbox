@@ -637,7 +637,7 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   `prompt` and `agent` handlers run.
   A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
   the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too;
-  a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
+  a secret-named shell assignment with a `$'…'` literal counts; a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
   other forms, such as python's `or` and tuples, are not seen), and its managed destination path has no symlink at any
   component, including the final script file. If any component is a symlink, agents-sandbox does not copy the script
   and reports only that it did not copy it because of the symlink. With a symlink-free destination, a different file in
