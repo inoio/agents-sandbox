@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review procedure: sources, request order and budget, recording steps, reviewer rounds, behaviour flips, CodeRabbit limits and config; the gate contract lives in `specs/ci/review-gate.md`.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/request-coderabbit-review.sh`.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; `scripts/devtool.sh wait-for-review`; a behaviour flip; `scripts/request-coderabbit-review.sh`.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -135,7 +135,7 @@
 
 - `specs/identity/`
   - Description: Identity contracts: `artifact-naming.md`, `checkout-identity.md`, `sandbox-identity.md`.
-  - Read If: Changing naming/reference constructors or artifact discovery; repo-vs-checkout slugs; pre-split legacy identities or the read-side recovery marker/claims; sandbox create/remove/attach, `ErrSandboxReplaced`, or two checkouts sharing a VM.
+  - Read If: Changing naming/reference constructors or discovery; repo-vs-checkout slugs; pre-split identities or recovery marker/claims; sandbox create/remove/attach, `ErrSandboxReplaced`, shared VM.
 
 #### `specs/network-and-secrets/` - Network profiles and secret scoping
 
@@ -183,7 +183,7 @@
 
 - `specs/vm/`
   - Description: Per-VM contracts: lifecycle, detached jobs, host environment, idle timeout, live-mount read-back, reconfig, reaper, startup hooks, startup keepalive, workspace bind.
-  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; a VM idling out during ensure-vm/setup/handoff or the `Touch` keeper; host env defaults; reconfig; reaper; startup hooks; `/workspace` bind permissions.
+  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; ensure-vm/setup/handoff or `Touch`; host env defaults; reconfig; reaper; startup hooks; `/workspace` bind permissions.
 
 #### `specs/volumes/` - Home volume recovery/decoupling and volume commands
 
@@ -217,6 +217,9 @@
 - `plans/2026-12-29-pi-strict-transfer.md`
   - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
   - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
+- `plans/2026-12-29-1605-shell-completion.md`
+  - Description: TDD plan for #1605 completion.
+  - Read If: #1605 completion.
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
