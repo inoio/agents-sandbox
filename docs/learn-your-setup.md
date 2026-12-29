@@ -663,8 +663,11 @@ so every clone of it shares the same settings. It proposes:
   check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
   environment. If the launcher config no longer meets these conditions or the merged config changes while you're
   deciding, it saves nothing from the proposal. An empty native `mcp.servers` map counts as empty.
-  One question names the additions even under **Save all** and defaults
-  to **Skip**. The saved config applies to future sandboxes for the repo, including other clones.
+  When the question appears, it lists the changed settings with the same redaction as the [import summary](#choosing-what-to-import);
+  stored credentials are noted, with their host shown only when it passes the import summary's display checks. The credential
+  value is never shown. It remains one Apply/Skip choice for the whole candidate.
+  Under **Save all**, the question appears when a change needs consent, names those additions, and defaults to **Skip**.
+  The saved config applies to future sandboxes for the repo, including other clones.
   A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. A
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the

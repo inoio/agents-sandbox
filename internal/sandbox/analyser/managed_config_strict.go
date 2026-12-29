@@ -26,8 +26,8 @@ import (
 
 // strictManagedConfigFindings is the strict write-back: the session's config
 // unit passes the strict boundary, its effect is compared with the baseline
-// the session started from, and the settings it changed are written into the
-// per-slug managed config, leaving every other setting there as it was.
+// the session started from, and its selected changed parts are written into
+// the per-slug managed config, leaving every other setting there as it was.
 // Without any config snippet that file is created only if it displaces no
 // config the sandbox gets now. The finding stores the secrets of the literal
 // credentials it writes, before the config. An
@@ -52,7 +52,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	result := transfer.WriteBack(transfer.WriteBackRequest{
 		Policy:   policy,
 		Baseline: f.Baseline,
-		Files:    files,
+		Files:    files, SelectedParts: f.SelectedParts,
 		UserPatterns: learnpatterns.Load(
 			f.Paths,
 			f.Slug,
@@ -121,8 +121,51 @@ func (f ManagedConfigFacts) strictConfigFinding(
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
+	finding.Evidence.Summary = changedSettingsSummary(finding.Evidence.Summary, result.SettingsFor(write.changes))
 	finding.Writes = append(secrets, finding.Writes...)
 	return []Finding{finding.withEvidenceHash()}
+}
+
+func changedSettingsSummary(summary string, settings []transfer.ImportSetting) string {
+	if len(settings) == 0 {
+		return summary
+	}
+	ordered := slices.Clone(settings)
+	slices.SortStableFunc(ordered, compareSettingPaths)
+	lines := []string{summary, "Changed settings:"}
+	for _, setting := range ordered {
+		var values []string
+		var hosts []string
+		for _, secret := range setting.Secrets {
+			if secret.Host != "" && !slices.Contains(hosts, secret.Host) {
+				hosts = append(hosts, secret.Host)
+			}
+		}
+		if len(setting.Secrets) > 0 {
+			stored := "stored as a secret"
+			if len(hosts) > 0 {
+				stored += " for " + strings.Join(hosts, ", ")
+			}
+			values = append(values, stored)
+		}
+		if setting.Shown != "" {
+			values = append(values, setting.Shown)
+		}
+		line := "  " + setting.Name
+		if len(values) > 0 {
+			line += ": " + strings.Join(values, ", ")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func compareSettingPaths(first, second transfer.ImportSetting) int {
+	order := slices.CompareFunc(first.Paths, second.Paths, slices.Compare)
+	if order != 0 {
+		return order
+	}
+	return strings.Compare(first.Name, second.Name)
 }
 
 func addsIntegration(result transfer.WriteBackResult, changes [][]string) bool {

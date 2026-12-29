@@ -89,6 +89,138 @@ func TestStrictWriteBackPatchesTheChangedSettingsIntoThePerSlugConfig(t *testing
 	require.Empty(t, ui.WarnCalls)
 }
 
+func TestStrictWriteBackWritesOnlySelectedParts(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+		Paths: [][]string{{"compaction", "buffer"}},
+	}}}
+	writePerSlugConfig(t, facts.Paths, `{"snapshot":false}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"snapshot":false,"compaction":{"buffer":"2%"}}`, managedContent(t, findings))
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:\n  compaction.buffer: 2%")
+	require.NotContains(t, findings[0].Evidence.Summary, "compaction.auto")
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackDoesNotStoreASecretForAnUnselectedPart(t *testing.T) {
+	const secret = "sk-ant-unique-unselected-123456"
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}},`+
+		`"compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{{
+		Paths: [][]string{{"compaction", "auto"}},
+	}}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1)
+	require.Nil(t, findings[0].Writes[0].Secret())
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.NotContains(t, findings[0].Evidence.Summary, secret)
+}
+
+func TestStrictWriteBackSummaryDoesNotNameAnUnchangedCredentialHost(t *testing.T) {
+	const credential = "zqxwvutsrqp"
+	baseline := `{"provider":{"p":{"options":{"apiKey":"` + credential +
+		`","baseURL":"https://api.example.com"}}}}`
+	candidate := `{"provider":{"p":{"options":{"apiKey":"` + credential +
+		`","baseURL":"https://api.example.com"},"models":{"m":{"name":"Model"}}}}}`
+	facts, _ := strictFacts(t, baseline, candidate)
+	writePerSlugConfig(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].Writes, 1, "the unchanged credential is not written")
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:\n  provider.p")
+	require.NotContains(t, findings[0].Evidence.Summary, "stored as a secret for api.example.com")
+}
+
+func TestStrictWriteBackRevalidatesTheSelectedSubset(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"provider":{"custom":{"models":{"mymodel":{}}}},`+
+		`"model":"custom/mymodel","compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{Parts: []transfer.PartSelection{
+		{Paths: [][]string{{"model"}}},
+		{Paths: [][]string{{"compaction", "auto"}}},
+	}}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings, "the selected model cannot be written without its new provider")
+	require.NotEmpty(t, ui.WarnCalls)
+	_, err := os.Stat(filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestStrictWriteBackWithNoSelectedPartsWritesNothing(t *testing.T) {
+	const secret = "sk-ant-unique-never-write-123456"
+	facts, _ := strictFacts(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}},`+
+		`"compaction":{"auto":true}}`)
+	facts.SelectedParts = &transfer.WriteBackSelection{}
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings)
+	_, err := os.Stat(filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(facts.Paths.UserSlugConfigDir(facts.Slug), "env.secret.yaml"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestChangedSettingsSummaryRedactsAndDeduplicatesSecretHosts(t *testing.T) {
+	t.Parallel()
+	credentialSetting := transfer.ImportSetting{
+		Name: "provider.anthropic", Shown: "a table with 1 entry",
+		Secrets: []transfer.HeaderSecret{
+			{Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com"},
+			{Path: []string{"provider", "other", "options", "apiKey"}, Host: "api.anthropic.com"},
+			{Path: []string{"provider", "local", "options", "apiKey"}, Host: ""},
+		},
+	} //exhaustruct:ignore // the summary reads only the setting name, shown line, and secret hosts
+	hiddenHostSetting := transfer.ImportSetting{
+		Name:    "provider.local",
+		Secrets: []transfer.HeaderSecret{{Path: []string{"provider", "local", "options", "apiKey"}, Host: ""}},
+	} //exhaustruct:ignore // only the name and redacted secret host are rendered
+	valueLessSetting := transfer.ImportSetting{Name: "permission"} //exhaustruct:ignore // only the name is rendered
+
+	require.Equal(t, "the session authored settings.json\nChanged settings:\n"+
+		"  permission\n"+
+		"  provider.anthropic: stored as a secret for api.anthropic.com, a table with 1 entry\n"+
+		"  provider.local: stored as a secret", changedSettingsSummary("the session authored settings.json",
+		[]transfer.ImportSetting{credentialSetting, hiddenHostSetting, valueLessSetting}))
+	require.Equal(
+		t,
+		"the session authored settings.json",
+		changedSettingsSummary("the session authored settings.json", nil),
+	)
+}
+
+func TestChangedSettingsSummaryOrdersSettingsByCanonicalPaths(t *testing.T) {
+	t.Parallel()
+	setting := func(name string, paths ...[]string) transfer.ImportSetting {
+		//exhaustruct:ignore // only the name and paths are ordered
+		return transfer.ImportSetting{Name: name, Paths: paths}
+	}
+	for _, test := range []struct {
+		name          string
+		first, second transfer.ImportSetting
+		want          int
+	}{
+		{"path before name", setting("a", []string{"b"}), setting("z", []string{"a"}), 1},
+		{
+			"second path decides", setting("a", []string{"d"}, []string{"b"}),
+			setting("z", []string{"d"}, []string{"a"}), 1,
+		},
+		{"shorter path list first", setting("z", []string{"a"}), setting("a", []string{"a"}, []string{"b"}), -1},
+		{"longer path list last", setting("a", []string{"a"}, []string{"b"}), setting("z", []string{"a"}), 1},
+		{"name breaks path tie", setting("b", []string{"a"}), setting("a", []string{"a"}), 1},
+	} {
+		require.Equal(t, test.want, compareSettingPaths(test.first, test.second), test.name)
+	}
+}
+
 func TestStrictWriteBackWritesANewPerSlugConfig(t *testing.T) {
 	facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
 
@@ -146,6 +278,10 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.Equal(t, secret, findings[0].Writes[0].Secret().Value)
 	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[1].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
+	require.Contains(t, findings[0].Evidence.Summary, "Changed settings:")
+	require.Contains(t, findings[0].Evidence.Summary, "provider.anthropic")
+	require.Contains(t, findings[0].Evidence.Summary, "stored as a secret for api.anthropic.com")
+	require.NotContains(t, findings[0].Evidence.Summary, secret)
 	require.Empty(t, ui.WarnCalls)
 }
 
@@ -434,6 +570,25 @@ func TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent(t *testing.T) {
 
 	require.Equal(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"2%"}}`))
 	require.NotEqual(t, first, hashOf(`{"share":"manual","compaction":{"buffer":"3%"}}`))
+}
+
+func TestStrictWriteBackDeclineHashIgnoresSettingOrder(t *testing.T) {
+	const baseline = `{"snapshot":false,"compaction":{"auto":false}}`
+	findingOf := func(candidate string) Finding {
+		facts, _ := strictFacts(t, baseline, candidate)
+		writePerSlugConfig(t, facts.Paths, baseline)
+		findings := managedConfigFindings(t, facts)
+		require.Len(t, findings, 1)
+		return findings[0]
+	}
+
+	first := findingOf(`{"snapshot":true,"compaction":{"auto":true}}`)
+	second := findingOf(`{"compaction":{"auto":true},"snapshot":true}`)
+
+	require.Equal(t, managedContent(t, []Finding{first}), managedContent(t, []Finding{second}))
+	require.Equal(t, first.Evidence.Digest, second.Evidence.Digest)
+	require.Equal(t, first.Evidence.Summary, second.Evidence.Summary)
+	require.Equal(t, first.EvidenceHash, second.EvidenceHash)
 }
 
 func TestStrictWriteBackWritesNothingForARemovalAlone(t *testing.T) {
@@ -856,8 +1011,8 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic",
-		findings[0].Evidence.Summary)
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic\n"+
+		"Changed settings:\n  model: anthropic/claude-fable-5", findings[0].Evidence.Summary)
 }
 
 func TestStrictWriteBackModelConsentDoesNotClaimAnInheritedEndpoint(t *testing.T) {
@@ -1566,7 +1721,7 @@ func TestStrictWriteBackPatchesAClaudeCodeSettingIntoTheSnippet(t *testing.T) {
 		claudeManagedContent(t, findings))
 	require.True(t, findings[0].AlwaysAsk)
 	require.Contains(t, findings[0].Evidence.Summary, "the permission rule Edit(src/**)")
-	require.NotContains(t, findings[0].Evidence.Summary, "Bash(ls)")
+	require.Contains(t, findings[0].Evidence.Summary, "permissions.allow: Bash(ls), Edit(src/**)")
 	require.Empty(t, ui.WarnCalls)
 }
 
