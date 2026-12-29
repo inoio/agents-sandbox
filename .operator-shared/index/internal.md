@@ -27,6 +27,10 @@ read_if: 'Working in an internal/ package that is not under internal/sandbox.'
 - `devtool/` — Devtool-only helper packages (`backport/`, `changed/`, `git/`, `release/`) backing `cmd/devtool`; default tests run through command seams and never spawn real `git`/`make`, with real cases in `//go:build integration` files; nothing under it is imported by `cmd/agents-sandbox`; see the [tooling subindex](tooling.md).
 - `git/` — Git helpers (go-git wrapper) and project identity: the repo slug (origin-derived; per-slug config dir, grouping label) vs the checkout slug (git common dir; state/VM/volume/locks/image tag).
 - `hostlock/` — Advisory `flock` file locks, shared by the state transactions and the per-project VM lock.
+- `keypattern/` — User key-path pattern compiler/matcher for `learn.safe-key-patterns` (dot-separated segments, trailing `**` subtree).
+- `learnpatterns/` — Loads, validates, and appends the per-harness `learn.safe-key-patterns` tier from the generic and per-slug user scopes; ignores project-scope patterns with a diagnostic.
+- `maintenance/` — `maintenance.Group`: background tasks registered before `Start`, concurrent execution, and post-session output replay through `termio.Reporter` (see `specs/vm/lifecycle.md`).
+- `modelsdev/` — Pinned embedded models.dev catalogue and reviewed default API hosts the strict transfer policies read; never fetched at run time.
 - `notify/` — Desktop notifications (backend, dedup, events, watch); `notifytest/` — its test double.
 - `opener/` — Host link-opener channel: watches the home volume's spool for in-VM `xdg-open` requests, allowlist-checks the target, and hands it to the host handler.
 - `termio/` — Terminal UI: role interfaces (`Logger`/`Output`/`Reporter`/`Confirmer`/`Prompter`/`SpinnerFactory`/`TerminalState`/`Streams`), printer, table, spinner, ansi, levels; `termiotest/` — its test double; and the terminal-reset emit (`ResetTerminal`/`TerminalResetSequence`), shared by the agent attach and the startup-hook attach.

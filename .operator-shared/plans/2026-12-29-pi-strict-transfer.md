@@ -8,7 +8,7 @@ read_if: 'Working on #1461 or pi strict transfer: settings.json, models.json, mc
 Part of #1227 and #1405. It adds a seed policy and a save policy for pi's config files, including per-setting selection
 ([import plan](2026-12-26-per-setting-selection.md), [save plan](2026-12-28-save-selection.md)), and closes the gap
 that pi is the most used harness without a reviewed policy (#249). Compared with the
-[codex plan](2026-12-25-codex-strict-transfer.md) and the codex/opencode2 policies in `internal/sandbox/transfer`.
+codex/opencode2 policies in `internal/sandbox/transfer` ([config transfer](../specs/onboarding/learn-mode/config-transfer.md)).
 
 Verified against the pi source at `earendil-works/pi` tag `v1.12.0` (npm registry latest is 1.12.0). No pi binary or
 VM was run; **unverified** marks what needs a run.
