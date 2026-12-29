@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -334,4 +335,61 @@ func TestCompletionListingFailureIsBestEffort(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompletionProjectTargets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	volumeName := homeVolumeNameFor(purgeTestSlug)
+	if err := seedHomeState(
+		state.Key{Slug: purgeTestSlug, Agent: purgeTestAgent},
+		state.HomeState{HomeVolume: volumeName},
+	); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	mock := &msbtest.MockMsbClient{}
+	mock.Sandboxes = append(mock.Sandboxes, mkStoppedVM(purgeTestSlug))
+	msbtest.WithMsbMock(t, mock)
+
+	target := purgeTestSlug + "-" + purgeTestAgent
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"flag value", []string{"prune", "--purge="}, []string{purgeTestSlug, target}},
+		{"positional target", []string{"prune", "--purge", ""}, []string{purgeTestSlug, target}},
+		{"sandbox remove purge", []string{"sandbox", "remove", "--purge", ""}, []string{purgeTestSlug, target}},
+		{"prune without purge", []string{"prune", ""}, nil},
+		{"sandbox remove without purge", []string{"sandbox", "remove", ""}, []string{"agents-sandbox-vm-" + purgeTestSlug}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ui := &termiotest.Mock{}
+			candidates, directive, err := runCompletionWithUI(t, ui, test.args...)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+
+	t.Run("listing failure is best effort", func(t *testing.T) {
+		failing := &msbtest.MockMsbClient{ListSandboxesErr: errors.New("boom")}
+		msbtest.WithMsbMock(t, failing)
+		ui := &termiotest.Mock{}
+		candidates, directive, err := runCompletionWithUI(t, ui, "prune", "--purge=")
+		if err != nil {
+			t.Fatalf("Execute() error = %v", err)
+		}
+		assertCompletions(t, candidates)
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Errorf("directive = %v, want NoFileComp", directive)
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
@@ -54,8 +55,13 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 		switch commandPath(cmd) {
 		case "config agent", "config provision":
 			cmd.ValidArgsFunction = completeAgentProfiles
-		case "sandbox inspect", "sandbox remove", "sandbox compact":
+		case "prune":
+			registerFlagCompletion(cmd, flagPurge, completeProjectTargets)
+			cmd.ValidArgsFunction = completePruneTarget
+		case "sandbox inspect", "sandbox compact":
 			cmd.ValidArgsFunction = completeSandboxNames
+		case "sandbox remove":
+			cmd.ValidArgsFunction = completeSandboxRemoveArg
 		case "volume inspect", "volume remove", "volume migrate", "volume reset", "volume edit":
 			cmd.ValidArgsFunction = completeVolumeNames
 		case "image inspect", "image remove":
@@ -144,6 +150,57 @@ func completeImageRefs(
 		names = append(names, item.Reference)
 	}
 	return completeNames(names, args, toComplete)
+}
+
+func completeProjectTargets(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	candidates, err := pruning.EnumerateCandidates(completionContext(cmd), 0)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	seen := map[string]struct{}{}
+	var names []string
+	add := func(name string) {
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	for _, candidate := range candidates {
+		add(candidate.Slug)
+		for _, key := range candidate.Keys {
+			if key.Agent != "" {
+				add(candidate.Slug + "-" + key.Agent)
+			}
+		}
+	}
+	return completeNames(names, args, toComplete)
+}
+
+func completePruneTarget(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	if !cmd.Flags().Changed(flagPurge) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return completeProjectTargets(cmd, args, toComplete)
+}
+
+func completeSandboxRemoveArg(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	if purge, _ := cmd.Flags().GetBool(flagPurge); purge {
+		return completeProjectTargets(cmd, args, toComplete)
+	}
+	return completeSandboxNames(cmd, args, toComplete)
 }
 
 func completeNames(names, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
