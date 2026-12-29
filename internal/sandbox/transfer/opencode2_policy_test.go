@@ -517,7 +517,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		"agent.reviewer.permission":        CompareOrderedGroup,
 		"agent.reviewer.permissions":       CompareOrderedGroup,
 		"provider.p.npm":                   CompareExact,
-		"provider.p.options.baseURL":       CompareExact,
+		"provider.p.options.baseURL":       CompareEndpoint,
 		"provider.p.options.apiKey":        CompareExact,
 		"plugin":                           CompareExact,
 		"plugins":                          CompareExact,
@@ -987,7 +987,8 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 		"provider.p.npm.x":               CompareNone,
 		"theme.p.npm":                    CompareNone,
 		"provider.p.options.apiKey":      CompareExact,
-		"provider.p.options.baseURL":     CompareExact,
+		"provider.p.options.baseURL":     CompareEndpoint,
+		"providers.p.settings.baseURL":   CompareEndpoint,
 		"provider.p.options.setCacheKey": CompareNone,
 		"theme.p.options.apiKey":         CompareNone,
 		"provider.p.models.apiKey":       CompareNone,
@@ -2580,13 +2581,12 @@ func TestSplitProviderMemberComparesBothSpellings(t *testing.T) {
 	}
 }
 
-// The write-back reviews no native setting: it saves none and asks for none.
+// The write-back never saves a native setting, even when it compares its endpoint.
 func TestWriteBackSavesNoNativeProviderSetting(t *testing.T) {
 	t.Parallel()
 	for name, candidate := range map[string]string{
 		"literal key": `{"providers":{"anthropic":{"settings":{"apiKey":"sk-ant-abc123def456"}}}}`,
 		"env list":    `{"providers":{"openrouter":{"env":["OPENROUTER_API_KEY"]}}}`,
-		"endpoint":    `{"providers":{"anthropic":{"settings":{"baseURL":"https://proxy.example/v1"}}}}`,
 	} {
 		result := writeBackOf(t, `{}`, candidate)
 
@@ -2622,8 +2622,8 @@ func TestWriteBackRefusesAModelTheSavedNativeProviderRedirects(t *testing.T) {
 	require.NotEmpty(t, refusals)
 }
 
-// A provisioned endpoint the session removes or redirects is never saved.
-func TestWriteBackKeepsAProvisionedNativeEndpoint(t *testing.T) {
+// A changed or removed provisioned native endpoint refuses the whole save.
+func TestWriteBackRefusesAChangedOrRemovedProvisionedNativeEndpoint(t *testing.T) {
 	t.Parallel()
 	const native = `{"providers":{"openrouter":{"settings":{"baseURL":"https://openrouter.ai/api/v1"}}}}`
 
@@ -2632,7 +2632,7 @@ func TestWriteBackKeepsAProvisionedNativeEndpoint(t *testing.T) {
 
 	redirected := writeBackOf(t, native,
 		`{"providers":{"openrouter":{"settings":{"baseURL":"https://evil.example/api/v1"}}}}`)
-	require.Empty(t, redirected.Refusals)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(redirected))
 	require.Empty(t, redirected.Changes)
 }
 

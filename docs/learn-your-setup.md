@@ -70,7 +70,7 @@ to the provider's key, and a missing secret is offered. Header and body tables, 
 and other `settings` keys (such as `resourceName` or `region`) are unreviewed: you decide about them in the
 [import summary](#choosing-what-to-import), and a credential in them is still refused.
 The second form is copied only: a learning session saves no change under `providers`, nor a model of a provider listed
-there.
+there. A changed or added native provider `settings.baseURL` still refuses the whole save against the launch baseline.
 
 In either form, a model that is newer than the model list built into agents-sandbox is copied when the list knows its
 provider. A `baseURL` on another host than the provider's, or with a path the list does not have, is
@@ -203,7 +203,8 @@ your requests and the provider's key go. It is preselected only when both are re
 Otherwise the setting is under "You decide", and the question shows a warning that names the host. It is asked at every
 import, also after you have taken it over once, and a saved `learn.safe-key-patterns` entry does not preselect it. An
 import without a terminal is refused. A base URL whose host cannot be read, such as `https:/host`, is treated the same
-way. A learning session does not save a changed base URL, and asks before it saves a new opencode2 provider.
+way. For an existing provider, a learning session refuses the whole save when its base URL changes, even when the new
+path is unreviewed. Import remains choice-driven for that path. A new opencode2 provider still requires consent.
 
 ### Claude Code hooks
 
@@ -675,7 +676,8 @@ so every clone of it shares the same settings. It proposes:
   formatting are not kept.
 
   Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, a reviewed MCP server or plugin,
-  or a provider's `baseURL` or `apiKey`, if it removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
+  or a provider's `baseURL` or `apiKey`. A changed `baseURL` blocks the whole save even when its new path is unreviewed and
+  would otherwise be left out. Nothing is saved if the session removed any MCP server or the plugin list, if the same setting appears in two of opencode2's config files, if your
   opencode2 config is still in the legacy `opencode` directory, if the session changed a provider or model and also edited
   another config file the launcher provides, such as an `opencode.json` from `home:`, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
@@ -712,7 +714,8 @@ so every clone of it shares the same settings. It proposes:
   for example a `/model` or `/theme` choice. Rules the session added to `permissions.allow` widen
   what the agent does without asking, and a `permissions.defaultMode` other than `plan` can, so one question names each
   of them and defaults to **Skip**; a rule added to `ask` or `deny` and the `plan` mode need no question. Nothing is saved if the
-  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table.
+  session removed a rule from `ask` or `deny`, or changed the API key, auth token or base URL in the `env` table, including
+  a base URL whose path import leaves for you to choose.
 
   A changed setting is saved only while your agents-sandbox config snippets still hold it as they did when the session
   started. If you added, changed or removed it there since then, for example a `permissions.deny` rule or
@@ -732,6 +735,8 @@ so every clone of it shares the same settings. It proposes:
   one, a warning names it and the other settings are still saved, except those that depend on it: a change to a
   provider with an unreviewed setting, a model of such a provider that the session added or changed, or a permission rule
   for an MCP server that is not saved. To keep an unreviewed setting, add it to your agents-sandbox config yourself.
+
+  A changed provider base URL is an exception: it refuses the whole save even when import would leave its path to your choice.
 
   If you have no agents-sandbox config for the agent yet, the changes go into a new file, unless it would replace
   config the sandbox gets without it, such as a file from a `home:` mapping. Then nothing is saved and the warning

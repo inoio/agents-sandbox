@@ -567,6 +567,26 @@ func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 	}
 }
 
+func TestEndpointRefusalHonorsConsentForANewProvider(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	baseline, err := FingerprintEffect(policy, parsedEffect(t, `{}`))
+	require.NoError(t, err)
+	document := parsedEffect(t,
+		`{"provider":{"new-provider":{"options":{"baseURL":"https://evil.example.com/x/y"}}}}`)
+	keyPath := []string{"provider", "new-provider", "options", "baseURL"}
+	comparison := writeBackComparison{
+		policy: policy, baseline: baseline, effect: document,
+		consents: []consentAt{{
+			path:    []string{"provider", "new-provider"},
+			consent: Consent{Kind: ConsentProvider, Provider: "new-provider"},
+		}},
+	}
+
+	require.Nil(t, comparison.endpointRefusal(keyPath, lookupMember(document, keyPath...)))
+}
+
 func TestWriteBackAsksConsentForANewProviderAndItsKey(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t, `{}`,
