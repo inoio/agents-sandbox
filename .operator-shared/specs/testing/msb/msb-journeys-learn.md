@@ -119,6 +119,12 @@ per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline cove
 member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
 home volume left by an earlier run cannot pass for the session's change.
 
+**Save and restart journey (J2).** `strict-claude-save` and `strict-config-write-back` cover the saved managed config
+across a replacement home volume. Each plants and verifies a sentinel in the old guest home, stops the project VM,
+runs `volume reset --rm`, starts another `run`, and checks through a shell that the sentinel is absent and the saved
+setting is present. The sentinel fails the journey when the old home is reused; it does not detect an old volume that
+was replaced but left behind. Codex remains pending until its save step 6.
+
 **Strict codex seed journey.** `strict-codex-seed` (`test/msb/journeys/strict_codex_seed.go`, codex only) imports the
 hooks of a host `hooks.json` and `config.toml`, declines one, leaves out the MCP server of the `config.toml`, and answers codex's own startup review with "Trust all and
 continue". It asserts that the imported hook wrote its file, that the guard blocked a command, that neither the scope nor
