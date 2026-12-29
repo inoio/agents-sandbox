@@ -9,7 +9,7 @@
   - Description: This catalog.
   - Read If: Auto-injected.
 - `README.md`
-  - Description: Operator Memory overview and install instructions.
+  - Description: Operator Memory overview.
   - Read If: Onboarding to Operator / setting up the plugin.
 
 ### `adr/` - Architecture decision records

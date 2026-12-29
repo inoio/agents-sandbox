@@ -40,6 +40,7 @@ var Journeys = []Journey{
 	curlLessWorktreeJourney,
 	curlLessNotifyJourney,
 	noCoreutilsJourney,
+	hermesToolOwnershipJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -228,6 +229,11 @@ var Exemptions = map[string]map[string]string{
 			"grok-build":   "it reports failed turns, which notify covers",
 			"qwen-code":    "it reports failed turns, which notify covers",
 		},
+	),
+	hermesToolOwnershipJourney.Name: exemptionsFor(
+		hermesToolOwnershipJourney,
+		"the ownership contract is Hermes's: Hermes declares OwnedToolPaths, and Docker's bin ownership is covered by the image integration tests",
+		nil,
 	),
 	curlLessWorktreeJourney.Name: exemptionsFor(
 		curlLessWorktreeJourney,

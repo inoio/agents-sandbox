@@ -72,8 +72,8 @@ func TestQwenCodeImageSpec(t *testing.T) {
 	if spec.RequiresNode {
 		t.Error("RequiresNode = true, want false (the standalone release bundles its Node)")
 	}
-	if spec.OwnsToolTree {
-		t.Error("OwnsToolTree = true, want false (qwen keeps its runtime state under ~/.qwen)")
+	if len(spec.OwnedToolPaths) > 0 {
+		t.Errorf("OwnedToolPaths = %v, want none (qwen keeps its runtime state under ~/.qwen)", spec.OwnedToolPaths)
 	}
 	if diff := cmp.Diff([]string{"libstdc++.so.6", "libgcc_s.so.1"}, spec.RuntimeLibs); diff != "" {
 		t.Errorf(
