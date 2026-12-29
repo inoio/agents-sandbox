@@ -130,7 +130,7 @@ line number, and source line when available) sorted by path and line, then a con
 uncovered added line exists, 0 when clean, and 2 on a usage or input error.
 
 The local check uses the branch's own diff against `BASE`, while Codecov anchors its per-line report to the PR head
-merged with its base branch. Bring the branch up to date with its base before running `coverage-patch` so the trees and
-line numbers align; a branch behind its base can still show a spurious `codecov/patch` miss even when the local check
-is clean. Read the profile `make coverage` writes, never one taken with `-coverpkg`: CI measures each package by its
-own tests only, so a line only another package's tests execute is a patch miss.
+merged with its base branch. A branch behind its base can still show a spurious `codecov/patch` miss even when the
+local check is clean; if Codecov reports one, align the branch with its base (merge or rebase) and rerun rather than
+merging pre-emptively. Read the profile `make coverage` writes, never one taken with `-coverpkg`: CI measures each
+package by its own tests only, so a line only another package's tests execute is a patch miss.
