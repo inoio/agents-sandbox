@@ -183,25 +183,56 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 					t.Errorf("%s on %s: built image reports agent version %q, want %q", name, base.name, got, version)
 				}
 				if name == "hermes" {
-					for _, want := range []struct{ path, owner string }{
-						{"/opt/agents-sandbox/bin", "root:root"},
-						{"/opt/agents-sandbox/bin/hermes", "root:root"},
-						{"/opt/agents-sandbox/hermes", "dev:dev"},
-						{"/opt/agents-sandbox/hermes-home", "dev:dev"},
-					} {
-						out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", want.path).
-							Output()
-						if err != nil {
-							t.Fatalf("stat %s: %v", want.path, err)
-						}
-						if got := strings.TrimSpace(string(out)); got != want.owner {
-							t.Errorf("hermes on %s: %s owner is %q, want %q", base.name, want.path, got, want.owner)
-						}
-					}
+					requireToolTreeOwnership(t, tag, base.name, []string{
+						"/opt/agents-sandbox/bin",
+						"/opt/agents-sandbox/bin/hermes",
+					}, []string{
+						"/opt/agents-sandbox/hermes",
+						"/opt/agents-sandbox/hermes-home",
+					})
 				}
 			})
 		}
 	}
+}
+
+// TestHermesToolTreeOwnershipWithDockerAndCompose proves the ownership contract
+// holds when Hermes ships the docker engine and Compose plugins too: the tool
+// bin is root:root and refuses a dev write or launcher replacement, while the
+// checkout and tool store are dev-writable. The Docker and Compose launcher
+// tools live in the same bin, so this pins their ownership as well.
+func TestHermesToolTreeOwnershipWithDockerAndCompose(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	configpathstest.WithRealConfigPaths(t)
+	ctx := context.Background()
+	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+		t.Skipf("docker daemon not available: %v", err)
+	}
+	a, ok := agent.Lookup("hermes")
+	if !ok {
+		t.Fatal("hermes agent not registered")
+	}
+	version := integrationAgentVersion(t, a)
+	composeOn := options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true}
+	tag := "agents-sandbox/it-hermes-docker-compose"
+	t.Cleanup(func() { removeTestImage(tag) })
+
+	buildDockerfileTagSetting(
+		t, a, renderBytesVersion(t, a, version, nil, composeOn), version, composeOn, tag,
+	)
+
+	requireToolTreeOwnership(t, tag, "hermes/docker-compose", []string{
+		"/opt/agents-sandbox/bin",
+		"/opt/agents-sandbox/bin/hermes",
+		"/opt/agents-sandbox/bin/docker",
+		"/opt/agents-sandbox/bin/dockerd",
+	}, []string{
+		"/opt/agents-sandbox/hermes",
+		"/opt/agents-sandbox/hermes-home",
+	})
 }
 
 // TestRenderDockerfileBuildsOpencode2WithoutCurl proves a curl-less custom
@@ -1443,6 +1474,52 @@ func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
 	out, err := command.CombinedOutput()
 	return string(out), err
+}
+
+// requireToolTreeOwnership checks the tool-tree ownership contract in a built
+// image: every rootOwned path is root:root and refuses a dev write (including a
+// launcher replacement), while every devOwned path is dev:dev and accepts a dev
+// write. The permission probes run as dev, so a mis-moded directory fails even
+// when its owner name is right.
+func requireToolTreeOwnership(t *testing.T, tag, description string, rootOwned, devOwned []string) {
+	t.Helper()
+	for _, path := range rootOwned {
+		if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
+			t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
+		} else if got := strings.TrimSpace(out); got != "root:root" {
+			t.Errorf("%s: %s owner is %q, want root:root", description, path, got)
+		}
+		if out, err := dockerRunOutput(t, tag, "--user", "dev", "sh", "-c",
+			"touch "+strconv.Quote(path+"/.__write_probe")); err == nil {
+			t.Errorf("%s: dev could create %s/.__write_probe:%s", description, path, out)
+		}
+		if out, err := dockerRunOutput(t, tag, "--user", "dev", "sh", "-c",
+			"printf x >> "+strconv.Quote(path)); err == nil {
+			t.Errorf("%s: dev could append to %s:%s", description, path, out)
+		}
+	}
+	for _, path := range devOwned {
+		if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
+			t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
+		} else if got := strings.TrimSpace(out); got != "dev:dev" {
+			t.Errorf("%s: %s owner is %q, want dev:dev", description, path, got)
+		}
+		if out, err := dockerRunOutput(
+			t,
+			tag,
+			"--user",
+			"dev",
+			"sh",
+			"-c",
+			"touch "+strconv.Quote(
+				path+"/.__write_probe",
+			)+" && rm -f "+strconv.Quote(
+				path+"/.__write_probe",
+			),
+		); err != nil {
+			t.Errorf("%s: dev could not write %s: %v\n%s", description, path, err, out)
+		}
+	}
 }
 
 // requireNoCurlCommand fails when image (tag, described by description) can

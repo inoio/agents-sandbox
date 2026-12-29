@@ -1,6 +1,7 @@
 package image
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -1291,6 +1294,21 @@ func (s stubOwnedToolPathAgent) ImageSpec() agent.ImageSpec {
 	}
 }
 
+// PlanImageError runs PlanImage against a mock Docker client and returns its
+// error, so the build-plan path's validation can be compared with
+// RenderDockerfile's.
+func PlanImageError(t *testing.T, a agent.Agent) error {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+	_, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	return err
+}
+
 // TestRenderDockerfileRejectsInvalidOwnedToolPaths guards the ownership
 // contract on OwnedToolPaths: paths that would hand launcher binaries to dev,
 // escape the tool dir, overlap, or combine with the node stage must fail the
@@ -1316,6 +1334,9 @@ func TestRenderDockerfileRejectsInvalidOwnedToolPaths(t *testing.T) {
 			stub := stubOwnedToolPathAgent{owned: tc.owned, require: tc.node}
 			if _, err := RenderDockerfile(stub, testAgentVersion, nil, dockerOff); err == nil {
 				t.Errorf("RenderDockerfile accepted OwnedToolPaths %v; want an error", tc.owned)
+			}
+			if got := PlanImageError(t, stub); got == nil {
+				t.Errorf("PlanImage accepted OwnedToolPaths %v; want an error", tc.owned)
 			}
 		})
 	}
