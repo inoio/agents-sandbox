@@ -116,6 +116,8 @@ func (codexPolicy) Consent(
 	return codexTable.consentFor(codexTable.receiver, keyPath, node, ctx)
 }
 
+func (codexPolicy) Dependencies(keyPath []string) [][]string { return codexTable.dependencies(keyPath) }
+
 // UnitFiles lists the file codex reads: config.toml.
 func (codexPolicy) UnitFiles() []string { return codexConfigUnit().HomePaths() }
 
@@ -219,6 +221,10 @@ var codexRows = func() []policyRow {
 		row(pathRow(codexCredentialStoreDecision),
 			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).having(harmless),
 		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
+			dependingOn(
+				[]string{"profile"}, []string{"profiles"},
+				[]string{"model_provider"}, []string{codexConfigUnit().ProviderKey},
+			).
 			consenting(codexModelProviderConsent).having(harmless),
 		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
 		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
@@ -287,19 +293,19 @@ var codexRows = func() []policyRow {
 		rowAndBelow(excluded, named("profiles"), id, named("otel"), headersHelpers),
 		rowAndBelow(excluded, named("profiles"), id, providers, id, named("auth")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
-		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
-		rowAndBelow(nil, named(keyCodexMCP), id),
-		rowAndBelow(nil, named("notify")).having(runsProgram("runs a program")),
-		rowAndBelow(nil, named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),
-		rowAndBelow(nil, named("otel")),
+		unreviewedRow(named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
+		unreviewedRowAndBelow(named(keyCodexMCP), id),
+		unreviewedRowAndBelow(named("notify")).having(runsProgram("runs a program")),
+		unreviewedRowAndBelow(named(keyPlugins, "marketplaces")).having(runsProgram("loads code")),
+		unreviewedRowAndBelow(named("otel")),
 		// Unreviewed settings, spelled so a refusal can name them.
-		rowAndBelow(nil, providers, id, id),
-		rowAndBelow(nil, named(keyCodexTUI), id),
-		rowAndBelow(nil, named("features"), id),
+		unreviewedRowAndBelow(providers, id, id),
+		unreviewedRowAndBelow(named(keyCodexTUI), id),
+		unreviewedRowAndBelow(named("features"), id),
 		// Profiles select models and configure their providers, so a save holds
 		// the entire profile tree at its recorded value.
-		rowAndBelow(nil, named("profiles")).comparingBelow(CompareExact),
-		rowAndBelow(nil, id),
+		unreviewedRowAndBelow(named("profiles")).comparingBelow(CompareExact),
+		unreviewedRowAndBelow(id),
 	}
 }()
 

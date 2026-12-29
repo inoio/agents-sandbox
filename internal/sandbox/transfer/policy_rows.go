@@ -79,8 +79,10 @@ type rowConsent func(p opencode2Policy, keyPath []string, node *configdecode.Tra
 type saveRule int
 
 const (
+	// saveUnreviewed marks a row that names its path but does not decide its values.
+	saveUnreviewed saveRule = iota
 	// saveFixed refuses the whole save for a change or a removal.
-	saveFixed saveRule = iota
+	saveFixed
 	// saveLeftOut lets an admitted value be named and left out of the save; a
 	// policy refusal still refuses the unit.
 	saveLeftOut
@@ -91,10 +93,11 @@ const (
 // policyRow is one reviewed path of a policy. A row decides the path its
 // segments spell; a deeper row also decides every path below it. A nil decision
 // leaves the path unreviewed while naming its segments. The row also carries the
-// write-back rules for its path, so authorization, comparison, consent, and effect are
-// one definition: rule says what a change does to the save, compare holds the path (and, for compareBelow, everything
-// below it) at the baseline's value, consent names what an addition at the path
-// needs, and effect says what the setting does for the user who chooses.
+// write-back rules for its path, so authorization, comparison, consent, dependencies, and
+// effect are one definition: rule says what a change does to the save, compare holds the path
+// (and, for compareBelow, everything below it) at the baseline's value, consent names what an
+// addition at the path needs, dependencies name other paths a saved change relies on, and
+// effect says what the setting does for the user who chooses.
 type policyRow struct {
 	path    []segment
 	deeper  bool
@@ -104,6 +107,8 @@ type policyRow struct {
 	// compareBelow extends compare to every path below the row's.
 	compareBelow bool
 	consent      rowConsent
+	// dependencies are paths whose baseline values a saved change depends on.
+	dependencies [][]string
 	// effect says what a value at the path changes for the user; nil for a row
 	// nobody classified, which gets no recommendation.
 	effect rowEffect
@@ -151,6 +156,15 @@ func (r policyRow) consenting(consent rowConsent) policyRow {
 	return r
 }
 
+// dependingOn returns the row with the other paths its saved change depends on.
+func (r policyRow) dependingOn(paths ...[]string) policyRow {
+	r.dependencies = make([][]string, len(paths))
+	for index, path := range paths {
+		r.dependencies[index] = slices.Clone(path)
+	}
+	return r
+}
+
 // matches reports whether the row decides keyPath.
 func (r policyRow) matches(keyPath []string) bool {
 	if len(keyPath) < len(r.path) || len(keyPath) > len(r.path) && !r.deeper {
@@ -170,28 +184,35 @@ func (r policyRow) spells(keyPath []string) bool {
 }
 
 func row(decide rowDecision, path ...segment) policyRow {
-	return policyRow{
-		path:         path,
-		deeper:       false,
-		decide:       decide,
-		rule:         saveFixed,
-		compare:      CompareNone,
-		compareBelow: false,
-		consent:      nil,
-		effect:       nil,
-		part:         dividedByRows,
-	}
+	return newPolicyRow(decide, false, path...)
 }
 
 func rowAndBelow(decide rowDecision, path ...segment) policyRow {
+	return newPolicyRow(decide, true, path...)
+}
+
+func unreviewedRow(path ...segment) policyRow {
+	return newPolicyRow(nil, false, path...)
+}
+
+func unreviewedRowAndBelow(path ...segment) policyRow {
+	return newPolicyRow(nil, true, path...)
+}
+
+func newPolicyRow(decide rowDecision, deeper bool, path ...segment) policyRow {
+	rule := saveUnreviewed
+	if decide != nil {
+		rule = saveFixed
+	}
 	return policyRow{
 		path:         path,
-		deeper:       true,
+		deeper:       deeper,
 		decide:       decide,
-		rule:         saveFixed,
+		rule:         rule,
 		compare:      CompareNone,
 		compareBelow: false,
 		consent:      nil,
+		dependencies: nil,
 		effect:       nil,
 		part:         dividedByRows,
 	}
@@ -302,7 +323,7 @@ func (t rowTable) decidingRow(keyPath []string) policyRow {
 			return candidate
 		}
 	}
-	return rowAndBelow(nil)
+	return unreviewedRowAndBelow()
 }
 
 // consentFor is the consent of the row that decides keyPath, when it has one.
@@ -314,6 +335,15 @@ func (t rowTable) consentFor(
 		return Consent{}, false
 	}
 	return deciding.consent(p, keyPath, node, ctx)
+}
+
+func (t rowTable) dependencies(keyPath []string) [][]string {
+	dependencies := t.decidingRow(keyPath).dependencies
+	cloned := make([][]string, len(dependencies))
+	for index, path := range dependencies {
+		cloned[index] = slices.Clone(path)
+	}
+	return cloned
 }
 
 // staticSegment reports whether a row spells the last segment of keyPath itself.
