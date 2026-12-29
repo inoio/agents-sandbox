@@ -415,7 +415,7 @@ type TransferResult struct {
 	// Original still holds them; Installed and Content never do.
 	SetAside [][]string
 	// removedCredentials are the values that may be credentials of the settings
-	// TransferRequest.Omit and LeftOut remove, which Residue looks for too.
+	// TransferRequest.LeftOut removes, which Residue looks for too.
 	removedCredentials []string
 	// stored are the literal credentials the walk classified, also of a walk
 	// that refuses and so replaces none.
