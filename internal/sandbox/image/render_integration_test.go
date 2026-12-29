@@ -184,7 +184,9 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 				}
 				if name == "hermes" {
 					requireToolTreeOwnership(t, tag, base.name, []string{
-						"/opt/agents-sandbox/bin",
+						toolDir,
+						toolBin,
+					}, []string{
 						"/opt/agents-sandbox/bin/hermes",
 					}, []string{
 						"/opt/agents-sandbox/hermes",
@@ -225,10 +227,15 @@ func TestHermesToolTreeOwnershipWithDockerAndCompose(t *testing.T) {
 	)
 
 	requireToolTreeOwnership(t, tag, "hermes/docker-compose", []string{
-		"/opt/agents-sandbox/bin",
+		toolDir,
+		toolBin,
+		stagedPluginDir,
+	}, []string{
 		"/opt/agents-sandbox/bin/hermes",
 		"/opt/agents-sandbox/bin/docker",
 		"/opt/agents-sandbox/bin/dockerd",
+		buildxBinary,
+		composeBinary,
 	}, []string{
 		"/opt/agents-sandbox/hermes",
 		"/opt/agents-sandbox/hermes-home",
@@ -1491,26 +1498,21 @@ func dockerRunOutputAs(t *testing.T, user, tag string, args ...string) (string, 
 }
 
 // requireToolTreeOwnership checks the tool-tree ownership contract in a built
-// image: every rootOwned path is root:root and refuses a dev write (including a
-// launcher replacement), while every devOwned path is dev:dev and accepts a dev
-// write. The permission probes run as dev, so a mis-moded directory fails even
-// when its owner name is right.
-func requireToolTreeOwnership(t *testing.T, tag, description string, rootOwned, devOwned []string) {
+// image: every rootOwned directory and file is root:root and refuses a dev
+// write (including a launcher replacement), while every devOwned path is
+// dev:dev and accepts a dev write. The permission probes run as dev, so a
+// mis-moded directory fails even when its owner name is right.
+func requireToolTreeOwnership(
+	t *testing.T,
+	tag, description string,
+	rootOwnedDirs, rootOwnedFiles, devOwned []string,
+) {
 	t.Helper()
-	for _, path := range rootOwned {
-		if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
-			t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
-		} else if got := strings.TrimSpace(out); got != "root:root" {
-			t.Errorf("%s: %s owner is %q, want root:root", description, path, got)
-		}
-		if out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c",
-			"touch "+strconv.Quote(path+"/.__write_probe")); err == nil {
-			t.Errorf("%s: dev could create %s/.__write_probe:%s", description, path, out)
-		}
-		if out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c",
-			"printf x >> "+strconv.Quote(path)); err == nil {
-			t.Errorf("%s: dev could append to %s:%s", description, path, out)
-		}
+	for _, path := range rootOwnedDirs {
+		requireRootOwnedPath(t, tag, description, path, true)
+	}
+	for _, path := range rootOwnedFiles {
+		requireRootOwnedPath(t, tag, description, path, false)
 	}
 	for _, path := range devOwned {
 		if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
@@ -1532,6 +1534,34 @@ func requireToolTreeOwnership(t *testing.T, tag, description string, rootOwned, 
 		); err != nil {
 			t.Errorf("%s: dev could not write %s: %v\n%s", description, path, err, out)
 		}
+	}
+}
+
+// requireRootOwnedPath checks that path is root-owned and refuses a write by
+// dev. A directory is probed by creating an entry inside it; a file is probed
+// by appending to it. The probe must fail specifically with a permission denial,
+// so an unrelated error such as ENOTDIR or EISDIR cannot pass as a refusal.
+func requireRootOwnedPath(t *testing.T, tag, description, path string, directory bool) {
+	t.Helper()
+	if out, err := dockerRunOutput(t, tag, "stat", "-c", "%U:%G", path); err != nil {
+		t.Fatalf("%s: stat %s: %v\n%s", description, path, err, out)
+	} else if got := strings.TrimSpace(out); got != "root:root" {
+		t.Errorf("%s: %s owner is %q, want root:root", description, path, got)
+	}
+	var script, action string
+	if directory {
+		script = "touch " + strconv.Quote(path+"/.__write_probe")
+		action = "create " + path + "/.__write_probe"
+	} else {
+		script = "printf x >> " + strconv.Quote(path)
+		action = "append to " + path
+	}
+	out, err := dockerRunOutputAs(t, "dev", tag, "sh", "-c", script)
+	switch {
+	case err == nil:
+		t.Errorf("%s: dev could %s:%s", description, action, out)
+	case !writeProbeDeniedWithPermission(err, out):
+		t.Errorf("%s: dev probe for %s failed without permission denial: %v\n%s", description, action, err, out)
 	}
 }
 

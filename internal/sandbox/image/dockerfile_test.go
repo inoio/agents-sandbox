@@ -1313,6 +1313,10 @@ func invalidOwnedToolPathsTestCases() []struct {
 		{name: "unclean", owned: []string{"/opt/agents-sandbox/../hermes"}},
 		{name: "duplicate", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes"}},
 		{name: "nested", owned: []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes/sub"}},
+		{
+			name:  "nested in reverse order",
+			owned: []string{"/opt/agents-sandbox/hermes/sub", "/opt/agents-sandbox/hermes"},
+		},
 		{name: "with node", owned: []string{"/opt/agents-sandbox/hermes"}, node: true},
 	}
 }
