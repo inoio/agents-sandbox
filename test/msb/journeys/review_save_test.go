@@ -161,6 +161,8 @@ func TestAnswerReviewProposalsWaitsForANewPromptAfterThePreviousAnswer(t *testin
 		t.Fatalf("answerReviewProposals: %v", err)
 	}
 
+	// The process can be reaped before the reader has taken its last output.
+	ses.DrainOutput(3 * time.Second)
 	output := driver.StripANSI(ses.Output())
 	secondPromptAt := strings.LastIndex(output, marker)
 	secondAnswerAt := strings.LastIndex(output, secondAnswer)
