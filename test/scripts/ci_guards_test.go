@@ -1393,6 +1393,7 @@ const ciGuardsCodeQLPullRequestBlock = `  pull_request:
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
       - '.idea/**'
+      - 'internal/testutil/**'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1742,7 +1743,7 @@ const ciGuardsClassifyContent = `#!/usr/bin/env bash
 set -euo pipefail
 changed_files="$1"
 code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
+if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/)|\.md$|^\.gitignore$|^\.coderabbit\.yaml$' "$changed_files"; then
   code=true
 fi
 exec=false
@@ -1764,6 +1765,7 @@ const ciGuardsMutationContent = `on:
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
       - '.idea/**'
+      - 'internal/testutil/**'
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
@@ -1781,6 +1783,7 @@ const ciGuardsCodeQLContent = `on:
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
       - '.idea/**'
+      - 'internal/testutil/**'
       - '.gitignore'
       - '.coderabbit.yaml'
   pull_request:
@@ -1792,6 +1795,7 @@ const ciGuardsCodeQLContent = `on:
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
       - '.idea/**'
+      - 'internal/testutil/**'
       - '.gitignore'
       - '.coderabbit.yaml'
 `
@@ -1806,7 +1810,7 @@ set -euo pipefail
 IGNORE='README.md README.rst README .gitignore .gitkeep .keep'
 check_presence() {
   while IFS= read -r line; do
-    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/) ]] \
+    if [[ ! "$line" =~ ^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.idea/|internal/testutil/) ]] \
       && [[ ! "$line" =~ \.md$ ]] \
       && [[ ! "$line" =~ _test\.go$ ]] \
       && [[ "$line" != ".gitignore" ]] \

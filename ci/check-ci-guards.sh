@@ -151,7 +151,8 @@ refuse_early_exit_reader_pipes() {
 
 # The canonical non-code path set, in the `paths-ignore` glob form. Every site
 # below must classify exactly these paths; the changelog rule adds one more (a
-# *_test.go change needs no fragment), asserted separately.
+# *_test.go change needs no fragment), asserted separately. `internal/testutil/`
+# is test-only support code (it imports `testing`), so it is inert here too.
 canonical="$(
   printf '%s\n' \
     'docs/**' \
@@ -160,6 +161,7 @@ canonical="$(
     '.github/ISSUE_TEMPLATE/**' \
     '.agents-sandbox/**' \
     '.idea/**' \
+    'internal/testutil/**' \
     '.coderabbit.yaml' \
     '**.md' \
     '.gitignore' | LC_ALL=C sort
