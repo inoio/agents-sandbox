@@ -402,8 +402,8 @@ fields they consume through `vm.CreationSeams` on `ProjectVMCreation` and
 consumer falls back to its package var when a field is nil. `cmd` threads the struct through its boundary `runSeams` var, so
 no test outside a package mutates that package's state to stub these behaviors.
 The package vars those seams default to (`daemonHealthFunc`,
-`acquireProjectVMLock`, `agentLatestVersion`, `offerRuntimeHomeMigration`,
-`buildVersionResolver`) stay unexported, and an in-package test that overrides
+`acquireProjectVMLock`, `agentLatestVersion`, `offerRuntimeHomeMigration`)
+stay unexported, and an in-package test that overrides
 one must still restore it with `t.Cleanup`/`defer`.
 
 The incident: `TestResolveBuildVersionPromptNamesThisProjectsVersion` replaced `agentLatestVersion` without restoring

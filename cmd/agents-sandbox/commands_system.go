@@ -38,9 +38,9 @@ type volumeOpFunc func(
 
 // agentVersionResolver resolves the agent release to bake into the runner image
 // when no version is pinned. It is the command boundary's injected dependency,
-// so the image package holds no process-global test seam; tests replace it to
-// keep a build off the network.
-var agentVersionResolver image.AgentVersionResolver = image.DefaultAgentVersionResolver
+// initialized from image.DefaultLatestReleaseLookup at package init; tests
+// replace agentVersionResolver itself to keep a build off the network.
+var agentVersionResolver image.AgentVersionResolver = image.NewAgentVersionResolver(image.DefaultLatestReleaseLookup)
 
 // buildRunnerImage is the standalone build command's injected image builder, so
 // a command test can capture the resolved BuildOptions without a docker daemon.
@@ -402,7 +402,7 @@ func buildDockerfileCmd(ui dockerfileUI) *cobra.Command {
 			projectDockerfile := image.ReadProjectDockerfile(paths)
 			image.EmitProjectDockerfileDiagnostics(ui, projectDockerfile, setting)
 			agentVersion, _ := cmd.Flags().GetString(flagAgentVersion)
-			out, err := image.RenderProjectDockerfile(a, agentVersion, projectDockerfile, setting)
+			out, err := image.RenderDockerfile(a, agentVersion, projectDockerfile, setting)
 			if err != nil {
 				return err
 			}

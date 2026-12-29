@@ -56,6 +56,7 @@ func (grokBuildProfile) Experimental() bool    { return true }
 // broken download never ships.
 func (grokBuildProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "grok",
 		VersionArg: versionArgFor(grokBuildName),
 		AgentEnv:   map[string]string{grokBuildDisableAutoUpdater: "1"},
 		InstallCommand: grokBuildResolveAsset + ` && ` +

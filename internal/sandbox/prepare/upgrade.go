@@ -33,35 +33,6 @@ func agentLatestVersionFor(seams options.Seams) func(context.Context, agent.Agen
 // touch a real docker daemon.
 var existingAgentVersion = image.ExistingAgentVersion
 
-// buildVersionResolver is the release resolver PrepareSandbox injects into the
-// image build (image.BuildOptions.ResolveVersion). It defaults to the shared
-// agentLatestVersion seam so a change to how a release is resolved lands in one
-// place; tests override it when they need to observe the requested version.
-var buildVersionResolver image.AgentVersionResolver = func(
-	ctx context.Context, a agent.Agent, requested string,
-) (string, error) {
-	if requested != "" {
-		return requested, nil
-	}
-	return agentLatestVersion(ctx, a)
-}
-
-// agentVersionResolverFor returns the release resolver the image build uses: the
-// shared buildVersionResolver default, or a resolver over options.Seams
-// AgentLatestVersion when a test injected one, so a run's upgrade check and its
-// image build resolve a release the same way.
-func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
-	if seams.AgentLatestVersion == nil {
-		return buildVersionResolver
-	}
-	return func(ctx context.Context, a agent.Agent, requested string) (string, error) {
-		if requested != "" {
-			return requested, nil
-		}
-		return seams.AgentLatestVersion(ctx, a)
-	}
-}
-
 // resolveStaticAgentVersion owns the static agent-version precedence shared by
 // the preview and real resolution: a user-provided agent keeps its recorded
 // version and ignores the pin, an explicit pin wins, an existing image label

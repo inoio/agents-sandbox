@@ -16,8 +16,9 @@ clause in [upgrade-state.md](../state/upgrade-state.md) (which held only for the
 `--dry-run` promises a preview ("Validate setup without running the agent", `docs/commands.md`), so it must make no
 changes. `session.Run`/`session.Shell` prepare through `prepare.PrepareSandbox`, whose side-effecting steps include
 `image.EnsureImage` building the runner image when the plan's build decision says so, `image.resolveBaseDigest` pulling
-the base image, the agent-version network resolution (`image.DefaultAgentVersionResolver` when the resolved version is
-empty — what `prepare.determineAgentVersion` returns on a first run), `volume.EnsureNewHome` calling `CreateVolume`,
+the base image, the agent-version network resolution (the injected `image.AgentVersionResolver`, built by
+`image.NewAgentVersionResolver` from `image.LatestReleaseLookup`, when the resolved version is empty — what
+`prepare.determineAgentVersion` returns on a first run), `volume.EnsureNewHome` calling `CreateVolume`,
 prefilling, and writing state, the chosen home action (`volume.Manager.ApplyHomeAction`), and VM start/attach. The two
 flags `--dry-run` (user-facing: "tell me what this would do") and `--dry-run-vm` (KVM-less: "prepare everything, skip
 the VM") diverge only at those suppression sites; the user-facing flag is the one that promises a preview and must not
@@ -111,8 +112,9 @@ Create}` plus the session line) so it is asserted as data in unit tests and as t
 
 ### Test seam
 
-`prepare.agentLatestVersion` is the upgrade check's release lookup; the image build's injected resolver
-(`BuildOptions.ResolveVersion`, supplied by `prepare.agentVersionResolverFor`) reads it too. The run/shell CLI tests run
+`prepare.agentLatestVersion` is the unexported upgrade-check release lookup, and `options.Seams.AgentLatestVersion`
+the injected one; `prepare.buildOptions` builds the image build's injected resolver (`BuildOptions.ResolveVersion`)
+as `image.NewAgentVersionResolver(agentLatestVersionFor(opts.Seams))`, so it reads the same lookup. The run/shell CLI tests run
 `--dry-run-vm`, so they reach `resolveBuildVersion`, whose `availableAgentUpgrade` calls it when a project has a
 recorded baseline and the check is due — a real network request. `options.Seams.AgentLatestVersion` (on `options.RunOptions`)
 replaces it; `cmd`'s `TestMain` (beside the migration-offer default) installs a **fail-fast** default on the boundary

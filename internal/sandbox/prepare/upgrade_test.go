@@ -72,57 +72,6 @@ func TestAgentLatestVersionAsksOnlyUpgradeCheckers(t *testing.T) {
 	}
 }
 
-// TestAgentVersionResolverForSeamResolution pins the resolver contract: a nil
-// seam uses the shared buildVersionResolver default, a set seam resolves the
-// latest version through it (unless a version is requested), and a requested
-// version always wins.
-func TestAgentVersionResolverForSeamResolution(t *testing.T) {
-	orig := buildVersionResolver
-	t.Cleanup(func() { buildVersionResolver = orig })
-	buildVersionResolver = func(context.Context, agent.Agent, string) (string, error) { return "default", nil }
-
-	if got, _ := agentVersionResolverFor(options.Seams{})(
-		context.Background(), opencodeAgent(t), "",
-	); got != "default" {
-		t.Errorf("nil seam resolver = %q, want the default %q", got, "default")
-	}
-
-	seam := options.Seams{AgentLatestVersion: func(context.Context, agent.Agent) (string, error) {
-		return "seam", nil
-	}}
-	if got, _ := agentVersionResolverFor(seam)(context.Background(), opencodeAgent(t), ""); got != "seam" {
-		t.Errorf("set seam resolver = %q, want %q", got, "seam")
-	}
-	if got, _ := agentVersionResolverFor(seam)(context.Background(), opencodeAgent(t), "pinned"); got != "pinned" {
-		t.Errorf("requested version resolver = %q, want the pin %q", got, "pinned")
-	}
-}
-
-// TestBuildVersionResolverPrefersRequestedVersion pins the prepare-injected
-// resolver's contract: a non-empty requested version is returned as-is without
-// consulting the shared latest-version lookup, and an empty request falls back
-// to it. A mutated guard that ignored the pin would rebuild with "latest".
-func TestBuildVersionResolverPrefersRequestedVersion(t *testing.T) {
-	withMockAgentLatestVersion(t, "2.0.0")
-	a := opencodeAgent(t)
-
-	got, err := buildVersionResolver(context.Background(), a, "1.2.3")
-	if err != nil {
-		t.Fatalf("buildVersionResolver(requested=1.2.3): %v", err)
-	}
-	if got != "1.2.3" {
-		t.Errorf("buildVersionResolver(requested=1.2.3) = %q, want the requested 1.2.3", got)
-	}
-
-	got, err = buildVersionResolver(context.Background(), a, "")
-	if err != nil {
-		t.Fatalf("buildVersionResolver(requested=\"\"): %v", err)
-	}
-	if got != "2.0.0" {
-		t.Errorf("buildVersionResolver(requested=\"\") = %q, want the latest 2.0.0", got)
-	}
-}
-
 // TestResolveBuildVersionNoRebuildSkipsUpgradeCheck pins that --no-rebuild never
 // runs the update check: accepting an upgrade would rebuild the image the user
 // asked to keep. The version stays the one the existing image reports.

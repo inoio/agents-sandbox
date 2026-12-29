@@ -76,6 +76,7 @@ func (mistralVibeProfile) Experimental() bool    { return true }
 // so a broken install never ships.
 func (mistralVibeProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "vibe",
 		VersionArg: versionArgFor(mistralVibeName),
 		// Vibe reads VIBE_* variables as config, above the user's config.toml.
 		// Its TUI gates the update check and prompt on enable_update_checks; the
