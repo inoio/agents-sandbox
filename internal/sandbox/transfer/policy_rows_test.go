@@ -223,13 +223,12 @@ func TestRowTableTakesTheDefaultComparisonFromTheDecidingRowOnly(t *testing.T) {
 	require.Equal(t, CompareOrderedGroup, table.compareMode([]string{"group", "member"}))
 }
 
-// pinnedRow renders what a write-back does with a row: its path, its rule, and
-// the comparison it states. A row that only names a path has no rule.
+// pinnedRow renders a row's path, save rule, and comparison. A row without a
+// decision is named, not rendered as fixed.
 func pinnedRow(candidate policyRow) string {
-	rule := map[saveRule]string{saveFixed: "fixed", saveLeftOut: "left out", saveSaved: "saved"}[candidate.rule]
-	if candidate.decide == nil {
-		rule = "named"
-	}
+	rule := map[saveRule]string{
+		saveUnreviewed: "named", saveFixed: "fixed", saveLeftOut: "left out", saveSaved: "saved",
+	}[candidate.rule]
 	pinned := spelledPath(candidate) + ": " + rule
 	if candidate.compare == CompareNone {
 		return pinned
@@ -251,12 +250,28 @@ func TestEveryRowPinsItsSaveRule(t *testing.T) {
 			t.Parallel()
 			pinned := make([]string, 0, len(table.rows))
 			for _, candidate := range table.rows {
+				if candidate.decide == nil {
+					require.Equal(t, saveUnreviewed, candidate.rule, spelledPath(candidate))
+				}
 				pinned = append(pinned, pinnedRow(candidate))
 			}
 
 			require.Equal(t, pinnedRows[name], pinned)
 		})
 	}
+}
+
+func TestCodexModelRowsDeclareTheirProviderDependencies(t *testing.T) {
+	t.Parallel()
+	policy := codexPolicy{}
+	want := [][]string{
+		{"profile"}, {"profiles"}, {"model_provider"}, {"model_providers"},
+	}
+
+	for _, keyPath := range [][]string{{"model"}, {"review_model"}} {
+		require.Equal(t, want, policy.Dependencies(keyPath), keyPath)
+	}
+	require.Empty(t, policy.Dependencies([]string{"model_reasoning_effort"}))
 }
 
 // pinnedRows is every reviewed row of each policy, in order.

@@ -45,10 +45,10 @@ func TestRequestPreflight(t *testing.T) {
 		if callsContain(fake.calls, "pr comment") {
 			t.Errorf("calls = %v, want no comment", fake.calls)
 		}
-		if !callsContain(fake.calls, "api user") || !callsContain(fake.calls, "issues/comments") {
+		if !callsContain(fake.calls, "issues/comments") || !callsContain(fake.calls, "issues/events") {
 			t.Errorf("calls = %v, want in-process allowance reads", fake.calls)
 		}
-		if len(fake.calls) == 0 || !strings.HasPrefix(fake.calls[0], "pr view 42 --json changedFiles,labels") {
+		if len(fake.calls) == 0 || !strings.HasPrefix(fake.calls[0], "pr view 42 --json changedFiles,labels,author") {
 			t.Errorf("calls = %v, want the PR preflight first", fake.calls)
 		}
 	})
@@ -61,14 +61,14 @@ func TestRequestPreflight(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stdout %q stderr %q", status, stdout, stderr)
 		}
-		if !callsContain(fake.calls, "pr view 1 --json changedFiles,labels") {
+		if !callsContain(fake.calls, "pr view 1 --json changedFiles,labels,author") {
 			t.Errorf("calls = %v, want PR 1 preflight", fake.calls)
 		}
 	})
 
 	t.Run("allows exactly one hundred files", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewResponse = `{"changedFiles":100,"labels":[]}`
+		fake.prViewResponse = `{"changedFiles":100,"labels":[],"author":{"login":"me"}}`
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -82,7 +82,7 @@ func TestRequestPreflight(t *testing.T) {
 
 	t.Run("refuses more than one hundred files before allowance or posting", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewResponse = `{"changedFiles":103,"labels":[]}`
+		fake.prViewResponse = `{"changedFiles":103,"labels":[],"author":{"login":"me"}}`
 
 		status, stdout, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -97,7 +97,7 @@ func TestRequestPreflight(t *testing.T) {
 		if stdout != "" {
 			t.Errorf("stdout = %q, want empty", stdout)
 		}
-		if callsContain(fake.calls, "api user") || callsContain(fake.calls, "pr edit") ||
+		if callsContain(fake.calls, "issues/comments") || callsContain(fake.calls, "pr edit") ||
 			callsContain(fake.calls, "pr comment") {
 			t.Errorf("calls = %v, want only the PR preflight", fake.calls)
 		}
@@ -105,7 +105,7 @@ func TestRequestPreflight(t *testing.T) {
 
 	t.Run("requests by comment when the label is already present", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewResponse = `{"changedFiles":12,"labels":[{"name":"review-ready"}]}`
+		fake.prViewResponse = `{"changedFiles":12,"labels":[{"name":"review-ready"}],"author":{"login":"me"}}`
 
 		status, stdout, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -166,6 +166,26 @@ func TestRequestAllowance(t *testing.T) {
 		}
 	})
 
+	t.Run("evaluates the target pull request author's pool", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.prViewResponse = `{"changedFiles":12,"labels":[],"author":{"login":"other"}}`
+		fake.pullAuthors[42] = "other"
+		fake.pullAuthors[43] = "other"
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/42#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/43#b"),
+		}
+
+		status, stdout, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
+
+		if status != 3 {
+			t.Fatalf("status = %d, want 3; stdout %q stderr %q", status, stdout, stderr)
+		}
+		if callsContain(fake.calls, "pr edit") || callsContain(fake.calls, "pr comment") {
+			t.Errorf("calls = %v, want no post", fake.calls)
+		}
+	})
+
 	t.Run("fails when the allowance check cannot read", func(t *testing.T) {
 		fake := newAllowanceFake()
 		fake.eventsErr = errors.New("events down")
@@ -204,14 +224,31 @@ func TestRequestErrors(t *testing.T) {
 			!strings.Contains(stderr, "HTTP 404: Not Found") {
 			t.Errorf("stderr = %q, want PR read failure", stderr)
 		}
-		if callsContain(fake.calls, "pr edit") || callsContain(fake.calls, "api user") {
+		if callsContain(fake.calls, "pr edit") || callsContain(fake.calls, "issues/comments") {
+			t.Errorf("calls = %v, want no allowance or post", fake.calls)
+		}
+	})
+
+	t.Run("fails when the pull request author is missing", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.prViewResponse = `{"changedFiles":12,"labels":[]}`
+
+		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if !strings.Contains(stderr, "could not read the author of PR #42") {
+			t.Errorf("stderr = %q, want author failure", stderr)
+		}
+		if callsContain(fake.calls, "issues/comments") || callsContain(fake.calls, "pr edit") {
 			t.Errorf("calls = %v, want no allowance or post", fake.calls)
 		}
 	})
 
 	t.Run("fails when the changed-file count is unreadable", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewResponse = `{"changedFiles":"many","labels":[]}`
+		fake.prViewResponse = `{"changedFiles":"many","labels":[],"author":{"login":"me"}}`
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
 
@@ -221,7 +258,7 @@ func TestRequestErrors(t *testing.T) {
 		if !strings.Contains(stderr, "could not read the changed-file count of PR #42") {
 			t.Errorf("stderr = %q, want changed-file count failure", stderr)
 		}
-		if callsContain(fake.calls, "api user") {
+		if callsContain(fake.calls, "issues/comments") {
 			t.Errorf("calls = %v, want no allowance read", fake.calls)
 		}
 	})
@@ -244,7 +281,7 @@ func TestRequestErrors(t *testing.T) {
 
 	t.Run("fails when posting the comment fails", func(t *testing.T) {
 		fake := newAllowanceFake()
-		fake.prViewResponse = `{"changedFiles":12,"labels":[{"name":"review-ready"}]}`
+		fake.prViewResponse = `{"changedFiles":12,"labels":[{"name":"review-ready"}],"author":{"login":"me"}}`
 		fake.postErr = &gh.CommandError{Stderr: "HTTP 500: Internal Server Error", ExitCode: 1}
 
 		status, _, stderr := runRequest(t, RequestOptions{PullRequest: 42, Comment: false}, requestDeps(fake, now))
@@ -321,7 +358,7 @@ func TestRequestDefaultDeps(t *testing.T) {
 	script := `#!/bin/sh
 if [ "$1" = "pr" ]; then
   case "$2" in
-    view) printf '{"changedFiles":0,"labels":[]}\n' ;;
+    view) printf '{"changedFiles":0,"labels":[],"author":{"login":"me"}}\n' ;;
     edit|comment) ;;
     *) printf 'unexpected pr %s\n' "$2" >&2; exit 1 ;;
   esac

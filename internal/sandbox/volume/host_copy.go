@@ -110,13 +110,13 @@ func OfferHomeWithoutHostCopy(
 		if cur.HomeVolume != old || cur.HostCopySettledVolume != pending || cur.Learn != nil {
 			return errHostCopyAnswerDropped
 		}
-		return requireNoActiveVM(ctx, k)
+		return nil
 	}
 	var result HomeWithoutHostCopyResult
 	if replace {
 		err = replaceHome(ctx, dclient, k, info, stillAsAsked, ui)
 	} else {
-		err = settleHostCopyVolume(k, old, stillAsAsked)
+		err = settleHostCopyVolume(ctx, k, old, stillAsAsked)
 	}
 	switch {
 	case errors.Is(err, errHostCopyAnswerDropped):
@@ -148,8 +148,9 @@ func requireNoActiveVM(ctx context.Context, k state.Key) error {
 }
 
 // replaceHome resets the home volume under the project-VM lock, so no launch
-// starts a VM meanwhile. The commit removes stopped VMs, which mount the old
-// volume, once guard holds.
+// starts a VM meanwhile. After the prefill it rechecks guard, removes the
+// stopped VMs that mount the old volume outside the home-state lock, and commits
+// the new volume with guard checked again under that lock.
 func replaceHome(
 	ctx context.Context,
 	dclient docker.Client,
@@ -167,18 +168,38 @@ func replaceHome(
 	if err = requireNoActiveVM(ctx, k); err != nil {
 		return err
 	}
-	return resetHome(ctx, dclient, k, "", info, false, false, func(cur *state.HomeState) error {
-		if guardErr := guard(cur); guardErr != nil {
-			return guardErr
+	var goneVMs []string
+	err = resetHome(ctx, dclient, k, "", info, false, false, guard, func() error {
+		if guard != nil {
+			cur, readErr := state.ReadState(k)
+			if errors.Is(readErr, state.ErrStateNotFound) {
+				cur = new(state.HomeState)
+			} else if readErr != nil {
+				return readErr
+			}
+			if guardErr := guard(cur); guardErr != nil {
+				return guardErr
+			}
 		}
-		return removeProjectVMs(ctx, k)
+		var removeErr error
+		goneVMs, removeErr = removeProjectVMs(ctx, k)
+		return removeErr
 	}, ui)
+	// The caller still holds the removed VM, so this answer must not be dropped silently.
+	if goneVMs == nil || err == nil {
+		return err
+	}
+	if errors.Is(err, errHostCopyAnswerDropped) {
+		err = errors.New(err.Error())
+	}
+	return fmt.Errorf("removed the stopped project VM before this failed: %w; run agents-sandbox again", err)
 }
 
-func removeProjectVMs(ctx context.Context, k state.Key) error {
+// removeProjectVMs returns the VMs that are gone once all of them are.
+func removeProjectVMs(ctx context.Context, k state.Key) ([]string, error) {
 	sandboxes, err := projectSandboxes(ctx, msb.Get(), k)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errHostCopyAnswerDropped, err)
+		return nil, fmt.Errorf("%w: %w", errHostCopyAnswerDropped, err)
 	}
 	var removed []string
 	var alreadyGone []string
@@ -190,23 +211,23 @@ func removeProjectVMs(ctx context.Context, k state.Key) error {
 			}
 			switch {
 			case len(removed) > 0 && len(alreadyGone) > 0:
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"removed stopped VM(s) %q and found stopped VM(s) %q already gone; "+
 						"could not remove sandbox %q: %w; run agents-sandbox again",
 					removed, alreadyGone, handle.Name(), err,
 				)
 			case len(removed) > 0:
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"removed stopped VM(s) %q; could not remove sandbox %q: %w; run agents-sandbox again",
 					removed, handle.Name(), err,
 				)
 			case len(alreadyGone) > 0:
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"stopped VM(s) %q were already gone; could not remove sandbox %q: %w; run agents-sandbox again",
 					alreadyGone, handle.Name(), err,
 				)
 			default:
-				return fmt.Errorf(
+				return nil, fmt.Errorf(
 					"%w: remove sandbox %q: %w",
 					errHostCopyAnswerDropped, handle.Name(), err,
 				)
@@ -214,15 +235,23 @@ func removeProjectVMs(ctx context.Context, k state.Key) error {
 		}
 		removed = append(removed, handle.Name())
 	}
-	return nil
+	return append(removed, alreadyGone...), nil
 }
 
-func settleHostCopyVolume(k state.Key, volumeName string, guard func(*state.HomeState) error) error {
+func settleHostCopyVolume(
+	ctx context.Context,
+	k state.Key,
+	volumeName string,
+	guard func(*state.HomeState) error,
+) error {
 	release, err := state.LockProjectVMForDestroy(k, k.Slug, false, false)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errHostCopyAnswerDropped, err)
 	}
 	defer release()
+	if err := requireNoActiveVM(ctx, k); err != nil {
+		return err
+	}
 
 	if err := state.WithHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
 		if err := guard(cur); err != nil {

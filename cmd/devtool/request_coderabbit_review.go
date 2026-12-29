@@ -12,8 +12,8 @@ import (
 const requestCoderabbitReviewHelp = `devtool request-coderabbit-review - use a free CodeRabbit allowance slot for one head.
 
 Runs one pass over the open pull requests. It asks coderabbit-allowance whether
-this account has a free slot in its hourly CodeRabbit allowance; when both slots
-are spent, the default mode idles until the reported reset time (re-checking the
+the gh account's own PR pool has a free slot in its hourly CodeRabbit allowance;
+when both slots are spent, the default mode idles until the reported reset time (re-checking the
 allowance after sleeping) and then runs its pass. --once returns immediately
 with a nothing line when both slots are spent, which is the mode for cron or a
 systemd timer. It then selects at most one open pull request that lacks a
@@ -29,7 +29,7 @@ authored by the gh account, dependabot and github-actions authors (app/ or
 [bot] login), bases outside main or release/*, review-churn PRs, more than 100
 changed files, trivial changes (ci/classify-changes.sh code=false), heads
 quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
-default 900), a pending CodeRabbit check, and a trigger from this account newer
+default 900), a pending CodeRabbit check, and a trigger from any account newer
 than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
 head when its review body is non-empty or its state is APPROVED, or its summary
 comment carries a standalone summarize marker and, inside its risk block, a

@@ -3,12 +3,14 @@ package coderabbit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,13 +23,14 @@ const (
 	allowanceWindowSeconds = int64(3600)
 	recentPageSize         = 100
 	triggerLimit           = 2
+	unknownHead            = "unknown"
 	commentsListing        = "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc"
 	eventsListing          = "repos/{owner}/{repo}/issues/events"
 	freeLine               = "coderabbit-allowance: free - request CodeRabbit"
 	spentLineFormat        = "coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai or run a delegated round"
 )
 
-var pullURLPattern = regexp.MustCompile(`/pull/[0-9]+`)
+var pullURLPattern = regexp.MustCompile(`/pull/([0-9]+)`)
 
 // Deps bundles the external seams the CodeRabbit commands use.
 type Deps struct {
@@ -65,7 +68,7 @@ func (deps Deps) withDefaults() Deps {
 	return deps
 }
 
-// AllowanceResult is the outcome of this account's hourly CodeRabbit allowance.
+// AllowanceResult is the outcome of the pool owner's hourly CodeRabbit allowance.
 type AllowanceResult struct {
 	Free  bool
 	Until time.Time
@@ -73,16 +76,46 @@ type AllowanceResult struct {
 	Line  string
 }
 
-// Allowance evaluates this account's two-review hourly CodeRabbit allowance,
-// writes the one-line verdict or failure diagnostic, and returns the parsed
-// result with the documented exit status: 0 free, 3 spent, 1 read failure.
+// Allowance evaluates the gh account's own two-review hourly CodeRabbit
+// allowance, writes the one-line verdict or failure diagnostic, and returns
+// the parsed result with the documented exit status: 0 free, 3 spent, 1 read
+// failure.
 func Allowance(ctx context.Context, deps Deps, stdout, stderr io.Writer) (AllowanceResult, int) {
 	deps = deps.withDefaults()
-	result, err := evaluateAllowance(ctx, deps)
+	login, err := gh.AccountLogin(ctx, deps.GH)
 	if err != nil {
-		fmt.Fprintf(stderr, "coderabbit-allowance: %s\n", err)
-		// gomutants:disable-next-line RETURN_ZERO reason="AllowanceResult{} is the zero AllowanceResult, identical to *new(AllowanceResult)"
-		return AllowanceResult{}, 1
+		// gomutants:disable-next-line ERRORF_WRAP reason="failAllowance formats the error with %s and returns no chain, so %w and %v are indistinguishable"
+		return failAllowance(stderr, fmt.Errorf("cannot read the gh account: %w", err))
+	}
+	return allowanceForLogin(ctx, deps, login, stdout, stderr)
+}
+
+// AllowanceForPullRequest evaluates the two-review hourly CodeRabbit allowance
+// of pullRequest's author, writing the same verdict as Allowance.
+func AllowanceForPullRequest(
+	ctx context.Context,
+	pullRequest int,
+	deps Deps,
+	stdout, stderr io.Writer,
+) (AllowanceResult, int) {
+	deps = deps.withDefaults()
+	login, err := pullRequestAuthor(ctx, deps.GH, pullRequest)
+	if err != nil {
+		// gomutants:disable-next-line ERRORF_WRAP reason="failAllowance formats the error with %s and returns no chain, so %w and %v are indistinguishable"
+		return failAllowance(stderr, fmt.Errorf("cannot read pull request #%d: %w", pullRequest, err))
+	}
+	return allowanceForLogin(ctx, deps, login, stdout, stderr)
+}
+
+func allowanceForLogin(
+	ctx context.Context,
+	deps Deps,
+	login string,
+	stdout, stderr io.Writer,
+) (AllowanceResult, int) {
+	result, err := evaluateAllowance(ctx, deps, login)
+	if err != nil {
+		return failAllowance(stderr, err)
 	}
 	fmt.Fprintln(stdout, result.Line)
 	if result.Free {
@@ -91,16 +124,29 @@ func Allowance(ctx context.Context, deps Deps, stdout, stderr io.Writer) (Allowa
 	return result, 3
 }
 
-type trigger struct {
-	at  time.Time
-	url string
+func failAllowance(stderr io.Writer, err error) (AllowanceResult, int) {
+	fmt.Fprintf(stderr, "coderabbit-allowance: %s\n", err)
+	// gomutants:disable-next-line RETURN_ZERO reason="AllowanceResult{} is the zero AllowanceResult, identical to *new(AllowanceResult)"
+	return AllowanceResult{}, 1
 }
 
-func evaluateAllowance(ctx context.Context, deps Deps) (AllowanceResult, error) {
-	login, err := gh.AccountLogin(ctx, deps.GH)
-	if err != nil {
-		return AllowanceResult{}, fmt.Errorf("cannot read the gh account: %w", err)
-	}
+type trigger struct {
+	at   time.Time
+	url  string
+	head string
+}
+
+type timelineEvent struct {
+	Event     string `json:"event"`
+	CreatedAt string `json:"created_at"`
+	SHA       string `json:"sha"`
+	CommitID  string `json:"commit_id"`
+	Committer struct {
+		Date string `json:"date"`
+	} `json:"committer"`
+}
+
+func evaluateAllowance(ctx context.Context, deps Deps, login string) (AllowanceResult, error) {
 	login = strings.TrimRight(login, "\r\n")
 	cutoff := deps.Clock.Now().Unix() - allowanceWindowSeconds
 	comments, err := readRecent(
@@ -123,11 +169,11 @@ func evaluateAllowance(ctx context.Context, deps Deps) (AllowanceResult, error) 
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot read the issue events: %w", err)
 	}
-	triggers, err := collectTriggers(comments, events, login, cutoff)
+	triggersByPullRequest, err := collectTriggers(comments, events, cutoff)
 	if err != nil {
 		return AllowanceResult{}, fmt.Errorf("cannot parse the comments and events: %w", err)
 	}
-	return allowanceFromTriggers(triggers), nil
+	return evaluatePullRequestTriggers(ctx, deps.GH, login, triggersByPullRequest, cutoff)
 }
 
 // readRecent pages a newest-first listing from page 1 through the first page
@@ -176,14 +222,15 @@ func pageReachesPastCutoff[T any](batch []T, createdAt func(T) string, cutoff in
 func collectTriggers(
 	comments []gh.IssueComment,
 	events []gh.IssueEvent,
-	login string,
 	cutoff int64,
-) ([]trigger, error) {
-	triggers := make([]trigger, 0, len(comments)+len(events))
+) (map[int][]trigger, error) {
+	triggers := map[int][]trigger{}
 	for _, comment := range comments {
-		if comment.User.Login != login ||
-			!pullURLPattern.MatchString(comment.HTMLURL) ||
-			!prreview.IsCodeRabbitTrigger(comment.Body) {
+		if prreview.IsCodeRabbitAuthor(comment.User.Login) {
+			continue
+		}
+		pullRequest, ok := pullRequestNumber(comment.HTMLURL)
+		if !ok || !prreview.IsCodeRabbitTrigger(comment.Body) {
 			continue
 		}
 		at, err := parseTimestamp(comment.CreatedAt)
@@ -191,14 +238,21 @@ func collectTriggers(
 			return nil, err
 		}
 		if at.Unix() > cutoff {
-			triggers = append(triggers, trigger{at: at, url: comment.HTMLURL})
+			triggers[pullRequest] = append(
+				triggers[pullRequest],
+				trigger{at: at, url: comment.HTMLURL, head: ""},
+			)
 		}
 	}
 	for _, event := range events {
 		if event.Event != "labeled" ||
 			event.Label.Name != "review-ready" ||
-			event.Actor.Login != login ||
-			event.Issue.PullRequest == nil {
+			event.Issue.PullRequest == nil ||
+			prreview.IsCodeRabbitAuthor(event.Actor.Login) {
+			continue
+		}
+		pullRequest, ok := pullRequestNumber(event.Issue.HTMLURL)
+		if !ok {
 			continue
 		}
 		at, err := parseTimestamp(event.CreatedAt)
@@ -206,10 +260,459 @@ func collectTriggers(
 			return nil, err
 		}
 		if at.Unix() > cutoff {
-			triggers = append(triggers, trigger{at: at, url: event.Issue.HTMLURL})
+			triggers[pullRequest] = append(
+				triggers[pullRequest],
+				trigger{at: at, url: event.Issue.HTMLURL, head: ""},
+			)
 		}
 	}
 	return triggers, nil
+}
+
+func pullRequestNumber(url string) (int, bool) {
+	match := pullURLPattern.FindStringSubmatch(url)
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.Atoi(match[1])
+	if err != nil || number <= 0 {
+		return 0, false
+	}
+	return number, true
+}
+
+func evaluatePullRequestTriggers(
+	ctx context.Context,
+	runner gh.Runner,
+	login string,
+	triggersByPullRequest map[int][]trigger,
+	cutoff int64,
+) (AllowanceResult, error) {
+	pullRequests := make([]int, 0, len(triggersByPullRequest))
+	for pullRequest := range triggersByPullRequest {
+		pullRequests = append(pullRequests, pullRequest)
+	}
+	slices.Sort(pullRequests)
+	charged := make([]trigger, 0)
+	for _, pullRequest := range pullRequests {
+		author, err := pullRequestAuthor(ctx, runner, pullRequest)
+		if err != nil {
+			return AllowanceResult{}, fmt.Errorf("cannot read the pull request #%d: %w", pullRequest, err)
+		}
+		if strings.TrimRight(author, "\r\n") != login {
+			continue
+		}
+		reviews, err := gh.Reviews(ctx, runner, pullRequest)
+		if err != nil {
+			return AllowanceResult{}, fmt.Errorf(
+				"cannot read the pull request #%d reviews: %w",
+				pullRequest,
+				err,
+			)
+		}
+		comments, err := gh.IssueComments(ctx, runner, pullRequest)
+		if err != nil {
+			return AllowanceResult{}, fmt.Errorf(
+				"cannot read the pull request #%d comments: %w",
+				pullRequest,
+				err,
+			)
+		}
+		timeline, err := gh.APIPaginatedSlurp[timelineEvent](
+			ctx,
+			runner,
+			fmt.Sprintf("repos/{owner}/{repo}/issues/%d/timeline", pullRequest),
+		)
+		if err != nil {
+			return AllowanceResult{}, fmt.Errorf(
+				"cannot read the pull request #%d timeline: %w",
+				pullRequest,
+				err,
+			)
+		}
+		pullRequestCharged, pullRequestPending, err := pairChargedTriggers(
+			triggersByPullRequest[pullRequest],
+			reviews,
+			comments,
+			timeline,
+			cutoff,
+		)
+		if err != nil {
+			return AllowanceResult{}, fmt.Errorf(
+				"cannot parse the pull request #%d: %w",
+				pullRequest,
+				err,
+			)
+		}
+		charged = append(charged, pullRequestCharged...)
+		charged = append(charged, pullRequestPending...)
+	}
+	return allowanceFromTriggers(charged), nil
+}
+
+func pullRequestAuthor(ctx context.Context, runner gh.Runner, pullRequest int) (string, error) {
+	var payload struct {
+		User gh.User `json:"user"`
+	}
+	path := fmt.Sprintf("repos/{owner}/{repo}/pulls/%d", pullRequest)
+	if err := gh.RunJSON(ctx, runner, &payload, "api", path); err != nil {
+		return "", err
+	}
+	if payload.User.Login == "" {
+		return "", errors.New("pull request has no author login")
+	}
+	return payload.User.Login, nil
+}
+
+type pullRequestEventKind int
+
+const (
+	pullRequestEventMove pullRequestEventKind = iota
+	pullRequestEventTrigger
+	pullRequestEventNotice
+	pullRequestEventReview
+	pullRequestEventReviewedNotice
+)
+
+type pullRequestEvent struct {
+	at          time.Time
+	kind        pullRequestEventKind
+	trigger     trigger
+	commit      string
+	head        string
+	changesHead bool
+}
+
+func pairChargedTriggers(
+	triggers []trigger,
+	reviews []gh.Review,
+	comments []gh.IssueComment,
+	timeline []timelineEvent,
+	cutoff int64,
+) ([]trigger, []trigger, error) {
+	events := make([]pullRequestEvent, 0, len(triggers)+len(reviews)+len(comments)+len(timeline))
+	for _, item := range triggers {
+		events = append(events, pullRequestEvent{
+			at:          item.at,
+			kind:        pullRequestEventTrigger,
+			trigger:     item,
+			commit:      "",
+			head:        "",
+			changesHead: false,
+		})
+	}
+	moves, err := pullRequestMoveEvents(timeline)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, moves...)
+	reviewEvents, reviewedCommits, err := pullRequestReviewEvents(reviews, cutoff)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, reviewEvents...)
+	commentEvents, err := pullRequestCommentEvents(comments, reviewedCommits, cutoff)
+	if err != nil {
+		return nil, nil, err
+	}
+	events = append(events, commentEvents...)
+	slices.SortStableFunc(events, func(left, right pullRequestEvent) int {
+		if compared := left.at.Compare(right.at); compared != 0 {
+			return compared
+		}
+		return int(left.kind) - int(right.kind)
+	})
+	charged, pending := chargePairingEvents(events)
+	return charged, pending, nil
+}
+
+func pullRequestMoveEvents(timeline []timelineEvent) ([]pullRequestEvent, error) {
+	events := make([]pullRequestEvent, 0)
+	for _, event := range timeline {
+		if !moveEvent(event.Event) {
+			continue
+		}
+		at, err := timelineEventTime(event)
+		if err != nil {
+			return nil, fmt.Errorf("timeline timestamp: %w", err)
+		}
+		head := ""
+		changesHead := false
+		switch event.Event {
+		case "committed":
+			head = event.SHA
+			changesHead = true
+		case "head_ref_force_pushed":
+			head = event.CommitID
+			changesHead = true
+		}
+		events = append(events, pullRequestEvent{
+			at:          at,
+			kind:        pullRequestEventMove,
+			trigger:     trigger{at: time.Time{}, url: "", head: ""},
+			commit:      "",
+			head:        head,
+			changesHead: changesHead,
+		})
+	}
+	return events, nil
+}
+
+func pullRequestReviewEvents(
+	reviews []gh.Review,
+	cutoff int64,
+) ([]pullRequestEvent, map[string]bool, error) {
+	events := make([]pullRequestEvent, 0)
+	reviewedCommits := map[string]bool{}
+	for _, review := range reviews {
+		if !prreview.IsCodeRabbitAuthor(review.Login()) {
+			continue
+		}
+		if strings.TrimSpace(review.Body) == "" && review.State != "APPROVED" {
+			continue
+		}
+		if review.CommitID != "" {
+			reviewedCommits[review.CommitID] = true
+		}
+		at, err := parseTimestamp(review.SubmittedAt)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reviews timestamp: %w", err)
+		}
+		if at.Unix() > cutoff {
+			events = append(events, pullRequestEvent{
+				at:          at,
+				kind:        pullRequestEventReview,
+				trigger:     trigger{at: time.Time{}, url: "", head: ""},
+				commit:      review.CommitID,
+				head:        "",
+				changesHead: false,
+			})
+		}
+	}
+	return events, reviewedCommits, nil
+}
+
+func pullRequestCommentEvents(
+	comments []gh.IssueComment,
+	reviewedCommits map[string]bool,
+	cutoff int64,
+) ([]pullRequestEvent, error) {
+	events := make([]pullRequestEvent, 0)
+	for _, comment := range comments {
+		event, ok, err := pullRequestCommentEvent(comment, reviewedCommits, cutoff)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			events = append(events, event)
+		}
+	}
+	return events, nil
+}
+
+func pullRequestCommentEvent(
+	comment gh.IssueComment,
+	reviewedCommits map[string]bool,
+	cutoff int64,
+) (pullRequestEvent, bool, error) {
+	if !prreview.IsCodeRabbitAuthor(comment.User.Login) {
+		return pullRequestEvent{}, false, nil
+	}
+	commit := prreview.CodeRabbitReviewedCommit(comment.Body)
+	reviewed := commit != "" && !reviewedCommits[commit]
+	notice := codeRabbitNoReviewNotice(comment.Body)
+	if !reviewed && !notice {
+		return pullRequestEvent{}, false, nil
+	}
+	at, err := commentTimestamp(comment)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="the non-nil error makes callers discard the event and ok, so true and false are indistinguishable"
+		return pullRequestEvent{}, false, fmt.Errorf("comments timestamp: %w", err)
+	}
+	if at.Unix() <= cutoff {
+		return pullRequestEvent{}, false, nil
+	}
+	kind := pullRequestEventNotice
+	switch {
+	case reviewed && notice:
+		kind = pullRequestEventReviewedNotice
+	case reviewed:
+		kind = pullRequestEventReview
+	}
+	event := pullRequestEvent{
+		at:          at,
+		kind:        kind,
+		trigger:     trigger{at: time.Time{}, url: "", head: ""},
+		commit:      "",
+		head:        "",
+		changesHead: false,
+	}
+	if reviewed {
+		event.commit = commit
+	}
+	return event, true, nil
+}
+
+func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
+	pending := make([]trigger, 0)
+	cleared := make([]trigger, 0)
+	charged := make([]trigger, 0)
+	currentHead := ""
+	for _, event := range events {
+		switch event.kind {
+		case pullRequestEventTrigger:
+			item := event.trigger
+			item.head = currentHead
+			pending = append(pending, item)
+		case pullRequestEventMove:
+			applyMoveEvent(event, &pending, &cleared, &currentHead)
+		case pullRequestEventNotice:
+			pending = pending[:0]
+		case pullRequestEventReview:
+			index := latestMatchingTrigger(pending, event.commit)
+			if index < 0 {
+				index = latestMatchingTrigger(cleared, event.commit)
+				if index < 0 {
+					continue
+				}
+				charged = append(charged, cleared[index])
+				cleared = slices.Delete(cleared, index, index+1)
+				continue
+			}
+			charged = append(charged, pending[index])
+			pending = pending[:0]
+		case pullRequestEventReviewedNotice:
+			chargeReviewedNotice(event.commit, &pending, &cleared, &charged)
+		}
+	}
+	return charged, pending
+}
+
+func applyMoveEvent(
+	event pullRequestEvent,
+	pending, cleared *[]trigger,
+	currentHead *string,
+) {
+	if event.head == "" {
+		*pending = (*pending)[:0]
+		if event.changesHead {
+			*currentHead = unknownHead
+		}
+		return
+	}
+	for _, item := range *pending {
+		if item.head != "" {
+			*cleared = append(*cleared, item)
+		}
+	}
+	*pending = (*pending)[:0]
+	*currentHead = event.head
+}
+
+func latestMatchingTrigger(candidates []trigger, commit string) int {
+	for index, item := range slices.Backward(candidates) {
+		if headMatches(item.head, commit) {
+			return index
+		}
+	}
+	return -1
+}
+
+func headMatches(triggerHead, commit string) bool {
+	return triggerHead == "" || commit == "" || triggerHead == commit
+}
+
+type pairingCandidate struct {
+	item         trigger
+	pendingIndex int
+	clearedIndex int
+}
+
+func matchingReviewCandidates(
+	pending, cleared []trigger,
+	commit string,
+) []pairingCandidate {
+	candidates := make([]pairingCandidate, 0, len(pending)+len(cleared))
+	for index, item := range pending {
+		if headMatches(item.head, commit) {
+			candidates = append(candidates, pairingCandidate{
+				item:         item,
+				pendingIndex: index,
+				clearedIndex: -1,
+			})
+		}
+	}
+	for index, item := range cleared {
+		if headMatches(item.head, commit) {
+			candidates = append(candidates, pairingCandidate{
+				item:         item,
+				pendingIndex: -1,
+				clearedIndex: index,
+			})
+		}
+	}
+	return candidates
+}
+
+func chargeReviewedNotice(
+	commit string,
+	pending, cleared, charged *[]trigger,
+) {
+	candidates := matchingReviewCandidates(*pending, *cleared, commit)
+	newestActive := len(*pending) - 1
+	if newestActive >= 0 && len(candidates) > 1 {
+		candidates = slices.DeleteFunc(candidates, func(item pairingCandidate) bool {
+			return item.pendingIndex == newestActive
+		})
+	}
+	if len(candidates) > 0 {
+		best := slices.MaxFunc(candidates, func(left, right pairingCandidate) int {
+			return left.item.at.Compare(right.item.at)
+		})
+		*charged = append(*charged, best.item)
+		if best.clearedIndex >= 0 {
+			*cleared = slices.Delete(*cleared, best.clearedIndex, best.clearedIndex+1)
+		}
+	}
+	*pending = (*pending)[:0]
+}
+
+func moveEvent(event string) bool {
+	switch event {
+	case "committed", "head_ref_force_pushed", "base_ref_changed", "base_ref_force_pushed":
+		return true
+	default:
+		return false
+	}
+}
+
+func timelineEventTime(event timelineEvent) (time.Time, error) {
+	value := event.CreatedAt
+	if value == "" {
+		value = event.Committer.Date
+	}
+	return parseTimestamp(value)
+}
+
+func commentTimestamp(comment gh.IssueComment) (time.Time, error) {
+	value := comment.UpdatedAt
+	if value == "" {
+		value = comment.CreatedAt
+	}
+	return parseTimestamp(value)
+}
+
+func codeRabbitNoReviewNotice(body string) bool {
+	plain := prreview.OutsideCode(body)
+	if prreview.CodeRabbitNoticeKind(plain) != "" {
+		return true
+	}
+	if strings.Contains(plain, "skip review by coderabbit.ai") {
+		return true
+	}
+	lowered := strings.ToLower(plain)
+	return strings.Contains(lowered, "already reviewed the last commit") ||
+		strings.Contains(lowered, "base or head changed")
 }
 
 func allowanceFromTriggers(triggers []trigger) AllowanceResult {

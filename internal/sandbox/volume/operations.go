@@ -26,15 +26,27 @@ func projectSandboxes(ctx context.Context, client msb.Client, k state.Key) ([]ms
 	if err != nil {
 		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
+	ownedByKey := func(artifact naming.ArtifactInfo) bool {
+		return !artifact.Task && artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "")
+	}
 	var owned []msb.SandboxHandle
 	for _, handle := range sandboxes {
-		cfg, _ := handle.Config()
+		cfg, err := handle.Config()
+		if err != nil {
+			// Without labels only the name can rule the sandbox out: another
+			// project's broken config must not block this one. The exact name
+			// covers a slug that parses as carrying the legacy VM prefix.
+			name := handle.Name()
+			if name == k.Slug+"-"+k.Agent || ownedByKey(naming.SandboxIdentity(name, nil)) {
+				return nil, fmt.Errorf("read sandbox config for %q: %w", handle.Name(), err)
+			}
+			continue
+		}
 		var labels map[string]string
 		if cfg != nil {
 			labels = cfg.Labels
 		}
-		artifact := naming.SandboxIdentity(handle.Name(), labels)
-		if !artifact.Task && artifact.Slug == k.Slug && (artifact.Agent == k.Agent || artifact.Agent == "") {
+		if ownedByKey(naming.SandboxIdentity(handle.Name(), labels)) {
 			owned = append(owned, handle)
 		}
 	}
@@ -149,9 +161,12 @@ func CmdReset(
 	rmOld, dryRun bool,
 	ui OpsUI,
 ) error {
-	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, ui)
+	return resetHome(ctx, dclient, k, volumeName, info, rmOld, dryRun, nil, nil, ui)
 }
 
+// resetHome creates a fresh image-only home volume. beforeCommit, if set, runs
+// after the prefill and before the state commit, outside the home-state lock; a
+// failure discards the replacement volume.
 func resetHome(
 	ctx context.Context,
 	dclient docker.Client,
@@ -159,6 +174,7 @@ func resetHome(
 	info image.ImageInfo,
 	rmOld, dryRun bool,
 	guard func(*state.HomeState) error,
+	beforeCommit func() error,
 	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
@@ -170,6 +186,11 @@ func resetHome(
 			)
 		},
 		main: func(_ msb.Client, _ docker.Client, _ string, newVolumeName string) error {
+			if beforeCommit != nil {
+				if err := beforeCommit(); err != nil {
+					return err
+				}
+			}
 			ui.Infof("reset to new home volume %q", newVolumeName)
 			return nil
 		},

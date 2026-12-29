@@ -10,11 +10,11 @@ import (
 
 const requestCoderabbitHelp = `devtool request-coderabbit - request a CodeRabbit review after the preflights that decide whether the request can produce a review at all.
 
-CodeRabbit limits a review to 100 changed files and this account to two
-reviews per hour. Before posting anything the command reads the pull request's
-changed-file count and refuses a pull request over the file limit, then checks
-the hourly allowance and refuses while both slots are spent. Only when both
-pass does it request the review: the review-ready label by default, a
+CodeRabbit limits a review to 100 changed files and the pull request author to
+two reviews per hour. Before posting anything the command reads the pull
+request's changed-file count and author, refuses a pull request over the file
+limit, then checks that author's hourly allowance and refuses while both slots
+are spent. Only when both pass does it request the review: the review-ready label by default, a
 @coderabbitai review comment when the label is already present (adding it
 again would not trigger another round) or when --comment asks for an explicit
 re-request (for example a release backport the label ignores).

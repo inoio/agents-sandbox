@@ -131,6 +131,63 @@ func TestCheckForActiveVMs(t *testing.T) {
 	}
 }
 
+// TestProjectSandboxesRefusesAnUnreadableConfig pins that a failed Config read
+// is surfaced instead of falling back to the name: a prefix-free checkout slug
+// that begins with the legacy VM prefix parses to a different slug without its
+// labels, so a running VM would otherwise be missed by a home-volume reset.
+func TestProjectSandboxesRefusesAnUnreadableConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "agents-sandbox-vm-proj-1mjusbm3wikhb0", Agent: "opencode"}
+	configErr := errors.New("config unavailable")
+	mock.Sandboxes = []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{
+			Name_:     key.Slug + "-opencode",
+			Status_:   msb.SandboxStatusRunning,
+			ConfigErr: configErr,
+		},
+	}
+
+	handles, err := projectSandboxes(context.Background(), mock, key)
+
+	require.ErrorIs(t, err, configErr)
+	assert.Empty(t, handles)
+}
+
+func TestProjectSandboxesSkipsAnotherProjectsUnreadableConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	for _, name := range []string{
+		"agents-sandbox-vm-other-2mjusbm3wikhb1",
+		key.Slug + "-backup-2mjusbm3wikhb1-opencode",
+		key.Slug + "-claude",
+	} {
+		mock.Sandboxes = []msb.SandboxHandle{
+			&msbtest.MockSandboxHandle{Name_: name, ConfigErr: errors.New("config unavailable")},
+		}
+
+		mock.Sandboxes = append(mock.Sandboxes, &msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + key.Slug})
+
+		handles, err := projectSandboxes(context.Background(), mock, key)
+
+		require.NoError(t, err, name)
+		require.Len(t, handles, 1, name)
+		assert.Equal(t, "agents-sandbox-vm-"+key.Slug, handles[0].Name(), name)
+	}
+}
+
+func TestProjectSandboxesRefusesAnUnreadableLegacyVMConfig(t *testing.T) {
+	mock, _ := setupVolumeOpsFixtures(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	configErr := errors.New("config unavailable")
+	mock.Sandboxes = []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{Name_: "agents-sandbox-vm-" + key.Slug, ConfigErr: configErr},
+	}
+
+	_, err := projectSandboxes(context.Background(), mock, key)
+
+	require.ErrorIs(t, err, configErr)
+}
+
 // TestVolumeOpWarnsWhenTheNewVolumeCannotBeCleanedUp pins that when the op's
 // copy fails, the new volume is removed again, and a removal that fails too is
 // a warning beside the copy's error.

@@ -448,6 +448,8 @@ func TestScriptLeaksSecretReadsTheOperandsOfParameterExpansions(t *testing.T) {
 	const literal = "abcdefgh12345678"
 	for content, want := range map[string]bool{
 		`export TOKEN="${TOKEN:-` + literal + `}"`:                  true,
+		`API_TOKEN=$'abcdefgh'`:                                     true,
+		`API_TOKEN=$''`:                                             false,
 		`: "${CLIENT_SECRET:=` + literal + `}"`:                     true,
 		`echo ${API_KEY-` + literal + `}`:                           true,
 		`echo ${MY_PASSWORD=` + literal + `}`:                       true,

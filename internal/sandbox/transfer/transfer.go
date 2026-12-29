@@ -241,6 +241,9 @@ type WriteBackPolicy interface {
 	// ProviderEntry is the path of a provider's entry, which a model target
 	// naming the provider needs no consent for once the baseline holds it.
 	ProviderEntry(provider string) []string
+	// Dependencies lists other paths whose baseline values a saved change at
+	// path requires to remain unchanged.
+	Dependencies(path []string) [][]string
 }
 
 // WriteBackPolicyFor returns the harness's reviewed policy when it supports

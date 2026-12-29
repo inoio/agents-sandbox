@@ -184,7 +184,17 @@ func riskLines(body string) []string {
 // CodeRabbitSummaryCommit returns the reviewed commit a CodeRabbit summary
 // issue comment covers, or "" when the comment is not a reviewed summary.
 func CodeRabbitSummaryCommit(body string) string {
-	if !summaryMarker(body) || rateLimitNotice(body) {
+	if rateLimitNotice(body) {
+		return ""
+	}
+	return CodeRabbitReviewedCommit(body)
+}
+
+// CodeRabbitReviewedCommit returns the reviewed commit recorded in a CodeRabbit
+// summary comment's risk block, even when the comment also carries a no-review
+// notice.
+func CodeRabbitReviewedCommit(body string) string {
+	if !summaryMarker(body) {
 		return ""
 	}
 	commit := ""

@@ -528,7 +528,7 @@ func (r *sweepRun) hasRecentTrigger(
 ) (bool, int) {
 	after := max(headEpoch, r.now-sweepInflightSeconds)
 	for _, comment := range comments {
-		if comment.User.Login != r.login || !prreview.IsCodeRabbitTrigger(comment.Body) {
+		if prreview.IsCodeRabbitAuthor(comment.User.Login) || !prreview.IsCodeRabbitTrigger(comment.Body) {
 			continue
 		}
 		at, err := parseTimestamp(comment.CreatedAt)
@@ -547,7 +547,7 @@ func (r *sweepRun) hasRecentTrigger(
 	for _, event := range events {
 		if event.Event != "labeled" ||
 			event.Label.Name != reviewReadyLabel ||
-			event.Actor.Login != r.login {
+			prreview.IsCodeRabbitAuthor(event.Actor.Login) {
 			continue
 		}
 		at, err := parseTimestamp(event.CreatedAt)

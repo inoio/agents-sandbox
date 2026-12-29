@@ -119,7 +119,7 @@ func TestCoderabbitAllowance(t *testing.T) {
 		for index := range others {
 			others[index] = coderabbitLabelEvent(
 				"someone",
-				"review-ready",
+				"documentation",
 				stamp(recent),
 				"https://example.test/pull/9",
 			)
@@ -249,11 +249,32 @@ func TestCoderabbitAllowance(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "cannot read the issue events")
 	})
 
-	t.Run("refuses arguments", func(t *testing.T) {
+	t.Run("evaluates the named pull request author's pool", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitAllowanceHarness(t)
+		earlier := recent.Add(-20 * time.Minute)
+		h.writeComments(
+			coderabbitComment("me", "@coderabbitai review", stamp(earlier), "https://example.test/pull/90#a"),
+			coderabbitComment("me", "@coderabbitai review", stamp(recent), "https://example.test/pull/90#b"),
+		)
+		h.writeEvents()
+		h.writePullAuthor(90, "other")
+
+		free := h.run()
+		assertStatus(t, free, 0)
+		assertContains(t, "stdout", free.Stdout, "coderabbit-allowance: free - request CodeRabbit")
+
+		spent := h.run("90")
+		assertStatus(t, spent, 3)
+		assertContains(t, "stdout", spent.Stdout,
+			"spent until "+earlier.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/90#a)")
+	})
+
+	t.Run("refuses a non-numeric argument", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitAllowanceHarness(t)
 
-		assertStatus(t, h.run("1207"), 2)
+		assertStatus(t, h.run("zero"), 2)
 	})
 }
 
@@ -290,6 +311,12 @@ func (h *coderabbitAllowanceHarness) writeComments(comments ...map[string]any) {
 func (h *coderabbitAllowanceHarness) writeEvents(events ...map[string]any) {
 	h.t.Helper()
 	h.writePage("events", 1, events...)
+}
+
+func (h *coderabbitAllowanceHarness) writePullAuthor(pullRequest int, login string) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pull-%d-author.json", pullRequest)),
+		map[string]any{"user": map[string]any{"login": login}})
 }
 
 func (h *coderabbitAllowanceHarness) writePage(listing string, page int, records ...map[string]any) {
@@ -336,6 +363,25 @@ func coderabbitAllowanceServe(args []string, dataDir string) (bool, string, stri
 		listing = "comments"
 	case strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/events?"):
 		listing = "events"
+	case coderabbitAllowancePullAuthorPattern.MatchString(args[1]):
+		number := coderabbitAllowancePullNumber(coderabbitAllowancePullAuthorPattern, args[1])
+		data, err := os.ReadFile(filepath.Join(dataDir, fmt.Sprintf("pull-%s-author.json", number)))
+		if errors.Is(err, os.ErrNotExist) {
+			return true, "{\"user\":{\"login\":\"me\"}}\n", "", 0
+		}
+		if err != nil {
+			return true, "", "fake gh: " + err.Error() + "\n", 1
+		}
+		return true, string(data), "", 0
+	case coderabbitAllowancePullCommentsPattern.MatchString(args[1]):
+		number := coderabbitAllowancePullNumber(coderabbitAllowancePullCommentsPattern, args[1])
+		return coderabbitAllowanceSlurped(dataDir, fmt.Sprintf("pull-%s-comments.json", number))
+	case coderabbitAllowancePullReviewsPattern.MatchString(args[1]):
+		number := coderabbitAllowancePullNumber(coderabbitAllowancePullReviewsPattern, args[1])
+		return coderabbitAllowanceSlurped(dataDir, fmt.Sprintf("pull-%s-reviews.json", number))
+	case coderabbitAllowanceTimelinePattern.MatchString(args[1]):
+		number := coderabbitAllowancePullNumber(coderabbitAllowanceTimelinePattern, args[1])
+		return coderabbitAllowanceSlurped(dataDir, fmt.Sprintf("pull-%s-timeline.json", number))
 	default:
 		return true, "", "fake gh: unexpected api path: " + args[1] + "\n", 1
 	}
@@ -354,4 +400,29 @@ func coderabbitAllowanceServe(args []string, dataDir string) (bool, string, stri
 	}
 }
 
-var coderabbitAllowancePageParameter = regexp.MustCompile(`[?&]page=([0-9]+)(?:&|$)`)
+func coderabbitAllowanceSlurped(dataDir, name string) (bool, string, string, int) {
+	data, err := os.ReadFile(filepath.Join(dataDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return true, "[[]]\n", "", 0
+	}
+	if err != nil {
+		return true, "", "fake gh: " + err.Error() + "\n", 1
+	}
+	return true, string(data), "", 0
+}
+
+var (
+	coderabbitAllowancePageParameter       = regexp.MustCompile(`[?&]page=([0-9]+)(?:&|$)`)
+	coderabbitAllowancePullAuthorPattern   = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/pulls/([0-9]+)$`)
+	coderabbitAllowancePullCommentsPattern = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/issues/([0-9]+)/comments$`)
+	coderabbitAllowancePullReviewsPattern  = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/pulls/([0-9]+)/reviews$`)
+	coderabbitAllowanceTimelinePattern     = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/issues/([0-9]+)/timeline$`)
+)
+
+func coderabbitAllowancePullNumber(pattern *regexp.Regexp, path string) string {
+	match := pattern.FindStringSubmatch(path)
+	if match == nil {
+		return "0"
+	}
+	return match[1]
+}

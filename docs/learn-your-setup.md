@@ -21,6 +21,9 @@ session needed.
 > [Your first run](#your-first-run) is off by default. Enable it with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or
 > `experimental.learn-mode: true` in your config file.
 
+For diagrams of the typical flows, with the planned steps marked, see
+[How learn mode flows]({% link learn-mode-flows.md %}).
+
 ## Quick reference
 
 | I want to ... | Run |

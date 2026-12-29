@@ -5,60 +5,17 @@ read_if: 'Runtime-home decoupling, the private `MSB_HOME`, removal of the runtim
 
 # Runtime home decoupling
 
-Date: 2026-10-15
+The copy state model is the host-owned `migrations` registry described in
+[Persisted state](legacy-runtime-migration.md#persisted-state).
 
-Status: **implemented**; the copy state model is the host-owned `migrations`
-registry described in [Persisted state](legacy-runtime-migration.md#persisted-state).
+## Scope
 
-## Intent
-
-agents-sandbox manages a microsandbox (`msb`) runtime today by sharing the
-global `~/.microsandbox` home with whatever the user may have installed there.
-That coupling is the source of the version-matching machinery: because both
-sides share one runtime database, one binary, and one set of artifacts, a
-user's `msb` and the SDK linked into agents-sandbox must agree, and the tool
-resorts to upgrading, downgrading, or "brave mode" when they don't.
-
-This design fully decouples the two. agents-sandbox keeps its runtime in a
-private home of its own; a user's own microsandbox install lives side by side in
-`~/.microsandbox`, and neither can see or disturb the other. The user may run
-any `msb` version they like without affecting agents-sandbox, and vice versa.
-
-## Goals
-
-- agents-sandbox provisions and uses the exact runtime its linked SDK requires,
-  in a home it owns, with no dependency on any user-installed runtime.
-- The user's `~/.microsandbox` is never read or written by normal operation.
-- No user-facing `msb` command is installed or advertised by agents-sandbox.
-- The version-mismatch recovery menu is retired, because the mismatch it
-  handled can no longer arise from the user's side; a runtime our own previous
-  release left in the private home is repaired silently instead (see
-  "Retire version-matching recovery, repair our own stale runtime").
-- Existing users get a one-time, opt-in path to carry their old sandbox home
-  volumes into the new private home, without forcing it.
-
-## Non-goals
-
-- Installing, exposing, or managing an `msb` for the user to run.
-- Reading or writing the user's `~/.microsandbox` outside the opt-in copy
-  (which reads only, and only our own name-prefixed volumes).
-- A shared runtime database or any artifact crossing between the two homes.
-- Matching versions between our runtime and the user's.
-
-## Anti-goals
-
-- Something that works, but couples the two homes such that a user's `msb`
-  version change can break agents-sandbox (or the reverse).
-- A user-visible `msb` binary that agents-sandbox owns and the user may come to
-  depend on.
-- Any prompt or behavior that nags, blocks, or loses the user's data silently.
-
-## Constraints
-
-- Target platforms: Linux (KVM) and macOS (Apple Silicon).
-- The SDK's FFI extraction root and other operations key off `$MSB_HOME`;
-  runtime resolution and installation additionally accept an explicit per-call
-  home via `RuntimeConfig.Home`.
+agents-sandbox keeps its own microsandbox runtime in the private data home
+`$XDG_DATA_HOME/agents-sandbox/msb` instead of sharing `~/.microsandbox` with a user-installed `msb`, so neither
+side can break the other's runtime version. The private home is unconditional; the user's `~/.microsandbox` is
+never read or written by normal operation; no user-facing `msb` command is installed or advertised; and the
+version-mismatch recovery menu is retired in favor of silent repair of our own stale runtime. Existing users get
+only the one-time opt-in copy in [legacy-runtime-migration.md](legacy-runtime-migration.md).
 
 ## Decisions
 
@@ -172,25 +129,13 @@ any `msb` version they like without affecting agents-sandbox, and vice versa.
 The opt-in copy campaign — its offer, ambiguous-state handling, host-side mechanics, the `migrations.runtime_home`
 registry, and the post-migration legacy-runtime notice — is [legacy-runtime-migration.md](legacy-runtime-migration.md).
 
-## Verification
+## Constraints
 
-- **Manually verified on KVM (2026-10-16), single run:** a legacy home volume
-  copied host-side (no `chown`) was readable and writable by the in-VM `dev`
-  user, and the 0.5.0 upgrade → migration-offer → copy path completed. This
-  confirms the build-time `dev` uid/gid alignment + mount owner presentation
-  assumption; no ownership-mapping step is needed. The evidence is one
-  successful manual run, not a repeated or automated proof.
-- Remaining (optional hardening, not release-blocking): an automated KVM
-  integration test covering the cross-uid case (an image built under one host
-  uid reused by a runner under another) and the default `HostPermissions:
-  Private` mount policy.
-- Tests that resolve the private home isolate `configpaths` (`configpaths.
-  WithMockConfigPaths(t)`), **not** just `HOME`. Resolution is XDG-based, so a
-  host `XDG_DATA_HOME` that points at a real `agents-sandbox/msb` would
+- Target platforms: Linux (KVM) and macOS (Apple Silicon).
+- The SDK's FFI extraction root and other operations key off `$MSB_HOME`;
+  runtime resolution and installation additionally accept an explicit per-call
+  home via `RuntimeConfig.Home`.
+- Tests that resolve the private home isolate `configpaths` (`configpaths.WithMockConfigPaths(t)`), not just
+  `HOME`: resolution is XDG-based, so a host `XDG_DATA_HOME` pointing at a real `agents-sandbox/msb` would
   otherwise satisfy inspection and bypass the path under test.
 
-## Relationship to other specs and issues
-
-- Supersedes the runtime-sharing assumptions behind the mismatch-recovery
-  behavior described in the troubleshooting docs.
-- Its key lives in the root `state.yaml` owned by `specs/state/state-model.md`.

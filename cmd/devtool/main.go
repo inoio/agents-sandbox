@@ -45,9 +45,10 @@ var (
 	prReviewResolve = prreview.Resolve
 	prReviewGate    = prreview.Gate
 
-	coderabbitAllowance     = coderabbit.Allowance
-	coderabbitRequest       = coderabbit.Request
-	requestCoderabbitReview = coderabbit.RequestReview
+	coderabbitAllowance               = coderabbit.Allowance
+	coderabbitAllowanceForPullRequest = coderabbit.AllowanceForPullRequest
+	coderabbitRequest                 = coderabbit.Request
+	requestCoderabbitReview           = coderabbit.RequestReview
 
 	waitForChecks   = checks.Wait
 	waitForReview   = prreview.WaitReview
@@ -182,8 +183,9 @@ Subcommands:
   pr-review-record    Post a review record marker at the current head.
   pr-review-resolve   Reply to and resolve a pull request review thread.
   pr-review-gate      Decide whether a pull request may enter the merge queue.
-  coderabbit-allowance      Report whether this account's hourly CodeRabbit allowance is free or spent.
-  request-coderabbit        Request a CodeRabbit review after the file and allowance preflights.
+  coderabbit-allowance  Report whether a pull request author's hourly CodeRabbit allowance is free or spent
+                        (with no PR: the gh account's own pool).
+  request-coderabbit    Request a CodeRabbit review after the file and allowance preflights.
   request-coderabbit-review Use a free CodeRabbit allowance slot for one head.
   wait-for-checks           Wait for a pull request's checks to settle at one head.
   wait-for-review           Wait, bounded, for a review at one head.

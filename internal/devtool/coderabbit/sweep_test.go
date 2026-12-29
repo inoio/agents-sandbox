@@ -249,6 +249,9 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 			at.UTC().Format(time.RFC3339),
 		), nil
 	}
+	if len(parts) == 5 && parts[3] == "pulls" {
+		return `{"user":{"login":"me"}}`, nil
+	}
 	if len(parts) != 6 || parts[0] != "repos" {
 		return "", fmt.Errorf("unexpected api path: %s", path)
 	}
@@ -269,6 +272,8 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 		return marshalSweepSlice(f.comments[number])
 	case parts[3] == "issues" && parts[5] == "events":
 		return marshalSweepSlice(f.events[number])
+	case parts[3] == "issues" && parts[5] == "timeline":
+		return "[]", nil
 	default:
 		return "", fmt.Errorf("unexpected api path: %s", path)
 	}
@@ -994,12 +999,11 @@ func TestRequestCoderabbitReviewRecentActivity(t *testing.T) {
 				},
 			},
 			{
-				name:     "request from another account",
+				name:     "request from another account suppresses within the hour",
 				headDate: headOld,
 				events: []gh.IssueEvent{
 					sweepLabelEvent("someone", sweepNow.Add(-20*time.Minute)),
 				},
-				eligible: true,
 			},
 			{
 				name:     "quoted trigger in code",
@@ -1038,10 +1042,25 @@ func TestRequestCoderabbitReviewRecentActivity(t *testing.T) {
 				eligible: true,
 			},
 			{
-				name:     "comment from another account with a real trigger",
+				name:     "comment from another account with a real trigger suppresses within the hour",
 				headDate: headOld,
 				comments: []gh.IssueComment{
 					sweepTriggerComment("someone", "@coderabbitai review", sweepNow.Add(-20*time.Minute)),
+				},
+			},
+			{
+				name:     "coderabbit label event is ignored",
+				headDate: headOld,
+				events: []gh.IssueEvent{
+					sweepLabelEvent("coderabbitai[bot]", sweepNow.Add(-20*time.Minute)),
+				},
+				eligible: true,
+			},
+			{
+				name:     "coderabbit comment trigger is ignored",
+				headDate: headOld,
+				comments: []gh.IssueComment{
+					sweepTriggerComment("coderabbitai[bot]", "@coderabbitai review", sweepNow.Add(-20*time.Minute)),
 				},
 				eligible: true,
 			},
