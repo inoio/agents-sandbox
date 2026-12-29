@@ -969,6 +969,9 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after an unexpected watch failure")
 		}
+		if len(gate.calls) != 1 {
+			t.Errorf("gate calls = %d, want 1 without a recheck after an unexpected watch failure", len(gate.calls))
+		}
 	})
 
 	t.Run("watch status one reports gh stderr", func(t *testing.T) {
@@ -1027,6 +1030,12 @@ func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
 		}
 		if fake.hasCall("merge-async") {
 			t.Errorf("merge-async called after an unexpected confirmation failure")
+		}
+		if len(gate.calls) != 1 {
+			t.Errorf(
+				"gate calls = %d, want 1 without a recheck after an unexpected confirmation failure",
+				len(gate.calls),
+			)
 		}
 	})
 }
