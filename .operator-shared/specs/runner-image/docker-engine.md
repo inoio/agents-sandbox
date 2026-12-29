@@ -192,7 +192,7 @@ custom base missing `/bin/sh`, `sh`, or `tar` fails the image build instead of f
 bundled guest helper handles the launcher's other filesystem setup (home modes and ownership, rootless-Docker
 directories and socket link, volume ownership, and the rendered Dockerfile's merge/adoption directories and links), so
 `chmod`, `chown`, `mkdir`, and `ln` are not custom-base requirements for those operations; `mkdir` is still needed for
-link opening and `msb-trust chrome`, and the host opener's callback replay also runs through the helper (#273).
+`msb-trust chrome`, and the host opener's callback replay also runs through the helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
 stage after the user body. They exist because the agent's runtime is installed in the agent stage on the tool base while

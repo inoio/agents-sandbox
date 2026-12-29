@@ -366,7 +366,7 @@ API probe path uses this helper on newly built images, a custom base needs no `c
 running-container count, which query `/var/run/docker.sock` over `http --unix-socket`, with `--json-array-count` for
 the reaper, instead of running the guest `docker` CLI), disk-pressure probes, home provisioning, rootless Docker
 preparation, or home-volume copies; `tar` (and
-the POSIX shell/shadow-utils base contract) is still required, and `mkdir` is still needed for link opening and Chrome NSS
+the POSIX shell/shadow-utils base contract) is still required, and `mkdir` is still needed for Chrome NSS
 initialization. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
 (`TestRenderDockerfileBuildsOpencode2WithoutCurl`) and verifies a dev-writable helper ancestor is normalized and a
 restrictive ancestor stays traversable (`TestRenderDockerfileNormalizesDevWritableHelperAncestor`); the `msb` journeys
