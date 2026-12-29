@@ -66,7 +66,7 @@ func setupInstructionConflict(profile agent.Agent, scopes []configpaths.ConfigSc
 
 func symlinkedDestination(profile agent.Agent, scope configpaths.ConfigScope) error {
 	target := scope.AgentConfigDir(profile.ConfigDirName())
-	if symlinkAt(target) {
+	if hasSymlinkedPath(scope.Dir, profile.ConfigDirName()) {
 		return fmt.Errorf("a host import cannot use the symlinked agent config directory %q", target)
 	}
 	return nil
@@ -81,37 +81,42 @@ func displacedLegacyDirectory(dir string) error {
 	return fmt.Errorf("a host import would displace the active legacy config directory %q", dir)
 }
 
-// managedInstructionCopy returns the lookup of the managed copy of an
-// instruction file or skill in any scope, or "" when there is none. A
-// destination below a symlinked directory of targetDir counts as managed, as
-// writing it would leave that directory.
+// managedInstructionCopy reports a destination whose path passes through a
+// symlink, else an existing managed copy in any scope.
 func managedInstructionCopy(
 	targetDir string, dirNames []string, scopes []configpaths.ConfigScope,
-) func(string) string {
-	return func(unitName string) string {
-		if hasSymlinkedDirectory(targetDir, unitName) {
-			return filepath.Join(targetDir, unitName)
+) func(string) instructionDestination {
+	return func(unitName string) instructionDestination {
+		targetPath := filepath.Join(targetDir, unitName)
+		targetRelativePath := filepath.Join(filepath.Base(targetDir), unitName)
+		if hasSymlinkedPath(filepath.Dir(targetDir), targetRelativePath) {
+			return instructionDestination{path: targetPath, symlinked: true}
 		}
 		for _, scope := range scopes {
 			for _, dirName := range dirNames {
-				path := filepath.Join(scope.AgentConfigDir(dirName), unitName)
+				path := filepath.Join(scope.Dir, dirName, unitName)
 				if _, err := os.Lstat(path); err == nil {
-					return path
+					return instructionDestination{path: path, symlinked: false}
 				}
 			}
 		}
-		return ""
+		return instructionDestination{}
 	}
 }
 
-// hasSymlinkedDirectory reports whether root or a directory between root and
+// hasSymlinkedPath reports whether root or any component from root through
 // root/name is a symlink.
-func hasSymlinkedDirectory(root, name string) bool {
+func hasSymlinkedPath(root, name string) bool {
+	if !filepath.IsLocal(name) {
+		return true
+	}
 	if symlinkAt(root) {
 		return true
 	}
-	for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
-		if symlinkAt(filepath.Join(root, parent)) {
+	current := root
+	for component := range strings.SplitSeq(filepath.Clean(name), string(filepath.Separator)) {
+		current = filepath.Join(current, component)
+		if symlinkAt(current) {
 			return true
 		}
 	}

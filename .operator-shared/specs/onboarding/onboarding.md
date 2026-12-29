@@ -72,11 +72,14 @@ one provisioned by `home:`, or displace the active legacy config directory. In t
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
 The seed rechecks its actual output against the snippets under the per-slug lock.
 A retry copies [instruction files](#first-run-flow) like the first run, also when the config import conflicts or the
-host has nothing else, but keeps every file or skill that has a managed copy in any scope or lies below a symlinked subdirectory of the
-destination, and names it. It copies none
-where creating the agent directory would displace the active legacy one or the directory is a symlink. The host-import
-choice is offered when either the config or the instruction files can be taken over. A copy without a managed
-predecessor still replaces a file of the same path created in the sandbox, through the mirror; the menu says so. Other launcher settings, and a previously refused import of unchanged source
+host has nothing else. The import is refused before questions if the path to the per-slug agent config directory goes
+through a symlink. Otherwise, a symlink at any component of a managed destination path, including the final file or
+skill directory, prevents that copy; the message says only that agents-sandbox did not copy it because of the symlink. At a symlink-free
+destination, it keeps and names each file or skill that has a managed copy in any scope. It copies none where creating
+the agent directory would displace the active legacy one. The host-import choice is offered when either the config or
+the instruction files can be taken over. A copy without a managed predecessor can replace a file of the same path
+created in the sandbox; the menu says so.
+Other launcher settings, and a previously refused import of unchanged source
 files, do not disable the explicit menu. If a pending session's home is unresolved, an ordinary run resolves the home
 first. Review any session the run preserved before reopening setup, which can import or provision config.
 Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
@@ -155,12 +158,13 @@ File and directory names are checked for secrets like contents; the report then 
 A copied file whose frontmatter declares `hooks`, `mcpServers`, `permissionMode`, or `allowed-tools` is copied unchanged, with no gate,
 and the report names it and those keys, never a value, as not reviewed.
 
-The seed is a one-time copy: later host edits do not follow, and a file or skill with a managed copy is kept and named, on
-the first run too. The seed writes nothing through a symlinked per-slug agent config directory: a symlinked directory
-refuses the host import, and a destination below a symlinked subdirectory is left uncopied — an instruction file or skill
-named as kept, a hook script treated as occupied and left out. The managed copy is mirrored and so takes precedence over a
-drop-in copy of the same path (kimi-code and mistral-vibe provision the same files); the user edits it in the managed dir,
-or deletes it to fall back to the drop-in.
+The seed is a one-time copy: later host edits do not follow. At a symlink-free managed destination, a file or skill with
+a managed copy is kept and named, on the first run too. The seed writes nothing through a symlinked per-slug agent config
+directory: a symlink anywhere in its path refuses the host import before its import questions, and the seed rechecks
+under its lock. For any other managed destination, a symlink at any component, including the final file or skill
+directory, prevents the copy; the message says only that agents-sandbox did not copy it because of the symlink. A copy to
+a symlink-free destination takes precedence over a drop-in copy of the same path (kimi-code and mistral-vibe provision the
+same files); the user edits it in the managed dir, or deletes it to fall back to the drop-in.
 
 ## `config harden`
 

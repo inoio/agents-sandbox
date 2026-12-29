@@ -627,8 +627,11 @@ baseline and carried. Its rows were checked against the claude-code 2.1.358 rele
   A plain call of a script under `~/.claude/hooks/` (`hookcheck.Script`, optionally through `sh`/`bash`/`python3`/`node`) is runnable when
   the host script resolves below that directory, is bounded UTF-8 text without secret shapes (those of the command text too;
   a `+` or `:+` operand counts only when it holds a word of eight or more characters with a letter and a digit; in a `python3` or `node` script an assignment counts only with a quoted literal, alone or as the fallback of `||`, `??`, `get` or `getenv`;
-  other forms, such as python's `or` and tuples, are not seen), is not already in the managed scope with
-  other content, and, if executed itself,
+  other forms, such as python's `or` and tuples, are not seen), and its managed destination path has no symlink at any
+  component, including the final script file. If any component is a symlink, agents-sandbox does not copy the script
+  and reports only that it did not copy it because of the symlink. With a symlink-free destination, a different file in
+  the managed scope can still block the copy, and a project file or `home:` entry at the same VM path may be reported as
+  the file the command runs. If executed itself,
   has a shell, `python3` or `node` shebang. A script holding a [screened value](#screened-values) or the value of a
   credential the unit's settings classified is
   refused as well, at the offer (which dry-runs the unit to learn the values) and again under the lock, where it refuses

@@ -59,7 +59,7 @@ func TestSeedFromHostNamesCopiedFilesWhoseFrontmatterWidensWhatTheAgentMayDo(t *
 	}
 }
 
-func TestSeedFromHostKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
+func TestSeedFromHostReportsSymlinkedInstructionDestinations(t *testing.T) {
 	for name, strictTransfer := range map[string]bool{"heuristic": false, "strict": true} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -72,6 +72,13 @@ func TestSeedFromHostKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
 			outsideCommands := t.TempDir()
 			require.NoError(t, os.MkdirAll(managedDir, 0o755))
 			require.NoError(t, os.Symlink(outsideCommands, filepath.Join(managedDir, "commands")))
+			outsidePlan := filepath.Join(t.TempDir(), "plan.md")
+			require.NoError(t, os.WriteFile(outsidePlan, []byte("outside plan\n"), 0o600))
+			require.NoError(t, os.MkdirAll(filepath.Join(managedDir, "agents"), 0o755))
+			planDestination := filepath.Join(managedDir, "agents", "plan.md")
+			require.NoError(t, os.Symlink(outsidePlan, planDestination))
+			writeHostFile(t, paths.UserConfigDir(), "claude/commands/team/review.md", "Other scope review\n")
+			writeHostFile(t, paths.UserConfigDir(), "claude/agents/plan.md", "Other scope plan\n")
 			facts, err := BuildFacts("claude-code", slug, hostHome,
 				Gates{Learn: true, StrictTransfer: strictTransfer}, paths)
 			require.NoError(t, err)
@@ -80,11 +87,95 @@ func TestSeedFromHostKeepsFilesBelowASymlinkedDirectory(t *testing.T) {
 
 			require.NoError(t, err)
 			require.NoFileExists(t, filepath.Join(outsideCommands, "team/review.md"))
-			require.Equal(t, 1, result.InstructionFiles)
-			require.Equal(t, []string{filepath.Join(managedDir, "commands/team/review.md")}, result.KeptInstructions)
-			require.FileExists(t, filepath.Join(managedDir, "agents/plan.md"))
+			require.Zero(t, result.InstructionFiles)
+			require.Empty(t, result.KeptInstructions)
+			require.ElementsMatch(t, []string{
+				filepath.Join(managedDir, "commands/team/review.md"),
+				planDestination,
+			},
+				result.SymlinkedInstructions)
+			require.True(t, symlinkAt(planDestination))
+			planContent, err := os.ReadFile(outsidePlan)
+			require.NoError(t, err)
+			require.Equal(t, "outside plan\n", string(planContent))
 		})
 	}
+}
+
+func TestSeedFromHostRechecksInstructionDestinationSymlinksUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "Host rules\n")
+	const slug = "widget-abc"
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true}, paths)
+	require.NoError(t, err)
+	target := filepath.Join(paths.UserSlugConfigDir(slug), "claude", "CLAUDE.md")
+	outside := filepath.Join(t.TempDir(), "CLAUDE.md")
+	require.NoError(t, os.WriteFile(outside, []byte("outside rules\n"), 0o600))
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+		release, lockErr := acquire(slug, name, onWait)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			release()
+			return nil, err
+		}
+		if err := os.Symlink(outside, target); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Zero(t, result.InstructionFiles)
+	require.Empty(t, result.KeptInstructions)
+	require.Equal(t, []string{target}, result.SymlinkedInstructions)
+	require.True(t, symlinkAt(target))
+	content, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	require.Equal(t, "outside rules\n", string(content))
+}
+
+func TestSeedFromHostRechecksAgentConfigDirectorySymlinkUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "Host rules\n")
+	const slug = "widget-abc"
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true}, paths)
+	require.NoError(t, err)
+	managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+	outside := t.TempDir()
+	acquire := acquireSeedLock
+	t.Cleanup(func() { acquireSeedLock = acquire })
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+		release, lockErr := acquire(slug, name, onWait)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		if err := os.MkdirAll(filepath.Dir(managedDir), 0o700); err != nil {
+			release()
+			return nil, err
+		}
+		if err := os.Symlink(outside, managedDir); err != nil {
+			release()
+			return nil, err
+		}
+		return release, nil
+	}
+
+	result, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "symlinked agent config directory")
+	require.Zero(t, result.InstructionFiles)
+	require.NoFileExists(t, filepath.Join(outside, "CLAUDE.md"))
 }
 
 func TestSeedFromHostRefusesASymlinkedAgentConfigDirectory(t *testing.T) {
@@ -112,6 +203,74 @@ func TestSeedFromHostRefusesASymlinkedAgentConfigDirectory(t *testing.T) {
 			require.NoFileExists(t, filepath.Join(outside, "settings.json"))
 		})
 	}
+}
+
+func TestSeedFromHostRefusesASymlinkedAgentConfigDirectoryBeforeAsking(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", `{"statusLine":{"type":"command","command":"echo status"},`+
+		`"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`)
+	writeHostFile(t, hostHome, ".claude/skills/deploy/SKILL.md", "Deploy\n")
+	writeHostFile(t, hostHome, ".claude/skills/deploy/run.sh", "#!/bin/sh\necho deploy\n")
+	const slug = "widget-abc"
+	managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+	require.NoError(t, os.MkdirAll(filepath.Dir(managedDir), 0o755))
+	require.NoError(t, os.Symlink(t.TempDir(), managedDir))
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	var asked []string
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			asked = append(asked, "hooks")
+			return importAllHooks(offer)
+		},
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			asked = append(asked, "settings")
+			return takeEverySetting(offer)
+		},
+		ImportSkill: func(SkillOffer) bool {
+			asked = append(asked, "skill")
+			return true
+		},
+	})
+
+	require.ErrorContains(t, err, "symlinked agent config directory")
+	require.Empty(t, asked, "a refused host import must ask no setup questions")
+}
+
+func TestSeedFromHostRechecksAgentConfigDirectoryLinkedDuringQuestions(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", `{"statusLine":{"type":"command","command":"echo status"},`+
+		`"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo done"}]}]}}`)
+	const slug = "widget-abc"
+	managedDir := filepath.Join(paths.UserSlugConfigDir(slug), "claude")
+	outside := t.TempDir()
+	facts, err := BuildFacts("claude-code", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+
+	var asked []string
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{
+		SelectHooks: func(offer HookOffer) ([]transfer.Hook, bool) {
+			asked = append(asked, "hooks")
+			return importAllHooks(offer)
+		},
+		ChooseSettings: func(offer SummaryOffer) SummaryAnswer {
+			asked = append(asked, "settings")
+			require.NoError(t, os.MkdirAll(filepath.Dir(managedDir), 0o755))
+			require.NoError(t, os.Symlink(outside, managedDir))
+			return takeEverySetting(offer)
+		},
+	})
+
+	require.Equal(t, []string{"hooks", "settings"}, asked)
+	require.ErrorContains(t, err, "symlinked agent config directory")
+	entries, readErr := os.ReadDir(outside)
+	require.NoError(t, readErr)
+	require.Empty(t, entries, "the recheck must stop writes through a link added during the questions")
 }
 
 // referencedValue is a value the shape check passes, so only its variable's

@@ -17,8 +17,8 @@ import (
 )
 
 // The seed copies at most this many instruction files and bytes, so a large
-// skills tree is not snapshotted into the managed scope and mirrored on every
-// run. Each file is also bounded by readback.MaxHashedBytes.
+// skills tree is not snapshotted into the managed scope. Each file is also
+// bounded by readback.MaxHashedBytes.
 const (
 	maxSeedInstructionFiles = 200
 	maxSeedInstructionBytes = 2 << 20
@@ -142,13 +142,14 @@ type instructionSeedOutcome struct {
 	escapingLinks     []string // symlinks resolving outside the home, to it, or nowhere
 	overCap           int      // files of the units past the seed's file-count or byte cap
 	admitted          []string // host paths of the files that were copied
-	kept              []string // managed copies left in place of a host unit
+	kept              []string // existing managed copies left in place of a host unit
+	symlinked         []string // destinations whose path passes through a symlink
 	unreviewed        []UnreviewedInstruction
 }
 
 // seedInstructions copies the agent's planned instruction units
 // (planInstructions) to the same root-relative paths under targetDir, the managed
-// config dir the mirror copies into the VM's config dir. Each unit is admitted or
+// agent config dir. Each unit is admitted or
 // refused whole, in sorted order: it is refused when it changed since the
 // questions, a file is unreadable, a line or a name looks like a literal
 // credential (secretshape.TextLeaksSecret) or holds a value of the screen, and
@@ -177,11 +178,13 @@ func (run seedRun) seedInstructions(
 		overCap:           0,
 		admitted:          nil,
 		kept:              nil,
+		symlinked:         nil,
 		unreviewed:        nil,
 	}
 	copiedBytes := 0
-	units, kept := plan.withoutManaged(run.managedCopyOf)
+	units, kept, symlinked := plan.withoutManaged(run.managedCopyOf)
 	outcome.kept = kept
+	outcome.symlinked = symlinked
 	for _, unit := range units {
 		if outcome.refusesNames(unit, screen) {
 			continue
@@ -274,19 +277,26 @@ func (o *instructionSeedOutcome) accepts(skill instructionUnit, answer skillAnsw
 	return false
 }
 
-// withoutManaged splits the planned units into those to copy and the managed
-// copies that keep the others, as managedCopyOf finds them.
-func (p instructionPlan) withoutManaged(managedCopyOf func(string) string) ([]instructionUnit, []string) {
+// withoutManaged splits the planned units into those to copy, existing managed
+// copies, and destinations whose paths pass through a symlink.
+func (p instructionPlan) withoutManaged(
+	managedCopyOf func(string) instructionDestination,
+) ([]instructionUnit, []string, []string) {
 	var units []instructionUnit
 	var kept []string
+	var symlinked []string
 	for _, unit := range p.units {
-		if managed := managedCopyOf(unit.name); managed != "" {
-			kept = append(kept, managed)
+		if destination := managedCopyOf(unit.name); destination.path != "" {
+			if destination.symlinked {
+				symlinked = append(symlinked, destination.path)
+			} else {
+				kept = append(kept, destination.path)
+			}
 			continue
 		}
 		units = append(units, unit)
 	}
-	return units, kept
+	return units, kept, symlinked
 }
 
 // readInstructionUnit reads every file of unit from its resolved path under the
