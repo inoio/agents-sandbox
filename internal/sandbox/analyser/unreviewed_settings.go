@@ -81,7 +81,7 @@ func (f ManagedConfigFacts) withoutReplacedSettings(
 ) [][]string {
 	var kept, replacing [][]string
 	for _, change := range changes {
-		if lookupTransferPath(effect, change).Kind != configdecode.TransferObject &&
+		if transfer.LookupTransferPath(effect, change).Kind != configdecode.TransferObject &&
 			(holdsMembers(existing, change) || layers.others != nil && holdsMembers(layers.others, change)) {
 			replacing = append(replacing, change)
 		} else {
@@ -96,6 +96,6 @@ func (f ManagedConfigFacts) withoutReplacedSettings(
 }
 
 func holdsMembers(document *configdecode.TransferDocument, keyPath []string) bool {
-	node := lookupTransferPath(document, keyPath)
+	node := transfer.LookupTransferPath(document, keyPath)
 	return node != nil && len(node.Members) > 0
 }

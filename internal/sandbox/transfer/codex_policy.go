@@ -138,12 +138,6 @@ func (codexPolicy) StaticSegment(keyPath []string) bool { return codexTable.stat
 // a provider or MCP server id, or an unreviewed setting, that is a plain name.
 func (codexPolicy) ShownSegment(keyPath []string) bool { return codexTable.shownSegment(keyPath) }
 
-func (p codexPolicy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {

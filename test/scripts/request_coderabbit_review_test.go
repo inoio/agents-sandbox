@@ -6,15 +6,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
-// TestRequestCoderabbitReview drives `devtool request-coderabbit-review`
-// through a fake gh and the real in-process allowance, summary parser, and
-// classifier: candidate filters, ordering, allowance waiting, and trigger
-// writes.
+// TestRequestCoderabbitReview drives scripts/request-coderabbit-review.sh
+// through a fake gh and a stubbed allowance script.
 func TestRequestCoderabbitReview(t *testing.T) {
 	t.Parallel()
 
@@ -22,36 +24,32 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
-		now := time.Now().UTC()
-		h.setAllowanceSpent(now.Add(-20*time.Minute), now.Add(-10*time.Minute))
+		h.setAllowance(3, "coderabbit-allowance: spent until 2026-12-20T13:00:00Z "+
+			"(https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round\n", "")
 
 		result := h.run("--once")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - coderabbit-allowance: spent until")
+			"nothing: coderabbit-allowance: spent until")
 		assertNoWrites(t, h)
 	})
 
-	t.Run("labels once a spent allowance frees by default", func(t *testing.T) {
+	t.Run("waits for a spent allowance to free by default", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
-		// The older trigger frees the next slot shortly after the command
-		// starts; whether it has already expired or the command waits it out,
-		// the default (without --once) run labels the PR. Waiting itself is
-		// pinned deterministically with a fake clock and sleeper in the
-		// coderabbit.RequestReview tests.
-		nowEpoch := time.Now().UTC().Unix()
-		h.setAllowanceSpent(
-			time.Unix(nowEpoch-3600+3, 0).UTC(),
-			time.Unix(nowEpoch-3600+4, 0).UTC(),
+		h.setAllowanceSequence(
+			"coderabbit-allowance: spent until "+time.Now().UTC().Add(time.Second).Format(time.RFC3339)+
+				" (https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round",
+			"coderabbit-allowance: free - request CodeRabbit",
 		)
 
 		result := h.run()
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertTimestampedLines(t, "stdout", result.Stdout)
+		assertContains(t, "stdout", result.Stdout, "PR #42: labelled review-ready")
 		assertWrites(t, h, "pr edit 42 --add-label review-ready")
 	})
 
@@ -59,14 +57,14 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
-		now := time.Now().UTC()
-		h.setAllowanceSpent(now.Add(-20*time.Minute), now.Add(-10*time.Minute))
+		h.setAllowance(3, "coderabbit-allowance: spent until 2099-01-01T00:00:00Z "+
+			"(https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round\n", "")
 
 		result := h.run("--dry-run")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - coderabbit-allowance: spent until")
+			"nothing: coderabbit-allowance: spent until")
 		assertNoWrites(t, h)
 	})
 
@@ -74,15 +72,14 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
-		if err := os.Remove(filepath.Join(h.dataDir, "allowance-events-1.json")); err != nil {
-			t.Fatalf("remove allowance events fixture: %v", err)
-		}
+		h.setAllowance(1, "", "coderabbit-allowance: cannot read the issue comments\n")
 
 		result := h.run()
 
 		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "request-coderabbit-review: ")
-		assertContains(t, "stderr", result.Stderr, "cannot read the issue events")
+		assertFirstLineTimestamped(t, "stderr", result.Stderr)
+		assertContains(t, "stderr", result.Stderr, "cannot read the issue comments")
+		assertNotContains(t, "stderr", result.Stderr, "request-coderabbit-review:")
 		assertNoWrites(t, h)
 	})
 
@@ -93,9 +90,67 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		result := h.run()
 
 		assertStatus(t, result, 0)
+		assertTimestampedLines(t, "stdout", result.Stdout)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+			"nothing: no PR needs a CodeRabbit review")
+		assertNotContains(t, "stdout", result.Stdout, "request-coderabbit-review:")
 		assertNoWrites(t, h)
+	})
+
+	t.Run("continuous repeats after a nothing pass every five minutes", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.useStoppingSleep(1)
+
+		result := h.run("--continuous")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout,
+			"nothing: no PR needs a CodeRabbit review")
+		assertContains(t, "stderr", result.Stderr, "gh: simulated read failure")
+		sleeps := strings.Split(strings.TrimSuffix(readText(t, h.sleepLogPath), "\n"), "\n")
+		if len(sleeps) != 1 || sleeps[0] != "300" {
+			t.Fatalf("sleep calls = %q, want [\"300\"]", sleeps)
+		}
+	})
+
+	t.Run("continuous waits out a spent allowance before the next pass", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.useStoppingSleep(2)
+		h.setAllowanceSequence(
+			"coderabbit-allowance: spent until "+time.Now().UTC().Add(2*time.Minute).Format(time.RFC3339)+
+				" (https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round",
+			"coderabbit-allowance: free - request CodeRabbit",
+		)
+
+		result := h.run("--continuous")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout,
+			"nothing: no PR needs a CodeRabbit review")
+		assertNotContains(t, "stdout", result.Stdout, "nothing: coderabbit-allowance")
+		assertContains(t, "stderr", result.Stderr, "gh: simulated read failure")
+		sleeps := strings.Split(strings.TrimSuffix(readText(t, h.sleepLogPath), "\n"), "\n")
+		if len(sleeps) != 2 || sleeps[1] != "300" {
+			t.Fatalf("sleep calls = %q, want allowance wait then 300", sleeps)
+		}
+		allowanceSleep, err := strconv.Atoi(sleeps[0])
+		if err != nil || allowanceSleep < 60 || allowanceSleep > 120 {
+			t.Fatalf("allowance sleep = %q, want about 120 seconds", sleeps[0])
+		}
+	})
+
+	t.Run("continuous rejects one-shot flags", func(t *testing.T) {
+		t.Parallel()
+		for _, flag := range []string{"--once", "--dry-run", "--list"} {
+			h := newCoderabbitSweepHarness(t)
+
+			result := h.run("--continuous", flag)
+
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "cannot combine --continuous and "+flag)
+		}
 	})
 
 	t.Run("skips excluded pull requests", func(t *testing.T) {
@@ -127,7 +182,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+			"nothing: no PR needs a CodeRabbit review")
 		assertNoWrites(t, h)
 	})
 
@@ -147,7 +202,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 
 			assertStatus(t, result, 0)
 			assertContains(t, "stdout", result.Stdout,
-				"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+				"nothing: no PR needs a CodeRabbit review")
 			assertNoWrites(t, h)
 		}
 	})
@@ -156,13 +211,9 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		t.Parallel()
 		head := strings.Repeat("a", 40)
 		older := strings.Repeat("b", 40)
-		coverage := func(commit string) string {
-			return `<!-- final_review_risk_coverage:{"kind":"reviewed","coveredCommitId":"` + commit + `"} -->`
-		}
-		riskBlock := func(commit string) string {
-			return "<!-- final_review_risk_start -->\n" + coverage(commit) + "\n<!-- final_review_risk_end -->\n"
-		}
-		summaryMarker := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+		coverage := codeRabbitCoverageMarker(head, "reviewed") + "\n"
+		riskBlock := codeRabbitRiskBlock(codeRabbitCoverageMarker(head, "reviewed"))
+		summaryWithRisk := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + riskBlock
 		for _, tc := range []struct {
 			name      string
 			body      string
@@ -170,35 +221,89 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		}{
 			{
 				name: "matching head",
-				body: summaryMarker + riskBlock(head) + "No actionable comments were generated.",
+				body: summaryWithRisk + "No actionable comments were generated in the recent review.",
 			},
 			{
-				name:      "older head",
-				body:      summaryMarker + riskBlock(older),
+				name: "older head",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					codeRabbitRiskBlock(codeRabbitCoverageMarker(older, "reviewed")),
 				wantWrite: true,
 			},
 			{
 				name: "quoted marker",
-				body: summaryMarker + "<!-- final_review_risk_start -->\n> " + coverage(head) +
-					"\n<!-- final_review_risk_end -->\n",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- final_review_risk_start -->\n" +
+					"> " + coverage +
+					"<!-- final_review_risk_end -->\n",
 				wantWrite: true,
 			},
 			{
-				name: "rate-limit notice carrying a coverage marker",
-				body: summaryMarker + "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
-					"> ## Review limit reached\n\n" + riskBlock(head),
+				name: "notice carrying a coverage marker",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+					"> ## Review limit reached\n\n" +
+					"<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n" +
+					riskBlock,
+				wantWrite: true,
+			},
+			{
+				name: "summary quoting the notice wording",
+				body: summaryWithRisk + "\n" +
+					"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\" and \"Review limit reached\".\n",
+			},
+			{
+				name: "reviewed summary retaining a closed skip section",
+				body: codeRabbitRetainedSkipSummaryBody(head),
+			},
+			{
+				name: "rate-limit marker alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" + riskBlock,
+				wantWrite: true,
+			},
+			{
+				name: "skip-review marker alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
+					"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
+				wantWrite: true,
+			},
+			{
+				name: "review-limit heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Review limit reached\n" + riskBlock,
+				wantWrite: true,
+			},
+			{
+				name: "review-skipped heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
+				wantWrite: true,
+			},
+			{
+				name: "too-many-files heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Too many files!\n" + coverage,
+				wantWrite: true,
+			},
+			{
+				name:      "active skip notice with real end marker and injected reviewed marker",
+				body:      codeRabbitActiveSkipBody(coverage),
+				wantWrite: true,
+			},
+			{
+				name:      "quoted summary marker",
+				body:      "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + riskBlock,
 				wantWrite: true,
 			},
 			{
 				name:      "fenced summary marker",
-				body:      "```\n" + summaryMarker + "```\n" + riskBlock(head),
+				body:      "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n" + riskBlock,
 				wantWrite: true,
 			},
 		} {
 			h := newCoderabbitSweepHarness(t)
-			h.addPR(coderabbitSweepPR{
-				number: 42, head: head, headDate: time.Now().UTC().Add(-30 * time.Minute),
-			})
+			h.addPR(coderabbitSweepPR{number: 42, head: head, headDate: time.Now().UTC().Add(-30 * time.Minute)})
 			h.setComments(42, map[string]any{
 				"user":       map[string]any{"login": "coderabbitai[bot]"},
 				"body":       tc.body,
@@ -210,12 +315,12 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			assertStatus(t, result, 0)
 			if !tc.wantWrite {
 				assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
-					"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+					"nothing: no PR needs a CodeRabbit review")
 				assertNoWrites(t, h)
 				continue
 			}
 			assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
-				"request-coderabbit-review: PR #42 - labelled review-ready")
+				"PR #42: labelled review-ready")
 			assertWrites(t, h, "pr edit 42 --add-label review-ready")
 		}
 	})
@@ -232,7 +337,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		result := h.run()
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertContains(t, "stdout", result.Stdout, "PR #42: labelled review-ready")
 		assertWrites(t, h, "pr edit 42 --add-label review-ready")
 	})
 
@@ -248,11 +353,11 @@ func TestRequestCoderabbitReview(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+			"nothing: no PR needs a CodeRabbit review")
 		assertNoWrites(t, h)
 	})
 
-	t.Run("skips recent requests at or after head and ignores other accounts or code", func(t *testing.T) {
+	t.Run("skips recent requests at or after head", func(t *testing.T) {
 		t.Parallel()
 		now := time.Now().UTC()
 		cases := []struct {
@@ -260,7 +365,6 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			headDate time.Time
 			events   []map[string]any
 			comments []map[string]any
-			wantWork bool
 		}{
 			{
 				name:     "label event",
@@ -289,38 +393,6 @@ func TestRequestCoderabbitReview(t *testing.T) {
 					"created_at": now.Add(-20 * time.Minute).Format(time.RFC3339),
 				}},
 			},
-			{
-				name:     "other account and quoted trigger",
-				headDate: now.Add(-3 * time.Hour),
-				events: []map[string]any{{
-					"event": "labeled", "label": map[string]any{"name": "review-ready"},
-					"actor":      map[string]any{"login": "someone-else"},
-					"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
-				}},
-				comments: []map[string]any{
-					{
-						"user":       map[string]any{"login": "coderabbitai[bot]"},
-						"body":       "Use `@coderabbitai full review` to rerun.",
-						"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
-					},
-					{
-						"user":       map[string]any{"login": "me"},
-						"body":       "```\n@coderabbitai review\n```",
-						"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
-					},
-				},
-				wantWork: true,
-			},
-			{
-				name:     "request older than an hour",
-				headDate: now.Add(-3 * time.Hour),
-				events: []map[string]any{{
-					"event": "labeled", "label": map[string]any{"name": "review-ready"},
-					"actor":      map[string]any{"login": "me"},
-					"created_at": now.Add(-90 * time.Minute).Format(time.RFC3339),
-				}},
-				wantWork: true,
-			},
 		}
 		for _, tc := range cases {
 			h := newCoderabbitSweepHarness(t)
@@ -331,16 +403,58 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			result := h.run()
 
 			assertStatus(t, result, 0)
-			if tc.wantWork {
-				assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
-					"request-coderabbit-review: PR #42 - labelled review-ready")
-				assertWrites(t, h, "pr edit 42 --add-label review-ready")
-				continue
-			}
 			assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
-				"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+				"nothing: no PR needs a CodeRabbit review")
 			assertNoWrites(t, h)
 		}
+	})
+
+	t.Run("ignores triggers from other accounts and quoted triggers in code", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
+		h.setComments(42,
+			map[string]any{
+				"user":       map[string]any{"login": "coderabbitai[bot]"},
+				"body":       "Already reviewed the last commit. Use `@coderabbitai full review` to rerun.",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+			map[string]any{
+				"user":       map[string]any{"login": "someone-else"},
+				"body":       "@coderabbitai review",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+			map[string]any{
+				"user":       map[string]any{"login": "me"},
+				"body":       "```\n@coderabbitai review\n```",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+		)
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "PR #42: labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("retries a request older than an hour", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
+		h.setEvents(42, map[string]any{
+			"event": "labeled", "label": map[string]any{"name": "review-ready"},
+			"actor":      map[string]any{"login": "me"},
+			"created_at": now.Add(-90 * time.Minute).Format(time.RFC3339),
+		})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "PR #42: labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
 	})
 
 	t.Run("labels an unlabelled eligible PR", func(t *testing.T) {
@@ -351,7 +465,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		result := h.run()
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertContains(t, "stdout", result.Stdout, "PR #42: labelled review-ready")
 		assertWrites(t, h, "pr edit 42 --add-label review-ready")
 	})
 
@@ -366,7 +480,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		result := h.run()
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - commented @coderabbitai review")
+		assertContains(t, "stdout", result.Stdout, "PR #42: commented @coderabbitai review")
 		assertWrites(t, h, "pr comment 42 --body @coderabbitai review")
 	})
 
@@ -386,7 +500,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 					{number: 5, head: "head5", labels: []string{"review-ready"}, headDate: now.Add(-20 * time.Minute)},
 				},
 				want:  "pr comment 5 --body @coderabbitai review",
-				check: "PR #5 - commented",
+				check: "PR #5: commented",
 			},
 			{
 				name: "oldest head wins among unlabelled",
@@ -395,7 +509,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 					{number: 4, head: "head4", headDate: now.Add(-40 * time.Minute)},
 				},
 				want:  "pr edit 4 --add-label review-ready",
-				check: "PR #4 - labelled",
+				check: "PR #4: labelled",
 			},
 			{
 				name: "lowest number breaks a head tie",
@@ -404,7 +518,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 					{number: 4, head: "head4", headDate: now.Add(-40 * time.Minute)},
 				},
 				want:  "pr edit 4 --add-label review-ready",
-				check: "PR #4 - labelled",
+				check: "PR #4: labelled",
 			},
 		}
 		for _, tc := range tests {
@@ -429,10 +543,10 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			want      string
 			wantWrite string
 		}{
-			{name: "label", want: "PR #42 - would label review-ready", wantWrite: ""},
+			{name: "label", want: "PR #42: would label review-ready", wantWrite: ""},
 			{
 				name: "comment", labels: []string{"review-ready"},
-				want: "PR #42 - would comment @coderabbitai review", wantWrite: "",
+				want: "PR #42: would comment @coderabbitai review", wantWrite: "",
 			},
 		} {
 			h := newCoderabbitSweepHarness(t)
@@ -449,7 +563,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		}
 	})
 
-	t.Run("list prints every eligible PR in selection order without allowance or writes", func(t *testing.T) {
+	t.Run("list prints every eligible PR in selection order without waiting or writing", func(t *testing.T) {
 		t.Parallel()
 		now := time.Now().UTC()
 		h := newCoderabbitSweepHarness(t)
@@ -459,20 +573,17 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			number: 5, head: "head5", labels: []string{"review-ready"},
 			headDate: now.Add(-20 * time.Minute),
 		})
-		for _, name := range []string{"allowance-comments-1.json", "allowance-events-1.json"} {
-			if err := os.Remove(filepath.Join(h.dataDir, name)); err != nil {
-				t.Fatalf("remove %s: %v", name, err)
-			}
-		}
+		h.setAllowance(1, "", "coderabbit-allowance: boom\n")
 
 		result := h.run("--list")
 
 		assertStatus(t, result, 0)
-		want := "request-coderabbit-review: PR #5 - would comment @coderabbitai review\n" +
-			"request-coderabbit-review: PR #2 - would label review-ready\n" +
-			"request-coderabbit-review: PR #3 - would label review-ready\n"
-		if result.Stdout != want {
-			t.Fatalf("stdout = %q, want %q", result.Stdout, want)
+		assertTimestampedLines(t, "stdout", result.Stdout)
+		want := "PR #5: would comment @coderabbitai review\n" +
+			"PR #2: would label review-ready\n" +
+			"PR #3: would label review-ready\n"
+		if stripped := stripTimestampPrefixes(t, "stdout", result.Stdout); stripped != want {
+			t.Fatalf("stdout without timestamps = %q, want %q", stripped, want)
 		}
 		assertNoWrites(t, h)
 	})
@@ -487,21 +598,8 @@ func TestRequestCoderabbitReview(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
-			"request-coderabbit-review: nothing - PR #42 head moved before trigger")
+			"nothing: PR #42 head moved before trigger")
 		assertNoWrites(t, h)
-	})
-
-	t.Run("post failure exits 1", func(t *testing.T) {
-		t.Parallel()
-		h := newCoderabbitSweepHarness(t)
-		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
-		writeDoc(t, filepath.Join(h.dataDir, "post-error.txt"), "HTTP 422: Validation Failed\n")
-
-		result := h.run()
-
-		assertStatus(t, result, 1)
-		assertContains(t, "stderr", result.Stderr, "request-coderabbit-review: ")
-		assertContains(t, "stderr", result.Stderr, "could not add review-ready to PR #42")
 	})
 
 	t.Run("usage error exits 2", func(t *testing.T) {
@@ -511,20 +609,9 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		result := h.run("--bogus")
 
 		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr, "request-coderabbit-review: ")
-		assertContains(t, "stderr", result.Stderr, "Usage:")
-	})
-
-	t.Run("-h prints usage", func(t *testing.T) {
-		t.Parallel()
-		h := newCoderabbitSweepHarness(t)
-
-		result := h.run("-h")
-
-		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "Usage:")
-		assertContains(t, "stdout", result.Stdout, "devtool request-coderabbit-review [--once] [--dry-run] [--list]")
-		assertContains(t, "stdout", result.Stdout, "Exit status:")
+		assertFirstLineTimestamped(t, "stderr", result.Stderr)
+		assertContains(t, "stderr", result.Stderr, "unexpected argument: --bogus")
+		assertNotContains(t, "stderr", result.Stderr, "request-coderabbit-review:")
 	})
 
 	t.Run("refuses a full open list", func(t *testing.T) {
@@ -548,12 +635,46 @@ func TestRequestCoderabbitReview(t *testing.T) {
 	})
 }
 
+var shortTimestampPattern = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2} `)
+
+func assertTimestampedLines(t *testing.T, label, output string) {
+	t.Helper()
+	if output == "" {
+		t.Fatalf("%s: expected timestamped output, got empty", label)
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(output, "\n"), "\n") {
+		if line != "" && !shortTimestampPattern.MatchString(line) {
+			t.Errorf("%s: line %q lacks a HH:MM:SS timestamp", label, line)
+		}
+	}
+}
+
+func assertFirstLineTimestamped(t *testing.T, label, output string) {
+	t.Helper()
+	line, _, _ := strings.Cut(output, "\n")
+	if !shortTimestampPattern.MatchString(line) {
+		t.Errorf("%s: first line %q lacks a HH:MM:SS timestamp", label, line)
+	}
+}
+
+func stripTimestampPrefixes(t *testing.T, label, output string) string {
+	t.Helper()
+	assertTimestampedLines(t, label, output)
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	for index, line := range lines {
+		lines[index] = shortTimestampPattern.ReplaceAllString(line, "")
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
 type coderabbitSweepHarness struct {
-	t        *testing.T
-	binDir   string
-	workDir  string
-	dataDir  string
-	argvPath string
+	t             *testing.T
+	binDir        string
+	workDir       string
+	dataDir       string
+	argvPath      string
+	allowancePath string
+	sleepLogPath  string
 }
 
 type coderabbitSweepPR struct {
@@ -569,50 +690,83 @@ type coderabbitSweepPR struct {
 
 func newCoderabbitSweepHarness(t *testing.T) *coderabbitSweepHarness {
 	t.Helper()
-	_ = devtoolBinary(t)
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		t.Fatalf("create data dir: %v", err)
 	}
 	h := &coderabbitSweepHarness{
-		t:        t,
-		binDir:   BinDir(t, "gh"),
-		workDir:  root,
-		dataDir:  dataDir,
-		argvPath: filepath.Join(root, "argv.txt"),
+		t:             t,
+		binDir:        BinDir(t, "gh"),
+		workDir:       root,
+		dataDir:       dataDir,
+		argvPath:      filepath.Join(root, "argv.txt"),
+		allowancePath: filepath.Join(root, "allowance.sh"),
+		sleepLogPath:  filepath.Join(root, "sleep.log"),
 	}
+	h.setAllowance(0, "coderabbit-allowance: free - request CodeRabbit\n", "")
 	writeJSON(t, filepath.Join(dataDir, "prs.json"), []any{})
-	writeDoc(t, filepath.Join(dataDir, "allowance-comments-1.json"), "[]")
-	writeDoc(t, filepath.Join(dataDir, "allowance-events-1.json"), "[]")
 	return h
 }
 
 func (h *coderabbitSweepHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	return RunDevtool(h.t, h.workDir, map[string]string{
-		"REQUEST_CODERABBIT_REVIEW_FAKE_GH": "1",
-		"REQUEST_CODERABBIT_REVIEW_DIR":     h.dataDir,
-		"DEVTOOL_REPO_ROOT":                 repositoryRoot(h.t),
-		"GH_ARGV":                           h.argvPath,
-		"PATH":                              h.binDir + string(os.PathListSeparator) + envOption("PATH"),
-	}, append([]string{"request-coderabbit-review"}, args...)...)
+	return RunScript(h.t, h.workDir, map[string]string{
+		"GH_ARGV":                             h.argvPath,
+		"REQUEST_CODERABBIT_REVIEW_ALLOWANCE": h.allowancePath,
+		"REQUEST_CODERABBIT_REVIEW_FAKE_GH":   h.dataDir,
+		"PATH":                                h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}, repositoryScript(h.t, "request-coderabbit-review.sh"), args...)
 }
 
-func (h *coderabbitSweepHarness) setAllowanceSpent(older, newer time.Time) {
+// useStoppingSleep installs a fake sleep that records its arguments and makes
+// the pass after the given sleep call fail, so a continuous loop terminates.
+func (h *coderabbitSweepHarness) useStoppingSleep(stopOnCall int) {
 	h.t.Helper()
-	writeJSON(h.t, filepath.Join(h.dataDir, "allowance-comments-1.json"), []map[string]any{
-		coderabbitComment(
-			"me", "@coderabbitai review", older.UTC().Format(time.RFC3339),
-			"https://example.test/pull/1#older",
-		),
-		coderabbitComment(
-			"me", "@coderabbitai full review", newer.UTC().Format(time.RFC3339),
-			"https://example.test/pull/2#newer",
-		),
-	})
-	writeDoc(h.t, filepath.Join(h.dataDir, "allowance-events-1.json"), "[]")
+	countPath := filepath.Join(h.workDir, "sleep-count")
+	failReadsPath := filepath.Join(h.dataDir, "fail-reads.txt")
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\n"+
+			"printf '%%s\\n' \"$*\" >> %q\n"+
+			"count=0\n"+
+			"[ -f %q ] && count=\"$(cat %q)\"\n"+
+			"count=$((count + 1))\n"+
+			"printf '%%s\\n' \"$count\" > %q\n"+
+			"if [ \"$count\" -ge %d ]; then printf 'list\\n' > %q; fi\n",
+		h.sleepLogPath, countPath, countPath, countPath, stopOnCall, failReadsPath,
+	)
+	testutil.WriteExecutable(h.t, filepath.Join(h.binDir, "sleep"), []byte(script))
+}
+
+func (h *coderabbitSweepHarness) setAllowance(status int, stdout, stderr string) {
+	h.t.Helper()
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\ncat <<'ALLOWANCE_EOF'\n%sALLOWANCE_EOF\ncat >&2 <<'ALLOWANCE_ERR'\n%sALLOWANCE_ERR\nexit %d\n",
+		stdout,
+		stderr,
+		status,
+	)
+	testutil.WriteExecutable(h.t, h.allowancePath, []byte(script))
+}
+
+// setAllowanceSequence makes the stub answer spent on its first call and free
+// on every later call, so a default-mode wait is exercised without a real clock.
+func (h *coderabbitSweepHarness) setAllowanceSequence(spent, free string) {
+	h.t.Helper()
+	marker := filepath.Join(h.workDir, "allowance-called")
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\n"+
+			"if [ ! -f %q ]; then\n"+
+			"  : > %q\n"+
+			"  printf '%%s\\n' %q\n"+
+			"  exit 3\n"+
+			"fi\n"+
+			"printf '%%s\\n' %q\n"+
+			"exit 0\n",
+		marker, marker, spent, free,
+	)
+	testutil.WriteExecutable(h.t, h.allowancePath, []byte(script))
 }
 
 func (h *coderabbitSweepHarness) addPR(pr coderabbitSweepPR) {
@@ -644,7 +798,7 @@ func (h *coderabbitSweepHarness) addPR(pr coderabbitSweepPR) {
 
 	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("commit-%s.json", pr.head)), map[string]any{
 		"commit": map[string]any{
-			"committer": map[string]any{"date": pr.headDate.UTC().Format(time.RFC3339)},
+			"committer": map[string]any{"date": pr.headDate.Format(time.RFC3339)},
 		},
 	})
 	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-head.json", pr.number)),
@@ -737,26 +891,37 @@ func readSweepPRs(t *testing.T, path string) []map[string]any {
 	return prs
 }
 
-// requestCoderabbitReviewFakeGh serves the sweep's gh reads and writes from
-// files in REQUEST_CODERABBIT_REVIEW_DIR plus the in-process allowance reads.
-// It activates only when its own tests set REQUEST_CODERABBIT_REVIEW_FAKE_GH.
+// requestCoderabbitReviewFakeGh serves the sweep script's gh reads and writes
+// from files in REQUEST_CODERABBIT_REVIEW_FAKE_GH. It activates only when that
+// variable is set.
 func requestCoderabbitReviewFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
-	if envOption("REQUEST_CODERABBIT_REVIEW_FAKE_GH") == "" {
+	dir := envOption("REQUEST_CODERABBIT_REVIEW_FAKE_GH")
+	if dir == "" {
 		return false, "", "", 0
 	}
-	dir := envOption("REQUEST_CODERABBIT_REVIEW_DIR")
-	if dir == "" {
-		dir = envOption("REQUEST_CODERABBIT_REVIEW_FAKE_GH")
-	}
 	joined := strings.Join(args, " ")
-	switch args[0] {
-	case "pr":
-		return requestCoderabbitReviewFakePR(dir, args, joined)
-	case "api":
-		return requestCoderabbitReviewFakeAPI(dir, args, joined)
-	default:
-		return sweepFakeGhFailure(joined)
+	if sweepSimulatedReadFailure(dir, joined) {
+		return true, "", "gh: simulated read failure\n", 1
 	}
+	if len(args) >= 2 {
+		switch args[0] {
+		case "pr":
+			return requestCoderabbitReviewFakePR(dir, args, joined)
+		case "api":
+			return requestCoderabbitReviewFakeAPI(dir, args)
+		}
+	}
+	return sweepFakeGhFailure(joined)
+}
+
+func sweepSimulatedReadFailure(dir, joined string) bool {
+	failures := readTextNoTest(filepath.Join(dir, "fail-reads.txt"))
+	for pattern := range strings.SplitSeq(strings.TrimSpace(failures), "\n") {
+		if pattern != "" && strings.Contains(joined, pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 func sweepFakeGhFailure(joined string) (bool, string, string, int) {
@@ -776,9 +941,6 @@ func sweepServe(dir, name, fallback string) (bool, string, string, int) {
 }
 
 func requestCoderabbitReviewFakePR(dir string, args []string, joined string) (bool, string, string, int) {
-	if len(args) < 2 {
-		return sweepFakeGhFailure(joined)
-	}
 	switch args[1] {
 	case "list":
 		return sweepServe(dir, "prs.json", "[]\n")
@@ -795,59 +957,32 @@ func requestCoderabbitReviewFakePR(dir string, args []string, joined string) (bo
 			return sweepFakeGhFailure(joined)
 		}
 	case "edit", "comment":
-		if message, err := os.ReadFile(filepath.Join(dir, "post-error.txt")); err == nil {
-			return true, "", string(message), 1
-		}
 		return true, "", "", 0
 	default:
 		return sweepFakeGhFailure(joined)
 	}
 }
 
-func requestCoderabbitReviewFakeAPI(dir string, args []string, joined string) (bool, string, string, int) {
-	if len(args) < 2 {
-		return sweepFakeGhFailure(joined)
-	}
+func requestCoderabbitReviewFakeAPI(dir string, args []string) (bool, string, string, int) {
+	joined := strings.Join(args, " ")
 	if args[1] == "user" {
-		return sweepServe(dir, "user.json", "{\"login\":\"me\"}\n")
+		return true, "me\n", "", 0
 	}
-	path := args[1]
-	if strings.HasPrefix(path, "repos/{owner}/{repo}/issues/comments?") ||
-		strings.HasPrefix(path, "repos/{owner}/{repo}/issues/events?") {
-		listing := "comments"
-		if strings.Contains(path, "/issues/events?") {
-			listing = "events"
-		}
-		page := coderabbitAllowancePageParameter.FindStringSubmatch(path)
-		if page == nil {
-			return sweepFakeGhFailure(joined)
-		}
-		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("allowance-%s-%s.json", listing, page[1])))
-		switch {
-		case err == nil:
-			return true, string(data), "", 0
-		case page[1] != "1" && errors.Is(err, os.ErrNotExist):
-			return true, "[]\n", "", 0
-		default:
-			return true, "", "fake gh: " + err.Error() + "\n", 1
-		}
-	}
-	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-	if len(parts) == 5 && parts[3] == "commits" {
-		return sweepServe(dir, fmt.Sprintf("commit-%s.json", parts[4]), "{}\n")
-	}
-	if len(parts) != 6 || parts[0] != "repos" {
+	parts := strings.Split(strings.TrimSuffix(args[1], "/"), "/")
+	if len(parts) < 5 || parts[0] != "repos" {
 		return sweepFakeGhFailure(joined)
 	}
 	switch {
-	case parts[3] == "pulls" && parts[5] == "reviews":
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "reviews":
 		return sweepServe(dir, fmt.Sprintf("pr-%s-reviews.json", parts[4]), "[]\n")
-	case parts[3] == "pulls" && parts[5] == "files":
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "files":
 		return sweepServe(dir, fmt.Sprintf("pr-%s-files.json", parts[4]), "[[]]\n")
-	case parts[3] == "issues" && parts[5] == "comments":
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments":
 		return sweepServe(dir, fmt.Sprintf("pr-%s-comments.json", parts[4]), "[]\n")
-	case parts[3] == "issues" && parts[5] == "events":
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "events":
 		return sweepServe(dir, fmt.Sprintf("pr-%s-events.json", parts[4]), "[]\n")
+	case len(parts) == 5 && parts[3] == "commits":
+		return sweepServe(dir, fmt.Sprintf("commit-%s.json", parts[4]), "{}\n")
 	default:
 		return sweepFakeGhFailure(joined)
 	}

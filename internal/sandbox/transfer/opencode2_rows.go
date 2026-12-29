@@ -329,12 +329,6 @@ func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferVa
 	return p.table().decide(keyPath, node, ctx)
 }
 
-func (p opencode2Policy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Compare is the comparison of the row that spells keyPath or a prefix of it.
 func (p opencode2Policy) Compare(keyPath []string) CompareMode { return p.table().compareMode(keyPath) }
 

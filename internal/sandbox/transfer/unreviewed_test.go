@@ -88,8 +88,9 @@ func TestWriteBackStillRefusesAReviewedChangeInAGroupHoldingAnUnreviewedSetting(
 // listPolicy admits a setting named list as a whole and reviews nothing else.
 type listPolicy struct{ tierOnlyPolicy }
 
-func (listPolicy) DecidesContainer(path []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
-	if slices.Equal(path, []string{"list"}) {
+func (listPolicy) Decides(path []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if slices.Equal(path, []string{"list"}) &&
+		(node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray) {
 		return allow()
 	}
 	return unreviewed()

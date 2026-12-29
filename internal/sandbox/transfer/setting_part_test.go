@@ -170,6 +170,7 @@ func TestAPathNoRowMatchesIsOnePartAlsoAboveADeeperRow(t *testing.T) {
 	require.NoError(t, err)
 	table := rowTable{rows: []policyRow{row(nil, named("a"), named("b"))}}
 
+	require.True(t, table.decidingRow([]string{"a"}).deeper)
 	require.Equal(t, []string{"a"}, partNames(table.parts(document)))
 }
 

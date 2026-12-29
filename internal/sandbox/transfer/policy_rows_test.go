@@ -83,6 +83,27 @@ func TestRowTableTakesTheConsentOfTheFirstRowThatDecidesThePath(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestRowTableDoesNotTakeConsentFromARowAfterTheDecidingRow(t *testing.T) {
+	t.Parallel()
+	consent := rowConsent(func(
+		opencode2Policy, []string, *configdecode.TransferValue, *PolicyContext,
+	) (Consent, bool) {
+		return Consent{Kind: ConsentPlugin}, true
+	})
+	table := rowTable{
+		rows: []policyRow{
+			rowAndBelow(boolRow, named("a")),
+			rowAndBelow(nil, named("a")).consenting(consent),
+		},
+		receiver: opencode2Policy{catalogue: nil, providers: nil},
+	}
+
+	got, ok := table.consentFor(table.receiver, []string{"a", "b"}, nil, nil)
+
+	require.False(t, ok)
+	require.Equal(t, Consent{}, got)
+}
+
 func TestRowTableReviewsOnlyAPathARowDecides(t *testing.T) {
 	t.Parallel()
 	table := rowTable{rows: []policyRow{row(boolRow, named("a")), row(nil, named("b"))}}

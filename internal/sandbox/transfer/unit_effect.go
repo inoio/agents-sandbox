@@ -100,7 +100,7 @@ func mergeDisjoint(
 		})
 		if index < 0 {
 			target.Members = append(target.Members, configdecode.TransferMember{
-				Key: member.Key, KeyOffset: member.KeyOffset, Value: cloneTransferValue(member.Value),
+				Key: member.Key, KeyOffset: member.KeyOffset, Value: CloneTransferValue(member.Value),
 			})
 			continue
 		}

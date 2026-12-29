@@ -104,6 +104,8 @@ role; use `reviewer-senior`.
 has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
+`--continuous` repeats the pass every 5 minutes after each completed pass, including one that found nothing;
+a spent allowance still waits for its reset first.
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
 comment's standalone `final_review_risk_coverage` marker inside its `final_review_risk_start`/`end` risk
@@ -131,7 +133,7 @@ Cron's default `PATH=/usr/bin:/bin` does not include the host's Go bin directory
 builds `cmd/devtool` with `go build`; either set a crontab `PATH` containing it (for example
 `PATH=/usr/local/go/bin:/usr/bin:/bin`) or set `DEVTOOL` to a prebuilt executable. Without `--once`
 the same command can run as a single background process that sleeps through a spent window and fires
-when it opens.
+when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.

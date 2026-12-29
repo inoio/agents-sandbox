@@ -75,7 +75,7 @@ func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
 	settings := slices.DeleteFunc(slices.Clone(r.Settings), func(setting ImportSetting) bool {
 		return !slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
 			return slices.ContainsFunc(changes, func(change []string) bool {
-				return pathWithin(change, partPath)
+				return PathWithin(change, partPath)
 			})
 		})
 	})
@@ -122,7 +122,7 @@ func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
 
 func (addition consentAt) appliesTo(changes [][]string) bool {
 	return slices.ContainsFunc(changes, func(change []string) bool {
-		return pathWithin(change, addition.path) || pathWithin(addition.path, change)
+		return PathWithin(change, addition.path) || PathWithin(addition.path, change)
 	})
 }
 
@@ -178,8 +178,8 @@ func configuredPluginList(document *configdecode.TransferDocument, key string) b
 	return list != nil && (list.Kind != configdecode.TransferArray || len(list.Elements) > 0)
 }
 
-// pathWithin reports whether keyPath equals prefix or lies below it.
-func pathWithin(keyPath, prefix []string) bool {
+// PathWithin reports whether keyPath equals prefix or lies below it.
+func PathWithin(keyPath, prefix []string) bool {
 	return len(prefix) <= len(keyPath) && slices.Equal(keyPath[:len(prefix)], prefix)
 }
 
