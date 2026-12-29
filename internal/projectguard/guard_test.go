@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func digest(data string) string {
@@ -599,5 +601,198 @@ func TestGuardedTreatsTheEmptyPathAsOutsideEveryRoot(t *testing.T) {
 	g := &guard{roots: []string{t.TempDir()}, reads: map[string]Approval{}, violation: nil}
 	if g.guarded("") {
 		t.Error("guarded(\"\") = true, want false")
+	}
+}
+
+// TestReadFileUnderAMissingRootReadsAsMissing pins that a root that did not
+// exist when the guard was installed records no location and keeps its prior
+// behaviour: a read through it is missing, not a relocation.
+func TestReadFileUnderAMissingRootReadsAsMissing(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing")
+	t.Cleanup(Install([]string{root}, nil))
+
+	if _, err := ReadFile(root, os.ReadFile); !errors.Is(err, fs.ErrNotExist) || Violation() != nil {
+		t.Errorf("ReadFile(missing root) = %v, violation %v; want not-exist and no violation", err, Violation())
+	}
+}
+
+// TestReadFileRefusesAnUnapprovedPathWhoseGuardedDirectoryEscaped pins the
+// escaped branch: a symlink under an unchanged root to a directory outside it
+// must not read the unapproved target through.
+func TestReadFileRefusesAnUnapprovedPathWhoseGuardedDirectoryEscaped(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.MkdirAll(root, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside")
+	write(t, filepath.Join(outside, "env"), "A=outside\n")
+	if err := os.Symlink(outside, filepath.Join(root, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(Install([]string{root}, nil))
+
+	if _, err := ReadFile(filepath.Join(root, "sub", "env"), os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile(escaped symlink) = %v, want ErrNotApproved", err)
+	}
+	if !errors.Is(Violation(), ErrNotApproved) {
+		t.Errorf("Violation() = %v, want ErrNotApproved", Violation())
+	}
+}
+
+// TestReadFileRefusesARelinkedInnerGroupBorrowingTheOuterApproval pins the
+// review scenario: two approved nested groups, then the inner group directory
+// is replaced by a symlink to the outer approved directory. Even though the
+// outer bytes match the outer approval digest, reading the inner env path must
+// refuse and record a violation rather than load the outer bytes as the inner
+// scope.
+func TestReadFileRefusesARelinkedInnerGroupBorrowingTheOuterApproval(t *testing.T) {
+	for name, rootsOf := range map[string]func(outerDir, innerEnv string) []string{
+		"exact file roots": func(outerDir, innerEnv string) []string {
+			return []string{filepath.Join(outerDir, "env"), innerEnv}
+		},
+		"covering outer root": func(outerDir, innerEnv string) []string {
+			return []string{outerDir, innerEnv}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			outerDir := filepath.Join(base, "outer")
+			innerDir := filepath.Join(outerDir, "inner")
+			outerEnv := filepath.Join(outerDir, "env")
+			innerEnv := filepath.Join(innerDir, "env")
+			write(t, outerEnv, "GROUP=outer\n")
+			write(t, innerEnv, "GROUP=inner\n")
+			reads := map[string]Approval{
+				outerEnv: ApprovalOf([]byte("GROUP=outer\n")),
+				innerEnv: ApprovalOf([]byte("GROUP=inner\n")),
+			}
+			t.Cleanup(Install(rootsOf(outerDir, innerEnv), reads))
+
+			require.NoError(t, os.RemoveAll(innerDir))
+			require.NoError(t, os.Symlink(outerDir, innerDir))
+
+			data, err := ReadFile(innerEnv, os.ReadFile)
+			if !errors.Is(err, ErrNotApproved) {
+				t.Fatalf("ReadFile(inner env) = %q, %v, want ErrNotApproved", data, err)
+			}
+			if !errors.Is(Violation(), ErrNotApproved) {
+				t.Errorf("Violation() = %v, want ErrNotApproved", Violation())
+			}
+			if err := Missing(innerEnv); !errors.Is(err, ErrNotApproved) {
+				t.Errorf("Missing(inner env) = %v, want ErrNotApproved", err)
+			}
+		})
+	}
+}
+
+// TestReadFileReadsTheOuterGroupAfterTheInnerRelinked pins that the outer
+// approval remains usable: only the relinked inner path is refused.
+func TestReadFileReadsTheOuterGroupAfterTheInnerRelinked(t *testing.T) {
+	base := t.TempDir()
+	outerDir := filepath.Join(base, "outer")
+	innerDir := filepath.Join(base, "inner")
+	outerEnv := filepath.Join(outerDir, "env")
+	innerEnv := filepath.Join(innerDir, "env")
+	write(t, outerEnv, "GROUP=outer\n")
+	write(t, innerEnv, "GROUP=inner\n")
+	reads := map[string]Approval{
+		outerEnv: ApprovalOf([]byte("GROUP=outer\n")),
+		innerEnv: ApprovalOf([]byte("GROUP=inner\n")),
+	}
+	t.Cleanup(Install([]string{outerEnv, innerEnv}, reads))
+
+	require.NoError(t, os.RemoveAll(innerDir))
+	require.NoError(t, os.Symlink(outerDir, innerDir))
+
+	data, err := ReadFile(outerEnv, os.ReadFile)
+	if err != nil || string(data) != "GROUP=outer\n" {
+		t.Errorf("ReadFile(outer env) = %q, %v, want the approved outer bytes", data, err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}
+
+// TestLocationOfAndIdentityOf pins root location recording for files,
+// directories, missing paths, and directories that do not resolve.
+func TestLocationOfAndIdentityOf(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "dir")
+	file := filepath.Join(dir, "env")
+	write(t, file, "A=1\n")
+
+	dirLocation := locationOf(dir)
+	if !dirLocation.known || dirLocation.resolved != dir {
+		t.Errorf("locationOf(dir) = %+v, want known resolved %q", dirLocation, dir)
+	}
+	fileLocation := locationOf(file)
+	parentIdentity, ok := identityOf(dir)
+	if !ok || !fileLocation.known || fileLocation.resolved != parentIdentity.resolved ||
+		fileLocation.dev != parentIdentity.dev || fileLocation.ino != parentIdentity.ino {
+		t.Errorf("locationOf(file) = %+v, want parent identity %+v (ok=%v)", fileLocation, parentIdentity, ok)
+	}
+	if got := locationOf(filepath.Join(base, "missing")); got.known {
+		t.Errorf("locationOf(missing) = %+v, want unknown", got)
+	}
+	if identity, ok := identityOf(filepath.Join(base, "missing")); ok ||
+		identity != (directoryIdentity{}) {
+		t.Errorf("identityOf(missing) = %+v, %v; want zero, false", identity, ok)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	linkIdentity, ok := identityOf(link)
+	if !ok || linkIdentity != parentIdentity {
+		t.Errorf("identityOf(symlink) = %+v, %v; want %+v", linkIdentity, ok, parentIdentity)
+	}
+}
+
+// statlessFileInfo models a FileInfo whose Sys carries no Stat_t, so the
+// resolved-path-only fallback of identityFromInfo is exercised.
+type statlessFileInfo struct{ fs.FileInfo }
+
+func (statlessFileInfo) Sys() any { return nil }
+
+func TestIdentityFromInfoWithoutStatTKeepsTheResolvedPath(t *testing.T) {
+	got := identityFromInfo("/resolved", statlessFileInfo{})
+	want := directoryIdentity{resolved: "/resolved", dev: 0, ino: 0}
+	if got != want {
+		t.Errorf("identityFromInfo(statless) = %+v, want %+v", got, want)
+	}
+}
+
+func TestCoversAndInside(t *testing.T) {
+	for _, test := range []struct {
+		root, path string
+		want       bool
+	}{
+		{root: "/a/b", path: "/a/b", want: true},
+		{root: "/a/b", path: "/a/b/c", want: true},
+		{root: "/a/b", path: "/a", want: false},
+		{root: "/a/b", path: "/a/bc", want: false},
+		{root: "", path: "/a/b", want: false},
+		{root: "/a/b", path: "", want: false},
+	} {
+		if got := covers(test.root, test.path); got != test.want {
+			t.Errorf("covers(%q, %q) = %v, want %v", test.root, test.path, got, test.want)
+		}
+	}
+	for _, test := range []struct {
+		rel  string
+		want bool
+	}{
+		{rel: ".", want: true},
+		{rel: "a", want: true},
+		{rel: "a/b", want: true},
+		{rel: "..foo", want: true},
+		{rel: "", want: false},
+		{rel: "..", want: false},
+		{rel: "../a", want: false},
+	} {
+		if got := inside(test.rel); got != test.want {
+			t.Errorf("inside(%q) = %v, want %v", test.rel, got, test.want)
+		}
 	}
 }

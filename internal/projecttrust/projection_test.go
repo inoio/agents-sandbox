@@ -957,6 +957,7 @@ func TestGuardLayersRefusesARelinkedInnerGroupBorrowingTheOuterApproval(t *testi
 	_, err = projectguard.ReadFile(filepath.Join(innerDir, configpaths.EnvFileName), os.ReadFile)
 
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+	require.ErrorIs(t, projectguard.Violation(), projectguard.ErrNotApproved)
 }
 
 func TestGuardLayersVerifiesGroupReads(t *testing.T) {

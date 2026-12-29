@@ -97,10 +97,15 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	mutex.Lock()
 	defer mutex.Unlock()
 	lexicalPath := lexical(path)
+	if current.relocated(lexicalPath) {
+		return nil, current.record(
+			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
+		)
+	}
 	absolutePath := absolute(path)
 	approval, approved := current.approvalFor(absolutePath)
 	if !approved {
-		if current.escaped(lexicalPath, absolutePath) || current.relocated(lexicalPath) {
+		if current.escaped(lexicalPath, absolutePath) {
 			return nil, current.record(
 				fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 			)
@@ -115,11 +120,6 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 		}
 		return nil, current.record(
 			fmt.Errorf("%w: %s is not part of the approved project config", ErrNotApproved, path),
-		)
-	}
-	if current.relocated(lexicalPath) {
-		return nil, current.record(
-			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 		)
 	}
 	if approval.Absent {
@@ -165,17 +165,22 @@ func (g *guard) record(err error) error {
 }
 
 func (g *guard) guarded(path string) bool {
-	if path == "" {
-		return false
-	}
 	for _, root := range g.roots {
-		// Both paths are absolute, so Rel cannot fail.
-		rel, _ := filepath.Rel(root, path)
-		if inside(rel) {
+		if covers(root, path) {
 			return true
 		}
 	}
 	return false
+}
+
+// covers reports whether path lies at or below root. Both paths are absolute,
+// so Rel cannot fail; an empty root or path lies under nothing.
+func covers(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	rel, _ := filepath.Rel(root, path)
+	return inside(rel)
 }
 
 // escaped reports an unapproved path whose spelled location is guarded but
@@ -187,20 +192,24 @@ func (g *guard) escaped(lexicalPath, absolutePath string) bool {
 	return g.guarded(lexicalPath) && !g.guarded(absolutePath)
 }
 
-// relocated reports that path's guarded root resolves to a different location
-// than the one recorded when the guard was installed, so a relinked file or
-// directory cannot borrow another approved group's approval.
+// relocated reports that a guarded root covering path resolves to a different
+// location than the one recorded when the guard was installed, so a relinked
+// file or directory cannot borrow another approved group's approval. Every
+// covering root is checked: an unchanged enclosing root cannot hide a changed
+// inner one when the path was approved for another scope.
 func (g *guard) relocated(lexicalPath string) bool {
 	for index, root := range g.roots {
-		if !inside(relTo(root, lexicalPath)) {
+		if !covers(root, lexicalPath) {
 			continue
 		}
 		want := g.locations[index]
 		if !want.known {
-			return false
+			continue
 		}
 		got := locationOf(root)
-		return !got.known || got != want
+		if !got.known || got != want {
+			return true
+		}
 	}
 	return false
 }
@@ -217,17 +226,14 @@ type rootLocation struct {
 func locationOf(root string) rootLocation {
 	info, err := os.Stat(root)
 	if err != nil {
-		return rootLocation{known: false, resolved: "", dev: 0, ino: 0}
+		return rootLocation{}
 	}
 	dir := filepath.Dir(root)
 	if info.IsDir() {
 		dir = root
 	}
 	identity, ok := identityOf(dir)
-	if !ok {
-		return rootLocation{known: false, resolved: "", dev: 0, ino: 0}
-	}
-	return rootLocation{known: true, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
+	return rootLocation{known: ok, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
 }
 
 // approvalFor returns the approval recorded for path. Approvals are keyed and
@@ -322,6 +328,9 @@ func Missing(paths ...string) error {
 	defer mutex.Unlock()
 	for _, path := range paths {
 		lexicalPath := lexical(path)
+		if current.relocated(lexicalPath) {
+			return current.record(fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path))
+		}
 		absolutePath := absolute(path)
 		approval, approved := current.approvalFor(absolutePath)
 		if !approved {
@@ -369,27 +378,28 @@ type directoryIdentity struct {
 }
 
 func identityOf(dir string) (directoryIdentity, bool) {
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err != nil {
+	info, statErr := os.Stat(dir)
+	resolved, resolveErr := filepath.EvalSymlinks(dir)
+	// gomutants:disable-next-line INVERT_LOGICAL reason="Stat and EvalSymlinks fail for the same missing, looping or unreadable path"
+	if statErr != nil || resolveErr != nil {
 		return directoryIdentity{}, false
 	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return directoryIdentity{}, false
-	}
-	sys, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return directoryIdentity{resolved: resolved, dev: 0, ino: 0}, true
-	}
-	return directoryIdentity{resolved: resolved, dev: sys.Dev, ino: sys.Ino}, true
+	return identityFromInfo(resolved, info), true
 }
 
-func relTo(root, path string) string {
-	rel, _ := filepath.Rel(root, path)
-	return rel
+func identityFromInfo(resolved string, info fs.FileInfo) directoryIdentity {
+	sys, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return directoryIdentity{resolved: resolved, dev: 0, ino: 0}
+	}
+	return directoryIdentity{
+		resolved: resolved,
+		dev:      uint64(sys.Dev), //nolint:unconvert // sys.Dev is int32 on darwin
+		ino:      sys.Ino,
+	}
 }
 
 // inside reports whether a path relative to a root lies at or below it.
 func inside(rel string) bool {
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
