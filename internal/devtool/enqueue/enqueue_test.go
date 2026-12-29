@@ -927,6 +927,53 @@ func TestRunCheckWaitAndWatch(t *testing.T) {
 	})
 }
 
+func TestRunCheckWaitUnexpectedFailures(t *testing.T) {
+	t.Run("watch failure reports gh stderr", func(t *testing.T) {
+		fake := newSingle(checksWatchRoute(42, failResult(4, "gh: HTTP 401: Bad credentials\n")))
+		gate := &gateStub{calls: nil, results: nil}
+		sleeper := &fakeSleeper{delays: nil, err: nil}
+
+		result := runEnqueue(context.Background(), testOptions(42), fake, gate, sleeper)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: HTTP 401: Bad credentials")
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		assertNotContains(t, "stderr", result.stderr, "gave up after")
+		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
+		if len(sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none after an unexpected watch failure", sleeper.delays)
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after an unexpected watch failure")
+		}
+	})
+
+	t.Run("confirmation failure reports gh stderr", func(t *testing.T) {
+		fake := newSingle(
+			checksWatchRoute(42, failResult(1, "")),
+			checksPlainRoute(42, failResult(4, "gh: HTTP 500: server error\n")),
+		)
+		gate := &gateStub{calls: nil, results: nil}
+
+		result := runSingle(t, fake, gate)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.stderr, "gh: HTTP 500: server error")
+		assertContains(t, "stderr", result.stderr, "could not read its required checks")
+		assertNotContains(t, "stderr", result.stderr, "gave up after")
+		assertNotContains(t, "stdout", result.stdout, "its checks changed after the watch")
+		if fake.countWatchCalls() != 1 {
+			t.Errorf("watches = %d, want 1", fake.countWatchCalls())
+		}
+		if fake.hasCall("merge-async") {
+			t.Errorf("merge-async called after an unexpected confirmation failure")
+		}
+	})
+}
+
 func TestRunSuccessfulCheckOutputMentioningNoChecksDoesNotRetry(t *testing.T) {
 	fake := newSingle(checksPlainRoute(42, okResult("no checks reported")))
 	gate := &gateStub{calls: nil, results: nil}

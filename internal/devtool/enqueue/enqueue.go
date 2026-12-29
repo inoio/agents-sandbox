@@ -445,9 +445,14 @@ func (r *runner) watchChecks(pr int) (string, bool) {
 
 func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	headBefore := r.headCommit(pr)
-	status := r.runChecksCommand(pr, true)
+	status, err := r.runChecksCommand(pr, true)
 	if r.ctx.Err() != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		return "", true, false
+	}
+	if status != 0 && status != 1 && status != 8 {
+		writeCommandStderr(r.stderr, err)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
 		return "", true, false
 	}
 	if status == 8 {
@@ -476,9 +481,14 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	if status == 0 {
 		return headBefore, true, true
 	}
-	confirmStatus := r.runChecksCommand(pr, false)
+	confirmStatus, confirmErr := r.runChecksCommand(pr, false)
 	if r.ctx.Err() != nil {
 		// gomutants:disable-next-line RETURN_TRUE reason="the canceled context fails the next preflight refusal either way, so ok is unobservable"
+		return "", true, false
+	}
+	if confirmStatus != 0 && confirmStatus != 1 && confirmStatus != 8 {
+		writeCommandStderr(r.stderr, confirmErr)
+		fmt.Fprintf(r.stderr, "enqueue-pr: PR #%d: could not read its required checks\n", pr)
 		return "", true, false
 	}
 	if confirmStatus == 1 {
@@ -494,15 +504,15 @@ func (r *runner) watchAttempt(pr int) (string, bool, bool) {
 	return "", false, false
 }
 
-func (r *runner) runChecksCommand(pr int, watch bool) int {
+func (r *runner) runChecksCommand(pr int, watch bool) (int, error) {
 	args := []string{"pr", "checks", strconv.Itoa(pr), "--required"}
 	if watch {
 		args = append(args, "--watch", "--fail-fast")
 	}
 	if _, err := r.ghRunner.Run(r.ctx, args...); err != nil {
-		return gh.ExitStatus(err)
+		return gh.ExitStatus(err), err
 	}
-	return 0
+	return 0, nil
 }
 
 func (r *runner) reportMovedHead(pr int, headAfter string) {

@@ -191,8 +191,10 @@ including one that matches a single parent, before pushing. Branches whose only 
 `--force-with-lease` value.
 
 Required checks are scoped to the head commit: retargeting an upper PR changes its base, not its head, so
-the results observed before the retarget remain the checks GitHub requires for that head. The merge
-queue re-runs them on the rebuilt merge commit and ejects only if that run fails, as for any PR.
+the existing results stay attached to that head. Retargeting does not establish which checks the new
+base requires: read the landing base's required-check set after retargeting and watch that set before
+enqueueing. The merge queue re-runs them on the rebuilt merge commit and ejects only if that run fails,
+as for any PR.
 
 Each rebuild spends a reviewer round on the upper PR, so request its review after the final rebase, not
 before. The stacked commits reach `main` through the lower PR's merge, so the upper PR's diff shrinks to
