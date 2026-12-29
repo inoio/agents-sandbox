@@ -59,7 +59,7 @@ func TestClaudeCodePolicyHasNoSpellingPairsAndComparesTheWriteBackRows(t *testin
 		"env":                               CompareNone,
 		"env.ANTHROPIC_API_KEY":             CompareExact,
 		"env.ANTHROPIC_AUTH_TOKEN":          CompareExact,
-		"env.ANTHROPIC_BASE_URL":            CompareExact,
+		"env.ANTHROPIC_BASE_URL":            CompareEndpoint,
 		"hooks":                             CompareNone,
 		"permissions.additionalDirectories": CompareNone,
 	} {
