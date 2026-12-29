@@ -106,7 +106,7 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
   branch's tip is wrong once it has moved, since resetting to it reverts what merged since. Confirm
   `git diff <old-head> HEAD` is empty and push with `--force-with-lease=<branch>:<old-head>`.
 - On a single PR, a rewrite that leaves the content unchanged keeps the recorded review
-  ([freshness](ai-code-review.md#freshness)). The checks run again on the new head.
+  ([freshness](../specs/ci/review-gate.md#freshness)). The checks run again on the new head.
 - **In a stack**, regroup the lower branch and rebuild the branches above it (see **Iterating on a stack**)
   before requesting the upper PR's review, and always before the lower PR lands: otherwise the old commits reach
   `main` through the upper PR. An upper PR reviewed before the rewrite may need a new review.
@@ -144,7 +144,8 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
    not clear an older `CHANGES_REQUESTED`. It also refuses a non-trivial PR that carries no review of
    its current content: `scripts/devtool.sh pr-review-gate <n>` makes that decision, and its clauses, accepted
-   sources, records, and freshness rule are in [the review guide](ai-code-review.md). It watches exactly the required checks
+   sources, records, and freshness rule are in [the review gate](../specs/ci/review-gate.md) and the
+   [review guide](ai-code-review.md). It watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does. `--force` also works with
    `--stack` and `--native-stack`.

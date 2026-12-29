@@ -39,8 +39,8 @@
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: The review reference: accepted sources, request budget, records/freshness, enqueue gate, rounds, behaviour-flip rules, CodeRabbit config.
-  - Read If: Review before PRs land; a PR refused by `scripts/devtool.sh pr-review-gate`; a round (`scripts/devtool.sh wait-for-review`); `scripts/devtool.sh pr-review-state` columns; a behaviour flip.
+  - Description: The review procedure: sources, request order and budget, recording steps, reviewer rounds, behaviour flips, CodeRabbit limits and config; the gate contract lives in `specs/ci/review-gate.md`.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a round (`scripts/devtool.sh wait-for-review`); a behaviour flip; scheduling `scripts/request-coderabbit-review.sh`.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -71,9 +71,9 @@
 - `guides/msb-sdk-integration.md`
   - Description: Assessment of the microsandbox SDK integration: migration, unused capabilities, seam simplification, declined surfaces.
   - Read If: Changing `internal/sandbox/msb`; planning warm start, pause/resume, resize, drain, or metrics; looking for seam simplification.
-- `guides/mutation-testing.md`
-  - Description: Triage of gomutants survivors and the multi-turn sweep runbook; the tool choice lives in `specs/ci/mutation-testing.md`.
-  - Read If: Triaging LIVED mutants or choosing a `SINCE` scope; coordinating a survivor sweep; sweep OOM/worker tuning.
+- `guides/mutation-testing-triage.md`, `guides/mutation-sweep-runbook.md`
+  - Description: Gomutants survivor-triage field guide (recurring types, kills, traps) and the multi-turn #268 sweep runbook (roles, queue, verification, VM limits).
+  - Read If: Triaging LIVED mutants, choosing a `SINCE` scope, or coordinating a #268 survivor-reduction pass; the tool and contract live in `specs/ci/mutation-testing.md`.
 - `guides/operator-brain-maintenance.md`
   - Description: Conventions for keeping the brain small and findable, and the structural/budget rules `make brain-check` enforces.
   - Read If: Adding or editing a catalog entry, spec, plan, or guide; curating the brain; a red `make brain-check`.
