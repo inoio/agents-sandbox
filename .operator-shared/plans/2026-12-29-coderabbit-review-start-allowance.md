@@ -53,7 +53,7 @@ existing trigger scan identifies candidate PRs and commits; the check runs are r
 - Keep the verdict, exit status, URL, and deterministic two-slot behaviour unchanged.
 - Keep the implementation `gh`-only: no CodeRabbit API key, no polling, no launcher changes.
 - Fall back to the trigger timestamp when check-run evidence is unavailable, so repositories using commit
-  statuses, disabling review progress, or missing Checks permission keep working.
+  statuses or disabling review progress keep working.
 - Never count a skipped, rate-limited, paused, queued, or otherwise unstarted review as a check-run start.
 
 ## Non-goals
@@ -76,15 +76,16 @@ existing trigger scan identifies candidate PRs and commits; the check runs are r
 - **Recognise CodeRabbit's app, not only the name.** Accept check runs whose `name` is `CodeRabbit` and whose
   `app.slug` is `coderabbitai`. Other apps can publish a check with the same display name.
 - **Match eligible runs one-to-one in trigger order.** For charged triggers sorted by trigger time, choose the
-  earliest unused eligible check run on the paired commit with `trigger.at <= started_at <= now`. An earlier
-  run on the same commit belongs to an earlier request; a run is never reused. If none matches, use
-  `trigger.at`.
+  earliest unused eligible check run on the paired commit with
+  `trigger.at <= started_at <= min(paired review time, now)`. An earlier run on the same commit belongs to an
+  earlier request; a run is never reused. If none matches, use `trigger.at`.
 - **Ignore non-review check runs.** A check run with `status` `queued`, no `started_at`, or a title naming a
   no-review outcome (`Review skipped`, `Review paused`, `No files to review`, `Too many files to review`,
   `Incremental review skipped`, `Review rate limited`) is not a start. `Review failed`, `Review cancelled`,
   and `Finished` are started reviews; their slot still runs from `started_at`.
-- **Pending triggers may use an in-progress run.** When a trigger is still pending, read check runs on the
-  PR's current head commit and use the earliest eligible `status: in_progress` CodeRabbit run whose
+- **Pending triggers may use an in-progress run.** When a trigger is still pending, treat an `unknown` head
+  sentinel as unresolved and read the PR's current head commit through the cached PR lookup, then use the
+  earliest eligible `status: in_progress` CodeRabbit run whose
   `started_at` is in `[trigger.at, now]`; otherwise keep `trigger.at` until the paired review lands. Once the
   review lands, the charged trigger re-anchors to the run on the reviewed commit.
 - **Extend trigger discovery for delayed starts.** Anchoring at a later `started_at` means an older trigger
@@ -93,7 +94,8 @@ existing trigger scan identifies candidate PRs and commits; the check runs are r
   `(now - 3600s, now]`. A trigger older than 24 hours is outside the model. This is a deliberate bound, not a
   guarantee from CodeRabbit.
 - **Fallback is trigger time.** A paired review with no matching check run (progress reporting disabled,
-  commit-status fallback, missing Checks permission, or an unrecorded run) anchors at `trigger.at`. This
+  commit-status fallback, or an unrecorded run) anchors at `trigger.at`. A refused or failed check-run read
+  fails closed instead (see below). This
   matches the current behaviour and can only report availability earlier than a later start would, never
   charge a different trigger.
 - **Fail closed on reads.** A failed check-run listing, a malformed non-empty `started_at`, or a malformed
@@ -430,8 +432,8 @@ git commit -m "feat(devtool): anchor CodeRabbit allowance at review start"
 - CodeRabbit documents the check appearing when review work starts, not that the PR allowance hour is
   anchored there (only the IDE docs say a review counts for one hour after it starts). A later anchor than the
   real debit is conservative: the tool may report `spent` for the queue delay, not `free` too early.
-- Check runs can be absent when review progress is off, a commit-status fallback was used, or Checks
-  permission is missing; those paths silently keep trigger-time anchoring.
+- Check runs can be absent when review progress is off or a commit-status fallback was used; those paths
+  silently keep trigger-time anchoring. A failed or refused check-run read fails closed with exit 1.
 - GitHub's no-review check titles are display strings. The list is centralized in `prreview` and covered by
   tests, but a new title can fall through as a started run until added.
 - The 24-hour lookback pages more issue events and comments than the one-hour scan, and each distinct reviewed

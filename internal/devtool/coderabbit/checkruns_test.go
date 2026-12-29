@@ -221,6 +221,64 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		assertAnchor(t, resolved[0].anchor, triggerAt)
 		assertAnchor(t, resolved[1].anchor, now)
 	})
+
+	t.Run("rejects a run that starts after the paired review", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		started := triggerAt.Add(43 * time.Second)
+		reviewedAt := triggerAt.Add(30 * time.Second)
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "completed", "Finished", &started)}
+		slots := []trigger{{
+			at:         triggerAt,
+			url:        "charged",
+			commit:     commit,
+			reviewedAt: reviewedAt,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+	})
+
+	t.Run("accepts a run at the paired review timestamp", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		started := triggerAt.Add(43 * time.Second)
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "completed", "Finished", &started)}
+		slots := []trigger{{
+			at:         triggerAt,
+			url:        "charged",
+			commit:     commit,
+			reviewedAt: started,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, started)
+	})
+
+	t.Run("an expired trigger does not consume a newer trigger's run", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		oldTrigger := now.Add(-2 * time.Hour)
+		oldReview := now.Add(-110 * time.Minute)
+		newTrigger := now.Add(-20 * time.Minute)
+		newReview := now.Add(-5 * time.Minute)
+		started := now.Add(-10 * time.Minute)
+		fake.runs[commit] = []gh.CheckRun{testRun(1, "completed", "Finished", &started)}
+		slots := []trigger{
+			{at: oldTrigger, url: "old", commit: commit, reviewedAt: oldReview},
+			{at: newTrigger, url: "new", commit: commit, reviewedAt: newReview},
+		}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, oldTrigger)
+		assertAnchor(t, resolved[1].anchor, started)
+	})
 }
 
 func TestResolveSlotAnchorsOneToOne(t *testing.T) {
@@ -415,6 +473,53 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		}
 		assertAnchor(t, resolved[0].anchor, firstStarted)
 		assertAnchor(t, resolved[1].anchor, secondStarted)
+	})
+
+	t.Run("unknown head sentinel reads and caches the PR head", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.heads[7] = head
+		fake.runs[head] = []gh.CheckRun{testRun(6, "in_progress", "Review in progress", &inProgressAt)}
+		slots := []trigger{{
+			at:          triggerAt,
+			url:         "pending",
+			head:        unknownHead,
+			pullRequest: 7,
+			pending:     true,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, inProgressAt)
+		if fake.headCalls[7] != 1 {
+			t.Fatalf("head calls = %d, want 1", fake.headCalls[7])
+		}
+		if fake.runCalls[unknownHead] != 0 {
+			t.Fatalf("unknown head check-run calls = %d, want 0", fake.runCalls[unknownHead])
+		}
+	})
+
+	t.Run("known head does not read the PR head", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.heads[7] = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+		fake.runs[head] = []gh.CheckRun{testRun(7, "in_progress", "Review in progress", &inProgressAt)}
+		slots := []trigger{{
+			at:          triggerAt,
+			url:         "pending",
+			head:        head,
+			pullRequest: 7,
+			pending:     true,
+		}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, inProgressAt)
+		if fake.headCalls[7] != 0 {
+			t.Fatalf("head calls = %d, want 0", fake.headCalls[7])
+		}
 	})
 }
 

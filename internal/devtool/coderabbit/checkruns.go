@@ -98,25 +98,11 @@ func (r *slotAnchorResolver) bestRun(
 	bestAt := time.Time{}
 	found := false
 	for _, run := range runs {
-		started, ok, err := checkRunStartedAt(run)
+		started, eligible, err := r.eligibleRunStart(run, slot)
 		if err != nil {
 			return time.Time{}, 0, false, err
 		}
-		if r.used[run.ID] || !prreview.IsCodeRabbitReviewCheckRun(
-			run.Name,
-			run.App.Slug,
-			run.Output.Title,
-		) {
-			continue
-		}
-		if slot.pending {
-			if run.Status != "in_progress" {
-				continue
-			}
-		} else if run.Status != "in_progress" && run.Status != "completed" {
-			continue
-		}
-		if !ok || started.Before(slot.at) || started.After(r.now) {
+		if !eligible {
 			continue
 		}
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="check-run IDs are unique, so <= and < select the same run"
@@ -129,8 +115,39 @@ func (r *slotAnchorResolver) bestRun(
 	return bestAt, bestID, found, nil
 }
 
+func (r *slotAnchorResolver) eligibleRunStart(
+	run gh.CheckRun,
+	slot trigger,
+) (time.Time, bool, error) {
+	started, ok, err := checkRunStartedAt(run)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if r.used[run.ID] || !prreview.IsCodeRabbitReviewCheckRun(
+		run.Name,
+		run.App.Slug,
+		run.Output.Title,
+	) {
+		return time.Time{}, false, nil
+	}
+	if slot.pending {
+		if run.Status != "in_progress" {
+			return time.Time{}, false, nil
+		}
+	} else if run.Status != "in_progress" && run.Status != "completed" {
+		return time.Time{}, false, nil
+	}
+	if !ok || started.Before(slot.at) || started.After(r.now) {
+		return time.Time{}, false, nil
+	}
+	if !slot.reviewedAt.IsZero() && started.After(slot.reviewedAt) {
+		return time.Time{}, false, nil
+	}
+	return started, true, nil
+}
+
 func (r *slotAnchorResolver) pendingHead(ctx context.Context, slot trigger) (string, error) {
-	if slot.head != "" {
+	if slot.head != "" && slot.head != unknownHead {
 		return slot.head, nil
 	}
 	if slot.pullRequest <= 0 {

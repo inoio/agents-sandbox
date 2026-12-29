@@ -123,6 +123,7 @@ type trigger struct {
 	pullRequest int
 	pending     bool
 	anchor      time.Time
+	reviewedAt  time.Time
 }
 
 func emptyTrigger() trigger {
@@ -136,6 +137,7 @@ func emptyTrigger() trigger {
 		pullRequest: 0,
 		pending:     false,
 		anchor:      time.Time{},
+		reviewedAt:  time.Time{},
 	}
 }
 
@@ -252,6 +254,7 @@ func collectTriggers(
 					pullRequest: pullRequest,
 					pending:     false,
 					anchor:      time.Time{},
+					reviewedAt:  time.Time{},
 				},
 			)
 		}
@@ -282,6 +285,7 @@ func collectTriggers(
 					pullRequest: pullRequest,
 					pending:     false,
 					anchor:      time.Time{},
+					reviewedAt:  time.Time{},
 				},
 			)
 		}
@@ -616,16 +620,18 @@ func chargePairingEvents(events []pullRequestEvent) ([]trigger, []trigger) {
 				}
 				item := cleared[index]
 				item.commit = event.commit
+				item.reviewedAt = event.at
 				charged = append(charged, item)
 				cleared = slices.Delete(cleared, index, index+1)
 				continue
 			}
 			item := pending[index]
 			item.commit = event.commit
+			item.reviewedAt = event.at
 			charged = append(charged, item)
 			pending = pending[:0]
 		case pullRequestEventReviewedNotice:
-			chargeReviewedNotice(event.commit, &pending, &cleared, &charged)
+			chargeReviewedNotice(event.commit, event.at, &pending, &cleared, &charged)
 		}
 	}
 	return charged, pending
@@ -699,6 +705,7 @@ func matchingReviewCandidates(
 
 func chargeReviewedNotice(
 	commit string,
+	reviewedAt time.Time,
 	pending, cleared, charged *[]trigger,
 ) {
 	candidates := matchingReviewCandidates(*pending, *cleared, commit)
@@ -713,6 +720,7 @@ func chargeReviewedNotice(
 			return left.item.at.Compare(right.item.at)
 		})
 		best.item.commit = commit
+		best.item.reviewedAt = reviewedAt
 		*charged = append(*charged, best.item)
 		if best.clearedIndex >= 0 {
 			*cleared = slices.Delete(*cleared, best.clearedIndex, best.clearedIndex+1)
