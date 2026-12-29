@@ -803,3 +803,106 @@ func TestCoversAndInside(t *testing.T) {
 		}
 	}
 }
+
+// TestExactFileRootFormsKeepsOnlySpelledAndParentResolved pins the exact-file
+// root forms: never the symlink target, so a file root linked to a directory
+// does not guard the directory.
+func TestExactFileRootFormsKeepsOnlySpelledAndParentResolved(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	if got := exactFileRootForms("relative/path"); got != nil {
+		t.Errorf("exactFileRootForms(relative, no working directory) = %q, want nil", got)
+	}
+	t.Chdir(t.TempDir())
+	physical, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(physical, "real")
+	write(t, filepath.Join(realDir, "env"), "A=1\n")
+	linkDir := filepath.Join(physical, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(linkDir, "env")
+	forms := exactFileRootForms(root)
+	if len(forms) != 2 || forms[0] != root || forms[1] != filepath.Join(realDir, "env") {
+		t.Errorf("exactFileRootForms(file under symlinked parent) = %q, want spelled and parent-resolved", forms)
+	}
+	target := filepath.Join(physical, "target")
+	if err := os.Symlink(realDir, target); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(physical, "dirlink")
+	if err := os.Symlink(realDir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	forms = exactFileRootForms(dirLink)
+	for _, form := range forms {
+		if form == realDir {
+			t.Errorf("exactFileRootForms(symlink to directory) = %q, must not add the target directory", forms)
+		}
+	}
+}
+
+// TestGroupRelocationRefusesAChangedGroupDir and a group dir outside the
+// path's ancestor chain is ignored.
+func TestGroupRelocationChecksOnlyCoveringGroups(t *testing.T) {
+	base := t.TempDir()
+	groupDir := filepath.Join(base, "group")
+	otherDir := filepath.Join(base, "other")
+	write(t, filepath.Join(groupDir, "env"), "A=1\n")
+	write(t, filepath.Join(otherDir, "env"), "A=1\n")
+	reads := map[string]Approval{
+		filepath.Join(groupDir, "env"): ApprovalOf([]byte("A=1\n")),
+		filepath.Join(otherDir, "env"): ApprovalOf([]byte("A=1\n")),
+	}
+	t.Cleanup(InstallWithGroups(nil, nil, []string{groupDir}, reads))
+
+	// A path under another group is not covered by groupDir's identity check.
+	if _, err := ReadFile(filepath.Join(otherDir, "env"), os.ReadFile); err != nil {
+		t.Errorf("ReadFile(other group) = %v, want approved bytes", err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+	// Relink the group dir; a read under it is refused as relocated.
+	other := filepath.Join(base, "replacement")
+	write(t, filepath.Join(other, "env"), "A=1\n")
+	require.NoError(t, os.RemoveAll(groupDir))
+	require.NoError(t, os.Symlink(other, groupDir))
+	if _, err := ReadFile(filepath.Join(groupDir, "env"), os.ReadFile); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("ReadFile(relinked group) = %v, want ErrNotApproved", err)
+	}
+}
+
+// TestInstallWithGroupsAddsExactFileRootsWithoutTheirSymlinkTarget pins the
+// exact-file root branch of InstallWithGroups: a root listed there guards the
+// named file only.
+func TestInstallWithGroupsAddsExactFileRootsWithoutTheirSymlinkTarget(t *testing.T) {
+	base := t.TempDir()
+	dotfiles := filepath.Join(base, "dotfiles")
+	write(t, filepath.Join(dotfiles, "config.yaml"), "memory: 8G\n")
+	groupEnv := filepath.Join(base, "group", "env")
+	if err := os.MkdirAll(filepath.Dir(groupEnv), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotfiles, groupEnv); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(InstallWithGroups(nil, []string{groupEnv}, nil, nil))
+
+	data, err := ReadFile(filepath.Join(dotfiles, "config.yaml"), os.ReadFile)
+	if err != nil || string(data) != "memory: 8G\n" {
+		t.Errorf("ReadFile(unrelated under target dir) = %q, %v, want readable", data, err)
+	}
+	if Violation() != nil {
+		t.Errorf("Violation() = %v, want none", Violation())
+	}
+}

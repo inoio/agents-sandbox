@@ -867,3 +867,33 @@ func TestStrictSeedLeavesOutAHookWhoseScriptHoldsAReferencedValue(t *testing.T) 
 	require.Len(t, offers, 1)
 	require.Contains(t, offers[0].Blocked[0].Reason, "holds the value of CORP_TOKEN")
 }
+
+// TestStrictSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead pins that a
+// secret file that cannot be parsed keeps the hook offer from being made with
+// missing-variable needs: the hooks are left out instead.
+func TestStrictSeedLeavesHooksOutWhenTheSecretFilesCannotBeRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	var offers []HookOffer
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{SelectHooks: recordOffers(&offers)})
+	require.NoError(t, err)
+	require.Len(t, offers, 1, "baseline: the fixture offers hooks without an invalid secret file")
+
+	configpathstest.WithMockConfigPaths(t)
+	paths = configpaths.Get()
+	writeHostFile(t, paths.UserConfigDir(), "env.secret.yaml", "BROKEN: [unclosed\n")
+	hostHome = t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", mixedHooks)
+	facts, err = BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	offers = nil
+
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{SelectHooks: recordOffers(&offers)})
+
+	require.ErrorContains(t, err, "Did not copy the transfer unit")
+	require.Empty(t, offers, "no hook offer is made with an unreadable secret file")
+}

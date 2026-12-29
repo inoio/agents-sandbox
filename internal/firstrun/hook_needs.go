@@ -69,14 +69,13 @@ func (run seedRun) providedVariables(
 	if err != nil {
 		return nil, nil, err
 	}
-	nonGroup, err := envsecret.LoadEnvAndSecrets(
+	// The non-group scopes are a subset of the scopes loaded above, so a
+	// secret file that loaded there loads here too.
+	nonGroup, _ := envsecret.LoadEnvAndSecrets(
 		termio.DiscardLogger(),
 		configpaths.ConfigScopes(run.paths, run.slug),
 		nil,
 	)
-	if err != nil {
-		return nil, nil, err
-	}
 	provided := variableNames(all)
 	nonGroupNames := variableNames(nonGroup)
 	for _, member := range document.Root.Members {

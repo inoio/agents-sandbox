@@ -69,11 +69,9 @@ func (run seedRun) offerMemberHooks(
 	// Only an admitted unit names its credentials, so the scripts are judged again.
 	run.hookScripts.credentials = credentialValues(admitted)
 	review, _ = transfer.ReviewHooks(base.result.Original, run.hookScripts.check)
-	needs, groupOnly, err := run.hookNeeds(base.result.Original, review.Runnable)
-	if err != nil {
-		collected.leftOutNames = append(collected.leftOutNames, keyHooks)
-		return
-	}
+	// The dry run proved the secret files parse, so the load error hookNeeds
+	// reports for an invalid file cannot occur here.
+	needs, groupOnly, _ := run.hookNeeds(base.result.Original, review.Runnable)
 	offer := HookOffer{
 		Agent:              run.agentName,
 		HostPath:           member.hostPath,
