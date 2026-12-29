@@ -32,11 +32,11 @@ var (
 // maximum the offer may suggest: the host's current RAM, which a next-launch
 // recreate honours even when it exceeds the live VM's maximum. liveBootMaxMiB
 // is the live VM's creation-time maximum, which the auto-grow ceiling is clamped
-// to because no live resize can exceed it. It returns the memory setting a raise
-// persisted (or ""), whether the offer path persisted any raise — including a
-// ceiling raise that writes memory-autogrow.max instead of memory — and whether
-// an explicit-ceiling offer answered the hit. Best-effort: every error is
-// swallowed by resourceproposal.DetectAndOfferMemoryRaise.
+// to because no live resize can exceed it. It returns whether the offer path
+// persisted any raise — including a ceiling raise that writes
+// memory-autogrow.max instead of memory — and whether an explicit-ceiling offer
+// answered the hit. Best-effort: every error is swallowed by
+// resourceproposal.DetectAndOfferMemoryRaise.
 func offerMemoryRaiseAfterAttach(
 	ctx context.Context,
 	k state.Key,
@@ -46,7 +46,7 @@ func offerMemoryRaiseAfterAttach(
 	oomOnly bool,
 	opts options.RunOptions,
 	ui promptUI,
-) (string, bool, bool) {
+) (bool, bool) {
 	var marker *state.ResourcePressureState
 	if hs, err := state.ReadState(k); err != nil {
 		ui.Verbosef("reading home state for memory detection failed: %v (continuing)", err)
@@ -54,9 +54,12 @@ func offerMemoryRaiseAfterAttach(
 		marker = hs.ResourcePressure
 	}
 	hostAvailableMiB, hostAvailableKnown := hostAvailableMemoryMiB()
-	raised, persisted, _, _, ceilingAnswered := resourceproposal.DetectAndOfferMemoryRaise(
-		ctx, k, sb, marker,
-		resourceproposal.MemoryLimits{
+	outcome := resourceproposal.DetectAndOfferMemoryRaise(resourceproposal.MemoryRaiseRequest{
+		Context:  ctx,
+		Key:      k,
+		Observer: sb,
+		Marker:   marker,
+		Limits: resourceproposal.MemoryLimits{
 			CurrentMiB: 0,
 			// opts carries the limits the run applied: Run and Shell replace
 			// the CLI-resolved values with prepare's applied limits.
@@ -68,12 +71,16 @@ func offerMemoryRaiseAfterAttach(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     autogrowMaxMiB(opts),
 		},
-		summary.Tripped, oomOnly, opts, configpaths.Get(), ui,
-	)
-	if raised != "" {
+		WitnessedHeadroomTrip: summary.Tripped,
+		OOMOnly:               oomOnly,
+		Options:               opts,
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
+	if outcome.PersistedMemorySetting != "" {
 		ui.Infof("The raised memory limit applies on your next run.")
 	}
-	return raised, persisted, ceilingAnswered
+	return outcome.RaisePersisted, outcome.CeilingAnswered
 }
 
 // supervisorConfig resolves the auto-grow policy for the attach. A disabled

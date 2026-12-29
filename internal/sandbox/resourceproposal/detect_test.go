@@ -93,25 +93,25 @@ func detectRun(
 	ui termio.UI,
 ) string {
 	t.Helper()
-	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
-		context.Background(),
-		detectKey(),
-		r,
-		marker,
-		MemoryLimits{
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:  context.Background(),
+		Key:      detectKey(),
+		Observer: r,
+		Marker:   marker,
+		Limits: MemoryLimits{
 			CurrentMiB:         currentMiB,
 			BootMaxMiB:         bootMaxMiB,
 			AutogrowBootMaxMiB: bootMaxMiB,
 			HostAvailableMiB:   0,
 			HostAvailableKnown: false,
 		},
-		witnessedHeadroomTrip,
-		false,
-		options.RunOptions{},
-		configpaths.Get(),
-		ui,
-	)
-	return raised
+		WitnessedHeadroomTrip: witnessedHeadroomTrip,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
+	return outcome.PersistedMemorySetting
 }
 
 // TestDetectAndOfferMemoryRaiseOffersAndPersists pins the primary path: an OOM
@@ -204,25 +204,29 @@ func TestDetectAndOfferMemoryRaiseShadowedExplainsInsteadOfPrompting(t *testing.
 				},
 			}
 
-			if raised, persisted, _, _, _ := DetectAndOfferMemoryRaise(
-				context.Background(),
-				k,
-				r,
-				nil,
-				MemoryLimits{
+			outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+				Context:  context.Background(),
+				Key:      k,
+				Observer: r,
+				Marker:   nil,
+				Limits: MemoryLimits{
 					CurrentMiB:         4096,
 					BootMaxMiB:         8192,
 					AutogrowBootMaxMiB: 8192,
 					HostAvailableMiB:   0,
 					HostAvailableKnown: false,
 				},
-				false,
-				false,
-				options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
-				configpaths.Get(),
-				ui,
-			); raised != "" || persisted {
-				t.Errorf("raised = %q (persisted %v), want none", raised, persisted)
+				WitnessedHeadroomTrip: false,
+				OOMOnly:               false,
+				Options:               options.RunOptions{ExplicitFlags: explicitFlags(tc.flag, memoryKey)},
+				Paths:                 configpaths.Get(),
+				UI:                    ui,
+			})
+			if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted {
+				t.Errorf(
+					"raised = %q (persisted %v), want none",
+					outcome.PersistedMemorySetting, outcome.RaisePersisted,
+				)
 			}
 
 			if prompted {
@@ -484,20 +488,30 @@ func TestDetectAndOfferMemoryRaiseWarnsWhenTheHostLacksTheMemory(t *testing.T) {
 				InputFn:             func(string, string) (string, error) { return "8G", nil },
 			}
 
-			raised, _, _, _, _ := DetectAndOfferMemoryRaise(
-				context.Background(), k, r, nil,
-				MemoryLimits{
+			outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+				Context:  context.Background(),
+				Key:      k,
+				Observer: r,
+				Marker:   nil,
+				Limits: MemoryLimits{
 					CurrentMiB:         4096,
 					BootMaxMiB:         16384,
 					AutogrowBootMaxMiB: 16384,
 					HostAvailableMiB:   tc.hostAvailableMiB,
 					HostAvailableKnown: tc.hostAvailableKnown,
 				},
-				false, false, options.RunOptions{}, configpaths.Get(), ui,
-			)
+				WitnessedHeadroomTrip: false,
+				OOMOnly:               false,
+				Options:               options.RunOptions{},
+				Paths:                 configpaths.Get(),
+				UI:                    ui,
+			})
 
-			if raised != "8192M" {
-				t.Errorf("raised = %q, want the raise persisted regardless of the warning", raised)
+			if outcome.PersistedMemorySetting != "8192M" {
+				t.Errorf(
+					"raised = %q, want the raise persisted regardless of the warning",
+					outcome.PersistedMemorySetting,
+				)
 			}
 			if warned := warnContains(ui, "the host has"); warned != tc.wantWarning {
 				t.Errorf("warnings %q, want a host-memory warning = %v", ui.WarnCalls, tc.wantWarning)
@@ -627,16 +641,24 @@ func TestDetectAndOfferMemoryRaiseNoKnownLimitRecordsWithoutOffering(t *testing.
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "raise", nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 0},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                nil,
+		Limits:                MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 0},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values without a known limit",
-			persisted, persistedAny, enabled, ceiling,
+			"DetectAndOfferMemoryRaise = %+v, want no offer values without a known limit",
+			outcome,
 		)
 	}
 
@@ -1236,15 +1258,23 @@ func TestDetectAndOfferMemoryRaisePromptErrorIsBestEffort(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { return "", errors.New("prompt boom") },
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                nil,
+		Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values after a prompt error",
-			persisted, persistedAny, enabled, ceiling,
+			"DetectAndOfferMemoryRaise = %+v, want no offer values after a prompt error",
+			outcome,
 		)
 	}
 	if marker := readDetectMarker(t, k); marker == nil || !marker.OfferedAt.IsZero() {
@@ -1277,13 +1307,23 @@ func TestDetectAndOfferMemoryRaisePersistErrorWarns(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	persisted, persistedAny, _, _, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
-	if persisted != "" || persistedAny {
-		t.Errorf("DetectAndOfferMemoryRaise = (%q, %v), want no raise after a persist refusal", persisted, persistedAny)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                nil,
+		Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted {
+		t.Errorf(
+			"DetectAndOfferMemoryRaise = %+v, want no raise after a persist refusal",
+			outcome,
+		)
 	}
 
 	if marker := readDetectMarker(t, k); marker == nil || marker.OfferedAt.IsZero() {
@@ -1340,17 +1380,26 @@ func TestDetectAndOfferMemoryRaiseUsesTheConfiguredFallbackWhenMetricsAreUnavail
 		},
 	}
 
-	raised, _, _, _, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:  context.Background(),
+		Key:      k,
+		Observer: r,
+		Marker:   nil,
+		Limits: MemoryLimits{
+			CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384,
+		},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
 	if inputDefault != "5G" {
 		t.Errorf("Input default = %q, want 5G from the configured fallback", inputDefault)
 	}
-	if raised != "5120M" {
-		t.Errorf("raised = %q, want the raise persisted from the fallback basis", raised)
+	if outcome.PersistedMemorySetting != "5120M" {
+		t.Errorf("raised = %q, want the raise persisted from the fallback basis", outcome.PersistedMemorySetting)
 	}
 }
 
@@ -1377,11 +1426,20 @@ func TestDetectAndOfferMemoryRaisePrefersTheLiveMetricsLimitOverTheFallback(t *t
 		},
 	}
 
-	DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
+	_ = DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:  context.Background(),
+		Key:      k,
+		Observer: r,
+		Marker:   nil,
+		Limits: MemoryLimits{
+			CurrentMiB: 0, FallbackCurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384,
+		},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
 	if inputDefault != "10G" {
 		t.Errorf("Input default = %q, want 10G from the live metrics limit, not the fallback", inputDefault)
@@ -1407,16 +1465,24 @@ func TestDetectAndOfferMemoryRaiseReportsWhyNoOffer(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, readDetectMarker(t, k),
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-		false, false, options.RunOptions{}, configpaths.Get(), ui,
-	)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                readDetectMarker(t, k),
+		Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer values",
-			persisted, persistedAny, enabled, ceiling,
+			"DetectAndOfferMemoryRaise = %+v, want no offer values",
+			outcome,
 		)
 	}
 
@@ -1444,16 +1510,24 @@ func TestPresentMemoryRaiseOffersEnable(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	persisted, persistedAny, enableOffered, ceiling, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
-	)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                nil,
+		Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{Memory: "4G"},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
-	if persisted != "" || persistedAny || !enableOffered || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		!outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want the accepted enable only",
-			persisted, persistedAny, enableOffered, ceiling,
+			"DetectAndOfferMemoryRaise = %+v, want the accepted enable only",
+			outcome,
 		)
 	}
 
@@ -1486,11 +1560,18 @@ func TestPresentMemoryRaiseUsesTheAcceptedRaiseAsCeilingBasis(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
-		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
-	)
+	_ = DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:               context.Background(),
+		Key:                   k,
+		Observer:              r,
+		Marker:                nil,
+		Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 16384, AutogrowBootMaxMiB: 16384},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{Memory: "4G"},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
 	if len(ui.ConfirmCalls) != 1 {
 		t.Fatalf("Confirm called %d times, want 1 enable offer", len(ui.ConfirmCalls))
@@ -1517,16 +1598,26 @@ func TestPresentMemoryRaiseSkipsEnableWhenEnabled(t *testing.T) {
 		ConfirmResult:       true,
 	}
 
-	persisted, persistedAny, enabled, ceiling, _ := DetectAndOfferMemoryRaise(
-		context.Background(), k, r, nil,
-		MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true},
-		false, false, options.RunOptions{Memory: "4G"}, configpaths.Get(), ui,
-	)
+	outcome := DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+		Context:  context.Background(),
+		Key:      k,
+		Observer: r,
+		Marker:   nil,
+		Limits: MemoryLimits{
+			CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192, AutogrowEnabled: true,
+		},
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               options.RunOptions{Memory: "4G"},
+		Paths:                 configpaths.Get(),
+		UI:                    ui,
+	})
 
-	if persisted != "" || persistedAny || enabled || ceiling != "" {
+	if outcome.PersistedMemorySetting != "" || outcome.RaisePersisted ||
+		outcome.EnableAccepted || outcome.PersistedCeilingSetting != "" {
 		t.Errorf(
-			"DetectAndOfferMemoryRaise = (%q, %v, %v, %q), want no offer for an enabled auto-grow",
-			persisted, persistedAny, enabled, ceiling,
+			"DetectAndOfferMemoryRaise = %+v, want no offer for an enabled auto-grow",
+			outcome,
 		)
 	}
 
@@ -1620,11 +1711,18 @@ func TestDetectAndOfferMemoryRaiseOOMOnlyIgnoresHeadroomMarkers(t *testing.T) {
 		SelectFn:            func(string, []termio.Choice, string) (string, error) { selects++; return "keep", nil },
 	}
 	oomOnly := func(r *msbtest.MockSandbox) {
-		DetectAndOfferMemoryRaise(
-			context.Background(), k, r, readDetectMarker(t, k),
-			MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
-			false, true, options.RunOptions{}, configpaths.Get(), ui,
-		)
+		_ = DetectAndOfferMemoryRaise(MemoryRaiseRequest{
+			Context:               context.Background(),
+			Key:                   k,
+			Observer:              r,
+			Marker:                readDetectMarker(t, k),
+			Limits:                MemoryLimits{CurrentMiB: 4096, BootMaxMiB: 8192, AutogrowBootMaxMiB: 8192},
+			WitnessedHeadroomTrip: false,
+			OOMOnly:               true,
+			Options:               options.RunOptions{},
+			Paths:                 configpaths.Get(),
+			UI:                    ui,
+		})
 	}
 
 	oomOnly(&msbtest.MockSandbox{MetricsResult: detectRecoveredMetrics()})

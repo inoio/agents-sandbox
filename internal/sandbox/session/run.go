@@ -328,7 +328,7 @@ func runServeOnly(
 	// The serve observed no headroom trip to attribute, so the zero summary and
 	// the OOM-only mode make the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
-	_, repairPersisted, ceilingAnswered := offerMemoryRaiseAfterAttach(
+	repairPersisted, ceilingAnswered := offerMemoryRaiseAfterAttach(
 		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
 	)
 	if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
@@ -789,7 +789,7 @@ func runGuardedAttach(
 			)
 			var repairPersisted, ceilingAnswered bool
 			if endedAbnormally && !interrupted {
-				_, repairPersisted, ceilingAnswered = offerMemoryRaiseAfterAttach(
+				repairPersisted, ceilingAnswered = offerMemoryRaiseAfterAttach(
 					ctx,
 					k,
 					sb,

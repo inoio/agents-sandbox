@@ -327,9 +327,12 @@ func detectAndOfferMemoryRaise(
 		currentMiB = live.config.MemoryMiB
 	}
 	hostAvailableMiB, hostAvailableKnown := hostfigures.AvailableMemoryMiB()
-	raised, _, enabled, ceiling, _ := resourceproposal.DetectAndOfferMemoryRaise(
-		ctx, k, live.handle, hs.ResourcePressure,
-		resourceproposal.MemoryLimits{
+	outcome := resourceproposal.DetectAndOfferMemoryRaise(resourceproposal.MemoryRaiseRequest{
+		Context:  ctx,
+		Key:      k,
+		Observer: live.handle,
+		Marker:   hs.ResourcePressure,
+		Limits: resourceproposal.MemoryLimits{
 			CurrentMiB: currentMiB,
 			// The enable offer derives its ceiling from the memory this run
 			// will apply, never from the VM's recorded limit: an unpinned growth
@@ -343,9 +346,13 @@ func detectAndOfferMemoryRaise(
 			AutogrowEnabled:    opts.MemoryAutogrowEnabled,
 			AutogrowMaxMiB:     memoryAutogrowMaxMiB(opts),
 		},
-		false, false, opts, paths, ui,
-	)
-	return raised, enabled, ceiling
+		WitnessedHeadroomTrip: false,
+		OOMOnly:               false,
+		Options:               opts,
+		Paths:                 paths,
+		UI:                    ui,
+	})
+	return outcome.PersistedMemorySetting, outcome.EnableAccepted, outcome.PersistedCeilingSetting
 }
 
 // bootMaxMemoryGrew reports whether a freshly created VM would boot with a
