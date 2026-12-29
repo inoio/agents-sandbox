@@ -89,10 +89,39 @@ func TestCompletionPreflightIsolation(t *testing.T) {
 		t.Cleanup(func() { prepareMSBRuntime = old })
 	}
 
-	t.Run("__complete works outside a git checkout", func(t *testing.T) {
+	assertNoLauncherOutput := func(t *testing.T, ui *termiotest.Mock) {
+		t.Helper()
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+		if len(ui.InfoCalls) != 0 {
+			t.Errorf("InfoCalls = %v, want none", ui.InfoCalls)
+		}
+		if len(ui.OutCalls) != 0 {
+			t.Errorf("OutCalls = %v, want none", ui.OutCalls)
+		}
+		if len(ui.ConfirmCalls) != 0 {
+			t.Errorf("ConfirmCalls = %v, want none", ui.ConfirmCalls)
+		}
+	}
+	rejectPrompt := func(t *testing.T, ui *termiotest.Mock) {
+		t.Helper()
+		ui.ConfirmFn = func(string) bool {
+			t.Fatal("completion must not prompt")
+			return false
+		}
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("completion must not prompt")
+			return "", nil
+		}
+	}
+
+	t.Run("__complete works outside a git checkout with an untrusted project config", func(t *testing.T) {
 		ui := completionUI(t)
+		writeProjectConfig(t, earlyActingProjectConfig)
 		t.Chdir(t.TempDir())
 		stubPrepare(t)
+		rejectPrompt(t, ui)
 
 		candidates, directive, err := runCompletionWithUI(t, ui, "--log-level", "")
 		if err != nil {
@@ -102,16 +131,19 @@ func TestCompletionPreflightIsolation(t *testing.T) {
 		if directive != cobra.ShellCompDirectiveNoFileComp {
 			t.Errorf("directive = %v, want NoFileComp", directive)
 		}
-		if len(ui.WarnCalls) != 0 {
-			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		if got, want := ui.StdOutBuffer.String(), "error\nwarning\ninfo\nverbose\n:4\n"; got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
 		}
+		assertNoLauncherOutput(t, ui)
 	})
 
 	for _, shell := range []string{"bash", "zsh"} {
 		t.Run("completion "+shell, func(t *testing.T) {
 			ui := completionUI(t)
+			writeProjectConfig(t, earlyActingProjectConfig)
 			t.Chdir(t.TempDir())
 			stubPrepare(t)
+			rejectPrompt(t, ui)
 
 			root := buildRootCmd(ui)
 			root.SetArgs([]string{"completion", shell})
@@ -121,9 +153,10 @@ func TestCompletionPreflightIsolation(t *testing.T) {
 			if !strings.Contains(ui.StdOutBuffer.String(), cobra.ShellCompRequestCmd) {
 				t.Error("rendered completion script must reference __complete")
 			}
-			if len(ui.WarnCalls) != 0 {
-				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			if ui.StdErrBuffer.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", ui.StdErrBuffer.String())
 			}
+			assertNoLauncherOutput(t, ui)
 		})
 	}
 }
@@ -358,6 +391,13 @@ func TestCompletionProjectTargets(t *testing.T) {
 	}{
 		{"flag value", []string{"prune", "--purge="}, []string{purgeTestSlug, target}},
 		{"positional target", []string{"prune", "--purge", ""}, []string{purgeTestSlug, target}},
+		{"storage prune flag value", []string{"storage", "prune", "--purge="}, []string{purgeTestSlug, target}},
+		{
+			"storage prune positional target",
+			[]string{"storage", "prune", "--purge", ""},
+			[]string{purgeTestSlug, target},
+		},
+		{"storage prune without purge", []string{"storage", "prune", ""}, nil},
 		{"sandbox remove purge", []string{"sandbox", "remove", "--purge", ""}, []string{purgeTestSlug, target}},
 		{"prune without purge", []string{"prune", ""}, nil},
 		{

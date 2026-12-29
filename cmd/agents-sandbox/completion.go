@@ -58,7 +58,7 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 		case "config provision":
 			cmd.ValidArgsFunction = completeAgentProfiles
 			registerFlagCompletion(cmd, flagTarget, completeDirectoryValue)
-		case "prune":
+		case "prune", "storage prune":
 			registerFlagCompletion(cmd, flagPurge, completeProjectTargets)
 			cmd.ValidArgsFunction = completePruneTarget
 		case "sandbox inspect":
