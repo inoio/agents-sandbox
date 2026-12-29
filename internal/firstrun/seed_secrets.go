@@ -114,11 +114,9 @@ func (run seedRun) offerableSecrets(
 			continue
 		}
 		first[secret.EnvVar] = secret
-		// The project's declaration wins at run time, so a per-slug secret would
-		// be dead; a name declared header-bound refuses a differently scoped reference.
+		// A name declared header-bound refuses a differently scoped reference.
 		_, headerBound := declared.HeaderBound[secret.EnvVar]
-		_, projectOwned := declared.ProjectOwned[secret.EnvVar]
-		if headerBound || projectOwned || declared.AnyHost[secret.EnvVar] {
+		if headerBound || declared.AnyHost[secret.EnvVar] {
 			continue
 		}
 		value := run.hostVariable(secret.EnvVar)
@@ -155,9 +153,9 @@ func createdCredential(secret transfer.MissingSecret, value string) readback.Cre
 // scripts would carry one of its credentials into the sandbox: the settings may
 // have named a new one since the offer.
 func (run seedRun) admitSecrets(
-	decl declarations, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
+	decl declarations, admitted []admittedTransfer,
 ) ([]string, string) {
-	names, refusal := run.addCreatedSecrets(decl.created, admitted, declared)
+	names, refusal := run.addCreatedSecrets(decl.created, admitted)
 	run.hookScripts.credentials = credentialValues(admitted)
 	if run.hookScripts.anyHoldsCredential(decl.scripts) {
 		refusal = "Did not copy the transfer unit: a script it copies holds a credential of your settings, " +
@@ -172,7 +170,7 @@ func (run seedRun) admitSecrets(
 // returns their names, or a refusal when a variable is no longer usable or a
 // binding conflicts.
 func (run seedRun) addCreatedSecrets(
-	created []transfer.MissingSecret, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
+	created []transfer.MissingSecret, admitted []admittedTransfer,
 ) ([]string, string) {
 	if len(admitted) == 0 {
 		return nil, ""
@@ -185,11 +183,6 @@ func (run seedRun) addCreatedSecrets(
 		})
 		if !referenced {
 			continue
-		}
-		if _, projectOwned := declared.ProjectOwned[secret.EnvVar]; projectOwned {
-			return nil, "Did not copy the transfer unit: " + secret.EnvVar +
-				" is declared in the project's env.secret.yaml, which overrides a created secret; declare it for" +
-				" this host there or remove it from the project file."
 		}
 		value := run.hostVariable(secret.EnvVar)
 		if !usableSecretValue(value) {

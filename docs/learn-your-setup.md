@@ -500,6 +500,12 @@ declined offer, and a variable that is unset or holds several lines, fewer than 
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 
+Both strict and heuristic imports refuse a name declared in either project `env.secret.yaml` or legacy `env.secret`,
+even when a user scope already declares it. The import checks those files when the project layer is awaiting approval and
+refuses when either file cannot be checked. Strict import refuses the whole transfer unit; heuristic import leaves the
+affected config file unseeded.
+The check covers a secret value the import would save, not a config that only references such a name.
+
 A setting outside the policy that you take over in the [import summary](#choosing-what-to-import) is recorded, when
 the copy goes ahead, under `learn.safe-key-patterns.<agent>` in the
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). You can also add patterns there
@@ -508,9 +514,9 @@ yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to c
 value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
-A project config can mention a variable the project declares no secret for, such as `{env:NAME}` or `$NAME`. A secret
-the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries the
-real value. The import still saves the secret and warns you, naming the files. If the project should not use it, rename
+When neither project secret file declares a name, a project config can still mention it, such as `{env:NAME}` or `$NAME`.
+A secret the import saves under that name applies to the project config too, so what it sends to the secret's hosts carries
+the real value. The import still saves the secret and warns you, naming the files. If the project should not use it, rename
 or remove the name in those files. Removing the secret from the per-slug `env.secret.yaml` instead leaves the imported
 config with an unresolved placeholder.
 
@@ -761,8 +767,9 @@ If agents-sandbox cannot attribute a secret to a destination, it leaves the secr
 guessing where it is safe to send.
 
 If your project config already defines a secret of the same name (in `.agents-sandbox/env.secret.yaml` or the legacy
-`env.secret`), learn mode does not write it, nor an agent config file that references it: the per-slug config would
-hand the project's secret to every clone of the repository. The report names the way out: move the secret into your
+`env.secret`), learn mode does not write it, even when a user scope declares that name, nor an agent config file that
+references it: the per-slug config would hand the project's secret to every clone of the repository. The report names
+the way out: move the secret into your
 user config with `agents-sandbox config harden` (or by hand, for a legacy `env.secret` entry), then change the agent
 config in a new learning session.
 
