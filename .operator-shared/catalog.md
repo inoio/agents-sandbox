@@ -223,9 +223,6 @@
 - `plans/2026-12-29-pi-strict-transfer.md`
   - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
   - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
-- `plans/2026-12-29-coderabbit-allowance-accounting.md`
-  - Description: CodeRabbit allowance fix: PR-author pool, only review-producing requests charged.
-  - Read If: Changing coderabbit allowance/request logic (`Allowance`, `collectTriggers`).
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.

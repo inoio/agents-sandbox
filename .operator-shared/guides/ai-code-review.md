@@ -118,8 +118,8 @@ line, is not an active rate-limit notice, and neither marker is quoted or fenced
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
 `main`/`release/*`, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
-CodeRabbit checks, and triggers from this account newer than max(head, now-3600s), ignoring code blocks;
-an older trigger stays retryable. Preference is labelled PRs, then oldest
+CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
+CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest
 head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping the label path's filters),
 comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
 `--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
@@ -457,6 +457,24 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
 - The published adaptive Fair Usage bands cover seat-based plans (Essentials/Team/Advanced/Enterprise),
   not OSS. No star-to-limit mapping is published; the evidence and the observed caps are in
   [the CodeRabbit plan research](../research/coderabbit-oss-plan-limits.md).
+
+### Allowance accounting
+
+`coderabbit-allowance` evaluates a PR author's pool (the gh account's own without a PR argument) from
+the last hour's triggers on that author's PRs: any actor's `@coderabbitai review`/`@coderabbitai full review`
+comment outside code or `review-ready` label add. Per PR timeline: a trigger adds a pending request carrying
+the current head; a head move (`committed` takes `sha`, `head_ref_force_pushed` takes `commit_id`) at
+`created_at` or else the commit's `committer.date` (never `author.date`) moves pending requests with a known
+head into a cleared-by-move pool keyed by head; a base move or a head move without a sha drops them; a
+no-review notice clears active pending; a review run for commit C charges the latest request matching C
+(active pending first and discards its remaining pending, else the cleared pool without disturbing active
+pending). A review run is a CodeRabbit review object with a non-empty body or `APPROVED` state, or a reviewed
+summary comment when no review object covers the commit; one run's object and summary count once. A summary
+comment also carrying a notice still evidences its completed review via
+`prreview.CodeRabbitReviewedCommit`: the notice answers the newest active pending request and the review
+charges the latest matching candidate excluding that newest request when another candidate matches. Pending
+requests count at their own timestamps until resolved; charged triggers in `(now-3600s, now]` fill the two
+slots, and a spent verdict names the older blocking trigger and expires one hour after it.
 
 ## CodeRabbit configuration
 

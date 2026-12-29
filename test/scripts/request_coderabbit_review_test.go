@@ -409,7 +409,27 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		}
 	})
 
-	t.Run("ignores triggers from other accounts and quoted triggers in code", func(t *testing.T) {
+	t.Run("counts triggers from other accounts on the author's PR", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
+		h.setComments(42,
+			map[string]any{
+				"user":       map[string]any{"login": "someone-else"},
+				"body":       "@coderabbitai review",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+		)
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "nothing: no PR needs a CodeRabbit review")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("ignores CodeRabbit notices and quoted triggers in code", func(t *testing.T) {
 		t.Parallel()
 		now := time.Now().UTC()
 		h := newCoderabbitSweepHarness(t)
@@ -418,11 +438,6 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			map[string]any{
 				"user":       map[string]any{"login": "coderabbitai[bot]"},
 				"body":       "Already reviewed the last commit. Use `@coderabbitai full review` to rerun.",
-				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
-			},
-			map[string]any{
-				"user":       map[string]any{"login": "someone-else"},
-				"body":       "@coderabbitai review",
 				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
 			},
 			map[string]any{

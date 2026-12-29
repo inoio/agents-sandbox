@@ -26,7 +26,7 @@
 # [bot] login), bases outside main or release/*, review-churn PRs,
 # more than 100 changed files, trivial changes (ci/classify-changes.sh code=false),
 # heads quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
-# default 900), a pending CodeRabbit check, and a trigger from this account newer
+# default 900), a pending CodeRabbit check, and a trigger from any account newer
 # than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
 # head when its review body is non-empty or its state is APPROVED, or its summary
 # comment carries a standalone summarize marker and, inside its risk block, a
@@ -279,7 +279,7 @@ run_pass() {
     if ((now - inflight_seconds > after)); then
       after=$((now - inflight_seconds))
     fi
-    if ! recent="$(jq -n -r --arg login "$login" --argjson after "$after" \
+    if ! recent="$(jq -n -r --argjson after "$after" \
       --slurpfile comments "$tmp/comments.json" --slurpfile events "$tmp/events.json" '
       def outside_code:
         reduce (split("\n")[]) as $line ({fence: null, kept: []};
@@ -290,13 +290,15 @@ run_pass() {
           elif ($line | test("^(    |\t)")) then .
           else .kept += [$line] end)
         | .kept | join("\n") | gsub("`[^`]*`"; "");
+      def not_coderabbit:
+        (. // "" | test("^coderabbitai(\\[bot\\])?$")) | not;
       (($comments[0] // []) | any(.[];
-        ((.user.login // "") == $login)
+        (.user.login | not_coderabbit)
         and ((.body // "") | outside_code | test("@coderabbitai (full )?review"))
         and ((.created_at | fromdateiso8601) > $after)))
       or (($events[0] // []) | any(.[];
         .event == "labeled" and (.label.name // "") == "review-ready"
-        and ((.actor.login // "") == $login)
+        and (.actor.login | not_coderabbit)
         and ((.created_at | fromdateiso8601) > $after)))
     ' 2>"$tmp/jq.err")"; then
       fail "could not inspect PR #$pr activity: $(first_line "$tmp/jq.err")"

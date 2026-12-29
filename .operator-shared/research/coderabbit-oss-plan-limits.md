@@ -96,7 +96,7 @@ There is no table to look up. The documented envelope for a public repository is
 - **IDE:** 1/hour; **CLI:** 3/hour; **PR chat:** 25/hour.
 - **Under 10 stars:** reviews may need a manual trigger.
 
-This repository's applied allowance is **2 reviews per developer per hour** (observed 23 Dec 2026),
+This repository's applied allowance is **2 reviews per PR author per hour** (observed 23 Dec 2026),
 within that band; `scripts/devtool.sh coderabbit-allowance` and `scripts/devtool.sh request-coderabbit` enforce, and
 `scripts/request-coderabbit-review.sh` schedules, against the two-slot rolling window. On 29 Dec 2026 the
 developer was observed to be the PR author, not the requester: a trigger on #1566 (author `Beehtrix`)
