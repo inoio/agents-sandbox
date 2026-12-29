@@ -35,7 +35,7 @@ func (piProfile) ImageSpec() ImageSpec {
 		// The published package is a #!/usr/bin/env node bundle, so pi needs
 		// node at install and runtime; it is the only agent that does.
 		RequiresNode:  true,
-		OwnsToolTree:  false,
+		OwnedToolPaths:  nil,
 		RuntimeLibs:   nil,
 		RunnerCommand: "",
 	}

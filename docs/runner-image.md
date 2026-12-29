@@ -463,9 +463,11 @@ image also bakes a system settings file (under `/opt/agents-sandbox/qwen-code`, 
 binary copy: it clones the pinned release tag into `/opt/agents-sandbox/hermes` and provisions its own Python (and
 Node, for the TUI/web product build) into `/opt/agents-sandbox/hermes-home`, so the tool stage needs no node of its
 own, publishes its launcher into `/opt/agents-sandbox/bin`, and keeps its tree outside `/home/dev` — which the sandbox
-home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnsToolTree`:
-a `COPY --chown=dev:dev` emitted for agents that write into their own installation), because Hermes keeps its
-dependency ledger and bytecode markers there. The launcher the stage publishes is therefore a small shim: it keeps user state in
+home volume covers at runtime — handed to the runner's `dev` user as it is copied in (`ImageSpec.OwnedToolPaths`:
+the runner copies the declared subtrees with `--chown=dev:dev` and `/opt/agents-sandbox/bin` root-owned), because
+Hermes keeps its dependency ledger and bytecode markers there while launcher binaries such as `bin/hermes`,
+`bin/docker`, and `bin/dockerd` stay `root:root`; the helper-ancestor hardening later keeps `/opt/agents-sandbox`
+and `/opt/agents-sandbox/libexec` root-owned. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
 reinstalling its dependencies. All of them resolve their latest version for an unpinned build — opencode, codex, hermes,

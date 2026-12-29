@@ -78,8 +78,8 @@ func TestMistralVibeImageSpec(t *testing.T) {
 			t.Errorf("AgentEnv[%s] = %q, want %q", key, spec.AgentEnv[key], value)
 		}
 	}
-	if spec.RequiresNode || spec.OwnsToolTree {
-		t.Errorf("RequiresNode = %v, OwnsToolTree = %v, want both false", spec.RequiresNode, spec.OwnsToolTree)
+	if spec.RequiresNode || len(spec.OwnedToolPaths) > 0 {
+		t.Errorf("RequiresNode = %v, OwnedToolPaths = %v, want both empty", spec.RequiresNode, spec.OwnedToolPaths)
 	}
 	if len(spec.RuntimeLibs) != 0 || spec.RunnerCommand != "" {
 		t.Errorf("RuntimeLibs = %v, RunnerCommand = %q, want none", spec.RuntimeLibs, spec.RunnerCommand)

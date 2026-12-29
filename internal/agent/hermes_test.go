@@ -47,7 +47,7 @@ func TestHermesImageSpec(t *testing.T) {
 	}
 	// The store must stay outside /home/dev, which the sandbox home volume
 	// covers at runtime; ownership is handed to the runtime user by the
-	// renderer's OwnsToolTree handling, not by the install command.
+	// renderer's OwnedToolPaths handling, not by the install command.
 	for _, want := range []string{
 		"--hermes-home /opt/agents-sandbox/hermes-home",
 		"> /opt/agents-sandbox/bin/hermes",
@@ -129,10 +129,12 @@ func TestHermesAttachCommandQuotesForwardedArgs(t *testing.T) {
 	}
 }
 
-func TestHermesOwnsToolTree(t *testing.T) {
+func TestHermesOwnedToolPaths(t *testing.T) {
 	a, _ := agent.Lookup("hermes")
-	if !a.ImageSpec().OwnsToolTree {
-		t.Error("hermes writes into its installation at runtime, so ImageSpec().OwnsToolTree must be true")
+	got := a.ImageSpec().OwnedToolPaths
+	want := []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes-home"}
+	if !slices.Equal(got, want) {
+		t.Errorf("OwnedToolPaths = %v, want %v", got, want)
 	}
 }
 

@@ -57,7 +57,7 @@ func (codexProfile) ImageSpec() ImageSpec {
 			`tar -xz -C /opt/agents-sandbox/codex && ` +
 			`ln -s ../codex/bin/codex /opt/agents-sandbox/bin/codex`,
 		RequiresNode:  false,
-		OwnsToolTree:  false,
+		OwnedToolPaths:  nil,
 		RuntimeLibs:   nil,
 		RunnerCommand: codexWriteSystemConfig,
 	}

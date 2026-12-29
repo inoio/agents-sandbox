@@ -271,7 +271,7 @@ func TestRenderDockerfileMissingRuntimeLibFailsBuild(t *testing.T) {
 	}
 }
 
-// ownedPathsStubAgent declares OwnsToolTree but installs only a marker tree,
+// ownedPathsStubAgent declares OwnedToolPaths but installs only a marker tree,
 // so the copy-time ownership handover builds and inspects cheaply without the
 // real hermes installer.
 type ownedPathsStubAgent struct{ agent.Agent }
@@ -281,8 +281,8 @@ func (ownedPathsStubAgent) Name() string { return "stub-owned" }
 func (ownedPathsStubAgent) ImageSpec() agent.ImageSpec {
 	return agent.ImageSpec{
 		VersionArg:     "STUB_VERSION",
-		InstallCommand: "mkdir -p /opt/agents-sandbox/stub && touch /opt/agents-sandbox/stub/marker",
-		OwnsToolTree:   true,
+		InstallCommand: "touch /opt/agents-sandbox/bin/stub-marker && mkdir -p /opt/agents-sandbox/stub && touch /opt/agents-sandbox/stub/marker",
+		OwnedToolPaths: []string{"/opt/agents-sandbox/stub"},
 	}
 }
 
@@ -351,6 +351,22 @@ func TestRenderDockerfileOwnsToolTreeOnPreProvidedDevBase(t *testing.T) {
 			}
 			if got := strings.TrimSpace(string(out)); got != "dev:dev" {
 				t.Errorf("owned tool path is %q, want dev:dev", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the root-owned tool bin: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "root:root" {
+				t.Errorf("tool bin is %q, want root:root", got)
+			}
+			out, err = exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%U:%G", "/opt/agents-sandbox/bin/stub-marker").
+				Output()
+			if err != nil {
+				t.Fatalf("stat the root-owned launcher binary: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != "root:root" {
+				t.Errorf("launcher binary is %q, want root:root", got)
 			}
 			if tc.wantGID != "" {
 				out, err := exec.Command("docker", "run", "--rm", tag, "stat", "-c", "%g", "/opt/agents-sandbox/stub").

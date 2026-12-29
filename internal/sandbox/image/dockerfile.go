@@ -516,19 +516,26 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, dockerInjecte
 	return joinBlocks(parts...)
 }
 
-// agentToolTreeCopy copies the agent's tool tree into the runner, setting its
-// owner to the runtime user at copy time when the agent declares owned paths.
-// Handing ownership to the same COPY records it in the single tree layer; a
-// post-copy chown would write a second full copy of the tree. The dev group is
-// guaranteed by devUserBlock for every base, which makes the --chown name
-// resolvable on the production classic builder (it fails on an unresolvable
-// name, unlike BuildKit, which falls back to the user's primary group). Agents
-// that declare no owned paths get the plain, root-owned copy.
+// agentToolTreeCopy copies the agent's tool tree into the runner as root-owned,
+// except the paths the agent declares in ImageSpec.OwnedToolPaths, which are
+// copied --chown=dev:dev. For an agent with owned paths the renderer copies
+// toolBin root-owned and each owned path dev-owned, so launcher binaries stay
+// root-owned while the agent's writable subtrees belong to dev. Each file is
+// read from the agent stage once; no follow-up chown would record a second
+// copy in a layer. The dev group is guaranteed by devUserBlock for every base,
+// which makes the --chown name resolvable on the production classic builder.
+// Agents that declare no owned paths get the plain, root-owned copy.
 func agentToolTreeCopy(a agent.Agent) string {
-	if !a.ImageSpec().OwnsToolTree {
+	owned := a.ImageSpec().OwnedToolPaths
+	if len(owned) == 0 {
 		return fmt.Sprintf("COPY --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
 	}
-	return fmt.Sprintf("COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
+	var block strings.Builder
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", agentStageAlias, toolBin, toolBin)
+	for _, ownedPath := range owned {
+		fmt.Fprintf(&block, "COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, ownedPath, ownedPath)
+	}
+	return block.String()
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the

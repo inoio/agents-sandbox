@@ -1,6 +1,6 @@
 ---
 description: Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `docker` capability token.
-read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the docker source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
+read_if: Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnedToolPaths` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), the docker switch or marker, the Dockerfile-content docker enablement, its explicit-config precedence and the docker source precedence (`viperconfig.EffectiveDockerSource`), the unified dockerfile diagnostics, custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script), the dockerd storage driver (fuse-overlayfs with a vfs fallback), or the rootless engine's build-time prerequisites.
 ---
 
 # Runner image composition and tool-layer caching
@@ -70,14 +70,16 @@ also copies the public certificate, though nothing installs or trusts it there. 
 `docker run` still need the docker CA recipe.
 
 **Tool-tree ownership handover.** A plain `COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`
-preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent whose install self-writes
-at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) sets `ImageSpec.OwnsToolTree`; the
-runner then emits `COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox`, handing the
-whole copied tree (`bin/hermes` included) to `dev`. There is no follow-up `chown`: a chown that rewrites ownership
-on every file records a second full copy of the tree in its layer diff, so the image would carry the tree twice — the
-doubling is a property of the diff, present under every storage driver and in `docker save`/`msb` import alike. The
-invariant is that the agent tool tree appears **once** in the runner image: no step rewrites ownership on the tree after
-the copy.
+preserves the source stage's root ownership, so the runner sets the owner at copy time. An agent that writes into its
+own installation at runtime (Hermes keeps its dependency ledger and bytecode markers in its checkout) lists those paths
+in `ImageSpec.OwnedToolPaths`. The runner copies `/opt/agents-sandbox/bin` root-owned and each owned path with
+`--chown=dev:dev`, so launcher binaries (`bin/hermes`, `bin/docker`, `bin/dockerd`) stay `root:root` and not writable by
+`dev`. An agent declaring owned paths places every non-owned file under `bin`. There is no follow-up recursive `chown`:
+a chown that rewrites ownership on every file records a second full copy of the tree in its layer diff, so the image
+would carry the tree twice — the doubling is a property of the diff, present under every storage driver and in `docker
+save`/`msb` import alike. The invariant is that every tool file appears **once** in the runner image: no step rewrites
+ownership on the tree after the copy. The helper-ancestor block later nonrecursively returns `/opt/agents-sandbox` and
+`/opt/agents-sandbox/libexec` to `root:root`.
 
 `--chown=dev:dev` names the group, so it must always resolve. `devUserBlock` guarantees it for every base by running
 `groupadd -f -g "$USER_GID" dev` before the `dev` user guard: a custom base that pre-creates `dev` without a `dev` user
@@ -85,10 +87,10 @@ group still gets one, and when `USER_GID` is already taken (macOS `dialout`/20) 
 the name still resolves to it. This matters because the production classic builder (`client.ImageBuild`) fails on an
 unresolvable `--chown` group name, where BuildKit silently falls back to the user's primary group. Guaranteeing the group
 adds no custom-base requirement — `shadow-utils` is already one (`docs/runner-image.md`) — and the runtime home-volume
-scripts (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume`) already run `chown -R dev:dev`, which needs the same
-group: a base that pre-creates a `dev` user without a `dev` group already fails first-run prefill/migrate, so guaranteeing
-the group only makes the build and the runtime agree and moves any failure to build time. Agents that do not set
-`OwnsToolTree` get the plain, root-owned copy.
+helper steps (`PrefillVolume`, `CopyVolume` in `internal/sandbox/volume` call `guesthelper.ChownRecursive` with
+`dev:dev`) need the same group: a base that pre-creates a `dev` user without a `dev` group already fails first-run
+prefill/migrate, so guaranteeing the group only makes the build and the runtime agree and moves any failure to build
+time. Agents that declare no `OwnedToolPaths` get the plain, root-owned copy.
 
 ### Pinned versions are rendered into the content
 
