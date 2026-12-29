@@ -142,6 +142,20 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		assertAnchor(t, resolved[0].anchor, triggerAt)
 	})
 
+	t.Run("slot without a target commit falls back without reading check runs", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		slots := []trigger{{at: triggerAt, url: "https://example.test/pull/1"}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+		if len(fake.runCalls) != 0 {
+			t.Fatalf("check-run calls = %v, want none", fake.runCalls)
+		}
+	})
+
 	t.Run("boundaries at trigger and now are accepted", func(t *testing.T) {
 		fake := newSlotFakeGH()
 		fake.runs[commit] = []gh.CheckRun{
@@ -276,6 +290,17 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		assertAnchor(t, resolved[0].anchor, triggerAt)
 	})
 
+	t.Run("pending slot without head or pull request falls back", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		slots := []trigger{{at: triggerAt, url: "pending", pending: true}}
+
+		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+		if err != nil {
+			t.Fatalf("resolveSlotAnchors: %v", err)
+		}
+		assertAnchor(t, resolved[0].anchor, triggerAt)
+	})
+
 	t.Run("reads and caches the PR head", func(t *testing.T) {
 		fake := newSlotFakeGH()
 		fake.heads[7] = head
@@ -390,6 +415,23 @@ func TestResolveSlotAnchorsErrors(t *testing.T) {
 
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("pending pull request without a head commit", func(t *testing.T) {
+		fake := newSlotFakeGH()
+		fake.heads[8] = "   "
+		slots := []trigger{{
+			at:          triggerAt,
+			url:         "trigger",
+			pullRequest: 8,
+			pending:     true,
+		}}
+
+		_, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
+
+		if err == nil || !strings.Contains(err.Error(), "pull request #8 has no head commit") {
+			t.Fatalf("err = %v, want missing head commit", err)
 		}
 	})
 }
