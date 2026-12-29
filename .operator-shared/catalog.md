@@ -39,8 +39,8 @@
   - Description: How each agent opens a host link from the VM, the OSC 8 wrinkle, and the network-free opener transport.
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
-  - Description: The review reference: accepted sources, request order and budget, records and freshness, the enqueue gate, rounds, behaviour-flip review rules, CodeRabbit config.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a round (`scripts/wait-for-review.sh`); timing `request-coderabbit-review.sh`; `pr-review-state.sh`'s columns; reviewing a behaviour flip.
+  - Description: The review reference: accepted sources, request budget, records/freshness, enqueue gate, rounds, behaviour-flip rules, CodeRabbit config.
+  - Read If: Review before a PR; request order, accepted sources, record freshness, enqueue refusal (`scripts/pr-review-gate.sh`); reviewer/CodeRabbit setup; rounds (`scripts/wait-for-review.sh`); `request-coderabbit-review.sh` timing; `pr-review-state.sh`; behaviour-flip review.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -54,8 +54,8 @@
   - Description: Running x/tools `deadcode` to find production code only tests keep alive, and why staticcheck U1000 cannot.
   - Read If: Auditing dead/unreferenced production code or an unwired seam; for the gate read `specs/ci/quality-gates.md`.
 - `guides/dev-environment.md`
-  - Description: Dev-VM CLI tools, `GOCACHE` placement, the pinned microsandbox runtime-source checkout, Operator preamble pinning, skill shadowing, the msb suite path, CA trust, and standing environment limits.
-  - Read If: Choosing a CLI tool; reading the microsandbox Rust runtime rather than the Go SDK; running `make test-msb`; inspecting docs in a container; a loaded skill that looks short (user-level shadowing); an SSH, CI, Docker-auth, catalog-ancestor, or mutation-OOM limit.
+  - Description: Dev-VM CLI tools, `GOCACHE`, runtime-source checkout, Operator preamble pinning, skill shadowing, msb suite path, CA trust, environment limits.
+  - Read If: Choosing a CLI tool; reading the microsandbox Rust runtime; running `make test-msb`; inspecting docs in a container; a short loaded skill (user-level shadowing); an SSH, CI, Docker-auth, catalog-ancestor or mutation-OOM limit.
 - `guides/github-workflow.md`
   - Description: GitHub work: issues, triage labels, commit curation, merge-queue landing, stacks, bot PRs, changelog fragments.
   - Read If: Creating/reading/labeling issues; opening or merging a PR; a bot PR with no checks; naming a changelog fragment.
@@ -85,7 +85,7 @@
   - Read If: Changing `BuildSecretsFromSpecs`, `AllowPlaceholderFor`, or placeholder passthrough; a request reaching an upstream with `$MSB_...`; the retired `allow-placeholder-for` key.
 - `guides/shell-portability.md`
   - Description: Why the bash scripts must stay bash-3.2/BSD-portable on macOS: the tool survey, the `ci/check-shell-portability.sh` rule list, the judgement rules, and allow markers.
-  - Read If: Writing or reviewing a `*.sh` script (`timeout`, `sed -i`, `stat -c`, `grep -P`, `date -d`, `mapfile`, `local -A`, `EPOCHSECONDS`); a `make shell-portability` or `make shellcheck` finding; a macOS portability review round; adding a checker rule or a `portability:allow` marker.
+  - Read If: Writing or reviewing a `*.sh` script (`timeout`, `sed -i`, `stat -c`, `grep -P`, `date -d`, `mapfile`, `local -A`, `EPOCHSECONDS`); a `make shell-portability` or `make shellcheck` finding; a macOS portability round; adding a checker rule or `portability:allow` marker.
 - `guides/test-and-check-performance.md`
   - Description: Where test wall time goes, how the build cache keys variants, which targets compile what, and how to diagnose a slow run.
   - Read If: Speeding up `make test`/`make check`; adding a test seam; changing a target's tags or `GOCACHE`; reading per-target timing.
@@ -147,7 +147,7 @@
 
 - `specs/onboarding/`
   - Description: First run and learn mode: `onboarding.md`, `learn-mode.md`, and the learn-mode subspecs (observation, read-back, findings/apply, after-run, config harden, transfer).
-  - Read If: Working on `firstrun`, the first-run menu, host-config seeding, doctor/Get started docs; the after-run analyser, `--learn`/`config learn`, observation/read-back, learned policies, or a crashed learning session.
+  - Read If: Working on `firstrun`, first-run menu, host-config seeding, doctor/Get started docs; after-run analyser, `--learn`/`config learn`, observation/read-back, learned policies, or a crashed session.
 
 #### `specs/release/` - Release branching, assets, self-upgrade, darwin cross-build
 
@@ -165,31 +165,31 @@
 
 - `specs/runner-image/`
   - Description: Runner image build, composition, docker engine, CA trust helper, login-shell PATH.
-  - Read If: Builder choice/fallback, image caching/`--rebuild`, post-msb cache refresh, Dockerfile stages, `agents-sandbox-guest` stage/verbs/exits/`guesthelper`, in-VM engine, final-stage library checks, CA trust/interception, PATH/login-shell.
+  - Read If: Builder choice/fallback, image caching/`--rebuild`, post-msb cache refresh, Dockerfile stages, `agents-sandbox-guest` verbs/exits/`guesthelper`, in-VM engine, final-stage library checks, CA trust/interception, PATH/login-shell.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
 - `specs/state/`
   - Description: State contracts: `state-model.md`, `upgrade-state.md`, `upgrade-window.md`.
-  - Read If: Launcher state shape or locking; `internal/atomicwrite`; the upgrade prompt or `--agent-version`; whether a state migration can be deleted.
+  - Read If: Launcher state shape or locking; `internal/atomicwrite`; upgrade prompt or `--agent-version`; whether a state migration can be deleted.
 
 #### `specs/testing/` - Test coverage, isolation, and harness smoke tests
 
 - `specs/testing/`
   - Description: Test contracts: coverage, isolation, hermetic envelope, shell harnesses, release surface, run lock, `msb/` smoke tests and journeys.
-  - Read If: What to test or a codecov failure; test isolation/hermetic runs; msb test failing on reused `AGENTS_SANDBOX_MSB_TEST_HOME` after SDK bump; `make test-msb`, broken journey, reused smoke root volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
+  - Read If: What to test or codecov failure; test isolation/hermetic runs; msb failing on reused `AGENTS_SANDBOX_MSB_TEST_HOME` after SDK bump; `make test-msb`, broken journey, reused smoke root volume sweep or `AGENTS_SANDBOX_MSB_DISK_BUDGET`.
 
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
 - `specs/vm/`
   - Description: Per-VM contracts: lifecycle, detached jobs, host environment, idle timeout, live-mount read-back, reconfig, reaper, startup hooks, startup keepalive, workspace bind.
-  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; a VM idling out during ensure-vm/setup/handoff or the `Touch` keeper; host env defaults; reconfig; the reaper; startup hooks; the `/workspace` bind permissions.
+  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; a VM idling out during ensure-vm/setup/handoff or the `Touch` keeper; host env defaults; reconfig; reaper; startup hooks; `/workspace` bind permissions.
 
 #### `specs/volumes/` - Home volume recovery/decoupling and volume commands
 
 - `specs/volumes/`
   - Description: Volumes: `home-volume-recovery.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
-  - Read If: Home-volume resolution or a duplicate/orphan; a prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or whether to retry a runtime error; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or disk compaction.
+  - Read If: Home-volume resolution or a duplicate/orphan; a prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or retrying a runtime error; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or compaction.
 
 #### `specs/worktrees/` - The `/workspace` bind rule
 
@@ -209,20 +209,23 @@
   - Description: TDD plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, verification.
   - Read If: Docker buildx/compose work; `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
 - `plans/2026-12-25-codex-strict-transfer.md`
-  - Description: Plan for codex's strict transfer policy and provider credential: decisions, path table, steps.
+  - Description: Plan for codex strict transfer: provider credentials, path table and PR steps.
   - Read If: #1405 or #873 for codex: transfer policy, `env_key`, TOML transfer, no codex write-back; next harness.
 - `plans/2026-12-25-strict-default-readiness.md`
   - Description: Hub for making learn mode and the strict config transfer the default: criterion, save and import strands, issue order.
-  - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode` or `strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.
+  - Read If: Working on #1227, #1459, #1461 or the host import; defaulting `learn-mode`/`strict-config-transfer`; switching `provision-host-config` off; choosing the next learn PR.
 - `plans/2026-12-26-per-setting-selection.md`
   - Description: Design for choosing per setting what the strict import takes over: dialog, classification, network rules, remaining steps.
   - Read If: Working on #1458; classifying a `policyRow`; the import summary; a Dockerfile offer for an imported program; blocked hosts as `egress-deny`.
 - `plans/2026-12-28-save-selection.md`
   - Description: Common save model for opencode2, claude-code and codex with its decisions and PR cut (#1459).
   - Read If: Working on #1459; `transfer.WriteBack`, `CompareMode`, `strictManagedConfigFindings` or the exit prompt's config save; a codex `WriteBackPolicy`.
+- `plans/2026-12-29-pi-strict-transfer.md`
+  - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
+  - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
-  - Read If: Adding a learn-mode or transfer journey; changing a learn-mode flow.
+  - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
 - `plans/2026-12-28-group-shared-env-secrets.md`, `plans/2026-12-28-group-shared-env-secrets-plan.md`
   - Description: Slice 1 (#1554): group discovery, boundaries, staging helper, shared env/secrets.
   - Read If: Group env/secrets, `WorkspaceRoot`, `ScopeGroup`, `ConfigScopesWithGroups`, bare/anchor rules.
@@ -246,7 +249,7 @@
   - Read If: Evaluating Greptile terms or replacing a reviewer; choosing an AI reviewer; for the adopted setup read `guides/ai-code-review.md`.
 - `research/learn-mode-design-review.md`
   - Description: Design review of learn mode and strict config-transfer boundary after #1173/#1174: value, size, complexity, simpler delivery.
-  - Read If: Next learn-mode increment or 0.9.0-beta; #1173 vs #1174; `readback`, `analyser`, `learn`, first-run seed, `channel`, `configmerge`, `modelsdev`, `keypattern`, `learnpatterns`; why learn mode is large or gated.
+  - Read If: Learn-mode increment or 0.9.0-beta; #1173 vs #1174; first-run seed; `readback`, `analyser`, `learn`, `channel`, `configmerge`, `modelsdev`, `keypattern`, `learnpatterns`; why it is large or gated.
 - `research/microsandbox-dns-host-change.md`
   - Description: Root cause of #1102 (a running sandbox loses DNS after a host network change) and the 0.8.5 upstream fix.
   - Read If: Triaging #1102 or a DNS-loss report; deciding whether the launcher can fix pinning; revisiting the runtime pin.
