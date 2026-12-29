@@ -78,8 +78,11 @@ and the reviewed MCP and plugin additions below still ask. The remaining compare
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
 Write-back asks once for the candidate it will save, naming all consented changes with policy-authorized
-non-secret literals. The decision covers the per-slug effect on other clones. The question also appears under
-`Save all`, defaults to skip, and does not render raw candidate contents. Unchanged settings do not prompt.
+non-secret literals. The existing whole-candidate question lists each changed setting with import's redacted line:
+it shows a value only when it can show it whole and safely, and notes stored credentials. A credential's host appears only
+when it passes the same printable and secret checks; the credential value is never shown. The decision covers the per-slug
+effect on other clones. Under `Save all`, the question still appears when consent is needed and defaults to skip.
+Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -154,7 +157,8 @@ structural and secrecy checks.
   fields, `models` entries under a baselined provider, `compaction`, `snapshot`) is a leaf the policy admits by
   type and domain and writes back unconfirmed: none of them redirects data, runs code, or widens access. A
   change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
-  below. An addition a consent covers is admitted.
+  below. An addition a consent covers is admitted. Choosing a subset of parts does not bypass these whole-unit
+  refusals.
 - **Unreviewed settings.** A path no row reviews and no user pattern covers does not refuse the write-back. It is set
   aside at its topmost path without reading what is below it, so its content is never copied, and the managed file keeps
   its own. A table that only held such settings goes with them. One whose value differs from the baseline is named in a warning; a segment that is no plain name, reads as a
@@ -193,9 +197,10 @@ structural and secrecy checks.
   names its known, checked host. The
   finding names these in one question it asks even under `Save all`. It also names each reviewed integration the write
   will add, as specified below.
-- **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
-  managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
-  one leaf. A change is written only while the snippets, merged as provisioning merges them, still hold what the
+- **Write.** Only the leaves the session added or changed in a selected part of the managed file are written, into the
+  per-slug managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. With no
+  selection, every eligible changed part is selected. An array is one leaf. A change is written only while the snippets,
+  merged as provisioning merges them, still hold what the
   baseline records at its path, absence included: no plain value above it that the baseline lacks, and the same for
   the other spelling the write would remove. Otherwise it is reported by path and left out, so nothing set or removed
   since the session started is discarded. The MCP group is exempt: it is added only to an empty slot
@@ -463,13 +468,14 @@ restricts, loosens or runs a program, each but the first with a short reason. Th
 
 ### Parts of a config
 
-A part is what the import summary takes over or leaves out as a whole, the smallest piece that is valid
-alone (`setting_part.go`). The rows divide a file: a table with rows below it is divided further, anything else is one
-part at its reviewed path or its topmost unreviewed one. Rows state the exceptions:
+A part is the smallest piece of a config that is valid alone. Import takes it over or leaves it out as a whole; write-back
+can select it as a whole (`setting_part.go`). The rows divide a file: a table with rows below it is divided further,
+anything else is one part at its reviewed path or its topmost unreviewed one. Rows state the exceptions:
 
 - A provider's entry is one part, unreviewed options included. claude-code's API key, auth token and base URL are one
   part, since a key left without its base URL would be scoped to Anthropic's host.
-- An MCP server's entry is one part, also where the walk refuses the whole table above it (claude-code's `mcpServers`).
+- An MCP server's entry is one import part, also where the walk refuses the whole table above it (claude-code's
+  `mcpServers`). opencode2's complete `mcp` group is one save part.
 - opencode2's `permission` and `permissions` are one part each, because the last matching rule wins. A block inside
   `agent` belongs to the part `agent`, which is unreviewed as a whole.
 

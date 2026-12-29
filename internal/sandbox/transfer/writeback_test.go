@@ -30,6 +30,13 @@ func writeBackOfUnit(t *testing.T, baseline string, files []UnitFile, userPatter
 func writeBackDeclaring(
 	t *testing.T, baseline string, files []UnitFile, declared map[string][]string, userPatterns ...string,
 ) WriteBackResult {
+	return writeBackDeclaringSelection(t, baseline, files, declared, nil, userPatterns...)
+}
+
+func writeBackDeclaringSelection(
+	t *testing.T, baseline string, files []UnitFile, declared map[string][]string,
+	selectedParts *WriteBackSelection, userPatterns ...string,
+) WriteBackResult {
 	t.Helper()
 	policy, ok := WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
@@ -39,8 +46,157 @@ func writeBackDeclaring(
 	return WriteBack(WriteBackRequest{
 		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), userPatternSet),
 		Files: files, UserPatterns: userPatternSet,
-		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared), SelectedParts: selectedParts,
 	})
+}
+
+func writeBackSelecting(t *testing.T, baseline, candidate string, selectedParts *WriteBackSelection) WriteBackResult {
+	t.Helper()
+	return writeBackDeclaringSelection(t, baseline,
+		[]UnitFile{{Path: unitJSONC, Content: []byte(candidate)}}, nil, selectedParts)
+}
+
+func TestWriteBackSelectionKeepsOnlyChosenParts(t *testing.T) {
+	t.Parallel()
+	candidate := `{"compaction":{"auto":true},"snapshot":true}`
+	compaction := PartSelection{Paths: [][]string{{"compaction", "auto"}}}
+	snapshot := PartSelection{Paths: [][]string{{"snapshot"}}}
+	for _, test := range []struct {
+		name      string
+		selection *WriteBackSelection
+		want      [][]string
+	}{
+		{name: "all by default", selection: nil, want: [][]string{{"compaction", "auto"}, {"snapshot"}}},
+		{
+			name: "both chosen", selection: &WriteBackSelection{Parts: []PartSelection{compaction, snapshot}},
+			want: [][]string{{"compaction", "auto"}, {"snapshot"}},
+		},
+		{
+			name: "only compaction", selection: &WriteBackSelection{Parts: []PartSelection{compaction}},
+			want: [][]string{{"compaction", "auto"}},
+		},
+		{
+			name: "only snapshot", selection: &WriteBackSelection{Parts: []PartSelection{snapshot}},
+			want: [][]string{{"snapshot"}},
+		},
+		{name: "none", selection: &WriteBackSelection{}, want: [][]string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackSelecting(t, `{}`, candidate, test.selection)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, test.want, result.Changes)
+			settings := result.SettingsFor(result.Changes)
+			require.Len(t, settings, len(test.want))
+			for index, path := range test.want {
+				require.Equal(t, [][]string{path}, settings[index].Paths)
+			}
+		})
+	}
+}
+
+func TestWriteBackSelectionDoesNotBypassAChangedFixedSetting(t *testing.T) {
+	t.Parallel()
+	result := writeBackSelecting(t,
+		`{"share":"manual"}`,
+		`{"share":"auto","compaction":{"auto":true}}`,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"compaction", "auto"}}}}},
+	)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+}
+
+func TestWriteBackSelectionTreatsOpenCode2MCPAsOnePart(t *testing.T) {
+	t.Parallel()
+	candidate := `{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`
+	result := writeBackSelecting(t, `{}`, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"mcp"}}}}})
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"mcp"}}, result.Changes)
+	settings := result.SettingsFor(result.Changes)
+	require.Len(t, settings, 1)
+	require.Equal(t, [][]string{{"mcp"}}, settings[0].Paths)
+	require.Equal(t, EffectHarmless, settings[0].Effect)
+
+	importPartSelection := writeBackSelecting(t, `{}`, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"mcp", "context7"}}}}})
+	require.Empty(t, importPartSelection.Changes, "save selection does not split the MCP group into import parts")
+}
+
+func TestWriteBackSettingsUseImportRedaction(t *testing.T) {
+	t.Parallel()
+	const secret = "sk-ant-unique-never-display-123456"
+	result := writeBackOf(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"`+secret+`"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	settings := result.SettingsFor(result.Changes)
+	require.Len(t, settings, 1)
+	require.Equal(t, "provider.anthropic", settings[0].Name)
+	require.Contains(
+		t,
+		settings[0].Secrets,
+		HeaderSecret{Path: []string{"provider", "anthropic", "options", "apiKey"}, Host: "api.anthropic.com"},
+	)
+	require.NotContains(t, settings[0].Shown+settings[0].Value, secret)
+	require.Empty(t, settings[0].Value, "write-back lines do not retain show-on-request values")
+	require.Zero(t, settings[0].Line, "the save line has no source line number")
+}
+
+func TestWriteBackSettingsExcludeSecretsOutsideWrittenChanges(t *testing.T) {
+	t.Parallel()
+	const secret = "zqxwvutsrqp"
+	baseline := `{"provider":{"p":{"options":{"apiKey":"` + secret +
+		`","baseURL":"https://api.example.com"}}}}`
+	candidate := `{"provider":{"p":{"options":{"apiKey":"` + secret +
+		`","baseURL":"https://api.example.com"},"models":{"m":{"name":"Model"}}}}}`
+	result := writeBackOf(t, baseline, candidate)
+
+	require.Empty(t, result.Refusals)
+	settings := result.SettingsFor(result.Changes)
+	require.Len(t, settings, 1)
+	require.Equal(t, "provider.p", settings[0].Name)
+	require.Empty(t, settings[0].Secrets, "an unchanged key is not stored with the model change")
+}
+
+func TestWriteBackSettingsListOnlyChangedParts(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"snapshot":false}`,
+		`{"snapshot":false,"compaction":{"auto":true}}`,
+	)
+
+	require.Equal(t, [][]string{{"compaction", "auto"}}, result.Changes)
+	require.Equal(t, []string{"compaction.auto"}, []string{result.Settings[0].Name})
+}
+
+func TestWriteBackSettingsListOnlyChangedPathsOfAJointPart(t *testing.T) {
+	t.Parallel()
+	const baseURL = "https://llm.example.com"
+	policy, ok := WriteBackPolicyFor("claude-code")
+	require.True(t, ok)
+	candidate := `{"env":{"ANTHROPIC_API_KEY":"keyvalue","ANTHROPIC_BASE_URL":"` + baseURL + `"}}`
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(candidate), 1<<20)
+	require.NoError(t, err)
+	files := []UnitFile{{Path: claudeSettingsPath, Content: []byte(candidate)}}
+	parts := writeBackParts(policy, document)
+
+	apiKey := writeBackSettingLines(policy, document, UnitWalk{}, files, parts,
+		[][]string{{"env", "ANTHROPIC_API_KEY"}})
+	require.Len(t, apiKey, 1)
+	require.Equal(t, [][]string{{"env", "ANTHROPIC_API_KEY"}}, apiKey[0].Paths)
+	require.Equal(t, "env.ANTHROPIC_API_KEY", apiKey[0].Name)
+	require.Equal(t, "text", apiKey[0].Shown)
+	require.Equal(t, EffectHarmless, apiKey[0].Effect)
+
+	base := writeBackSettingLines(policy, document, UnitWalk{}, files, parts,
+		[][]string{{"env", "ANTHROPIC_BASE_URL"}})
+	require.Len(t, base, 1)
+	require.Equal(t, [][]string{{"env", "ANTHROPIC_BASE_URL"}}, base[0].Paths)
+	require.Equal(t, "env.ANTHROPIC_BASE_URL", base[0].Name)
+	require.Equal(t, baseURL, base[0].Shown)
+	require.Equal(t, EffectUndecided, base[0].Effect)
 }
 
 func TestAppendUniqueConsent(t *testing.T) {

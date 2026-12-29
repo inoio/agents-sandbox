@@ -50,13 +50,18 @@ type ManagedConfigFacts struct {
 	// BaselineHeld are the path digests the user patterns held in the
 	// provisioned config; the session may not remove one.
 	BaselineHeld []string
+	// SelectedParts limits a strict write-back to these setting parts. Nil
+	// keeps every eligible change.
+	//exhaustruct:optional
+	SelectedParts *transfer.WriteBackSelection
 	// ProvisionHostConfig is whether provisioning copies the agent's host
 	// config files into the VM.
 	ProvisionHostConfig bool
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
-// config file, whose single write is the sanitized managed config. The static
+// config file, whose single write is the sanitized managed config. A strict
+// write-back may limit that write to selected setting parts. The static
 // credentials' values are replaced by PlaceholderFor(EnvVar) in the content and
 // never appear in the finding. Substitution is per-file (only the file's own
 // credentials are replaced, so no ${ENVVAR} placeholder is introduced without a
