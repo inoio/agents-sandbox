@@ -180,7 +180,7 @@ Scenario: later-config-learn
   # check
   And the learn artefact is deleted
   # check
-  And the per-slug scope holds no learned credential
+  And the credential value is absent from every config scope
   # check
   And the per-slug scope holds no managed agent config
   # check
@@ -528,6 +528,39 @@ Scenario: strict-claude-save
   # check
   And the VM's new home has no old-home sentinel and holds the saved model and effort level
   When the user quits the harness and the launcher exits 0
+```
+
+## review-and-save
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the Review-and-save journey offers claude-code's settings write-back and login-key proposal; only claude-code has both proposals to review (#1542)
+
+```gherkin
+Scenario: review-and-save
+  Given the journey runs on a project of its own (reviewsave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  And the harness's login store holds a plain-text API key
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user runs /model claude-opus-5-5
+  And the user runs /effort high
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Review and save
+  And the user accepts the proposal to save the changed settings and declines the proposal to move the login key into a secret
+  # check
+  Then the per-slug managed settings hold the model and its effort level
+  # check
+  And the credential value is absent from every config scope
 ```
 
 ## strict-codex-seed

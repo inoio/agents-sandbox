@@ -2,10 +2,12 @@ package journeys
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -71,7 +73,8 @@ func TestStepAssertScopeExcludesHostLoginStore(t *testing.T) {
 
 func TestStepAssertNoLearnedCredential(t *testing.T) {
 	c := upgradeContext(t, opencode2AgentName, opencode2Harness)
-	if err := StepAssertNoLearnedCredential().Run(c); err != nil {
+	step := StepAssertNoLearnedCredential(stubProviderAPIKey)
+	if err := step.Run(c); err != nil {
 		t.Errorf("a missing env.secret.yaml: %v", err)
 	}
 	dir, err := journeyScopeDir(c)
@@ -80,16 +83,16 @@ func TestStepAssertNoLearnedCredential(t *testing.T) {
 	}
 	secretFile := filepath.Join(dir, "env.secret.yaml")
 	writeTestFile(t, secretFile, "OTHER:\n  value: v\n  host: h.example\n")
-	if err := StepAssertNoLearnedCredential().Run(c); err != nil {
+	if err := step.Run(c); err != nil {
 		t.Errorf("another credential only: %v", err)
 	}
 	writeTestFile(t, secretFile, stubCredentialEnvVar+":\n  value: v\n  host: h.example\n")
-	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+	if err := step.Run(c); err == nil ||
 		!strings.Contains(err.Error(), "declares "+stubCredentialEnvVar) {
 		t.Errorf("the learned credential: %v", err)
 	}
 	writeTestFile(t, secretFile, stubCredentialEnvVar+": [\n")
-	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+	if err := step.Run(c); err == nil ||
 		!strings.Contains(err.Error(), "decode") || errors.Unwrap(err) == nil {
 		t.Errorf("a malformed secret file: %v", err)
 	}
@@ -99,12 +102,12 @@ func TestStepAssertNoLearnedCredential(t *testing.T) {
 	if err := os.MkdirAll(secretFile, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := StepAssertNoLearnedCredential().Run(c); err == nil ||
+	if err := step.Run(c); err == nil ||
 		!strings.Contains(err.Error(), "read") || errors.Unwrap(err) == nil {
 		t.Errorf("an unreadable secret file: %v", err)
 	}
 	noFacts := &Context{TB: t, Root: c.Root, Agent: opencode2AgentName, Harness: Harness{}, Home: c.Home}
-	if err := StepAssertNoLearnedCredential().Run(noFacts); err == nil ||
+	if err := step.Run(noFacts); err == nil ||
 		!strings.Contains(err.Error(), "learn facts") {
 		t.Errorf("without learn facts: %v", err)
 	}
@@ -112,9 +115,131 @@ func TestStepAssertNoLearnedCredential(t *testing.T) {
 		TB: t, Root: t.TempDir(), Agent: opencode2AgentName, Harness: opencode2Harness, Home: t.TempDir(),
 	}
 	_, cause := journeyScopeDir(noProject)
-	err = StepAssertNoLearnedCredential().Run(noProject)
+	err = step.Run(noProject)
 	if cause == nil || err == nil || err.Error() != cause.Error() {
 		t.Errorf("a missing project: %v, want %v", err, cause)
+	}
+}
+
+func TestStepAssertNoLearnedCredentialRejectsDeclinedValueFromEveryConfigScope(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		kind configpaths.ScopeKind
+	}{
+		{name: "generic user", kind: configpaths.ScopeGenericUser},
+		{name: "per-slug user", kind: configpaths.ScopePerSlugUser},
+		{name: "project", kind: configpaths.ScopeProject},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := upgradeContext(t, claudeCodeAgentName, claudeCodeHarness)
+			perSlugDir, err := journeyScopeDir(c)
+			if err != nil {
+				t.Fatalf("journeyScopeDir: %v", err)
+			}
+			scopeDir := map[configpaths.ScopeKind]string{
+				configpaths.ScopeGenericUser: filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
+				configpaths.ScopePerSlugUser: perSlugDir,
+				configpaths.ScopeProject:     filepath.Join(c.LaunchDirectory(), configpaths.ProjectConfigDir),
+			}[test.kind]
+			if scopeDir == "" {
+				t.Fatalf("no directory for config scope %s", test.name)
+			}
+			writeTestFile(t, filepath.Join(scopeDir, "alternate-credential.json"),
+				`{"OTHER_API_KEY":"`+exposedLoginKeyValue+`"}`)
+
+			err = StepAssertNoLearnedCredential(exposedLoginKeyValue).Run(c)
+			if err == nil {
+				t.Fatal("the declined credential in another config file was not rejected")
+			}
+			if strings.Contains(err.Error(), exposedLoginKeyValue) {
+				t.Fatal("the assertion error exposed the declined credential value")
+			}
+		})
+	}
+}
+
+func TestAssertCredentialValueAbsentRejectsAnEmptyValue(t *testing.T) {
+	if err := assertCredentialValueAbsent(nil, ""); err == nil {
+		t.Fatal("an empty credential value was accepted")
+	}
+}
+
+func TestAssertCredentialValueAbsentReportsScopeInspectionErrors(t *testing.T) {
+	dirWithTooLongComponent := filepath.Join(t.TempDir(), strings.Repeat("x", 300))
+	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: dirWithTooLongComponent,
+	}}, "unmatched")
+	if !errors.Is(err, syscall.ENAMETOOLONG) || !strings.Contains(err.Error(), "inspect config scope") {
+		t.Fatalf("err = %v, want the wrapped inspection error", err)
+	}
+
+	nonDirectory := filepath.Join(t.TempDir(), "scope")
+	writeTestFile(t, nonDirectory, "not a directory")
+	err = assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: nonDirectory,
+	}}, "unmatched")
+	if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatal("a file used as a config scope was accepted")
+	}
+}
+
+func TestAssertCredentialValueAbsentReportsWalkErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	writeTestFile(t, file, "{}")
+	originalWalk := walkCredentialScopeFiles
+	walkCredentialScopeFiles = func(root string, walkFn fs.WalkDirFunc) error {
+		return walkFn(file, nil, fs.ErrPermission)
+	}
+	t.Cleanup(func() { walkCredentialScopeFiles = originalWalk })
+
+	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: dir,
+	}}, "unmatched")
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatal("a failed config-scope walk was accepted")
+	}
+}
+
+func TestAssertCredentialValueAbsentReportsFileInspectionErrors(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "missing"), filepath.Join(dir, "broken-link")); err != nil {
+		t.Fatal(err)
+	}
+	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: dir,
+	}}, "unmatched")
+	if err == nil {
+		t.Fatal("a file that cannot be inspected was accepted")
+	}
+}
+
+func TestAssertCredentialValueAbsentSkipsDirectories(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: dir,
+	}}, "unmatched"); err != nil {
+		t.Fatalf("a nested directory without the credential: %v", err)
+	}
+}
+
+func TestAssertCredentialValueAbsentReportsFileReadErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "settings.json"), "{}")
+	originalRead := readCredentialScopeFile
+	readCredentialScopeFile = func(string) ([]byte, error) {
+		return nil, fs.ErrPermission
+	}
+	t.Cleanup(func() { readCredentialScopeFile = originalRead })
+
+	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
+		Kind: configpaths.ScopeGenericUser, Dir: dir,
+	}}, "unmatched")
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatal("an unreadable config file was accepted")
 	}
 }
 

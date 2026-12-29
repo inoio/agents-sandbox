@@ -27,7 +27,7 @@ var laterConfigLearnJourney = Journey{
 		When(StepChooseExit(exitDiscardKey)),
 		Then(StepAssertSessionCleared()),
 		And(StepAssertLearnArtefactGone()),
-		And(StepAssertNoLearnedCredential()),
+		And(StepAssertNoLearnedCredential(stubProviderAPIKey)),
 		And(StepAssertNoStrictManagedConfig()),
 		And(StepAssertScopeUnchanged()),
 		When(StepLaunchCommand("config", "learn")),

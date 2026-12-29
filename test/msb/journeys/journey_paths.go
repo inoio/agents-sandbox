@@ -77,6 +77,34 @@ func journeyScopeDir(c *Context) (string, error) {
 	return filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName, identity.RepoSlug), nil
 }
 
+// journeyConfigPaths overrides the paths ConfigScopes reads for one isolated
+// journey, while delegating the rest of ConfigPaths to the real resolver.
+type journeyConfigPaths struct {
+	configpaths.ConfigPaths
+
+	userConfigDir    string
+	projectConfigDir string
+}
+
+func (paths journeyConfigPaths) UserConfigDir() string { return paths.userConfigDir }
+
+func (paths journeyConfigPaths) UserSlugConfigDir(slug string) string {
+	return filepath.Join(paths.userConfigDir, slug)
+}
+
+func (paths journeyConfigPaths) ProjectConfigDir() string { return paths.projectConfigDir }
+
+// journeyConfigScopes returns the launcher's scope chain, rooted at the
+// journey's isolated config home and active project directory.
+func journeyConfigScopes(c *Context, repoSlug string) []configpaths.ConfigScope {
+	paths := journeyConfigPaths{
+		ConfigPaths:      configpaths.NewRealConfigPaths(),
+		userConfigDir:    filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
+		projectConfigDir: filepath.Join(c.LaunchDirectory(), configpaths.ProjectConfigDir),
+	}
+	return configpaths.ConfigScopes(paths, repoSlug)
+}
+
 // journeyStateFile is the project's state file under the isolated XDG state dir,
 // keyed by the checkout slug and agent.
 func journeyStateFile(c *Context) (string, error) {

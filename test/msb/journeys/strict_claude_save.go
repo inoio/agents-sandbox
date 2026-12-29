@@ -52,6 +52,16 @@ var strictClaudeSaveJourney = Journey{
 	},
 }
 
+// clearedLineTerminal empties the input line before each write. A retyped slash
+// command appended to its first, late-echoed copy is an unknown command.
+type clearedLineTerminal struct{ echoTerminal }
+
+func (terminal clearedLineTerminal) Write(input []byte) error {
+	return terminal.echoTerminal.Write(append([]byte(clearInputLineKey), input...))
+}
+
+const clearInputLineKey = "\x15" // Ctrl-U
+
 // StepRunClaudeCommand types a slash command and waits until claude-code's
 // settings in the VM hold saved, which also shows that the command ran.
 func StepRunClaudeCommand(command, saved string) Step {
@@ -60,7 +70,12 @@ func StepRunClaudeCommand(command, saved string) Step {
 		if err != nil {
 			return err
 		}
-		if err := typeUntilEchoed(ses, command, promptTypeAttempts, scaled(promptEchoWait)); err != nil {
+		if err := typeUntilEchoed(
+			clearedLineTerminal{ses},
+			command,
+			promptTypeAttempts,
+			scaled(promptEchoWait),
+		); err != nil {
 			return err
 		}
 		if err := ses.Write([]byte("\r")); err != nil {

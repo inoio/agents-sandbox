@@ -1,6 +1,6 @@
 ---
-description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, J3 Later-then-`config learn`, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
-read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, J3 Later-then-`config learn`, J4 Review and save, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J3 Later, J4 Review and save, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode
@@ -162,6 +162,17 @@ re-provisions the VM from the home volume before checking the imported global an
 skill and its executable script, and the absence of the declined skill directory. This proves that `run --setup` saved
 content is provisioned to the VM, not that the setup run's own session received it; old home-volume content cannot
 satisfy those checks.
+
+## Review and save (J4)
+
+`review-and-save` drives claude-code alone through the exit prompt's per-finding review. The session changes its
+settings with `/model` and `/effort` and holds a plain-text login key, so "Review and save" offers two proposals:
+the strict settings write-back and the move of the login key into a secret. `StepAnswerReview` matches each proposal
+by its prompt marker, accepts the settings write-back and declines the login-key move, and waits for the launcher to
+exit 0. The checks assert the accepted managed settings hold the model and effort level, the per-slug secret file does
+not declare the harness credential, and the declined login-key value appears in no file under the generic-user,
+per-slug-user, or project config scope. The no-leak check reports paths only and never prints the value: a review that
+wrote both proposals, or neither, fails.
 
 ## Later, then `config learn` (J3)
 

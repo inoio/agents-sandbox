@@ -99,11 +99,11 @@ func StepAssertScopeWritten(want ScopeWant) Step {
 	}})
 }
 
-// StepAssertNoLearnedCredential asserts the per-slug scope's env.secret.yaml
-// declares no credential for the harness, so a Discard that wrote the learned
-// secret fails here.
-func StepAssertNoLearnedCredential() Step {
-	return AsCheck(Step{Name: "the per-slug scope holds no learned credential", Run: func(c *Context) error {
+// StepAssertNoLearnedCredential asserts the per-slug env.secret.yaml declares
+// no credential for the harness and credentialValue is absent from every config
+// scope. Its errors identify the file but never include the credential value.
+func StepAssertNoLearnedCredential(credentialValue string) Step {
+	return AsCheck(Step{Name: "the credential value is absent from every config scope", Run: func(c *Context) error {
 		dir, err := journeyScopeDir(c)
 		if err != nil {
 			return err
@@ -112,7 +112,11 @@ func StepAssertNoLearnedCredential() Step {
 		if err != nil {
 			return err
 		}
-		return assertSecretScopeAbsent(dir, learn.CredentialEnvVar)
+		if err := assertSecretScopeAbsent(dir, learn.CredentialEnvVar); err != nil {
+			return err
+		}
+		scopes := journeyConfigScopes(c, filepath.Base(dir))
+		return assertCredentialValueAbsent(scopes, credentialValue)
 	}})
 }
 
@@ -134,6 +138,79 @@ func assertSecretScopeAbsent(dir, envVar string) error {
 	}
 	if _, declared := learned[envVar]; declared {
 		return fmt.Errorf("env.secret.yaml declares %s", envVar)
+	}
+	return nil
+}
+
+var (
+	walkCredentialScopeFiles = filepath.WalkDir
+	readCredentialScopeFile  = os.ReadFile
+)
+
+// assertCredentialValueAbsent scans every file under each config scope without
+// ever including value in a diagnostic.
+func assertCredentialValueAbsent(scopes []configpaths.ConfigScope, credentialValue string) error {
+	if credentialValue == "" {
+		return errors.New("the credential value to exclude is empty")
+	}
+	for _, scope := range scopes {
+		leakedFile, err := credentialValueFileInScope(scope.Dir, credentialValue)
+		if err != nil {
+			return err
+		}
+		if leakedFile != "" {
+			return fmt.Errorf(
+				"config file %s contains a credential value that should be absent (value withheld)",
+				leakedFile,
+			)
+		}
+	}
+	return nil
+}
+
+func credentialValueFileInScope(scopeDir, credentialValue string) (string, error) {
+	info, err := os.Stat(scopeDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect config scope %s: %w", scopeDir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("config scope %s is not a directory", scopeDir)
+	}
+
+	scan := credentialScopeScan{credentialValue: credentialValue}
+	if err := walkCredentialScopeFiles(scopeDir, scan.visit); err != nil {
+		return "", fmt.Errorf("read config scope %s: %w", scopeDir, err)
+	}
+	return scan.leakedFile, nil
+}
+
+type credentialScopeScan struct {
+	credentialValue string
+	leakedFile      string
+}
+
+func (scan *credentialScopeScan) visit(path string, _ fs.DirEntry, walkErr error) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	data, err := readCredentialScopeFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if strings.Contains(string(data), scan.credentialValue) {
+		scan.leakedFile = path
+		// gomutants:disable-next-line RETURN_ERROR_NIL reason="leakedFile is checked after the walk, so continuing after a match still returns an error"
+		return filepath.SkipAll
 	}
 	return nil
 }

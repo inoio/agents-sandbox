@@ -26,6 +26,11 @@ import (
 // waits for this line rather than for the process to exit.
 const learnExitPromptMarker = "Save what agents-sandbox learned from this session?"
 
+// exitReviewKey answers the learn exit prompt with "r" (Review and save): the
+// exit step takes a plain string, so the key is named here rather than imported
+// from learn, whose exit keys are unexported.
+const exitReviewKey = "r"
+
 // exitSaveAllKey answers the learn exit prompt with "s" (Save all): the exit
 // step takes a plain string, so the key is named here rather than imported from
 // learn, whose exit keys are unexported.
@@ -47,6 +52,7 @@ const exitDiscardKey = "d"
 // applyPromptMarker is the closing question that shows a finding was proposed.
 const (
 	applyFindingKey   = "a"
+	skipFindingKey    = "s"
 	applyPromptMarker = "Apply this change?"
 )
 
@@ -77,6 +83,8 @@ func StepQuit() Step {
 // exitChoiceLabel names a learn exit prompt key as the prompt shows it.
 func exitChoiceLabel(key string) string {
 	switch key {
+	case exitReviewKey:
+		return "Review and save"
 	case exitSaveAllKey:
 		return "Save all"
 	case exitLaterKey:
