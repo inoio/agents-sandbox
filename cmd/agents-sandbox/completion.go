@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
 func isCompletionCommand(cmd *cobra.Command) bool {
@@ -50,6 +54,12 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 		switch commandPath(cmd) {
 		case "config agent", "config provision":
 			cmd.ValidArgsFunction = completeAgentProfiles
+		case "sandbox inspect", "sandbox remove", "sandbox compact":
+			cmd.ValidArgsFunction = completeSandboxNames
+		case "volume inspect", "volume remove", "volume migrate", "volume reset", "volume edit":
+			cmd.ValidArgsFunction = completeVolumeNames
+		case "image inspect", "image remove":
+			cmd.ValidArgsFunction = completeImageRefs
 		}
 		for _, child := range cmd.Commands() {
 			walk(child)
@@ -79,6 +89,61 @@ func completeLifecycleAgentProfiles(
 	toComplete string,
 ) ([]string, cobra.ShellCompDirective) {
 	return completeNames(agent.LifecycleNames(), args, toComplete)
+}
+
+func completionContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func completeSandboxNames(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	sandboxes, err := sandbox.ListSandboxes(completionContext(cmd), sandbox.ListOption{})
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := make([]string, 0, len(sandboxes))
+	for _, item := range sandboxes {
+		names = append(names, item.Name)
+	}
+	return completeNames(names, args, toComplete)
+}
+
+func completeVolumeNames(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	volumes, err := volume.ListVolumes(completionContext(cmd))
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := make([]string, 0, len(volumes))
+	for _, item := range volumes {
+		names = append(names, item.Name)
+	}
+	return completeNames(names, args, toComplete)
+}
+
+func completeImageRefs(
+	cmd *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	images, err := image.ListImages(completionContext(cmd))
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := make([]string, 0, len(images))
+	for _, item := range images {
+		names = append(names, item.Reference)
+	}
+	return completeNames(names, args, toComplete)
 }
 
 func completeNames(names, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

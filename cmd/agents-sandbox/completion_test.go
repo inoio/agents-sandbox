@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -246,6 +248,89 @@ func TestCompletionAgentProfiles(t *testing.T) {
 			assertCompletions(t, candidates, agent.Names()...)
 			if directive != cobra.ShellCompDirectiveNoFileComp {
 				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+}
+
+func TestCompletionDynamicObjectNames(t *testing.T) {
+	mock := &msbtest.MockMsbClient{}
+	mock.Sandboxes = append(mock.Sandboxes, mkStoppedVM(purgeTestSlug))
+	volumeName := homeVolumeNameFor(purgeTestSlug)
+	mock.Volumes = append(mock.Volumes, homeVol(volumeName))
+	imageRef := purgeTestSlug + ":" + purgeTestAgent + "-latest"
+	mock.Images = append(mock.Images, msbImg(imageRef))
+	msbtest.WithMsbMock(t, mock)
+
+	sandboxName := "agents-sandbox-vm-" + purgeTestSlug
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"sandbox inspect", []string{"sandbox", "inspect", ""}, []string{sandboxName}},
+		{"sandbox remove", []string{"sandbox", "remove", ""}, []string{sandboxName}},
+		{"sandbox compact", []string{"sandbox", "compact", ""}, []string{sandboxName}},
+		{"volume inspect", []string{"volume", "inspect", ""}, []string{volumeName}},
+		{"volume remove", []string{"volume", "remove", ""}, []string{volumeName}},
+		{"volume migrate", []string{"volume", "migrate", ""}, []string{volumeName}},
+		{"volume reset", []string{"volume", "reset", ""}, []string{volumeName}},
+		{"volume edit", []string{"volume", "edit", ""}, []string{volumeName}},
+		{"image inspect", []string{"image", "inspect", ""}, []string{imageRef}},
+		{"image remove", []string{"image", "remove", ""}, []string{imageRef}},
+		{"volume remove dedupes", []string{"volume", "remove", volumeName, ""}, nil},
+		{"image remove dedupes", []string{"image", "remove", imageRef, ""}, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidates, directive := runCompletion(t, test.args...)
+			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+}
+
+func TestCompletionListingFailureIsBestEffort(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		set  func(*msbtest.MockMsbClient)
+	}{
+		{
+			name: "sandbox listing fails",
+			args: []string{"sandbox", "inspect", ""},
+			set:  func(m *msbtest.MockMsbClient) { m.ListSandboxesErr = errors.New("boom") },
+		},
+		{
+			name: "volume listing fails",
+			args: []string{"volume", "inspect", ""},
+			set:  func(m *msbtest.MockMsbClient) { m.ListVolumesErr = errors.New("boom") },
+		},
+		{
+			name: "image listing fails",
+			args: []string{"image", "inspect", ""},
+			set:  func(m *msbtest.MockMsbClient) { m.ListImagesErr = errors.New("boom") },
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ui := completionUI(t)
+			mock := &msbtest.MockMsbClient{}
+			test.set(mock)
+			msbtest.WithMsbMock(t, mock)
+
+			candidates, directive, err := runCompletionWithUI(t, ui, test.args...)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			assertCompletions(t, candidates)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
 			}
 		})
 	}
