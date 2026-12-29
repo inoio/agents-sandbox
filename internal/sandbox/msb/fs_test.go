@@ -3,9 +3,9 @@ package msb
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 )
 
@@ -81,8 +81,8 @@ func TestRealSandboxFSProjectsListEntries(t *testing.T) {
 		{Path: "/run/x/docker.sock", Kind: FsEntryKindFile, Size: 0, Mode: 0o600},
 		{Path: "/run/x/rootlesskit", Kind: FsEntryKindDirectory},
 	}
-	if !slices.Equal(entries, want) {
-		t.Errorf("List() = %#v, want %#v", entries, want)
+	if diff := cmp.Diff(want, entries); diff != "" {
+		t.Errorf("List() = %#v, want %#v (-want +got):\n%s", entries, want, diff)
 	}
 }
 

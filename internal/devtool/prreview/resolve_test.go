@@ -7,9 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -188,9 +189,9 @@ func TestResolveSubmitPendingReview(t *testing.T) {
 	if len(gitFake.calls) != 1 {
 		t.Fatalf("git calls = %v, want 1", gitFake.calls)
 	}
-	if gitFake.calls[0].repo != "." || !slices.Equal(gitFake.calls[0].args, []string{
+	if gitFake.calls[0].repo != "." || cmp.Diff([]string{
 		"log", "-1", "--format=%h %s", "--", ":(top,literal)docs/example.md",
-	}) {
+	}, gitFake.calls[0].args) != "" {
 		t.Errorf("git call = %+v, want literal top-level path lookup", gitFake.calls[0])
 	}
 }

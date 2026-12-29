@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // desktopNotifyArgs are the arguments the launcher's desktop notifier passes
@@ -61,7 +63,7 @@ func TestHostNotifierRecordsTheNotificationsItIsAskedToShow(t *testing.T) {
 		}
 	}
 	shown, err := notifier.Shown()
-	if err != nil || !slices.Equal(shown, notifications) {
+	if err != nil || cmp.Diff(notifications, shown) != "" {
 		t.Errorf("Shown() = %v, %v; want %v", shown, err, notifications)
 	}
 }
@@ -136,7 +138,7 @@ func TestNewHostNotifierRecordsEachPlatformsArguments(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", show, err, out)
 		}
 		shown, err := notifier.Shown()
-		if err != nil || !slices.Equal(shown, []DesktopNotification{notification}) {
+		if err != nil || cmp.Diff([]DesktopNotification{notification}, shown) != "" {
 			t.Errorf("%s: Shown() = %+v, %v; want %+v", goos, shown, err, notification)
 		}
 	}

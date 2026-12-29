@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
@@ -192,8 +194,13 @@ func TestOhMyPiProvisionRulesCopyOnlyConfig(t *testing.T) {
 	}
 	rules := provisioner.ProvisionRules()
 	want := []string{"config.yml", "config.yaml"}
-	if len(rules) != 1 || rules[0].Dir != ".omp/agent" || !slices.Equal(rules[0].Patterns, want) {
-		t.Errorf("ProvisionRules = %+v, want [.omp/agent: %v]", rules, want)
+	if len(rules) != 1 || rules[0].Dir != ".omp/agent" || cmp.Diff(want, rules[0].Patterns) != "" {
+		t.Errorf(
+			"ProvisionRules = %+v, want [.omp/agent: %v] (-want +got):\n%s",
+			rules,
+			want,
+			cmp.Diff(want, rules[0].Patterns),
+		)
 	}
 }
 

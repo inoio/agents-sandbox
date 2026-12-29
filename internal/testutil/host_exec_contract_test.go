@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // hostExecAllowMarker sanctions one production host-command launch. The
@@ -1423,8 +1425,8 @@ func run() {
 			for _, use := range productionHostExecUses(t, root, []string{"internal/example"}) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("productionHostExecUses() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("productionHostExecUses() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}
@@ -1454,8 +1456,8 @@ func run() {
 		got = append(got, use.what)
 	}
 	want := []string{"exec.Command(curl)"}
-	if !slices.Equal(got, want) {
-		t.Errorf("productionHostExecUses() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("productionHostExecUses() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -1560,7 +1562,7 @@ func tagged() { exec.Command("docker", "info") }
 		got = append(got, use.what)
 	}
 	want := []string{"exec.Command(git)"}
-	if !slices.Equal(got, want) {
-		t.Errorf("productionHostExecUses() = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("productionHostExecUses() = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }

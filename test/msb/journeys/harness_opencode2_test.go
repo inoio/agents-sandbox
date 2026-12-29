@@ -7,10 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -62,8 +63,8 @@ func TestOpencode2OnLoadedServerBoundsTheWaitOnAStalledServer(t *testing.T) {
 	}
 	// Each request spends its limit and each pause 2 s, so the last one gets
 	// what is left: 5+2+5+2+5+2+5+2+2 = 30.
-	if want := []string{"5", "5", "5", "5", "2"}; !slices.Equal(limits, want) {
-		t.Errorf("request limits = %v, want %v", limits, want)
+	if diff := cmp.Diff([]string{"5", "5", "5", "5", "2"}, limits); diff != "" {
+		t.Errorf("request limits = %v, want %v (-want +got):\n%s", limits, []string{"5", "5", "5", "5", "2"}, diff)
 	}
 	if want := "opencode2 mcp auth x --server http://127.0.0.1:4096"; lines[len(lines)-1] != want {
 		t.Errorf("last call = %q, want %q", lines[len(lines)-1], want)
@@ -163,8 +164,8 @@ func TestOpencodeProviderDocumentClassifiesAsTheAssertedCredential(t *testing.T)
 			continue
 		}
 		found = true
-		if !slices.Equal(credential.Hosts, []string{stubHost}) {
-			t.Errorf("credential hosts = %v, want %v", credential.Hosts, []string{stubHost})
+		if diff := cmp.Diff([]string{stubHost}, credential.Hosts); diff != "" {
+			t.Errorf("credential hosts = %v, want %v (-want +got):\n%s", credential.Hosts, []string{stubHost}, diff)
 		}
 	}
 	if !found {

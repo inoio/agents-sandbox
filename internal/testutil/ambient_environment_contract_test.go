@@ -9,10 +9,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // testEnvAllowMarker sanctions one default-suite test statement's ambient use of
@@ -761,8 +762,8 @@ func TestX(t *testing.T) {
 			for _, use := range ambientEnvironmentUsesIn(fset, file, strings.Split(tt.file, "\n")) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("ambientEnvironmentUsesIn() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ambientEnvironmentUsesIn() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}
@@ -829,8 +830,8 @@ func Helper() string { return os.Getenv("HOME") }
 			for _, use := range ambientUses(t, root, modulePackages(t, root)) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("ambientUses() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ambientUses() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}
@@ -892,8 +893,8 @@ func TestX(t *testing.T) { _ = vm.BootMaxMemoryMiB() }
 			for _, use := range ambientUses(t, root, modulePackages(t, root)) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("ambientUses() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ambientUses() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}

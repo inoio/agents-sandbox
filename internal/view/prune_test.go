@@ -1,10 +1,11 @@
 package view
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
@@ -194,14 +195,21 @@ func TestNewRemovalPlanJSONMapsArtifacts(t *testing.T) {
 	if !got.DryRun {
 		t.Errorf("DryRun = false, want true")
 	}
-	if !slices.Equal(got.Slugs, plan.Slugs) || !slices.Equal(got.Sandboxes, plan.Sandboxes) ||
-		!slices.Equal(got.Volumes, plan.Volumes) || !slices.Equal(got.Images, plan.Images) ||
-		!slices.Equal(got.StateFiles, plan.StateFiles) || !slices.Equal(got.Claims, plan.Claims) ||
-		!slices.Equal(got.AdoptionClaims, plan.AdoptionClaims) {
-		t.Errorf("artifact lists = %+v", got)
+	for name, pair := range map[string][2][]string{
+		"Slugs":          {plan.Slugs, got.Slugs},
+		"Sandboxes":      {plan.Sandboxes, got.Sandboxes},
+		"Volumes":        {plan.Volumes, got.Volumes},
+		"Images":         {plan.Images, got.Images},
+		"StateFiles":     {plan.StateFiles, got.StateFiles},
+		"Claims":         {plan.Claims, got.Claims},
+		"AdoptionClaims": {plan.AdoptionClaims, got.AdoptionClaims},
+	} {
+		if diff := cmp.Diff(pair[0], pair[1]); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", name, diff)
+		}
 	}
-	if !slices.Equal(got.Keys, []string{"myproj-1mjusbm3wikhb0/opencode"}) {
-		t.Errorf("Keys = %v, want the slug/agent key", got.Keys)
+	if diff := cmp.Diff([]string{"myproj-1mjusbm3wikhb0/opencode"}, got.Keys); diff != "" {
+		t.Errorf("Keys (-want +got):\n%s", diff)
 	}
 	encoded := marshal(t, got)
 	for _, key := range []string{
@@ -224,8 +232,8 @@ func TestNewRemovalPlanJSONLegacyKeyRendersSlugOnly(t *testing.T) {
 	got := NewRemovalPlanJSON(&pruning.RemovalPlan{
 		Keys: []state.Key{{Slug: "myproj-1mjusbm3wikhb0", Agent: ""}},
 	}, false)
-	if !slices.Equal(got.Keys, []string{"myproj-1mjusbm3wikhb0"}) {
-		t.Errorf("Keys = %v, want the bare slug", got.Keys)
+	if diff := cmp.Diff([]string{"myproj-1mjusbm3wikhb0"}, got.Keys); diff != "" {
+		t.Errorf("Keys (-want +got):\n%s", diff)
 	}
 }
 

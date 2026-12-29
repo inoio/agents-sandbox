@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -327,8 +329,8 @@ func TestBuildAllowPlaceholderForFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !slices.Equal(opts.AllowPlaceholderFor, []string{"model.example"}) {
-		t.Errorf("AllowPlaceholderFor = %v, want [model.example]", opts.AllowPlaceholderFor)
+	if diff := cmp.Diff([]string{"model.example"}, opts.AllowPlaceholderFor, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("AllowPlaceholderFor = %v, want [model.example] (-want +got):\n%s", opts.AllowPlaceholderFor, diff)
 	}
 }
 
@@ -404,11 +406,27 @@ func TestBuildCarriesImageCacheKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !slices.Equal(opts.CacheFrom, []string{"type=gha,scope=runner-image,mode=max"}) {
-		t.Errorf("CacheFrom = %v, want the configured image-cache-from spec as one entry", opts.CacheFrom)
+	if diff := cmp.Diff(
+		[]string{"type=gha,scope=runner-image,mode=max"},
+		opts.CacheFrom,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"CacheFrom = %v, want the configured image-cache-from spec as one entry (-want +got):\n%s",
+			opts.CacheFrom,
+			diff,
+		)
 	}
-	if !slices.Equal(opts.CacheTo, []string{"type=registry,ref=example.com/cache:main"}) {
-		t.Errorf("CacheTo = %v, want the configured image-cache-to spec as one entry", opts.CacheTo)
+	if diff := cmp.Diff(
+		[]string{"type=registry,ref=example.com/cache:main"},
+		opts.CacheTo,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf(
+			"CacheTo = %v, want the configured image-cache-to spec as one entry (-want +got):\n%s",
+			opts.CacheTo,
+			diff,
+		)
 	}
 }
 
@@ -425,8 +443,13 @@ func TestBuildImageCacheSpecSurvivesAsOneEntry(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	want := []string{"type=gha,scope=x,mode=max"}
-	if !slices.Equal(opts.CacheFrom, want) {
-		t.Errorf("CacheFrom = %v, want the comma-containing spec as one entry %v", opts.CacheFrom, want)
+	if diff := cmp.Diff(want, opts.CacheFrom); diff != "" {
+		t.Errorf(
+			"CacheFrom = %v, want the comma-containing spec as one entry %v (-want +got):\n%s",
+			opts.CacheFrom,
+			want,
+			diff,
+		)
 	}
 
 	empty := viperconfig.NewResolverWithConfig(viperconfig.Config{})
@@ -450,8 +473,8 @@ func TestBuildCarriesBuildCACertificates(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	want := []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"}
-	if !slices.Equal(opts.BuildCACertificates, want) {
-		t.Errorf("BuildCACertificates = %v, want %v", opts.BuildCACertificates, want)
+	if diff := cmp.Diff(want, opts.BuildCACertificates); diff != "" {
+		t.Errorf("BuildCACertificates = %v, want %v (-want +got):\n%s", opts.BuildCACertificates, want, diff)
 	}
 
 	empty, err := Build(
@@ -494,8 +517,8 @@ func TestBuildRecordsExplicitLimitFlags(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	want := []string{FlagMemory, FlagDiskSize, FlagWorkspaceQuota, FlagTmpSize}
-	if !slices.Equal(opts.ExplicitFlags, want) {
-		t.Errorf("ExplicitFlags = %v, want %v", opts.ExplicitFlags, want)
+	if diff := cmp.Diff(want, opts.ExplicitFlags); diff != "" {
+		t.Errorf("ExplicitFlags = %v, want %v (-want +got):\n%s", opts.ExplicitFlags, want, diff)
 	}
 }
 
@@ -995,10 +1018,14 @@ func TestBuildNetworkFlagKeepsConfigFileOnlyFields(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	wantNetworkProfiles(t, opts.Network, network.ProfileNone)
-	if !slices.Equal(opts.Network.EgressAllow, []string{"example.com"}) ||
-		!slices.Equal(opts.Network.EgressDeny, []string{"bad.example"}) ||
-		!slices.Equal(opts.Network.TLSBypass, []string{"registry.example.com"}) {
-		t.Fatalf("--network cleared the config-file-only lists: %+v", opts.Network)
+	for name, pair := range map[string][2][]string{
+		"EgressAllow": {[]string{"example.com"}, opts.Network.EgressAllow},
+		"EgressDeny":  {[]string{"bad.example"}, opts.Network.EgressDeny},
+		"TLSBypass":   {[]string{"registry.example.com"}, opts.Network.TLSBypass},
+	} {
+		if diff := cmp.Diff(pair[0], pair[1]); diff != "" {
+			t.Fatalf("--network cleared the config-file-only lists, %s (-want +got):\n%s", name, diff)
+		}
 	}
 }
 
@@ -1035,8 +1062,8 @@ func TestBuildNetworkAppliesTheRunAgentsLock(t *testing.T) {
 			} else if slices.Contains(opts.Network.Profiles, network.ProfileNone) {
 				t.Fatalf("%s got codex's lock: %+v", test.agentName, opts.Network.Profiles)
 			}
-			if !slices.Equal(opts.Network.EgressAllow, test.wantAllow) {
-				t.Fatalf("egress-allow = %v, want %v", opts.Network.EgressAllow, test.wantAllow)
+			if diff := cmp.Diff(test.wantAllow, opts.Network.EgressAllow); diff != "" {
+				t.Fatalf("egress-allow = %v, want %v (-want +got):\n%s", opts.Network.EgressAllow, test.wantAllow, diff)
 			}
 		})
 	}
@@ -1321,8 +1348,8 @@ func TestBuildPortsFromConfig(t *testing.T) {
 		{HostPort: 3000, GuestPort: 3000},
 		{HostPort: 8080, GuestPort: 5173},
 	}
-	if !slices.Equal(opts.Ports, want) {
-		t.Fatalf("Ports = %+v, want %+v", opts.Ports, want)
+	if diff := cmp.Diff(want, opts.Ports); diff != "" {
+		t.Fatalf("Ports = %+v, want %+v (-want +got):\n%s", opts.Ports, want, diff)
 	}
 }
 
@@ -1339,8 +1366,8 @@ func TestBuildPortsFlag(t *testing.T) {
 		{HostPort: 3000, GuestPort: 3000},
 		{HostPort: 8080, GuestPort: 5173},
 	}
-	if !slices.Equal(opts.Ports, want) {
-		t.Fatalf("Ports = %+v, want %+v", opts.Ports, want)
+	if diff := cmp.Diff(want, opts.Ports); diff != "" {
+		t.Fatalf("Ports = %+v, want %+v (-want +got):\n%s", opts.Ports, want, diff)
 	}
 }
 
@@ -1357,8 +1384,8 @@ func TestBuildPortsFlagOverridesEnv(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	wantOnlyFlag := []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}
-	if !slices.Equal(opts.Ports, wantOnlyFlag) {
-		t.Fatalf("Ports = %+v, want only the flag's 3000 mapping", opts.Ports)
+	if diff := cmp.Diff(wantOnlyFlag, opts.Ports, cmpopts.EquateEmpty()); diff != "" {
+		t.Fatalf("Ports = %+v, want only the flag's 3000 mapping (-want +got):\n%s", opts.Ports, diff)
 	}
 }
 
@@ -1375,8 +1402,8 @@ func TestBuildPortsFromEnv(t *testing.T) {
 		{HostPort: 3000, GuestPort: 3000},
 		{HostPort: 8080, GuestPort: 5173},
 	}
-	if !slices.Equal(opts.Ports, want) {
-		t.Fatalf("Ports = %+v, want %+v from env", opts.Ports, want)
+	if diff := cmp.Diff(want, opts.Ports); diff != "" {
+		t.Fatalf("Ports = %+v, want %+v from env (-want +got):\n%s", opts.Ports, want, diff)
 	}
 }
 
@@ -2776,8 +2803,8 @@ func TestApplyComposeImplication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, warnings := applyComposeImplication(tc.setting)
 			assertDockerSetting(t, got, tc.want)
-			if !slices.Equal(warnings, tc.wantWarning) {
-				t.Errorf("warnings = %v, want %v", warnings, tc.wantWarning)
+			if diff := cmp.Diff(tc.wantWarning, warnings); diff != "" {
+				t.Errorf("warnings = %v, want %v (-want +got):\n%s", warnings, tc.wantWarning, diff)
 			}
 		})
 	}
@@ -2834,8 +2861,8 @@ func TestDockerSourceWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := dockerSourceWarnings(tc.sources)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("dockerSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("dockerSourceWarnings(%+v) = %v, want %v (-want +got):\n%s", tc.sources, got, tc.want, diff)
 			}
 		})
 	}
@@ -2892,8 +2919,8 @@ func TestComposeSourceWarnings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := composeSourceWarnings(tc.sources)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("composeSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("composeSourceWarnings(%+v) = %v, want %v (-want +got):\n%s", tc.sources, got, tc.want, diff)
 			}
 		})
 	}

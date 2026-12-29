@@ -2,8 +2,9 @@ package testutil
 
 import (
 	"os"
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // TestGitIsolationEnvironmentNeutralizesAmbientGitConfig pins the exact env
@@ -44,8 +45,8 @@ func TestGitIsolationEnvironmentNeutralizesAmbientGitConfig(t *testing.T) {
 		"GIT_CONFIG_KEY_0=core.attributesFile",
 		"GIT_CONFIG_VALUE_0=" + os.DevNull,
 	}
-	if !slices.Equal(isolated, want) {
-		t.Errorf("GitIsolationEnvironment() = %q, want %q", isolated, want)
+	if diff := cmp.Diff(want, isolated); diff != "" {
+		t.Errorf("GitIsolationEnvironment() = %q, want %q (-want +got):\n%s", isolated, want, diff)
 	}
 }
 

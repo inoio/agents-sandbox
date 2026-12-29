@@ -1,9 +1,11 @@
 package state
 
 import (
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -211,8 +213,12 @@ func TestBuildEnvState(t *testing.T) {
 	if st.Hash != EnvContentHash(map[string]string{"A": "1", "B": "2"}) {
 		t.Errorf("BuildEnvState.Hash mismatch")
 	}
-	if !slices.Equal(st.Entries, []string{"A", "B"}) {
-		t.Errorf("BuildEnvState.Entries = %v, want the sorted names [A B] without values", st.Entries)
+	if diff := cmp.Diff([]string{"A", "B"}, []string(st.Entries), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"BuildEnvState.Entries = %v, want the sorted names [A B] without values (-want +got):\n%s",
+			st.Entries,
+			diff,
+		)
 	}
 }
 
@@ -221,8 +227,8 @@ func TestBuildSecretState(t *testing.T) {
 	if st.Hash != SecretsContentHash([]msb.SecretEntry{{EnvVar: "A", Value: "1"}, {EnvVar: "B", Value: "2"}}) {
 		t.Errorf("BuildSecretState.Hash mismatch")
 	}
-	if !slices.Equal(st.Entries, []string{"A", "B"}) {
-		t.Errorf("BuildSecretState.Entries = %v, want sorted [A B]", st.Entries)
+	if diff := cmp.Diff([]string{"A", "B"}, []string(st.Entries), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("BuildSecretState.Entries = %v, want sorted [A B] (-want +got):\n%s", st.Entries, diff)
 	}
 }
 
@@ -238,8 +244,8 @@ func TestBuildSecretStateDescribesTheStructureButNeverTheValue(t *testing.T) {
 	want := []string{
 		"GH_TOKEN: hosts api.github.com, github.com; passthrough proxy.example.com; header fields authorization",
 	}
-	if !slices.Equal(st.Entries, want) {
-		t.Errorf("BuildSecretState.Entries = %q, want %q", st.Entries, want)
+	if diff := cmp.Diff(want, []string(st.Entries)); diff != "" {
+		t.Errorf("BuildSecretState.Entries = %q, want %q (-want +got):\n%s", st.Entries, want, diff)
 	}
 	for _, entry := range st.Entries {
 		if strings.Contains(entry, "ghp_supersecret") {
@@ -290,8 +296,8 @@ func TestBuildNetworkState(t *testing.T) {
 	if st.Hash != policy.Fingerprint() {
 		t.Errorf("BuildNetworkState.Hash = %q, want fingerprint %q", st.Hash, policy.Fingerprint())
 	}
-	if !slices.Equal(st.Entries, policy.Describe()) {
-		t.Errorf("BuildNetworkState.Entries = %v, want %v", st.Entries, policy.Describe())
+	if diff := cmp.Diff(policy.Describe(), []string(st.Entries)); diff != "" {
+		t.Errorf("BuildNetworkState.Entries = %v, want %v (-want +got):\n%s", st.Entries, policy.Describe(), diff)
 	}
 }
 
@@ -300,8 +306,17 @@ func TestBuildNetworkState(t *testing.T) {
 // matches the policy the VM is created with.
 func TestBuildNetworkStateAppliesEffectiveDefault(t *testing.T) {
 	st := BuildNetworkState(network.Policy{})
-	if !slices.Equal(st.Entries, []string{"profile: " + network.DefaultProfile.String()}) {
-		t.Fatalf("BuildNetworkState(zero).Entries = %v, want the %s profile", st.Entries, network.DefaultProfile)
+	if diff := cmp.Diff(
+		[]string{"profile: " + network.DefaultProfile.String()},
+		[]string(st.Entries),
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Fatalf(
+			"BuildNetworkState(zero).Entries = %v, want the %s profile (-want +got):\n%s",
+			st.Entries,
+			network.DefaultProfile,
+			diff,
+		)
 	}
 	if st.Hash != (network.Policy{}).Fingerprint() {
 		t.Errorf(
@@ -353,7 +368,7 @@ func TestBuildMountState(t *testing.T) {
 	if st.Hash != mounts.Fingerprint(desired) {
 		t.Errorf("BuildMountState.Hash = %q, want %q", st.Hash, mounts.Fingerprint(desired))
 	}
-	if !slices.Equal(st.Entries, mounts.Describe(desired)) {
-		t.Errorf("BuildMountState.Entries = %v, want %v", st.Entries, mounts.Describe(desired))
+	if diff := cmp.Diff(mounts.Describe(desired), []string(st.Entries)); diff != "" {
+		t.Errorf("BuildMountState.Entries = %v, want %v (-want +got):\n%s", st.Entries, mounts.Describe(desired), diff)
 	}
 }

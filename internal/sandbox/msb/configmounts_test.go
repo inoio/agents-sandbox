@@ -3,9 +3,10 @@ package msb
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseConfigMountsMapsEveryVariant(t *testing.T) {
@@ -167,8 +168,13 @@ func TestParseConfigMountsStrictDecodesKnownVariantsLikeLenient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfigMounts() error = %v", err)
 	}
-	if !reflect.DeepEqual(strict, lenient) {
-		t.Errorf("ParseConfigMountsStrict() = %+v, want the lenient result %+v", strict, lenient)
+	if diff := cmp.Diff(lenient, strict); diff != "" {
+		t.Errorf(
+			"ParseConfigMountsStrict() = %+v, want the lenient result %+v (-want +got):\n%s",
+			strict,
+			lenient,
+			diff,
+		)
 	}
 }
 

@@ -3,8 +3,9 @@ package msb
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseConfigEnvDecodesSpecEnv(t *testing.T) {
@@ -65,8 +66,8 @@ func TestParseConfigEnvDecodesSpecEnv(t *testing.T) {
 			if got == nil {
 				t.Fatal("ParseConfigEnv() = nil, want a non-nil map")
 			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("ParseConfigEnv() = %+v, want %+v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ParseConfigEnv() = %+v, want %+v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}

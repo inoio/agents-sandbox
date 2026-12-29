@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/elazarl/goproxy"
+	gocmp "github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 )
@@ -273,8 +274,8 @@ func TestResolveCredentialsFallsBackToTheHomeKeysPerValue(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			homeKeys := func() []CredentialIdentity { return tc.homeKeys }
 			got := sortedHomeKeyResolution(tc.header, []CredentialIdentity{configured, other}, homeKeys)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("resolved = %+v, want %+v", got, tc.want)
+			if diff := gocmp.Diff(tc.want, got); diff != "" {
+				t.Fatalf("resolved = %+v, want %+v (-want +got):\n%s", got, tc.want, diff)
 			}
 		})
 	}
@@ -463,8 +464,8 @@ func TestProxyRecordsDestinationAndCredentialHeaderName(t *testing.T) {
 	if attribution.Host != destination.Host || attribution.Path != "/v1/chat" {
 		t.Errorf("attribution = %+v, want host %q path /v1/chat", attribution, destination.Host)
 	}
-	if !reflect.DeepEqual(attribution.HeaderNames, []string{"authorization"}) {
-		t.Errorf("header names = %v, want [authorization]", attribution.HeaderNames)
+	if diff := gocmp.Diff([]string{"authorization"}, attribution.HeaderNames); diff != "" {
+		t.Errorf("header names = %v, want [authorization] (-want +got):\n%s", attribution.HeaderNames, diff)
 	}
 
 	encoded, err := json.Marshal(observation)
@@ -1002,8 +1003,8 @@ func TestProxyHandleExposesCAAndStopsIdempotently(t *testing.T) {
 	caFile := handle.CAFile()
 	first := handle.Stop()
 	second := handle.Stop()
-	if !reflect.DeepEqual(first, second) {
-		t.Errorf("Stop is not idempotent: %+v vs %+v", first, second)
+	if diff := gocmp.Diff(second, first); diff != "" {
+		t.Errorf("Stop is not idempotent: %+v vs %+v (-want +got):\n%s", first, second, diff)
 	}
 	if _, err := os.Stat(caFile); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("CA file %s still present after Stop: %v", caFile, err)

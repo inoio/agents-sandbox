@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/proc"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -276,8 +278,8 @@ func TestDiffNames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiffNames: %v", err)
 	}
-	if !reflect.DeepEqual(got, []string{"a.go", "b.go"}) {
-		t.Fatalf("DiffNames = %v, want a.go b.go", got)
+	if diff := cmp.Diff([]string{"a.go", "b.go"}, got); diff != "" {
+		t.Fatalf("DiffNames = %v, want a.go b.go (-want +got):\n%s", got, diff)
 	}
 }
 
@@ -574,8 +576,8 @@ func TestDefaultRunnerProcOptions(t *testing.T) {
 		t.Fatalf("RunInput = %q, %v; want ok, nil", got, err)
 	}
 	wantArgv := []string{"git", "-C", "repo", "check-attr", "merge", "--stdin"}
-	if !reflect.DeepEqual(gotArgv, wantArgv) {
-		t.Fatalf("argv = %v, want %v", gotArgv, wantArgv)
+	if diff := cmp.Diff(wantArgv, gotArgv); diff != "" {
+		t.Fatalf("argv = %v, want %v (-want +got):\n%s", gotArgv, wantArgv, diff)
 	}
 	if gotOpts.Dir != "" || gotOpts.Env != nil || string(gotOpts.Stdin) != "input\n" || gotOpts.Grace != 0 {
 		t.Fatalf("options = %+v, want stdin input and zero dir/env/grace", gotOpts)

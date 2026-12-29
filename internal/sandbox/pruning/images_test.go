@@ -12,6 +12,8 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	imagetypes "github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
 
@@ -1364,8 +1366,8 @@ func TestPruneDockerImagesRemovesEachCandidateIndividually(t *testing.T) {
 	if len(details) != 2 || details[0].Name != "sha256:old1" || details[1].Name != "sha256:old2" {
 		t.Errorf("details = %v, want the two removed ids", details)
 	}
-	if !slices.Equal(removedIDs, []string{"sha256:old1", "sha256:old2"}) {
-		t.Errorf("ImageRemove ids = %v, want each candidate once", removedIDs)
+	if diff := cmp.Diff([]string{"sha256:old1", "sha256:old2"}, removedIDs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ImageRemove ids = %v, want each candidate once (-want +got):\n%s", removedIDs, diff)
 	}
 	for _, opts := range removeOpts {
 		if !opts.PruneChildren {
@@ -1478,8 +1480,12 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 	if len(details) != 1 || details[0].Name != "sha256:eligible" {
 		t.Errorf("details = %v, want only the eligible candidate", details)
 	}
-	if !slices.Equal(removedIDs, []string{"sha256:eligible"}) {
-		t.Errorf("ImageRemove ids = %v, want only the candidate after the kept ones", removedIDs)
+	if diff := cmp.Diff([]string{"sha256:eligible"}, removedIDs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf(
+			"ImageRemove ids = %v, want only the candidate after the kept ones (-want +got):\n%s",
+			removedIDs,
+			diff,
+		)
 	}
 }
 
@@ -1589,8 +1595,8 @@ func TestPruneDockerImagesHonorsAge(t *testing.T) {
 	if len(details) != 1 || details[0].Name != "sha256:old" {
 		t.Errorf("details = %v, want only the aged candidate", details)
 	}
-	if !slices.Equal(removedIDs, []string{"sha256:old"}) {
-		t.Errorf("ImageRemove ids = %v, want only the aged candidate", removedIDs)
+	if diff := cmp.Diff([]string{"sha256:old"}, removedIDs, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ImageRemove ids = %v, want only the aged candidate (-want +got):\n%s", removedIDs, diff)
 	}
 	if !listed.Filters["dangling"]["true"] {
 		t.Errorf("ImageList filters = %v, want dangling=true", listed.Filters)

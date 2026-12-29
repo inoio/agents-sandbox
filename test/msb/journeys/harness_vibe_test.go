@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -55,8 +56,8 @@ func TestVibeCoreSessionSelectsTheStubModel(t *testing.T) {
 	if got := harness.Stub.Env(addr)[provider.APIKeyEnvVar]; got != stubProviderAPIKey {
 		t.Errorf("env %s = %q, want the stub key", provider.APIKeyEnvVar, got)
 	}
-	if !slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
-		t.Errorf("vibe ResumeArgs = %v, want %s", harness.Drive.ResumeArgs, continueFlag)
+	if diff := cmp.Diff([]string{continueFlag}, harness.Drive.ResumeArgs); diff != "" {
+		t.Errorf("vibe ResumeArgs (-want +got):\n%s", diff)
 	}
 }
 

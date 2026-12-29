@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hookcheck"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -117,8 +119,8 @@ func TestClaudeSeedHostConfigDefinesARunnableAndAHostHook(t *testing.T) {
 		t.Errorf("claudeSeedRunnableHooks = %d, want %d", claudeSeedRunnableHooks, len(want))
 	}
 	slices.Sort(want)
-	if !slices.Equal(runnable, want) {
-		t.Errorf("runnable = %q, want %q", runnable, want)
+	if diff := cmp.Diff(want, runnable); diff != "" {
+		t.Errorf("runnable = %q, want %q (-want +got):\n%s", runnable, want, diff)
 	}
 	if len(review.Blocked) != 1 || review.Blocked[0].Shown != claudeSeedHostCommand {
 		t.Errorf("blocked = %+v, want only %q", review.Blocked, claudeSeedHostCommand)

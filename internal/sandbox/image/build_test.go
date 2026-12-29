@@ -7,12 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	buildkitclient "github.com/moby/buildkit/client"
 	"github.com/moby/buildkit/client/llb"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -241,8 +242,8 @@ func TestPlanRunnerImageNoRebuildReusesChangedImage(t *testing.T) {
 	if needsBuild {
 		t.Error("needsBuild = true, want the changed image reused under --no-rebuild")
 	}
-	if !slices.Equal(reasons, []string{"base image updated"}) {
-		t.Errorf("reasons = %v, want the skipped base-image reason", reasons)
+	if diff := cmp.Diff([]string{"base image updated"}, reasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("reasons = %v, want the skipped base-image reason (-want +got):\n%s", reasons, diff)
 	}
 }
 
@@ -271,8 +272,8 @@ func TestPlanRunnerImageNoRebuildStillBuildsMissingImage(t *testing.T) {
 	if !needsBuild {
 		t.Fatal("needsBuild = false, want a build when the runner image is absent")
 	}
-	if !slices.Equal(reasons, []string{"runner image not present locally"}) {
-		t.Errorf("reasons = %v, want the not-present reason", reasons)
+	if diff := cmp.Diff([]string{"runner image not present locally"}, reasons, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("reasons = %v, want the not-present reason (-want +got):\n%s", reasons, diff)
 	}
 }
 
@@ -1637,14 +1638,14 @@ func TestBuildRequestCarriesCacheEntries(t *testing.T) {
 	wantImports := []buildkitclient.CacheOptionsEntry{
 		{Type: "gha", Attrs: map[string]string{}},
 	}
-	if !reflect.DeepEqual(captured.CacheImports, wantImports) {
-		t.Errorf("CacheImports = %#v, want %#v", captured.CacheImports, wantImports)
+	if diff := cmp.Diff(wantImports, captured.CacheImports); diff != "" {
+		t.Errorf("CacheImports = %#v, want %#v (-want +got):\n%s", captured.CacheImports, wantImports, diff)
 	}
 	wantExports := []buildkitclient.CacheOptionsEntry{
 		{Type: "gha", Attrs: map[string]string{"scope": "runner-image", "mode": "max"}},
 	}
-	if !reflect.DeepEqual(captured.CacheExports, wantExports) {
-		t.Errorf("CacheExports = %#v, want %#v", captured.CacheExports, wantExports)
+	if diff := cmp.Diff(wantExports, captured.CacheExports); diff != "" {
+		t.Errorf("CacheExports = %#v, want %#v (-want +got):\n%s", captured.CacheExports, wantExports, diff)
 	}
 }
 

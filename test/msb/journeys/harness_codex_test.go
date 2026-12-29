@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -62,7 +63,7 @@ func TestCodexLearnConfigHoldsTheStubProviderWithItsKey(t *testing.T) {
 	content := codexHarness.Learn.HostConfig(addr)[codexConfigPath]
 	got := readback.InlineCredentialsIn(codexConfigPath, []byte(content))
 	if len(got) != 1 || got[0].Provider != stubProviderID || got[0].EnvVar != stubCredentialEnvVar ||
-		!slices.Equal(got[0].Hosts, []string{"stub.test"}) || got[0].Value != stubProviderAPIKey {
+		cmp.Diff([]string{"stub.test"}, got[0].Hosts) != "" || got[0].Value != stubProviderAPIKey {
 		t.Errorf("credentials in %q = %+v, want the stub provider's key for its host", content, got)
 	}
 	for _, key := range codexHarness.Learn.ManagedConfigKeys {

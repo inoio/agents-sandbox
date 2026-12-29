@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -133,8 +135,8 @@ func TestSurfaceSweep(t *testing.T) {
 
 		assertStatus(t, first, 0)
 		assertStatus(t, again, 0)
-		if !slices.Equal(before, after) {
-			t.Errorf("env changed runs/foo: %v -> %v", before, after)
+		if diff := cmp.Diff(after, before); diff != "" {
+			t.Errorf("env changed runs/foo: %v -> %v (-want +got):\n%s", before, after, diff)
 		}
 		if first.Stdout != again.Stdout {
 			t.Errorf("env prints different vars on re-run:\n%q\n%q", first.Stdout, again.Stdout)

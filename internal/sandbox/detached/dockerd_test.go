@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	cmp "github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -74,8 +77,8 @@ func TestProbeDockerdReadyUsesUnixSocketHTTPRequest(t *testing.T) {
 			} else if !strings.Contains(detail, tt.wantDetail) {
 				t.Errorf("detail = %q, want it to contain %q", detail, tt.wantDetail)
 			}
-			if !slices.Equal(execCalls, []string{readyKey}) {
-				t.Errorf("Exec calls = %v, want the dockerd readiness request", execCalls)
+			if diff := cmp.Diff([]string{readyKey}, execCalls, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("Exec calls = %v, want the dockerd readiness request (-want +got):\n%s", execCalls, diff)
 			}
 			if len(shellCalls) != 0 {
 				t.Errorf("Shell calls = %v, want none for the readiness probe", shellCalls)
@@ -666,8 +669,8 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 		if call.command != guest.HelperPath {
 			t.Errorf("exec %d command = %q, want %q", index, call.command, guest.HelperPath)
 		}
-		if !slices.Equal(call.args, want) {
-			t.Errorf("exec %d args = %v, want %v", index, call.args, want)
+		if diff := cmp.Diff(want, call.args, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("exec %d args = %v, want %v (-want +got):\n%s", index, call.args, want, diff)
 		}
 		if call.user != guest.RootUser {
 			t.Errorf("exec %d ran as %q, want %q", index, call.user, guest.RootUser)
@@ -1523,11 +1526,15 @@ func TestClearDockerdResidueRemovesTheRuntimeDirectoryEntries(t *testing.T) {
 	if err := clearDockerdResidue(context.Background(), sb); err != nil {
 		t.Fatalf("clearDockerdResidue: %v", err)
 	}
-	if !slices.Equal(fs.RemovedDirs, []string{dockerdRuntimeDir + "/rootlesskit"}) {
-		t.Errorf("removed dirs = %v, want the runtime directory's subdirectory", fs.RemovedDirs)
+	if diff := cmp.Diff(
+		[]string{dockerdRuntimeDir + "/rootlesskit"},
+		fs.RemovedDirs,
+		cmpopts.EquateEmpty(),
+	); diff != "" {
+		t.Errorf("removed dirs = %v, want the runtime directory's subdirectory (-want +got):\n%s", fs.RemovedDirs, diff)
 	}
-	if !slices.Equal(fs.Removed, []string{dockerdRuntimeDir + "/docker.sock"}) {
-		t.Errorf("removed = %v, want the runtime directory's socket", fs.Removed)
+	if diff := cmp.Diff([]string{dockerdRuntimeDir + "/docker.sock"}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want the runtime directory's socket (-want +got):\n%s", fs.Removed, diff)
 	}
 	if len(sb.commands) != 1 || sb.users[0] != guest.RootUser {
 		t.Fatalf("kill ran as %v via %v, want one root command", sb.users, sb.commands)
@@ -1603,8 +1610,8 @@ func TestClearDockerdResidueContinuesAfterAFailedRemoval(t *testing.T) {
 	if !errors.Is(err, fs.RemoveDirErr) {
 		t.Errorf("clearDockerdResidue = %v, want %v", err, fs.RemoveDirErr)
 	}
-	if !slices.Equal(fs.Removed, []string{dockerdRuntimeDir + "/docker.sock"}) {
-		t.Errorf("removed = %v, want the entry after the failed one", fs.Removed)
+	if diff := cmp.Diff([]string{dockerdRuntimeDir + "/docker.sock"}, fs.Removed, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("removed = %v, want the entry after the failed one (-want +got):\n%s", fs.Removed, diff)
 	}
 }
 

@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 )
 
 func runHTTPForTest(t *testing.T, stdin io.Reader, args ...string) (int, string, string) {
@@ -1869,8 +1872,8 @@ func TestCopyResponseBodyBufferSizeReadsAndErrorPaths(t *testing.T) {
 	if err := copyResponseBody(largeWriter, strings.NewReader(body)); err != nil {
 		t.Fatalf("copyResponseBody large: %v", err)
 	}
-	if !slices.Equal(largeWriter.writes, []int{32768, 7232}) {
-		t.Errorf("copyResponseBody writes = %v, want [32768 7232]", largeWriter.writes)
+	if diff := cmp.Diff([]int{32768, 7232}, largeWriter.writes, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("copyResponseBody writes = %v, want [32768 7232] (-want +got):\n%s", largeWriter.writes, diff)
 	}
 	if largeWriter.buf.String() != body {
 		t.Errorf("copyResponseBody copied %d bytes, want %d", largeWriter.buf.Len(), len(body))
@@ -1888,9 +1891,9 @@ func TestCopyResponseBodyBufferSizeReadsAndErrorPaths(t *testing.T) {
 	if err := copyResponseBody(zeroReadWriter, &zeroReadThenReader{rest: strings.NewReader("ab")}); err != nil {
 		t.Fatalf("copyResponseBody zero read: %v", err)
 	}
-	if zeroReadWriter.buf.String() != "ab" || !slices.Equal(zeroReadWriter.writes, []int{2}) {
-		t.Errorf("zero-read copy writes = %v content = %q, want [2] ab",
-			zeroReadWriter.writes, zeroReadWriter.buf.String())
+	if zeroReadWriter.buf.String() != "ab" || cmp.Diff([]int{2}, zeroReadWriter.writes) != "" {
+		t.Errorf("zero-read copy writes = %v content = %q, want [2] ab (-want +got):\n%s",
+			zeroReadWriter.writes, zeroReadWriter.buf.String(), cmp.Diff([]int{2}, zeroReadWriter.writes))
 	}
 
 	writeFailure := errors.New("copy write failed")

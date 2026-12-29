@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -39,18 +41,20 @@ func TestConfigEgressListsAreConfigFileOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResolver: %v", err)
 	}
-	if want := []string{"file.example"}; !slices.Equal(r.cfg.Network.EgressAllow, want) {
+	if diff := cmp.Diff([]string{"file.example"}, r.cfg.Network.EgressAllow); diff != "" {
 		t.Errorf(
-			"Network.EgressAllow = %v, want %v (the config file wins; the env var is not honored)",
+			"Network.EgressAllow = %v, want %v (the config file wins; the env var is not honored) (-want +got):\n%s",
 			r.cfg.Network.EgressAllow,
-			want,
+			[]string{"file.example"},
+			diff,
 		)
 	}
-	if want := []string{"deny.example"}; !slices.Equal(r.cfg.Network.EgressDeny, want) {
+	if diff := cmp.Diff([]string{"deny.example"}, r.cfg.Network.EgressDeny); diff != "" {
 		t.Errorf(
-			"Network.EgressDeny = %v, want %v (the config file wins; the env var is not honored)",
+			"Network.EgressDeny = %v, want %v (the config file wins; the env var is not honored) (-want +got):\n%s",
 			r.cfg.Network.EgressDeny,
-			want,
+			[]string{"deny.example"},
+			diff,
 		)
 	}
 	if got := r.cfg.Network.TLSBypass; len(got) != 0 {
@@ -105,11 +109,12 @@ func TestConfigAllowPlaceholderForEnvIgnoredWhenConfigFileSetsIt(t *testing.T) {
 		t.Fatalf("NewResolver: %v", err)
 	}
 	want := []string{"file.example"}
-	if got := r.cfg.Secrets.Common.AllowPlaceholderFor; !slices.Equal(got, want) {
+	if diff := cmp.Diff(want, r.cfg.Secrets.Common.AllowPlaceholderFor); diff != "" {
 		t.Errorf(
-			"Secrets.Common.AllowPlaceholderFor = %v, want %v (the config file wins over its env var)",
-			got,
+			"Secrets.Common.AllowPlaceholderFor = %v, want %v (the config file wins over its env var) (-want +got):\n%s",
+			r.cfg.Secrets.Common.AllowPlaceholderFor,
 			want,
+			diff,
 		)
 	}
 }
@@ -137,8 +142,8 @@ func TestWalkConfigKeysSkipsUntaggedAndUnexportedFields(t *testing.T) {
 	got := configKeyNames(walkConfigKeys(reflect.TypeFor[sample](), ""))
 
 	want := []string{"tagged", "nested.inner"}
-	if !slices.Equal(got, want) {
-		t.Errorf("walkConfigKeys = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("walkConfigKeys = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -186,8 +191,8 @@ func TestConfigBindKeysGoldenSet(t *testing.T) {
 	got := slices.Clone(configBindKeys)
 	slices.Sort(got)
 	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("configBindKeys = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("configBindKeys = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -205,8 +210,8 @@ func TestEnvKeysCoverEveryEnvironmentVariable(t *testing.T) {
 		keyNotifyDesktop, keyNotifyAudio, keyNotifyOnInput, keyNotifyOnDone, keyNotifyOnError,
 		keyNotifyOnDoneSubagentsRunning, keyNotifyOnDoneCommandsRunning,
 	}
-	if !slices.Equal(notifyEnvKeys, wantNotify) {
-		t.Errorf("notifyEnvKeys = %v, want %v", notifyEnvKeys, wantNotify)
+	if diff := cmp.Diff(wantNotify, notifyEnvKeys); diff != "" {
+		t.Errorf("notifyEnvKeys = %v, want %v (-want +got):\n%s", notifyEnvKeys, wantNotify, diff)
 	}
 	if slices.Contains(envKeys, "notify") {
 		t.Error(`envKeys must not contain the bare "notify" key (it collides with notify.* and is read by runoptions)`)

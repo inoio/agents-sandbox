@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -205,11 +207,12 @@ func TestRunShellInvokeStartupAutoPrune(t *testing.T) {
 				t.Error("autoPrune dryRun = false, want true for --dry-run")
 			}
 			wantRetainKeys := currentRunImageKeys(defaultAgentName)
-			if len(wantRetainKeys) == 0 || !slices.Equal(gotRetainKeys, wantRetainKeys) {
+			if len(wantRetainKeys) == 0 || cmp.Diff(wantRetainKeys, gotRetainKeys) != "" {
 				t.Errorf(
-					"autoPrune retainKeys = %v, want the current invocation's keys %v",
+					"autoPrune retainKeys = %v, want the current invocation's keys %v (-want +got):\n%s",
 					gotRetainKeys,
 					wantRetainKeys,
+					cmp.Diff(wantRetainKeys, gotRetainKeys),
 				)
 			}
 		})

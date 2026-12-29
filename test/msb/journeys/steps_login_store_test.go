@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/test/msb/driver"
 )
 
@@ -60,8 +62,8 @@ func TestStepResetHomeVolumeRunsInTheJourneyProject(t *testing.T) {
 	}
 	got := strings.Split(strings.TrimSpace(string(data)), "\n")
 	want := []string{project, "volume reset --rm --agent " + opencode2AgentName, filepath.Join(home, "tmp")}
-	if !slices.Equal(got, want) {
-		t.Errorf("reset invocation = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("reset invocation = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
