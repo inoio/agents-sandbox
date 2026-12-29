@@ -1207,19 +1207,31 @@ func TestRenderDockerfileManagedBaseInstallsGitFromBackports(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover: an
-// agent that writes into its own installation at runtime (hermes) declares the
-// paths, so the runner's tool-tree COPY carries --chown=dev:dev and hands the
-// tree to the dev user at copy time. There is no follow-up chown, and the copy
-// must run before the image switches to USER dev.
+// TestRenderDockerfileOwnsAgentToolTreeAtCopy guards the ownership handover:
+// Hermes declares its checkout and tool store as owned paths, so the runner
+// copies those with --chown=dev:dev while keeping bin and its launcher
+// root-owned. There is no follow-up chown, and the copies run before the image
+// switches to USER dev.
 func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	a, _ := agent.Lookup("hermes")
 	final := finalStage(t, mustRender(t, a, nil, dockerOff))
 
-	want := "COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox"
-	copyIdx := strings.Index(final, want)
-	if copyIdx < 0 {
-		t.Fatalf("the final stage must own the tool tree at copy time; got:\n%s", final)
+	binCopy := "COPY --from=agents-sandbox-agent /opt/agents-sandbox/bin /opt/agents-sandbox/bin"
+	binIdx := strings.Index(final, binCopy)
+	if binIdx < 0 {
+		t.Fatalf("the final stage must copy bin root-owned; got:\n%s", final)
+	}
+	if strings.Contains(
+		final,
+		"COPY --chown=dev:dev --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox",
+	) {
+		t.Errorf("the whole tool tree must not be dev-owned; got:\n%s", final)
+	}
+	for _, owned := range []string{"/opt/agents-sandbox/hermes", "/opt/agents-sandbox/hermes-home"} {
+		want := "COPY --chown=dev:dev --from=agents-sandbox-agent " + owned + " " + owned
+		if !strings.Contains(final, want) {
+			t.Errorf("the final stage must copy %s dev-owned; got:\n%s", owned, final)
+		}
 	}
 	if strings.Contains(final, "chown -R") {
 		t.Errorf("ownership must not be a separate chown layer; got:\n%s", final)
@@ -1237,8 +1249,8 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 		t.Errorf("helper ancestor protection must run after the helper copy; got:\n%s", final)
 	}
 	devIdx := strings.LastIndex(final, "USER dev")
-	if devIdx < 0 || copyIdx > devIdx {
-		t.Errorf("the ownership copy must run before the image switches to USER dev; got:\n%s", final)
+	if devIdx < 0 || binIdx > devIdx {
+		t.Errorf("the ownership copies must run before the image switches to USER dev; got:\n%s", final)
 	}
 }
 

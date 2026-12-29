@@ -60,8 +60,11 @@ func TestKimiCodeImageSpec(t *testing.T) {
 	if spec.RequiresNode {
 		t.Error("RequiresNode = true, want false (kimi ships a Node single-executable)")
 	}
-	if spec.OwnsToolTree {
-		t.Error("OwnsToolTree = true, want false (kimi keeps its runtime state under ~/.kimi-code)")
+	if len(spec.OwnedToolPaths) > 0 {
+		t.Errorf(
+			"OwnedToolPaths = %v, want none (kimi keeps its runtime state under ~/.kimi-code)",
+			spec.OwnedToolPaths,
+		)
 	}
 	if want := []string{"libstdc++.so.6", "libgcc_s.so.1"}; !slices.Equal(spec.RuntimeLibs, want) {
 		t.Errorf("RuntimeLibs = %v, want %v", spec.RuntimeLibs, want)

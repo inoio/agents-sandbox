@@ -99,10 +99,10 @@ func (mistralVibeProfile) ImageSpec() ImageSpec {
 			`"mistral-vibe==${MISTRAL_VIBE_VERSION}" && ` +
 			`rm -rf "$vibe_dir" && ` +
 			`/opt/agents-sandbox/bin/vibe --version`,
-		RequiresNode: false,
+		RequiresNode:   false,
+		OwnedToolPaths: nil,
 		// vibe keeps its sessions, logs, and caches under ~/.vibe on the home
 		// volume, so the tool tree stays root-owned.
-		OwnsToolTree: false,
 		// The managed CPython and vibe's bundled TUI binary link only glibc.
 		RuntimeLibs: nil,
 	}
