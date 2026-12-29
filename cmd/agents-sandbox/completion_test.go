@@ -360,7 +360,11 @@ func TestCompletionProjectTargets(t *testing.T) {
 		{"positional target", []string{"prune", "--purge", ""}, []string{purgeTestSlug, target}},
 		{"sandbox remove purge", []string{"sandbox", "remove", "--purge", ""}, []string{purgeTestSlug, target}},
 		{"prune without purge", []string{"prune", ""}, nil},
-		{"sandbox remove without purge", []string{"sandbox", "remove", ""}, []string{"agents-sandbox-vm-" + purgeTestSlug}},
+		{
+			"sandbox remove without purge",
+			[]string{"sandbox", "remove", ""},
+			[]string{"agents-sandbox-vm-" + purgeTestSlug},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

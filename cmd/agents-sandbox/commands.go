@@ -136,49 +136,8 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 	// opt into the real resolver) must still be honoured.
 	projectPaths := func() configpaths.ConfigPaths { return configpaths.Get() }
 
-	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if isCompletionCommand(cmd) {
-			return nil
-		}
-		// Config stays on the repo slug: the per-slug user config dir is shared by
-		// every clone of one origin, so it must not follow the checkout slug. A
-		// bare root before its config migration is the one exception, resolved by
-		// effectiveConfigSlug.
-		identity, err := resolveIdentity(".")
-		if err != nil {
-			return fmt.Errorf("resolve project identity: %w", err)
-		}
-		if gateErr := gateProjectConfig(cmd, ui, identity, projectPaths); gateErr != nil {
-			return gateErr
-		}
-		r, err := launcherconfig.NewResolver(cmd, configpaths.Get(), effectiveConfigSlug(identity))
-		if err != nil {
-			return err
-		}
-		cmd.SetContext(context.WithValue(cmd.Context(), (*launcherConfigKey)(nil), r))
-		if settingsErr := applyCLISettings(cmd, ui, r); settingsErr != nil {
-			return settingsErr
-		}
-		if setupErr := validateExplicitSetup(cmd, ui, identity.CheckoutSlug); setupErr != nil {
-			return setupErr
-		}
-		if !commandNeedsMSBRuntime(cmd) {
-			return nil
-		}
-		// A dry-run preview is documented to make no network request and no
-		// runtime download/install, so it must not provision the runtime. It still
-		// points the SDK at the private home so its read-only inspection
-		// (volumes, sandboxes) reports the objects a real run would use.
-		if runoptions.ResolveMode(cmd).Previews() {
-			return applyPreviewHome()
-		}
-		if err := prepareMSBRuntime(cmd.Context(), ui, version); err != nil {
-			return err
-		}
-		if commandRefreshesImageCache(cmd) {
-			runImageCacheRefresh(cmd.Context(), ui)
-		}
-		return nil
+	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		return runRootPreflight(cmd, args, ui, projectPaths)
 	}
 	extendRunCmd(ui, rootCmd)
 
@@ -208,6 +167,56 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 	rootCmd.SetErr(ui.StdErr())
 
 	return rootCmd
+}
+
+func runRootPreflight(
+	cmd *cobra.Command,
+	_ []string,
+	ui termio.UI,
+	projectPaths func() configpaths.ConfigPaths,
+) error {
+	if isCompletionCommand(cmd) {
+		return nil
+	}
+	// Config stays on the repo slug: the per-slug user config dir is shared by
+	// every clone of one origin, so it must not follow the checkout slug. A
+	// bare root before its config migration is the one exception, resolved by
+	// effectiveConfigSlug.
+	identity, err := resolveIdentity(".")
+	if err != nil {
+		return fmt.Errorf("resolve project identity: %w", err)
+	}
+	if gateErr := gateProjectConfig(cmd, ui, identity, projectPaths); gateErr != nil {
+		return gateErr
+	}
+	r, err := launcherconfig.NewResolver(cmd, configpaths.Get(), effectiveConfigSlug(identity))
+	if err != nil {
+		return err
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), (*launcherConfigKey)(nil), r))
+	if settingsErr := applyCLISettings(cmd, ui, r); settingsErr != nil {
+		return settingsErr
+	}
+	if setupErr := validateExplicitSetup(cmd, ui, identity.CheckoutSlug); setupErr != nil {
+		return setupErr
+	}
+	if !commandNeedsMSBRuntime(cmd) {
+		return nil
+	}
+	// A dry-run preview is documented to make no network request and no
+	// runtime download/install, so it must not provision the runtime. It still
+	// points the SDK at the private home so its read-only inspection
+	// (volumes, sandboxes) reports the objects a real run would use.
+	if runoptions.ResolveMode(cmd).Previews() {
+		return applyPreviewHome()
+	}
+	if err := prepareMSBRuntime(cmd.Context(), ui, version); err != nil {
+		return err
+	}
+	if commandRefreshesImageCache(cmd) {
+		runImageCacheRefresh(cmd.Context(), ui)
+	}
+	return nil
 }
 
 var prepareMSBRuntime = msbruntime.PrepareRuntime
