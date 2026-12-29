@@ -172,8 +172,11 @@ narrower diff.
 verdict to the pushed head; it polls `gh pr checks` and retries transport failures with exponential
 backoff until the timeout, still waits for advisory checks by default and names any advisory failure, and
 takes `--required` to scope itself to the required set (use it while the advisory mutation sweep runs).
-`gh pr checks <n> --required --watch` and `gh run watch` are the bare one-call waits — prefer any of them
-over a `sleep`/`gh pr checks` poll loop.
+Pass the full 40-character head SHA and the space-separated `--timeout <SECONDS>` form (`--timeout=1800`
+is rejected with a usage error). The wait can exceed a few minutes: start it in the background and do
+other work instead of blocking a turn, or use a bounded foreground wait. `gh pr checks <n> --required
+--watch` and `gh run watch` are the bare one-call waits — prefer any of them over a `sleep`/`gh pr checks`
+poll loop, including manual `sleep N; gh pr checks` loops.
 
 **Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
 the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer

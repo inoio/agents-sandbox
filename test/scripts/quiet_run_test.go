@@ -109,7 +109,7 @@ func TestQuietRunRecipeWiring(t *testing.T) {
 	t.Parallel()
 	for _, target := range []string{
 		"test", "test-uncached", "test-race", "coverage", "coverage-junit",
-		"coverage-patch", "compile-all", "fuzz",
+		"coverage-patch", "coverage-patch-changed", "test-changed", "compile-all", "compile-changed", "fuzz",
 	} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()

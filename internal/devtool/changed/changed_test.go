@@ -250,7 +250,7 @@ func TestFiles(t *testing.T) {
 
 func TestMapTargets(t *testing.T) {
 	all := []string{"validate-fmt", "lint", "lint-changed", "test", "compile-all", "fallback-only"}
-	goTargets := []string{"compile-all", "lint-changed", "test", "validate-fmt"}
+	goTargets := []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt"}
 	moduleTargets := []string{"compile-all", "lint", "test", "validate-fmt"}
 	fullImageTargets := []string{
 		"compile-all",
@@ -269,7 +269,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "go file under internal",
 			files: []string{"internal/foo/foo.go"},
-			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "go file outside cmd and internal",
@@ -279,7 +279,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "cmd go file unions docs",
 			files: []string{"cmd/app/main.go"},
-			want:  []string{"compile-all", "docs-linkcheck", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "docs-linkcheck", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "module input drops scoped lint",
@@ -333,11 +333,11 @@ func TestMapTargets(t *testing.T) {
 			name:  "coveragepatch implementation selects coverage-patch-test",
 			files: []string{"internal/coveragepatch/run.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"coverage-patch-test",
 				"docs-linkcheck",
 				"lint-changed",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -364,14 +364,14 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"lint-changed",
 				"open-backport-pr-test",
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-review-test",
@@ -385,14 +385,14 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"lint-changed",
 				"open-backport-pr-test",
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-review-test",
@@ -406,14 +406,14 @@ func TestMapTargets(t *testing.T) {
 				"changed-files-test",
 				"changed-packages-test",
 				"changed-targets-test",
-				"compile-all",
+				"compile-changed",
 				"docs-linkcheck",
 				"lint-changed",
 				"open-backport-pr-test",
 				"pr-review-gate-test",
 				"pr-review-state-test",
 				"request-coderabbit-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 				"wait-for-checks-test",
 				"wait-for-review-test",
@@ -423,10 +423,10 @@ func TestMapTargets(t *testing.T) {
 			name:  "pr-review-state flow test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_flow_test.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"lint-changed",
 				"pr-review-state-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -434,10 +434,10 @@ func TestMapTargets(t *testing.T) {
 			name:  "pr-review-state fixtures test selects pr-review-state-test",
 			files: []string{"test/scripts/pr_review_state_fixtures_test.go"},
 			want: []string{
-				"compile-all",
+				"compile-changed",
 				"lint-changed",
 				"pr-review-state-test",
-				"test",
+				"test-changed",
 				"validate-fmt",
 			},
 		},
@@ -497,7 +497,7 @@ func TestExactTargetGroups(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			want := slices.Clone(exactTargetGroups[path])
 			if strings.HasSuffix(path, ".go") {
-				want = append(want, "compile-all", "lint-changed", "test", "validate-fmt")
+				want = append(want, "compile-changed", "lint-changed", "test-changed", "validate-fmt")
 			}
 			if strings.HasSuffix(path, ".sh") {
 				want = append(want, "shell-portability", "shellcheck")
@@ -1108,8 +1108,18 @@ func TestSortedUnique(t *testing.T) {
 	if got := sortedUnique(map[string]struct{}{}); got != nil {
 		t.Fatalf("sortedUnique(empty) = %#v, want nil", got)
 	}
-	got := sortedUnique(map[string]struct{}{"test": {}, "lint": {}, "lint-changed": {}, "validate-fmt": {}})
-	want := []string{"lint", "test", "validate-fmt"}
+	got := sortedUnique(
+		map[string]struct{}{
+			"test":            {},
+			"test-changed":    {},
+			"lint":            {},
+			"lint-changed":    {},
+			"compile-all":     {},
+			"compile-changed": {},
+			"validate-fmt":    {},
+		},
+	)
+	want := []string{"compile-all", "lint", "test", "validate-fmt"}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("sortedUnique = %v, want %v (-want +got):\n%s", got, want, diff)
 	}

@@ -89,9 +89,11 @@ const changedTargetsHelp = `devtool changed-targets - map the changed files to t
 Prints, one per line and sorted, the targets a change can affect: the
 ` + "`make check`" + ` gate targets plus the selectable-only ` + "`*-test`" + ` harnesses (a full
 ` + "`make check`" + ` covers those through ` + "`test`" + `, but a scripting change selects one on
-its own). Whole targets are selected or skipped, except ` + "`lint-changed`" + `, which
-lints only the packages the diff touches; ` + "`lint`" + ` stays the full-module gate
-and drops ` + "`lint-changed`" + ` when both would run. An unrecognized path selects the
+its own). Go changes select ` + "`test-changed`" + ` and ` + "`compile-changed`" + `, which
+scope the test and tagged-compile flags to the packages the diff touches;
+` + "`lint-changed`" + ` scopes lint the same way. The full-module ` + "`test`" + `,
+` + "`compile-all`" + `, and ` + "`lint`" + ` stay the gate and drop the matching scoped targets
+when both would run. An unrecognized path selects the
 full ` + "`make check`" + ` set (fail safe), as does an
 unresolvable base ref; that set is printed by make's ` + "`print-check-targets`" + `
 (the accumulated ` + "`CHECK_TARGETS`" + `) so the fail-safe cannot drift from what
@@ -129,9 +131,10 @@ DEVTOOL_REPO_ROOT); a git failure propagates git's non-zero status.
 const changedPackagesHelp = `devtool changed-packages - print the Go package directories a diff touched.
 
 The package-level projection of changed-files for the fast inner loop:
-lint-changed lints only these directories instead of the whole module. A change
-to the module's own inputs (go.mod, go.sum, .golangci.yml) affects every package
-and prints ./...; so does an unresolvable branch base, since the diff is then
+lint-changed, test-changed, compile-changed, and coverage-patch-changed scope
+their work to these directories instead of the whole module. A change to the
+module's own inputs (go.mod, go.sum, .golangci.yml) affects every package and
+prints ./...; so does an unresolvable branch base, since the diff is then
 undecidable.
 
 A changed Go file whose directory no longer exists, or holds no *.go files, is

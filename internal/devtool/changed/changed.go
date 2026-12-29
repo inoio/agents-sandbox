@@ -335,7 +335,7 @@ func isIgnoredConfig(path string) bool {
 func addFilePathTargets(path string, add func(...string)) bool {
 	known := false
 	if shellMatch("*.go", path) {
-		add("validate-fmt", "lint-changed", "test", "compile-all")
+		add("validate-fmt", "lint-changed", "test-changed", "compile-changed")
 		known = true
 	}
 	if path == "go.mod" || path == "go.sum" || path == ".golangci.yml" {
@@ -391,6 +391,12 @@ func sortedUnique(selected map[string]struct{}) []string {
 	}
 	if _, hasLint := selected["lint"]; hasLint {
 		delete(selected, "lint-changed")
+	}
+	if _, hasTest := selected["test"]; hasTest {
+		delete(selected, "test-changed")
+	}
+	if _, hasCompile := selected["compile-all"]; hasCompile {
+		delete(selected, "compile-changed")
 	}
 	targets := make([]string, 0, len(selected))
 	for target := range selected {
