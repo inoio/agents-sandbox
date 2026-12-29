@@ -48,8 +48,8 @@ func TestRunScriptKeepsTheAttributesIsolationWithCallerConfig(t *testing.T) {
 
 // TestRunScriptIsolatesAttributesWithoutCallerCount pins that a caller passing
 // GIT_CONFIG_KEY_0/GIT_CONFIG_VALUE_0 without a GIT_CONFIG_COUNT still gets
-// core.attributesFile neutralized at index 0 with count 1, rather than the
-// attributes entry clobbering the caller's key at that index.
+// core.attributesFile neutralized: the count defaults to 0, so the attributes
+// entry takes index 0 and the caller's count-less key is overwritten.
 func TestRunScriptIsolatesAttributesWithoutCallerCount(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

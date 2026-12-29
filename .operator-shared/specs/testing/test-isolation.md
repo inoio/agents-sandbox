@@ -445,8 +445,8 @@ seam family is reached without its injectable factory. The remaining ambient pat
   tests, and the prepare outside-worktree flows — live behind the `integration` build tag in `<unit>_integration_test.go`,
   so the default `go test ./...` executes no external command. `testutil.RunGit` also runs git with the developer's
   global and system config neutralized (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, no askpass programs),
-  `core.attributesFile` pinned to `/dev/null`, and
-  with git's per-invocation config channels cleared (`GIT_CONFIG_PARAMETERS` and the
+  `core.attributesFile` pinned to `/dev/null` via a `GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` entry with `GIT_CONFIG_COUNT=1`, and
+  with git's ambient per-invocation config channels dropped (`GIT_CONFIG_PARAMETERS` and any host
   `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` triplet, which stay active even with the files disabled), so
   a fixture commit can never reach commit signing or pop an askpass GUI (ksshaskpass). `TestUntaggedTestsExecuteNoAmbientTool`
   (`real_command_contract_test.go`) enforces the split in the default suite: it walks every `_test.go` the default build
