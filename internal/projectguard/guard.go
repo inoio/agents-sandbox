@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // ErrNotApproved reports a project file read whose bytes differ from the
@@ -32,15 +33,19 @@ type Approval struct {
 }
 
 type guard struct {
-	roots     []string
-	reads     map[string]Approval
+	roots []string
+	reads map[string]Approval
+	// locations record where each guarded root resolved when the guard was
+	// installed, so a relinked root is refused even when its new target is
+	// approved for another scope.
+	locations []rootLocation
 	violation error
 }
 
 var (
 	mutex sync.Mutex
 	// current starts as an empty approval, under which every read passes.
-	current = &guard{roots: nil, reads: nil, violation: nil}
+	current = &guard{roots: nil, reads: nil, locations: nil, violation: nil}
 )
 
 // Install makes reads the approval for this command: every file under roots
@@ -60,7 +65,15 @@ func Install(roots []string, reads map[string]Approval) func() {
 	mutex.Lock()
 	defer mutex.Unlock()
 	previous := current
-	current = &guard{roots: expanded, reads: normalized, violation: nil}
+	locations := make([]rootLocation, len(expanded))
+	for index, root := range expanded {
+		// A file root records its parent; a directory root records itself, so
+		// a relinked group directory is refused even when its new target is
+		// approved for another group. A root that does not exist yet records
+		// no identity and keeps the guard's existing behaviour.
+		locations[index] = locationOf(root)
+	}
+	current = &guard{roots: expanded, reads: normalized, locations: locations, violation: nil}
 	return func() {
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -87,7 +100,7 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 	absolutePath := absolute(path)
 	approval, approved := current.approvalFor(absolutePath)
 	if !approved {
-		if current.escaped(lexicalPath, absolutePath) {
+		if current.escaped(lexicalPath, absolutePath) || current.relocated(lexicalPath) {
 			return nil, current.record(
 				fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 			)
@@ -102,6 +115,11 @@ func ReadFile(path string, read func(string) ([]byte, error)) ([]byte, error) {
 		}
 		return nil, current.record(
 			fmt.Errorf("%w: %s is not part of the approved project config", ErrNotApproved, path),
+		)
+	}
+	if current.relocated(lexicalPath) {
+		return nil, current.record(
+			fmt.Errorf("%w: %s changed location since it was approved", ErrNotApproved, path),
 		)
 	}
 	if approval.Absent {
@@ -167,6 +185,49 @@ func (g *guard) guarded(path string) bool {
 // symlinked subdirectory passes.
 func (g *guard) escaped(lexicalPath, absolutePath string) bool {
 	return g.guarded(lexicalPath) && !g.guarded(absolutePath)
+}
+
+// relocated reports that path's guarded root resolves to a different location
+// than the one recorded when the guard was installed, so a relinked file or
+// directory cannot borrow another approved group's approval.
+func (g *guard) relocated(lexicalPath string) bool {
+	for index, root := range g.roots {
+		if !inside(relTo(root, lexicalPath)) {
+			continue
+		}
+		want := g.locations[index]
+		if !want.known {
+			return false
+		}
+		got := locationOf(root)
+		return !got.known || got != want
+	}
+	return false
+}
+
+// rootLocation is what identifies a guarded root across relinks: the resolved
+// directory holding it (itself for a directory, the parent for a file), with
+// its device and inode where the host reports them.
+type rootLocation struct {
+	known    bool
+	resolved string
+	dev, ino uint64
+}
+
+func locationOf(root string) rootLocation {
+	info, err := os.Stat(root)
+	if err != nil {
+		return rootLocation{known: false, resolved: "", dev: 0, ino: 0}
+	}
+	dir := filepath.Dir(root)
+	if info.IsDir() {
+		dir = root
+	}
+	identity, ok := identityOf(dir)
+	if !ok {
+		return rootLocation{known: false, resolved: "", dev: 0, ino: 0}
+	}
+	return rootLocation{known: true, resolved: identity.resolved, dev: identity.dev, ino: identity.ino}
 }
 
 // approvalFor returns the approval recorded for path. Approvals are keyed and
@@ -298,6 +359,34 @@ func CheckListing(root string, listed []string, relevant func(rel string) bool) 
 		return current.record(fmt.Errorf("%w: %s is gone", ErrNotApproved, path))
 	}
 	return nil
+}
+
+// directoryIdentity is what identifies a resolved directory across relinks:
+// its resolved path and, on a host that reports inodes, its device and inode.
+type directoryIdentity struct {
+	resolved string
+	dev, ino uint64
+}
+
+func identityOf(dir string) (directoryIdentity, bool) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return directoryIdentity{}, false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return directoryIdentity{}, false
+	}
+	sys, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return directoryIdentity{resolved: resolved, dev: 0, ino: 0}, true
+	}
+	return directoryIdentity{resolved: resolved, dev: sys.Dev, ino: sys.Ino}, true
+}
+
+func relTo(root, path string) string {
+	rel, _ := filepath.Rel(root, path)
+	return rel
 }
 
 // inside reports whether a path relative to a root lies at or below it.

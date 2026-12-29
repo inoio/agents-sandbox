@@ -936,6 +936,29 @@ func TestGuardLayersRejectsARelinkedGroupDirectory(t *testing.T) {
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 }
 
+// TestGuardLayersRefusesARelinkedInnerGroupBorrowingTheOuterApproval pins that
+// replacing an approved inner group directory with a link to another approved
+// group is refused, not read as the inner scope with the outer bytes.
+func TestGuardLayersRefusesARelinkedInnerGroupBorrowingTheOuterApproval(t *testing.T) {
+	base := t.TempDir()
+	outerDir := filepath.Join(base, "outer", configpaths.ProjectConfigDir)
+	innerDir := filepath.Join(base, "inner", configpaths.ProjectConfigDir)
+	writeGroupFile(t, outerDir, configpaths.EnvFileName, "GROUP=outer\n")
+	writeGroupFile(t, innerDir, configpaths.EnvFileName, "GROUP=inner\n")
+	outer, err := ComputeGroup(outerDir)
+	require.NoError(t, err)
+	inner, err := ComputeGroup(innerDir)
+	require.NoError(t, err)
+	t.Cleanup(projectguard.Install(nil, nil))
+	GuardLayers(GroupGuardLayer(outerDir, outer), GroupGuardLayer(innerDir, inner))
+
+	require.NoError(t, os.RemoveAll(innerDir))
+	require.NoError(t, os.Symlink(outerDir, innerDir))
+	_, err = projectguard.ReadFile(filepath.Join(innerDir, configpaths.EnvFileName), os.ReadFile)
+
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+}
+
 func TestGuardLayersVerifiesGroupReads(t *testing.T) {
 	groupDir := filepath.Join(t.TempDir(), configpaths.ProjectConfigDir)
 	writeGroupFile(t, groupDir, configpaths.EnvFileName, "GROUP=1\n")
