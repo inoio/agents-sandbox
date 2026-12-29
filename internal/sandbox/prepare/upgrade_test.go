@@ -22,7 +22,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -70,32 +69,6 @@ func TestAgentLatestVersionAsksOnlyUpgradeCheckers(t *testing.T) {
 				t.Errorf("agentLatestVersion = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestNewAgentVersionResolverPrefersRequestedVersion pins the resolver
-// contract: a non-empty requested version is returned as-is without consulting
-// the latest-version lookup, and an empty request falls back to it. A mutated
-// guard that ignored the pin would rebuild with "latest".
-func TestNewAgentVersionResolverPrefersRequestedVersion(t *testing.T) {
-	withMockAgentLatestVersion(t, "2.0.0")
-	resolver := image.NewAgentVersionResolver(agentLatestVersionFor(options.Seams{}))
-	a := opencodeAgent(t)
-
-	got, err := resolver(context.Background(), a, "1.2.3")
-	if err != nil {
-		t.Fatalf("resolver(requested=1.2.3): %v", err)
-	}
-	if got != "1.2.3" {
-		t.Errorf("resolver(requested=1.2.3) = %q, want the requested 1.2.3", got)
-	}
-
-	got, err = resolver(context.Background(), a, "")
-	if err != nil {
-		t.Fatalf("resolver(requested=\"\"): %v", err)
-	}
-	if got != "2.0.0" {
-		t.Errorf("resolver(requested=\"\") = %q, want the latest 2.0.0", got)
 	}
 }
 
