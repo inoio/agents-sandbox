@@ -261,10 +261,14 @@ func TestClassifyChangesKeepsDefaultGraceOnCancellation(t *testing.T) {
 	root := t.TempDir()
 	started := filepath.Join(root, "started")
 	finished := filepath.Join(root, "finished")
+	// The started marker comes from the sleep child, so the shell is already
+	// waiting on a child in its process group when the test cancels.
+	longSleep := filepath.Join(root, "long-sleep")
+	testutil.WriteExecutable(t, longSleep,
+		[]byte("#!/bin/sh\n: > '"+started+"'\nexec sleep 60\n"))
 	scriptRoot := writeClassifierScript(t,
 		"trap 'i=0; while [ \"$i\" -lt 10000 ]; do i=$((i+1)); done; touch \""+finished+"\"; exit 0' TERM\n"+
-			"touch '"+started+"'\n"+
-			"while true; do sleep 1; done",
+			"'"+longSleep+"'",
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
