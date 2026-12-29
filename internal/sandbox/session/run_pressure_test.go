@@ -232,7 +232,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 
-	persisted, answered := offerMemoryRaiseAfterAttach(
+	outcome := offerMemoryRaiseAfterAttach(
 		context.Background(),
 		k,
 		sb,
@@ -244,11 +244,11 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 		ui,
 	)
 
-	if !persisted {
-		t.Error("persisted = false, want true for the accepted memory raise")
+	if !outcome.RaisePersisted {
+		t.Error("RaisePersisted = false, want true for the accepted memory raise")
 	}
-	if answered {
-		t.Error("answered = true, want false for a memory raise without an explicit ceiling")
+	if outcome.CeilingAnswered {
+		t.Error("CeilingAnswered = true, want false for a memory raise without an explicit ceiling")
 	}
 	if !slices.ContainsFunc(ui.InfoCalls, func(message string) bool { return strings.Contains(message, "next run") }) {
 		t.Errorf("info messages %q do not say the raise applies on the next run", ui.InfoCalls)

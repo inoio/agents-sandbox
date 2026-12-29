@@ -32,8 +32,9 @@ var (
 // maximum the offer may suggest: the host's current RAM, which a next-launch
 // recreate honours even when it exceeds the live VM's maximum. liveBootMaxMiB
 // is the live VM's creation-time maximum, which the auto-grow ceiling is clamped
-// to because no live resize can exceed it. It returns whether the offer path
-// persisted any raise — including a ceiling raise that writes
+// to because no live resize can exceed it. It returns the shared outcome: the
+// raise-persisted and ceiling-answered flags tell the caller whether the offer
+// path persisted any raise — including a ceiling raise that writes
 // memory-autogrow.max instead of memory — and whether an explicit-ceiling offer
 // answered the hit. Best-effort: every error is swallowed by
 // resourceproposal.DetectAndOfferMemoryRaise.
@@ -46,7 +47,7 @@ func offerMemoryRaiseAfterAttach(
 	oomOnly bool,
 	opts options.RunOptions,
 	ui promptUI,
-) (bool, bool) {
+) resourceproposal.MemoryRaiseOutcome {
 	var marker *state.ResourcePressureState
 	if hs, err := state.ReadState(k); err != nil {
 		ui.Verbosef("reading home state for memory detection failed: %v (continuing)", err)
@@ -80,7 +81,7 @@ func offerMemoryRaiseAfterAttach(
 	if outcome.PersistedMemorySetting != "" {
 		ui.Infof("The raised memory limit applies on your next run.")
 	}
-	return outcome.RaisePersisted, outcome.CeilingAnswered
+	return outcome
 }
 
 // supervisorConfig resolves the auto-grow policy for the attach. A disabled

@@ -328,10 +328,10 @@ func runServeOnly(
 	// The serve observed no headroom trip to attribute, so the zero summary and
 	// the OOM-only mode make the scan offer only from a logged OOM.
 	var scanSummary pressureSummary
-	repairPersisted, ceilingAnswered := offerMemoryRaiseAfterAttach(
+	raiseOutcome := offerMemoryRaiseAfterAttach(
 		scanCtx, k, sb, scanSummary, supervision.offerBootMaxMiB(), supervision.BootMaxMiB, true, opts, ui,
 	)
-	if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
+	if outcome.GrownToMiB > 0 && !raiseOutcome.RaisePersisted && !raiseOutcome.CeilingAnswered {
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="at GrownToMiB == 0 OfferPermanentRaise(0) returns without writing or confirming, the same as skipping it, so > and >= agree"
 		resourceproposal.OfferPermanentRaise(k, outcome.GrownToMiB, opts, configpaths.Get(), ui)
 	}
@@ -787,9 +787,9 @@ func runGuardedAttach(
 				summary.MinHeadroomFraction,
 				summary.Tripped,
 			)
-			var repairPersisted, ceilingAnswered bool
+			var raiseOutcome resourceproposal.MemoryRaiseOutcome
 			if endedAbnormally && !interrupted {
-				repairPersisted, ceilingAnswered = offerMemoryRaiseAfterAttach(
+				raiseOutcome = offerMemoryRaiseAfterAttach(
 					ctx,
 					k,
 					sb,
@@ -816,7 +816,7 @@ func runGuardedAttach(
 				// An answered explicit-ceiling offer already decided this
 				// session's memory question, so it suppresses the permanence
 				// prompt even when it persisted nothing (a decline).
-				if outcome.GrownToMiB > 0 && !repairPersisted && !ceilingAnswered {
+				if outcome.GrownToMiB > 0 && !raiseOutcome.RaisePersisted && !raiseOutcome.CeilingAnswered {
 					resourceproposal.OfferPermanentRaise(
 						k, outcome.GrownToMiB, opts, configpaths.Get(), guard.promptingUI(ui),
 					)

@@ -39,6 +39,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -4709,7 +4710,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	) (reconfigDecision, error)](resolveReconfigDecision)
 	assertAssignable[func(
 		context.Context, liveProjectVM, state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
-	) (string, bool, string)](detectAndOfferMemoryRaise)
+	) resourceproposal.MemoryRaiseOutcome](detectAndOfferMemoryRaise)
 	assertAssignable[func(
 		context.Context, msb.Client, *volume.Manager, state.Key, string, image.ImageInfo, bool, reconfigDecision, opsUI,
 	) (string, error)](applyReconfigHomeAction)
