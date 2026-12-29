@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,19 @@ func SelectionError(name string) error {
 		return fmt.Errorf("agent %q was removed in %s; use %q instead", name, r.Removed, r.Replacement)
 	}
 	return fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(AdvertisedNames(), ", "))
+}
+
+// LifecycleNames returns the sorted names accepted by lifecycle commands: every
+// registered profile plus every removed profile whose legacy VM may still exist.
+func LifecycleNames() []string {
+	names := Names()
+	for name := range removedProfiles {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // ResolveLifecycleName resolves an agent name for lifecycle commands (stop and

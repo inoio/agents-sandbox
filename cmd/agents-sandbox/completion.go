@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/inoio/agents-sandbox/internal/agent"
 )
 
 func isCompletionCommand(cmd *cobra.Command) bool {
@@ -38,6 +40,17 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 		)
 		registerFlagCompletion(cmd, flagNotify, completeFixed("on", "off", "desktop", "audio"))
 		registerFlagCompletion(cmd, flagChannel, completeFixed("stable", "canary"))
+		if cmd.LocalFlags().Lookup(flagAgent) != nil {
+			completer := completeAgentProfiles
+			if cmd.Name() == cmdStop || cmd.Name() == cmdKill {
+				completer = completeLifecycleAgentProfiles
+			}
+			registerFlagCompletion(cmd, flagAgent, completer)
+		}
+		switch commandPath(cmd) {
+		case "config agent", "config provision":
+			cmd.ValidArgsFunction = completeAgentProfiles
+		}
 		for _, child := range cmd.Commands() {
 			walk(child)
 		}
@@ -50,6 +63,36 @@ func registerFlagCompletion(cmd *cobra.Command, flagName string, fn cobra.Comple
 		return
 	}
 	_ = cmd.RegisterFlagCompletionFunc(flagName, fn)
+}
+
+func completeAgentProfiles(
+	_ *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	return completeNames(agent.Names(), args, toComplete)
+}
+
+func completeLifecycleAgentProfiles(
+	_ *cobra.Command,
+	args []string,
+	toComplete string,
+) ([]string, cobra.ShellCompDirective) {
+	return completeNames(agent.LifecycleNames(), args, toComplete)
+}
+
+func completeNames(names, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	var out []string
+	for _, name := range names {
+		if slices.Contains(args, name) {
+			continue
+		}
+		if !strings.HasPrefix(name, toComplete) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeFixed(values ...string) cobra.CompletionFunc {

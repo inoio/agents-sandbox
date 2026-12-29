@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -180,6 +181,69 @@ func TestCompletionEnumFlags(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			candidates, directive := runCompletion(t, test.args...)
 			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+}
+
+func TestCompletionAgentProfiles(t *testing.T) {
+	flagCommands := [][]string{
+		{"--agent", ""},
+		{"run", "--agent", ""},
+		{"sandbox", "run", "--agent", ""},
+		{"shell", "--agent", ""},
+		{"sandbox", "shell", "--agent", ""},
+		{"build", "--agent", ""},
+		{"image", "build", "--agent", ""},
+		{"build", "dockerfile", "--agent", ""},
+		{"image", "build", "dockerfile", "--agent", ""},
+		{"config", "agent", "--agent", ""},
+		{"config", "provision", "--agent", ""},
+		{"config", "learn", "--agent", ""},
+		{"volume", "migrate", "--agent", ""},
+		{"volume", "reset", "--agent", ""},
+		{"volume", "edit", "--agent", ""},
+		{"copy", "--agent", ""},
+		{"sandbox", "copy", "--agent", ""},
+	}
+	for _, args := range flagCommands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			candidates, directive := runCompletion(t, args...)
+			assertCompletions(t, candidates, agent.Names()...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+
+	lifecycleCommands := [][]string{
+		{"stop", "--agent", ""},
+		{"sandbox", "stop", "--agent", ""},
+		{"kill", "--agent", ""},
+		{"sandbox", "kill", "--agent", ""},
+	}
+	for _, args := range lifecycleCommands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			candidates, directive := runCompletion(t, args...)
+			assertCompletions(t, candidates, agent.LifecycleNames()...)
+			if !slices.Contains(candidates, "opencode") {
+				t.Errorf("completions = %v, want removed opencode included", candidates)
+			}
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+
+	for _, args := range [][]string{
+		{"config", "agent", ""},
+		{"config", "provision", ""},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			candidates, directive := runCompletion(t, args...)
+			assertCompletions(t, candidates, agent.Names()...)
 			if directive != cobra.ShellCompDirectiveNoFileComp {
 				t.Errorf("directive = %v, want NoFileComp", directive)
 			}
