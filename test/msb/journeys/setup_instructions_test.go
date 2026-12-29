@@ -264,8 +264,8 @@ func TestAnswerScriptedSkillOffersSeesAnOfferPrintedBeforeTheAnswerReturns(t *te
 The agent can run its scripts in the sandbox; agents-sandbox has not reviewed them. No leaves the skill on your host. [y/N]:`)
 	}
 	session := &scriptedSkillSequenceTerminal{
-		output:    completePrompt(accepted.name),
-		nextOffer: completePrompt(declined.name),
+		output: completePrompt(accepted.name),
+		later:  [][]byte{completePrompt(declined.name)},
 	}
 
 	err := answerScriptedSkillOffers(session, []scriptedSkillChoice{
@@ -277,6 +277,29 @@ The agent can run its scripts in the sandbox; agents-sandbox has not reviewed th
 	}
 	if got, want := strings.Join(session.answers, ""), "y\nn\n"; got != want {
 		t.Errorf("answers = %q, want %q", got, want)
+	}
+}
+
+func TestAnswerScriptedSkillOffersChecksEachOfferOnItsOwnOutput(t *testing.T) {
+	offer := func(name string) scriptedSkillOffer {
+		return scriptedSkillOffer{name: name, files: []string{"SKILL.md"}}
+	}
+	prompt := func(name, listed string) []byte {
+		return []byte(`Copy the skill "` + name + `" from your host? It holds more than Markdown:
+  "` + listed + `"
+agents-sandbox has not reviewed them. No leaves the skill on your host. [y/N]:`)
+	}
+	session := &scriptedSkillSequenceTerminal{
+		output: prompt("skills/a", "SKILL.md"),
+		later:  [][]byte{prompt("skills/b", "SKILL.md"), prompt("skills/c", "other.md")},
+	}
+
+	err := answerScriptedSkillOffers(session, []scriptedSkillChoice{
+		{offer: offer("skills/a")}, {offer: offer("skills/b")}, {offer: offer("skills/c")},
+	}, session)
+
+	if err == nil || !strings.Contains(err.Error(), `did not list "SKILL.md"`) {
+		t.Errorf("error = %v, want the third offer's missing file", err)
 	}
 }
 
@@ -426,12 +449,12 @@ func (writer *scriptedSkillWriterStub) Write(input []byte) error {
 	return writer.err
 }
 
-// scriptedSkillSequenceTerminal prints the next offer as soon as the first
-// answer is written, as a fast child does.
+// scriptedSkillSequenceTerminal prints the next offer as soon as an answer is
+// written, as a fast child does.
 type scriptedSkillSequenceTerminal struct {
-	output    []byte
-	nextOffer []byte
-	answers   []string
+	output  []byte
+	later   [][]byte
+	answers []string
 }
 
 func (session *scriptedSkillSequenceTerminal) Output() []byte {
@@ -444,8 +467,9 @@ func (*scriptedSkillSequenceTerminal) ExitStatus() string         { return "" }
 
 func (session *scriptedSkillSequenceTerminal) Write(input []byte) error {
 	session.answers = append(session.answers, string(input))
-	if len(session.answers) == 1 {
-		session.output = append(session.output, session.nextOffer...)
+	if len(session.later) > 0 {
+		session.output = append(session.output, session.later[0]...)
+		session.later = session.later[1:]
 	}
 	return nil
 }
