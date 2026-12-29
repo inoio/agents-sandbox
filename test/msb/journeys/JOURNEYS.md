@@ -393,6 +393,51 @@ Scenario: strict-claude-subscription-seed
   And the user answers the exit prompt with Save all
 ```
 
+## run-setup-instructions
+
+Runs on: claude-code
+
+Network profile: `public`
+
+Not yet:
+
+- codex: codex follows the claude-code J5 `run --setup` journey
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the `run --setup` instruction-import journey starts with claude-code; other harnesses need separate adapter coverage
+- opencode2: opencode2 follows the claude-code J5 `run --setup` journey
+
+```gherkin
+Scenario: run-setup-instructions
+  Given the journey runs on a project of its own (run-setup-instructions)
+  And a fresh isolated home
+  And Claude Code's startup state is provisioned through the home manifest
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the user sets `provision-host-config: false`
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-by-using
+  When the user chooses learn-by-using in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the first-run decision is recorded
+  And the host holds instruction files and two scripted skills
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  When the user quits the harness and the launcher exits 0
+  When the user runs `agents-sandbox run --setup`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user answers yes to one scripted skill and no to another
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  And a shell verifies the setup import was provisioned to the VM, but the declined skill was not
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Discard
+```
+
 ## strict-claude-save
 
 Runs on: claude-code

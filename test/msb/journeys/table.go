@@ -15,6 +15,7 @@ var Journeys = []Journey{
 	strictSeedJourney,
 	strictClaudeSeedJourney,
 	strictClaudeSubscriptionSeedJourney,
+	setupInstructionsJourney,
 	strictClaudeSaveJourney,
 	strictCodexSeedJourney,
 	importedKeyUpstreamJourney,
@@ -125,6 +126,14 @@ var Exemptions = map[string]map[string]string{
 		"the journey drives claude-code's settings.json seed; opencode2 and codex have journeys of their own "+
 			"(strict-config-seed, strict-codex-seed), and the other harnesses have no reviewed seed policy (#873)",
 		nil,
+	),
+	setupInstructionsJourney.Name: exemptionsFor(
+		setupInstructionsJourney,
+		"the `run --setup` instruction-import journey starts with claude-code; other harnesses need separate adapter coverage",
+		map[string]string{
+			codexAgentName:     "codex follows the claude-code J5 `run --setup` journey",
+			opencode2AgentName: "opencode2 follows the claude-code J5 `run --setup` journey",
+		},
 	),
 	strictClaudeSaveJourney.Name: exemptionsFor(
 		strictClaudeSaveJourney,
