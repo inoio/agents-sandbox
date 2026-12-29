@@ -71,19 +71,17 @@ func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
 
 // TestPrepareSandboxReusesStoredOpenCodeVersion verifies that a normal run
 // falls back to the opencode version recorded in updater.yaml instead of
-// re-resolving "latest" from the network. Passing the stored version keeps the
-// image identity (and thus the microsandbox load decision) stable across runs.
+// re-resolving "latest" from the network for the build. Passing the stored
+// version keeps the image identity (and thus the microsandbox load decision)
+// stable across runs.
 func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	// The resolver records the requested version and returns it, so the test
-	// observes exactly what PrepareSandbox passed instead of a network lookup.
-	var requested string
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, req string) (string, error) {
-		requested = req
-		return req, nil
-	})
-	withMockAgentLatestVersion(t, "1.5.0")
+	latestLookups := 0
+	latest := func(context.Context, agent.Agent) (string, error) {
+		latestLookups++
+		return "1.5.0", nil
+	}
 
 	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
@@ -95,7 +93,10 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		sandboxRunOptions(t, options.RunOptions{
+			Agent: "opencode2",
+			Seams: options.Seams{AgentLatestVersion: latest},
+		}),
 		false,
 		&ui,
 	)
@@ -107,8 +108,11 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	if requested != "1.5.0" {
-		t.Errorf("resolver requested = %q, want stored version %q", requested, "1.5.0")
+	if latestLookups != 1 {
+		t.Errorf(
+			"latest-version lookups = %d, want 1 (upgrade check only; the build reuses stored version 1.5.0)",
+			latestLookups,
+		)
 	}
 }
 
@@ -1126,17 +1130,12 @@ func TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation(t *testing
 
 // TestPrepareSandboxRecordsBakedAgentVersion verifies that a run records the
 // release baked into the runner image as this project's upgrade baseline. The
-// image label is the authority: the resolver's own release deliberately differs,
+// image label is the authority: the pinned build version deliberately differs,
 // so a baseline taken from the build resolution would record the wrong value.
 // This is the writer of record for profiles without an in-VM version probe
 // (opencode2), whose boot-time provenance cannot fill the baseline.
 func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
-		return "9.9.9", nil
-	})
-	withMockAgentLatestVersion(t, "")
 
 	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{
 		Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "2.0.0"},
@@ -1154,7 +1153,7 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", AgentVersion: "9.9.9"}),
 		false,
 		&ui,
 	)
@@ -1760,13 +1759,14 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 			arrange: func(t *testing.T, cause error) arrangement {
 				t.Chdir(testutil.InitRepo(t))
 				msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
-				withMockBuildVersionResolver(
-					t,
-					func(context.Context, agent.Agent, string) (string, error) { return "", cause },
-				)
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
-					ui:   nonInteractiveUI(t),
+					opts: sandboxRunOptions(t, options.RunOptions{
+						Agent: "opencode2",
+						Seams: options.Seams{AgentLatestVersion: func(context.Context, agent.Agent) (string, error) {
+							return "", cause
+						}},
+					}),
+					ui: nonInteractiveUI(t),
 				}
 			},
 			wantLastStage: lifecycle.PlanImage,
@@ -2302,15 +2302,6 @@ func sandboxRunOptions(t *testing.T, opts options.RunOptions) options.RunOptions
 	return resolvedRunOptions(t, opts)
 }
 
-// withMockBuildVersionResolver overrides the release resolver PrepareSandbox
-// injects into the image build, so a test can observe the requested version.
-func withMockBuildVersionResolver(t *testing.T, resolve image.AgentVersionResolver) {
-	t.Helper()
-	orig := buildVersionResolver
-	buildVersionResolver = resolve
-	t.Cleanup(func() { buildVersionResolver = orig })
-}
-
 // TestPrepareSandboxServeOnlyPortExhausted covers the PlanReconfig stage's
 // resolveServeHostPort error: a serve-only run whose user mappings claim the
 // whole probe range aborts before any VM work rather than publishing the agent
@@ -2368,10 +2359,6 @@ func TestDesiredFingerprintsUnchangedWithoutPerSlugFiles(t *testing.T) {
 // project VM. The home volume's prefill sandbox carries no project input.
 func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
-		return "9.9.9", nil
-	})
-	withMockAgentLatestVersion(t, "")
 	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{})
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
@@ -2404,7 +2391,12 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			_, err := PrepareSandbox(
 				context.Background(),
-				sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+				sandboxRunOptions(t, options.RunOptions{
+					Agent: "opencode2",
+					Seams: options.Seams{AgentLatestVersion: func(context.Context, agent.Agent) (string, error) {
+						return "9.9.9", nil
+					}},
+				}),
 				false,
 				&ui,
 			)

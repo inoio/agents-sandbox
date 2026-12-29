@@ -3866,10 +3866,10 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const newDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	resolverCalls := 0
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, requested string) (string, error) {
+	latest := func(context.Context, agent.Agent) (string, error) {
 		resolverCalls++
-		return requested, nil
-	})
+		return "2.0.0", nil
+	}
 	built := false
 	buildCalls := 0
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -3898,8 +3898,11 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	decision, err := planImageStage(
 		context.Background(), docker.Get(), configpaths.Get(), session,
-		versionDecision{buildVersion: "2.0.0"}, false,
-		options.RunOptions{Agent: "opencode2"}, &ui,
+		versionDecision{}, false,
+		options.RunOptions{
+			Agent: "opencode2",
+			Seams: options.Seams{AgentLatestVersion: latest},
+		}, &ui,
 	)
 	if err != nil {
 		t.Fatalf("planImageStage: %v", err)
