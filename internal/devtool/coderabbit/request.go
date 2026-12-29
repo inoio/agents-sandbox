@@ -68,17 +68,12 @@ func Request(
 		)
 		return 4
 	}
-	var allowanceStdout, allowanceStderr bytes.Buffer
-	result, status := Allowance(ctx, deps, &allowanceStdout, &allowanceStderr)
-	switch status {
-	case 0:
-	case 3:
-		fmt.Fprintln(stdout, result.Line)
-		return 3
-	default:
-		combined := strings.TrimRight(allowanceStdout.String()+allowanceStderr.String(), "\n")
-		fmt.Fprintf(stderr, "request-coderabbit: allowance check failed: %s\n", combined)
+	if preflight.Author.Login == "" {
+		fmt.Fprintf(stderr, "request-coderabbit: could not read the author of PR #%s\n", pullRequest)
 		return 1
+	}
+	if status := requireAllowanceSlot(ctx, deps, preflight.Author.Login, stdout, stderr); status != 0 {
+		return status
 	}
 	if options.Comment || hasLabel(preflight.Labels, reviewReadyLabel) {
 		output, postErr := gh.Combined(
@@ -132,9 +127,26 @@ func Request(
 	return 0
 }
 
+func requireAllowanceSlot(ctx context.Context, deps Deps, author string, stdout, stderr io.Writer) int {
+	var allowanceStdout, allowanceStderr bytes.Buffer
+	result, status := allowanceForLogin(ctx, deps, author, &allowanceStdout, &allowanceStderr)
+	switch status {
+	case 0:
+		return 0
+	case 3:
+		fmt.Fprintln(stdout, result.Line)
+		return 3
+	default:
+		combined := strings.TrimRight(allowanceStdout.String()+allowanceStderr.String(), "\n")
+		fmt.Fprintf(stderr, "request-coderabbit: allowance check failed: %s\n", combined)
+		return 1
+	}
+}
+
 type pullRequestPreflight struct {
 	ChangedFiles int
 	Labels       []gh.Label
+	Author       gh.User
 }
 
 func readPullRequestPreflight(
@@ -149,7 +161,7 @@ func readPullRequestPreflight(
 		"view",
 		pullRequest,
 		"--json",
-		"changedFiles,labels",
+		"changedFiles,labels,author",
 	)
 	if err != nil {
 		return pullRequestPreflight{}, combined, errReadPullRequest
@@ -157,6 +169,7 @@ func readPullRequestPreflight(
 	var payload struct {
 		ChangedFiles json.RawMessage `json:"changedFiles"`
 		Labels       []gh.Label      `json:"labels"`
+		Author       gh.User         `json:"author"`
 	}
 	if err := json.Unmarshal([]byte(combined), &payload); err != nil {
 		return pullRequestPreflight{}, combined, errReadPullRequest
@@ -167,7 +180,11 @@ func readPullRequestPreflight(
 			return pullRequestPreflight{}, "", errChangedFileCount
 		}
 	}
-	return pullRequestPreflight{ChangedFiles: changedFiles, Labels: payload.Labels}, "", nil
+	return pullRequestPreflight{
+		ChangedFiles: changedFiles,
+		Labels:       payload.Labels,
+		Author:       payload.Author,
+	}, "", nil
 }
 
 func hasLabel(labels []gh.Label, name string) bool {

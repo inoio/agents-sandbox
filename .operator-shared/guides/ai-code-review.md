@@ -15,7 +15,7 @@ required in fact before a non-trivial pull request enters the merge queue.
 
 | source | artifact | how to start it | bound |
 |---|---|---|---|
-| CodeRabbit | a review object with `commit_id` set, or its generated summary issue comment with a reviewed `final_review_risk_coverage` marker naming the covered commit | add the `review-ready` label, or comment `@coderabbitai review` | 2 reviews per developer per hour in this repository |
+| CodeRabbit | a review object with `commit_id` set, or its generated summary issue comment with a reviewed `final_review_risk_coverage` marker naming the covered commit | add the `review-ready` label, or comment `@coderabbitai review` | 2 reviews per PR author per hour in this repository |
 | Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer), sometimes beside an empty review object; the comment is the evidence | comment `@greptileai` | billable per run; a monthly cap in practice |
 | delegated | a review object the loop posts with a `review-record` marker | one `reviewer-senior` round at the head (or `correctness-review` for a whole-branch review), plus one Spec-completeness pass on `reviewer` | none |
 | human | a review object from a trusted recorder other than the gate runner | - | none |
@@ -54,13 +54,16 @@ role; use `reviewer-senior`.
   source. Use it for fix rounds and whenever both hosted options are unavailable; post its
   `review-record` at the head, and an ordinary PR passes the gate on that record alone instead of waiting
   for CodeRabbit.
-- **Hosted rounds are budgeted.** This repository's tier allows two CodeRabbit reviews per developer per
-  hour, counted from the request, so a third request inside the hour only earns a rate-limit notice.
+- **Hosted rounds are budgeted.** This repository's tier allows two CodeRabbit reviews per PR author per
+  hour, counted from the request, so a third request inside the hour only earns a rate-limit notice. A
+  request that produces no review (a head/base move, a rate-limit or skip notice, or a coalesced repeat)
+  spends no slot.
   Before requesting, run `scripts/devtool.sh request-coderabbit <PR>`: it reads the PR's changed-file count and
-  refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
-  `scripts/devtool.sh coderabbit-allowance` (which counts this account's CodeRabbit triggers of the last hour on
-  any PR and reports `free` when fewer than two stand, or `spent until <time>` naming the trigger whose
-  expiry opens the next slot, exit 3), and only when both pass posts the request.
+  author, refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
+  `scripts/devtool.sh coderabbit-allowance <PR>` (or without a PR for the gh account's own pool; it counts
+  triggers of the last hour on the author's PRs - anyone's comments or label adds - charges only those a
+  CodeRabbit review ran for, and reports `free` when fewer than two stand, or `spent until <time>` naming
+  the trigger whose expiry opens the next slot, exit 3), and only when both pass posts the request.
   On a non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback it
   adds the `review-ready` label so CodeRabbit picks up the hosted review automatically; a trivial PR
   needs no review and gets no label. It comments `@coderabbitai review` instead when the label is already
@@ -101,7 +104,7 @@ role; use `reviewer-senior`.
 ### Automated top-up
 
 `scripts/request-coderabbit-review.sh` fills a free CodeRabbit hourly slot with one review on a PR that
-has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` first: when both slots are spent, the default
+has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` (the gh account's own PR pool) first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 `--continuous` repeats the pass every 5 minutes after each completed pass, including one that found nothing;
@@ -123,8 +126,9 @@ every eligible PR in selection order without checking the allowance or writing.
 `REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
 and allowance script.
 
-Run it from cron as the maintainer's `gh` login (a GitHub Actions token triggers as `github-actions[bot]`
-and does not count against `scripts/devtool.sh coderabbit-allowance`'s account), for example:
+Run it from cron as the maintainer's `gh` login (the script selects PRs authored by that login, while the
+allowance pool is each PR author's; `github-actions[bot]` is ignored by `.coderabbit.yaml`'s
+`ignore_usernames` for label triggers), for example:
 
 ```cron
 */10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
@@ -431,10 +435,13 @@ test that emulates a foreign tool is not a simplification. The detection, the ba
 ## CodeRabbit OSS plan limits
 
 - **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the
-  repository's star count. This repository's applied allowance is 2 per developer per hour (observed
-  23 Dec 2026), within that band. Rolling window, not a reset quota, and the hour is counted from the
-  request (the label add or the request comment), not from the report: the notice's "next available"
-  countdown follows the trigger, so schedule the next round from when the review was asked for.
+  repository's star count. This repository's applied allowance is 2 per PR author per hour (observed
+  23 Dec 2026), within that band; a trigger by anyone on that author's PR consumes the author's pool.
+  Rolling window, not a reset quota, and the hour is counted from the request that produced a review
+  (the label add or the request comment), not from the report: the notice's "next available" countdown
+  follows the trigger, so schedule the next round from when the review was asked for. A request a head
+  or base move invalidates, or a rate-limit/skip/coalesced request, spends no slot (observed 29 Dec
+  2026 on #1566).
   Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
 - **Files per PR review:** this repository's observed limit is 100 changed files; `scripts/devtool.sh request-coderabbit`
   enforces ≤100 before posting a request. The plan's published range is 100-300, varying with project

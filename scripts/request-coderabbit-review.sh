@@ -6,7 +6,7 @@
 #   request-coderabbit-review.sh [--continuous] [--once] [--dry-run] [--list]
 #
 # Runs one pass over the open pull requests. It asks `devtool coderabbit-allowance`
-# whether this account has a free slot in its hourly CodeRabbit allowance; when
+# whether the gh account's own PR pool has a free slot in its hourly CodeRabbit allowance; when
 # both slots are spent, the default mode idles until the reported reset time
 # (re-checking the allowance after sleeping) and then runs its pass. --once
 # returns immediately with a nothing line when both slots are spent, which is the

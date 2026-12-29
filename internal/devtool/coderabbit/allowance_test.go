@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,14 @@ type fakeCoderabbitGH struct {
 	events          map[int][]gh.IssueEvent
 	commentsErr     error
 	eventsErr       error
+	pullAuthors     map[int]string
+	pullAuthorErr   error
+	prComments      map[int][]gh.IssueComment
+	prReviews       map[int][]gh.Review
+	prTimeline      map[int][]timelineEvent
+	prCommentsErr   error
+	prReviewsErr    error
+	prTimelineErr   error
 	prViewResponse  string
 	prViewErr       error
 	prViewErrStdout string
@@ -31,7 +40,15 @@ type fakeCoderabbitGH struct {
 }
 
 func newFakeCoderabbitGH() *fakeCoderabbitGH {
-	return &fakeCoderabbitGH{login: "me"}
+	return &fakeCoderabbitGH{
+		login:       "me",
+		pullAuthors: map[int]string{},
+		prComments:  map[int][]gh.IssueComment{},
+		prReviews:   map[int][]gh.Review{},
+		prTimeline:  map[int][]timelineEvent{},
+		comments:    map[int][]gh.IssueComment{},
+		events:      map[int][]gh.IssueEvent{},
+	}
 }
 
 func (f *fakeCoderabbitGH) runner() gh.Runner {
@@ -46,8 +63,9 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 		if args[0] != "api" {
 			return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
 		}
+		path := args[1]
 		switch {
-		case args[1] == "user":
+		case path == "user":
 			if f.loginErr != nil {
 				return "", f.loginErr
 			}
@@ -56,14 +74,70 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 				return "", err
 			}
 			return string(data), nil
-		case strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/comments?"):
-			return serveCoderabbitPage(args[1], "comments", f.comments, f.commentsErr)
-		case strings.HasPrefix(args[1], "repos/{owner}/{repo}/issues/events?"):
-			return serveCoderabbitPage(args[1], "events", f.events, f.eventsErr)
+		case strings.HasPrefix(path, "repos/{owner}/{repo}/issues/comments?"):
+			return serveCoderabbitPage(path, "comments", f.comments, f.commentsErr)
+		case strings.HasPrefix(path, "repos/{owner}/{repo}/issues/events?"):
+			return serveCoderabbitPage(path, "events", f.events, f.eventsErr)
+		case pullAuthorPathPattern.MatchString(path):
+			if f.pullAuthorErr != nil {
+				return "", f.pullAuthorErr
+			}
+			number := pathPullNumber(pullAuthorPathPattern, path)
+			login := f.login
+			if author, ok := f.pullAuthors[number]; ok {
+				login = author
+			}
+			data, err := json.Marshal(map[string]any{"user": map[string]string{"login": login}})
+			if err != nil {
+				return "", err
+			}
+			return string(data), nil
+		case pullCommentsPathPattern.MatchString(path):
+			if f.prCommentsErr != nil {
+				return "", f.prCommentsErr
+			}
+			return serveCoderabbitSlurped(f.prComments[pathPullNumber(pullCommentsPathPattern, path)])
+		case pullReviewsPathPattern.MatchString(path):
+			if f.prReviewsErr != nil {
+				return "", f.prReviewsErr
+			}
+			return serveCoderabbitSlurped(f.prReviews[pathPullNumber(pullReviewsPathPattern, path)])
+		case timelinePathPattern.MatchString(path):
+			if f.prTimelineErr != nil {
+				return "", f.prTimelineErr
+			}
+			return serveCoderabbitSlurped(f.prTimeline[pathPullNumber(timelinePathPattern, path)])
 		default:
-			return "", fmt.Errorf("unexpected api path: %s", args[1])
+			return "", fmt.Errorf("unexpected api path: %s", path)
 		}
 	})
+}
+
+var (
+	pullAuthorPathPattern   = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/pulls/([0-9]+)$`)
+	pullCommentsPathPattern = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/issues/([0-9]+)/comments$`)
+	pullReviewsPathPattern  = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/pulls/([0-9]+)/reviews$`)
+	timelinePathPattern     = regexp.MustCompile(`^repos/\{owner\}/\{repo\}/issues/([0-9]+)/timeline$`)
+)
+
+func pathPullNumber(pattern *regexp.Regexp, path string) int {
+	match := pattern.FindStringSubmatch(path)
+	if match == nil {
+		return 0
+	}
+	number, _ := strconv.Atoi(match[1])
+	return number
+}
+
+func serveCoderabbitSlurped[T any](records []T) (string, error) {
+	if records == nil {
+		records = []T{}
+	}
+	data, err := json.Marshal([][]T{records})
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
@@ -75,7 +149,7 @@ func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
 		if f.prViewResponse != "" {
 			return f.prViewResponse, nil
 		}
-		return `{"changedFiles":12,"labels":[]}`, nil
+		return `{"changedFiles":12,"labels":[],"author":{"login":"me"}}`, nil
 	case "edit", "comment":
 		if f.postErr != nil {
 			return "", f.postErr
@@ -155,6 +229,51 @@ func coderabbitLabelEvent(login, label string, at time.Time, url string, pullReq
 	return event
 }
 
+func coderabbitReview(state, body string, at time.Time, commit string) gh.Review {
+	return gh.Review{
+		User:        gh.User{Login: "coderabbitai[bot]", Type: "Bot"},
+		State:       state,
+		Body:        body,
+		CommitID:    commit,
+		SubmittedAt: at.UTC().Format(time.RFC3339),
+	}
+}
+
+func coderabbitSummaryComment(commit string, at time.Time, url string) gh.IssueComment {
+	body := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- final_review_risk_start -->\n" +
+		`<!-- final_review_risk_coverage:{"sourceCommitId":"` + commit +
+		`","coveredCommitId":"` + commit + `","kind":"reviewed"} -->` + "\n" +
+		"<!-- final_review_risk_end -->\n"
+	return gh.IssueComment{
+		User:      gh.User{Login: "coderabbitai[bot]", Type: "Bot"},
+		Body:      body,
+		CreatedAt: at.UTC().Format(time.RFC3339),
+		UpdatedAt: at.UTC().Format(time.RFC3339),
+		HTMLURL:   url,
+	}
+}
+
+func coderabbitNoticeComment(body string, at time.Time, url string) gh.IssueComment {
+	return gh.IssueComment{
+		User:      gh.User{Login: "coderabbitai[bot]", Type: "Bot"},
+		Body:      body,
+		CreatedAt: at.UTC().Format(time.RFC3339),
+		UpdatedAt: at.UTC().Format(time.RFC3339),
+		HTMLURL:   url,
+	}
+}
+
+func coderabbitMoveEvent(event string, at time.Time) timelineEvent {
+	move := timelineEvent{Event: event}
+	if event == "committed" {
+		move.Author.Date = at.UTC().Format(time.RFC3339)
+	} else {
+		move.CreatedAt = at.UTC().Format(time.RFC3339)
+	}
+	return move
+}
+
 func allowanceDeps(fake *fakeCoderabbitGH, now time.Time) Deps {
 	return Deps{GH: fake.runner(), Clock: fixedCoderabbitClock(now)}
 }
@@ -173,6 +292,17 @@ func runAllowance(t *testing.T, deps Deps) (AllowanceResult, int, string, string
 	return result, status, stdout.String(), stderr.String()
 }
 
+func runAllowanceForPullRequest(
+	t *testing.T,
+	pullRequest int,
+	deps Deps,
+) (AllowanceResult, int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	result, status := AllowanceForPullRequest(context.Background(), pullRequest, deps, &stdout, &stderr)
+	return result, status, stdout.String(), stderr.String()
+}
+
 func assertFreeAllowance(t *testing.T, status int, stdout string) {
 	t.Helper()
 	if status != 0 || !strings.Contains(stdout, freeLine) {
@@ -180,7 +310,28 @@ func assertFreeAllowance(t *testing.T, status int, stdout string) {
 	}
 }
 
-var allowanceTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+var (
+	allowanceTestNow = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	diffA            = strings.Repeat("a", 40)
+	diffB            = strings.Repeat("b", 40)
+)
+
+func addReviewedTrigger(
+	fake *fakeCoderabbitGH,
+	pr int,
+	login, body string,
+	at time.Time,
+	commit string,
+	url string,
+) {
+	fake.comments[1] = append(fake.comments[1], coderabbitComment(login, body, at, url))
+	fake.prReviews[pr] = append(fake.prReviews[pr], coderabbitReview(
+		"COMMENTED",
+		"review body",
+		at.Add(5*time.Minute),
+		commit,
+	))
+}
 
 func TestAllowanceFree(t *testing.T) {
 	now := allowanceTestNow
@@ -358,6 +509,342 @@ func TestAllowanceSpent(t *testing.T) {
 	})
 }
 
+func TestAllowancePoolAndPairing(t *testing.T) {
+	now := allowanceTestNow
+	recent := now.Add(-10 * time.Minute)
+
+	t.Run("another actor's trigger on the login's PR charges the login", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment(
+				"someone",
+				"@coderabbitai review",
+				now.Add(-30*time.Minute),
+				"https://example.test/pull/6#a",
+			),
+			coderabbitComment(
+				"someone",
+				"@coderabbitai review",
+				now.Add(-20*time.Minute),
+				"https://example.test/pull/6#b",
+			),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the older trigger", status, result)
+		}
+	})
+
+	t.Run("the login's trigger on another author's PR does not charge the login", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.pullAuthors[10] = "other"
+		fake.pullAuthors[11] = "other"
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/10#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/11#b"),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+		if callsContain(fake.calls, "pulls/10/reviews") {
+			t.Errorf("calls = %v, should not read reviews for another author's PR", fake.calls)
+		}
+	})
+
+	t.Run("a head move discards an invalidated trigger", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-40*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-15*time.Minute), "https://example.test/pull/6#b"),
+		}
+		fake.prTimeline[6] = []timelineEvent{
+			coderabbitMoveEvent("committed", now.Add(-25*time.Minute)),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a base move discards a pending trigger", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#a"),
+		}
+		fake.prTimeline[6] = []timelineEvent{
+			coderabbitMoveEvent("base_ref_changed", now.Add(-15*time.Minute)),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a head move before a trigger does not discard it", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-15*time.Minute), "https://example.test/pull/7#b"),
+		}
+		fake.prTimeline[6] = []timelineEvent{
+			coderabbitMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute)),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want both pending triggers charged", status, result)
+		}
+	})
+
+	t.Run("coalesced triggers on one head charge one slot", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#b"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a review without a preceding trigger is ignored", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+			coderabbitReview("COMMENTED", "review body", now.Add(-4*time.Minute), diffB),
+		}
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/7#a"),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a notice clears a pending trigger", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/7#b"),
+		}
+		fake.prComments[6] = []gh.IssueComment{
+			coderabbitNoticeComment(
+				"> ## Review limit reached\n> Next included review available in 18 minutes.",
+				now.Add(-20*time.Minute),
+				"https://example.test/pull/6#notice",
+			),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("an already-reviewed notice clears a pending trigger", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/7#b"),
+		}
+		fake.prComments[6] = []gh.IssueComment{
+			coderabbitNoticeComment(
+				"Already reviewed the last commit. Use `@coderabbitai full review`.",
+				now.Add(-20*time.Minute),
+				"https://example.test/pull/6#notice",
+			),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("pending triggers still count", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/pull/7#b"),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want pending triggers charged", status, result)
+		}
+	})
+}
+
+func TestAllowanceReviewEvidence(t *testing.T) {
+	now := allowanceTestNow
+
+	t.Run("a summary-only reviewed run charges the request", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#b"),
+		}
+		fake.prComments[6] = []gh.IssueComment{
+			coderabbitSummaryComment(diffA, now.Add(-5*time.Minute), "https://example.test/pull/6#summary"),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("empty-bodied commented reviews do not count", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#b"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "", now.Add(-5*time.Minute), diffA),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		if status != 3 || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want both pending triggers charged", status, result)
+		}
+	})
+
+	t.Run("an approved empty-bodied review counts", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-30*time.Minute), "https://example.test/pull/6#a"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("APPROVED", "", now.Add(-5*time.Minute), diffA),
+		}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("a review object and its summary count once", func(t *testing.T) {
+		reviewAt := now.Add(-30 * time.Minute)
+		summaryAt := now.Add(-10 * time.Minute)
+		triggers := []trigger{
+			{at: now.Add(-50 * time.Minute), url: "https://example.test/pull/6#a"},
+			{at: now.Add(-40 * time.Minute), url: "https://example.test/pull/6#b"},
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffA),
+		}
+		comments := []gh.IssueComment{
+			coderabbitSummaryComment(diffA, summaryAt, "https://example.test/pull/6#summary"),
+			coderabbitComment("me", "@coderabbitai review", now.Add(-20*time.Minute), "https://example.test/pull/6#c"),
+		}
+		// The trigger at -20m is not in triggers; add it as a pending trigger to prove
+		// the summary of the earlier review does not consume it.
+		triggers = append(triggers, trigger{at: now.Add(-20 * time.Minute), url: "https://example.test/pull/6#c"})
+
+		charged, pending, err := pairChargedTriggers(
+			triggers,
+			reviews,
+			comments,
+			nil,
+			now.Add(-time.Hour).Unix(),
+		)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].url != "https://example.test/pull/6#b" {
+			t.Errorf("charged = %+v, want only the trigger before the review", charged)
+		}
+		if len(pending) != 1 || pending[0].url != "https://example.test/pull/6#c" {
+			t.Errorf("pending = %+v, want the later trigger pending", pending)
+		}
+	})
+
+	t.Run("rate-limit and skip summaries are notices not reviews", func(t *testing.T) {
+		rateLimited := `<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
+<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->
+> ## Review limit reached`
+		skipped := `<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
+<!-- This is an auto-generated comment: skip review by coderabbit.ai -->
+> ## Review skipped`
+		for name, body := range map[string]string{
+			"rate limit": rateLimited,
+			"skip":       skipped,
+		} {
+			t.Run(name, func(t *testing.T) {
+				fake := newAllowanceFake()
+				fake.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-20*time.Minute),
+						"https://example.test/pull/6#a",
+					),
+				}
+				fake.prComments[6] = []gh.IssueComment{
+					coderabbitNoticeComment(body, now.Add(-10*time.Minute), "https://example.test/pull/6#notice"),
+				}
+
+				_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+				assertFreeAllowance(t, status, stdout)
+			})
+		}
+	})
+}
+
+func TestAllowanceForPullRequest(t *testing.T) {
+	now := allowanceTestNow
+	t.Run("evaluates the PR author's pool", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.pullAuthors[10] = "other"
+		fake.pullAuthors[11] = "other"
+		addReviewedTrigger(fake, 10, "me", "@coderabbitai review", now.Add(-30*time.Minute), diffA,
+			"https://example.test/pull/10#a")
+		addReviewedTrigger(fake, 11, "me", "@coderabbitai review", now.Add(-20*time.Minute), diffB,
+			"https://example.test/pull/11#b")
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+		assertFreeAllowance(t, status, stdout)
+
+		result, status, _, _ := runAllowanceForPullRequest(t, 10, allowanceDeps(fake, now))
+		if status != 3 || result.URL != "https://example.test/pull/10#a" {
+			t.Fatalf("status = %d result = %+v, want spent on the PR author's pool", status, result)
+		}
+	})
+
+	t.Run("fails when the pull request author cannot be read", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.pullAuthorErr = errors.New("author down")
+		var stdout, stderr bytes.Buffer
+		_, status := AllowanceForPullRequest(
+			context.Background(),
+			42,
+			allowanceDeps(fake, now),
+			&stdout,
+			&stderr,
+		)
+		if status != 1 || stdout.Len() != 0 {
+			t.Fatalf("status = %d stdout = %q, want failure", status, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "coderabbit-allowance: cannot read pull request #42") ||
+			!strings.Contains(stderr.String(), "author down") {
+			t.Errorf("stderr = %q, want PR author failure", stderr.String())
+		}
+	})
+}
+
 func TestAllowanceIgnoresCodeAndNonPullRequests(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)
@@ -383,6 +870,7 @@ func TestAllowanceIgnoresCodeAndNonPullRequests(t *testing.T) {
 			"https://example.test/pull/16#indented",
 		),
 		coderabbitComment("me", "@coderabbitai review", recent, "https://example.test/issues/17#c"),
+		coderabbitComment("coderabbitai[bot]", "@coderabbitai review", recent, "https://example.test/pull/17#c"),
 	}
 	fake.events[1] = []gh.IssueEvent{
 		coderabbitLabelEvent("me", "review-ready", recent, "https://example.test/issues/18", false),
@@ -396,16 +884,6 @@ func TestAllowanceIgnoresCodeAndNonPullRequests(t *testing.T) {
 func TestAllowanceTriggerFiltering(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)
-
-	t.Run("ignores triggers from another account", func(t *testing.T) {
-		fake := newAllowanceFake()
-		fake.comments[1] = []gh.IssueComment{
-			coderabbitComment("someone", "@coderabbitai review", recent, "https://example.test/pull/51#a"),
-			coderabbitComment("someone", "@coderabbitai review", recent, "https://example.test/pull/52#b"),
-		}
-		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
-		assertFreeAllowance(t, status, stdout)
-	})
 
 	t.Run("ignores non-pull-request comment urls", func(t *testing.T) {
 		fake := newAllowanceFake()
@@ -513,7 +991,7 @@ func TestAllowancePagination(t *testing.T) {
 		fullPage := make([]gh.IssueEvent, 100)
 		for index := range fullPage {
 			fullPage[index] = coderabbitLabelEvent(
-				"someone", "review-ready", recent, fmt.Sprintf("https://example.test/pull/%d", index+100), true,
+				"someone", "documentation", recent, fmt.Sprintf("https://example.test/pull/%d", index+100), true,
 			)
 		}
 		older := now.Add(-20 * time.Minute)
@@ -661,6 +1139,126 @@ func TestAllowanceErrors(t *testing.T) {
 			},
 			stderr: "cannot parse the comments and events",
 		},
+		{
+			name: "pull request author read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.pullAuthorErr = errors.New("author down")
+			},
+			stderr: "cannot read the pull request #1",
+		},
+		{
+			name: "reviews read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviewsErr = errors.New("reviews down")
+			},
+			stderr: "cannot read the pull request #1 reviews",
+		},
+		{
+			name: "comments read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prCommentsErr = errors.New("pr comments down")
+			},
+			stderr: "cannot read the pull request #1 comments",
+		},
+		{
+			name: "timeline read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prTimelineErr = errors.New("timeline down")
+			},
+			stderr: "cannot read the pull request #1 timeline",
+		},
+		{
+			name: "review timestamp parse failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviews[1] = []gh.Review{{
+					User:        gh.User{Login: "coderabbitai[bot]", Type: "Bot"},
+					State:       "COMMENTED",
+					Body:        "body",
+					SubmittedAt: "not-a-time",
+				}}
+			},
+			stderr: "cannot parse the pull request #1: reviews timestamp",
+		},
+		{
+			name: "timeline timestamp parse failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prTimeline[1] = []timelineEvent{{
+					Event:     "base_ref_changed",
+					CreatedAt: "not-a-time",
+				}}
+			},
+			stderr: "cannot parse the pull request #1: timeline timestamp",
+		},
+		{
+			name: "summary timestamp parse failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				summary := coderabbitSummaryComment(
+					diffA,
+					now.Add(-5*time.Minute),
+					"https://example.test/pull/1#summary",
+				)
+				summary.CreatedAt = "not-a-time"
+				summary.UpdatedAt = "not-a-time"
+				f.prComments[1] = []gh.IssueComment{summary}
+			},
+			stderr: "cannot parse the pull request #1: comments timestamp",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -687,12 +1285,9 @@ func TestAllowanceErrors(t *testing.T) {
 }
 
 func callsContain(calls []string, needle string) bool {
-	for _, call := range calls {
-		if strings.Contains(call, needle) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(calls, func(call string) bool {
+		return strings.Contains(call, needle)
+	})
 }
 
 func TestDefaultDepsAndCutoffHelpers(t *testing.T) {
@@ -737,19 +1332,10 @@ func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
 	now := allowanceTestNow
 	sentinel := errors.New("source failed")
 
-	t.Run("account", func(t *testing.T) {
-		fake := newAllowanceFake()
-		fake.loginErr = sentinel
-		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
-		if !errors.Is(err, sentinel) {
-			t.Fatalf("err = %v, want wrapped sentinel", err)
-		}
-	})
-
 	t.Run("comments", func(t *testing.T) {
 		fake := newAllowanceFake()
 		fake.commentsErr = sentinel
-		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("err = %v, want wrapped sentinel", err)
 		}
@@ -758,7 +1344,19 @@ func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
 	t.Run("events", func(t *testing.T) {
 		fake := newAllowanceFake()
 		fake.eventsErr = sentinel
-		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
+		}
+	})
+
+	t.Run("pull request author", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/1#c"),
+		}
+		fake.pullAuthorErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("err = %v, want wrapped sentinel", err)
 		}
@@ -772,7 +1370,7 @@ func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
 			CreatedAt: "not-a-time",
 			HTMLURL:   "https://example.test/pull/1#c",
 		}}
-		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now))
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
 		if _, ok := errors.AsType[*time.ParseError](err); !ok {
 			t.Fatalf("err = %v, want wrapped time parse error", err)
 		}
@@ -844,5 +1442,83 @@ func TestPageReachesPastCutoff(t *testing.T) {
 		cutoff,
 	) {
 		t.Fatal("recent-first batch with a stale record returned true")
+	}
+}
+
+func TestAllowanceEventHelpers(t *testing.T) {
+	now := allowanceTestNow
+	for _, event := range []string{
+		"committed",
+		"head_ref_force_pushed",
+		"base_ref_changed",
+		"base_ref_force_pushed",
+	} {
+		if !moveEvent(event) {
+			t.Errorf("moveEvent(%q) = false, want true", event)
+		}
+	}
+	if moveEvent("labeled") {
+		t.Error("moveEvent(labeled) = true, want false")
+	}
+	created := timelineEvent{CreatedAt: now.Format(time.RFC3339)}
+	got, err := timelineEventTime(created)
+	if err != nil || !got.Equal(now) {
+		t.Fatalf("timelineEventTime(created) = %s, %v", got, err)
+	}
+	authored := timelineEvent{Author: struct {
+		Date string `json:"date"`
+	}{Date: now.Add(-time.Minute).Format(time.RFC3339)}}
+	got, err = timelineEventTime(authored)
+	if err != nil || !got.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("timelineEventTime(author) = %s, %v", got, err)
+	}
+	updated, err := commentTimestamp(gh.IssueComment{
+		CreatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+		UpdatedAt: now.Format(time.RFC3339),
+	})
+	if err != nil || !updated.Equal(now) {
+		t.Fatalf("commentTimestamp(updated) = %s, %v", updated, err)
+	}
+	createdOnly, err := commentTimestamp(gh.IssueComment{CreatedAt: now.Format(time.RFC3339)})
+	if err != nil || !createdOnly.Equal(now) {
+		t.Fatalf("commentTimestamp(created) = %s, %v", createdOnly, err)
+	}
+	for name, body := range map[string]string{
+		"rate limit":   "> ## Review limit reached",
+		"skip":         "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->",
+		"already":      "Already reviewed the last commit. Use `@coderabbitai full review`.",
+		"head changed": "Pull request base or head changed.",
+	} {
+		if !codeRabbitNoReviewNotice(body) {
+			t.Errorf("codeRabbitNoReviewNotice(%s) = false, want true", name)
+		}
+	}
+	if codeRabbitNoReviewNotice("ordinary comment") {
+		t.Error("codeRabbitNoReviewNotice(ordinary) = true, want false")
+	}
+}
+
+func TestPullRequestAuthorRequiresLogin(t *testing.T) {
+	runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+		return `{"user":{}}`, nil
+	})
+	_, err := pullRequestAuthor(context.Background(), runner, 42)
+	if err == nil || !strings.Contains(err.Error(), "no author login") {
+		t.Fatalf("pullRequestAuthor error = %v, want missing author login", err)
+	}
+}
+
+func TestPairingRequiresSummaryCommitAndDeduplicatesNotice(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour).Unix()
+	triggers := []trigger{{at: now.Add(-10 * time.Minute), url: "https://example.test/pull/1#a"}}
+	notReviewed := coderabbitSummaryComment(diffA, now.Add(-5*time.Minute), "https://example.test/pull/1#s")
+	notReviewed.Body = "not a summary"
+	charged, pending, err := pairChargedTriggers(triggers, nil, []gh.IssueComment{notReviewed}, nil, cutoff)
+	if err != nil {
+		t.Fatalf("pairChargedTriggers: %v", err)
+	}
+	if len(charged) != 0 || len(pending) != 1 {
+		t.Fatalf("charged=%+v pending=%+v, want ignored comment and pending trigger", charged, pending)
 	}
 }

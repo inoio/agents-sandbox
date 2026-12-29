@@ -44,8 +44,9 @@ var (
 	prReviewResolve = prreview.Resolve
 	prReviewGate    = prreview.Gate
 
-	coderabbitAllowance = coderabbit.Allowance
-	coderabbitRequest   = coderabbit.Request
+	coderabbitAllowance               = coderabbit.Allowance
+	coderabbitAllowanceForPullRequest = coderabbit.AllowanceForPullRequest
+	coderabbitRequest                 = coderabbit.Request
 
 	waitForChecks = checks.Wait
 	waitForReview = prreview.WaitReview
