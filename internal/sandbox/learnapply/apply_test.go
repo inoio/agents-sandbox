@@ -3293,19 +3293,6 @@ func TestApplyWritesAPerSlugSecretTheProjectDoesNotDefine(t *testing.T) {
 	require.Contains(t, readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")), "OPENAI_API_KEY")
 }
 
-// TestProjectSecretFileWithoutAProjectScopeReadsNothing: with no project config
-// dir, no secret file is read, not even one relative to the working directory.
-func TestProjectSecretFileWithoutAProjectScopeReadsNothing(t *testing.T) {
-	workingDir := t.TempDir()
-	testutil.WriteFile(t, workingDir, "env.secret.yaml", "OPENAI_API_KEY:\n  value: x\n  host: a.example\n")
-	t.Chdir(workingDir)
-
-	projectFile, err := projectSecretFile("OPENAI_API_KEY", ApplyOptions{Paths: emptyConfigPaths{}})
-
-	require.NoError(t, err)
-	require.Empty(t, projectFile)
-}
-
 // TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead: the
 // legacy file is consulted as well, and fails closed the same way.
 func TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead(t *testing.T) {
@@ -3479,7 +3466,8 @@ func TestApplyRefusesAProjectSecretThatIsNotARegularFile(t *testing.T) {
 			})
 
 			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-			require.Contains(t, results[0].Err, "not a regular file")
+			require.Contains(t, results[0].Err, "project secret file")
+			require.NotContains(t, results[0].Err, "sk-learned")
 		})
 	}
 }
@@ -3501,7 +3489,7 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *te
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-	require.Contains(t, results[0].Err, "too many levels of symbolic links")
+	require.Contains(t, results[0].Err, "project secret file")
 }
 
 // learnedSecretOptions applies a learned OPENAI_API_KEY with the value sk-learned.

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -180,8 +182,8 @@ func TestResolveConfigSource(t *testing.T) {
 				PrimaryUserDirs:   []string{filepath.Join(cp.UserConfigDir(), "opencode2")},
 				PrimaryProjectDir: filepath.Join(cp.ProjectConfigDirAbs(), "opencode2"),
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("ResolveConfigSource = %+v, want %+v", got, want)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ResolveConfigSource = %+v, want %+v (-want +got):\n%s", got, want, diff)
 			}
 		})
 	}
@@ -261,8 +263,8 @@ func TestSplitConfigScopesNoProject(t *testing.T) {
 	if project != (configpaths.ConfigScope{}) {
 		t.Errorf("projectScope = %+v, want the zero scope", project)
 	}
-	if !slices.Equal(users, scopes) {
-		t.Errorf("userScopes = %+v, want every scope in order", users)
+	if diff := cmp.Diff(scopes, users, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("userScopes = %+v, want every scope in order (-want +got):\n%s", users, diff)
 	}
 }
 
@@ -276,8 +278,13 @@ func TestSourceDirsMirrorResolvedSource(t *testing.T) {
 		Fallback:   "opencode",
 	}
 	userDirs, project := SourceDirs(src)
-	if !slices.Equal(userDirs, src.UserDirs) || project != src.ProjectDir {
-		t.Errorf("SourceDirs = (%q, %q), want the resolved source dirs", userDirs, project)
+	if cmp.Diff(src.UserDirs, userDirs) != "" || project != src.ProjectDir {
+		t.Errorf(
+			"SourceDirs = (%q, %q), want the resolved source dirs (-want +got):\n%s",
+			userDirs,
+			project,
+			cmp.Diff(src.UserDirs, userDirs),
+		)
 	}
 }
 
@@ -662,8 +669,8 @@ func TestLoadConfigFilesPopulatesHooks(t *testing.T) {
 			Phase:      homeconfig.HookPhaseStartup,
 		},
 	}
-	if !reflect.DeepEqual(cf.Hooks, want) {
-		t.Errorf("Hooks = %v, want %v", cf.Hooks, want)
+	if diff := cmp.Diff(want, cf.Hooks); diff != "" {
+		t.Errorf("Hooks = %v, want %v (-want +got):\n%s", cf.Hooks, want, diff)
 	}
 }
 
@@ -1795,8 +1802,8 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveConfigSource: %v", err)
 	}
-	if !reflect.DeepEqual(source, wantSource) {
-		t.Errorf("Describe source = %+v, want the resolved source %+v", source, wantSource)
+	if diff := cmp.Diff(wantSource, source); diff != "" {
+		t.Errorf("Describe source = %+v, want the resolved source %+v (-want +got):\n%s", source, wantSource, diff)
 	}
 	if len(merged) == 0 {
 		t.Error("Describe returned empty merged config")
@@ -1814,8 +1821,8 @@ func TestDescribe(t *testing.T) {
 		),
 		VMPath: filepath.Join(vmHome, ".config", "opencode", "tui.json"),
 	}
-	if !slices.Equal(mirrorFiles, []MirrorFile{wantMirror}) {
-		t.Errorf("Describe mirror files = %+v, want exactly %+v", mirrorFiles, wantMirror)
+	if diff := cmp.Diff([]MirrorFile{wantMirror}, mirrorFiles, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Describe mirror files = %+v, want exactly %+v (-want +got):\n%s", mirrorFiles, wantMirror, diff)
 	}
 	if len(skipped) != 1 || skipped[0].Path != badSnippet || skipped[0].Err == nil {
 		t.Errorf("Describe skipped = %+v, want the unparsable %s", skipped, badSnippet)
@@ -1858,8 +1865,8 @@ func TestReadVMConfigReadsPaths(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 files read, got %d", len(got))
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("ReadVMConfig = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ReadVMConfig = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -2208,8 +2215,8 @@ func TestResolveConfigSourceOneNamespaceAcrossScopes(t *testing.T) {
 		filepath.Join(generic, "opencode2"),
 		filepath.Join(perSlug, "opencode2"),
 	}
-	if !slices.Equal(src.UserDirs, wantUserDirs) {
-		t.Errorf("UserDirs = %v, want %v", src.UserDirs, wantUserDirs)
+	if diff := cmp.Diff(wantUserDirs, src.UserDirs); diff != "" {
+		t.Errorf("UserDirs = %v, want %v (-want +got):\n%s", src.UserDirs, wantUserDirs, diff)
 	}
 	if want := filepath.Join(project, "opencode2"); src.ProjectDir != want {
 		t.Errorf("ProjectDir = %q, want %q", src.ProjectDir, want)

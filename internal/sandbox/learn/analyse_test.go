@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -157,8 +159,8 @@ func TestFindingsSecretFromConfigEntryFallback(t *testing.T) {
 	if write.Secret() == nil {
 		t.Fatal("the finding carries no secret write")
 	}
-	if !slices.Equal(write.Secret().Hosts, []string{"api.openai.com"}) {
-		t.Errorf("secret hosts = %v, want [api.openai.com]", write.Secret().Hosts)
+	if diff := cmp.Diff([]string{"api.openai.com"}, write.Secret().Hosts, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("secret hosts = %v, want [api.openai.com] (-want +got):\n%s", write.Secret().Hosts, diff)
 	}
 }
 
@@ -535,8 +537,13 @@ func TestSummarizeCountsServicesDeniedAndKeys(t *testing.T) {
 	if summary.ServicesReached != 1 {
 		t.Errorf("ServicesReached = %d, want 1 (the blank host is skipped)", summary.ServicesReached)
 	}
-	if want := []string{"blocked.example", "denied.example"}; !slices.Equal(summary.Denied, want) {
-		t.Errorf("Denied = %v, want %v sorted", summary.Denied, want)
+	if diff := cmp.Diff([]string{"blocked.example", "denied.example"}, summary.Denied); diff != "" {
+		t.Errorf(
+			"Denied = %v, want %v sorted (-want +got):\n%s",
+			summary.Denied,
+			[]string{"blocked.example", "denied.example"},
+			diff,
+		)
 	}
 	if summary.KeysUsed != 1 {
 		t.Errorf("KeysUsed = %d, want 1 (only the applied, non-removing secret)", summary.KeysUsed)
@@ -669,8 +676,13 @@ func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{".kimi-code/credentials/*.json"}; !slices.Equal(summary.Undetermined, want) {
-		t.Errorf("Undetermined = %v, want %v", summary.Undetermined, want)
+	if diff := cmp.Diff([]string{".kimi-code/credentials/*.json"}, summary.Undetermined); diff != "" {
+		t.Errorf(
+			"Undetermined = %v, want %v (-want +got):\n%s",
+			summary.Undetermined,
+			[]string{".kimi-code/credentials/*.json"},
+			diff,
+		)
 	}
 }
 

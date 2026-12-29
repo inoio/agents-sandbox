@@ -922,15 +922,19 @@ credential values cannot share that binding. Source ids collapsed by normalizati
 merge values or host scopes. Equality of values alone does not grant permission to union destinations:
 reuse requires explicit, independently established compatible identity and scope. Otherwise the transfer
 is refused with a non-value-bearing conflict reason.
+Host names in same-name credential claims compare case-insensitively; a case-only host difference is not
+a conflict.
 
 An existing declaration is reused only when its value binding, placeholder, host/header scope, effective
 precedence, and harness reference semantics are compatible. A declaration that differs only in substituting into more
 header fields (none means all) is reused and left as written; so is one limited to every
 [provider key header](#provider-key-headers) when the proposal names none and its provider's key takes that list. A broader host scope, a different value,
 an unresolved/shadowed declaration, or ambiguous duplicate names is a conflict, not permission to
-overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. The seed
-writes no secret under a name the project's `env.secret.yaml` declares, since that declaration overrides the
-per-slug one at startup.
+overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. Host import
+and learn refuse a new per-slug binding when either project `env.secret.yaml` or legacy `env.secret` declares its
+name, even when a user scope declares the same name. Import checks both files on strict and heuristic paths, including
+when the project layer is withheld; a project secret file that cannot be checked refuses the binding. Learn also
+refuses a managed config that references a project-declared name.
 
 Credential values stay in memory and the secret writer; they do not enter findings, logs, or persisted
 dependency records. Dependency metadata identifies structural bindings, not raw values or persistent
@@ -954,9 +958,10 @@ scope follows the shared repo-slug destination, not only the checkout or agent. 
 interactive prompts. Preflight is revalidated under the write lock; all participating automatic secret
 mutation paths must honor the same coordination. Arbitrary external edits are not a transactional guarantee.
 The slug lock cannot serialize a per-slug `env.secret.yaml` that is a symlink, resolving or dangling, since
-another repository's may point at the same target, so the host seed refuses a unit that would write secrets
-through one. It also refuses the unit while any scope's `env.secret.yaml` is invalid YAML: a session refuses
-to start on it, and which declaration wins is unknown until it is fixed.
+another repository's may point at the same target, so strict import refuses a unit that would write secrets
+through one. Heuristic import and learn's applier write through a resolving link and replace a dangling one with a regular file. Strict import also
+refuses the unit while any scope's `env.secret.yaml` is invalid YAML: a session refuses to start on it, and which
+declaration wins is unknown until it is fixed.
 
 There is **no claim of crash-atomic multi-file installation**. The host seed refuses the unit when any
 managed unit member already exists under the lock (it appeared while the offer was open), whether or not

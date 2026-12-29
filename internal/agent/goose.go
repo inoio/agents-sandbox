@@ -32,6 +32,7 @@ func (gooseProfile) Experimental() bool    { return true }
 // to turn one off.
 func (gooseProfile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: "goose",
 		VersionArg: versionArgFor(gooseName),
 		AgentEnv:   nil,
 		InstallCommand: `curl -fsSL "https://github.com/aaif-goose/goose/releases/download/v${GOOSE_VERSION}/goose-$(uname -m)-unknown-linux-musl.tar.gz" | ` +

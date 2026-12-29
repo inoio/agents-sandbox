@@ -83,6 +83,7 @@ func (opencode2Profile) WorktreeCreatesDetachedHead() bool { return true }
 
 func (opencode2Profile) ImageSpec() ImageSpec {
 	return ImageSpec{
+		BinaryName: opencode2Name,
 		VersionArg: versionArgFor(opencode2Name),
 		// The sandbox pins the baked version and resolves upgrades itself; the
 		// env var disables opencode's own auto-update checks at startup. The

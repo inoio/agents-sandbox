@@ -114,12 +114,9 @@ func (run seedRun) offerableSecrets(
 			continue
 		}
 		first[secret.EnvVar] = secret
-		// The project's declaration wins at run time, so a per-slug secret would
-		// be dead; a name declared header-bound refuses a differently scoped reference.
+		// A name declared header-bound refuses a differently scoped reference.
 		_, headerBound := declared.HeaderBound[secret.EnvVar]
-		_, projectOwned := declared.ProjectOwned[secret.EnvVar]
-		_, groupOwned := declared.GroupOwned[secret.EnvVar]
-		if headerBound || projectOwned || groupOwned || declared.AnyHost[secret.EnvVar] {
+		if headerBound || declared.GroupOwned[secret.EnvVar] || declared.AnyHost[secret.EnvVar] {
 			continue
 		}
 		value := run.hostVariable(secret.EnvVar)
@@ -173,7 +170,8 @@ func (run seedRun) admitSecrets(
 // returns their names, or a refusal when a variable is no longer usable or a
 // binding conflicts.
 func (run seedRun) addCreatedSecrets(
-	created []transfer.MissingSecret, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
+	created []transfer.MissingSecret, admitted []admittedTransfer,
+	declared envsecret.TransferDeclarations,
 ) ([]string, string) {
 	if len(admitted) == 0 {
 		return nil, ""
@@ -225,22 +223,17 @@ func (run seedRun) addCreatedSecrets(
 	return claimedNames, ""
 }
 
-// ownershipRefusal refuses a created secret whose name the project or a
-// project group declares: either scope overrides the per-slug secret the seed
-// would write, so the created binding would be dead or load a different value.
+// ownershipRefusal refuses a created secret whose name a project group
+// declares: the group scope overrides the per-slug secret the seed would write,
+// so the created binding would be dead or load a different value. A project
+// declaration is refused by the binding decision.
 func ownershipRefusal(declared envsecret.TransferDeclarations, name string) string {
-	switch {
-	case declared.ProjectOwned[name]:
-		return "Did not copy the transfer unit: " + name +
-			" is declared in the project's env.secret.yaml, which overrides a created secret; declare it for" +
-			" this host there or remove it from the project file."
-	case declared.GroupOwned[name]:
+	if declared.GroupOwned[name] {
 		return "Did not copy the transfer unit: " + name +
 			" is declared by a project group, which overrides a created secret; declare it for" +
 			" this host there or remove it from the group file."
-	default:
-		return ""
 	}
+	return ""
 }
 
 // admittedResidue refuses a created secret whose value an admitted member's

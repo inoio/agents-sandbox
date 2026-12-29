@@ -1858,11 +1858,10 @@ func buildOptions(
 		UserProvided: userProvided,
 		Docker:       opts.Docker,
 		ProjectRoot:  projectRoot,
-		// Route the image build's release resolution through the prepare seam
-		// (buildVersionResolver by default, or the injected options.Seams
-		// AgentLatestVersion), which defaults to the same agentLatestVersion
-		// lookup the upgrade check uses.
-		ResolveVersion:      agentVersionResolverFor(opts.Seams),
+		// Route the image build's release resolution through the same
+		// latest-release lookup (options.Seams.AgentLatestVersion, or
+		// agentLatestVersion) the upgrade check uses.
+		ResolveVersion:      image.NewAgentVersionResolver(agentLatestVersionFor(opts.Seams)),
 		CacheFrom:           opts.CacheFrom,
 		CacheTo:             opts.CacheTo,
 		BuildCACertificates: opts.BuildCACertificates,

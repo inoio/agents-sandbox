@@ -1,8 +1,9 @@
 package agent
 
 import (
-	"slices"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // aliasedStubAgent declares config-dir aliases, so name order and alias
@@ -22,8 +23,8 @@ func TestConfigDirNamesListPrimaryThenAliases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigDirNames error = %v", err)
 	}
-	if want := []string{"widget2", "widget", "gadget"}; !slices.Equal(got, want) {
-		t.Errorf("ConfigDirNames = %v, want %v", got, want)
+	if diff := cmp.Diff([]string{"widget2", "widget", "gadget"}, got); diff != "" {
+		t.Errorf("ConfigDirNames = %v, want %v (-want +got):\n%s", got, []string{"widget2", "widget", "gadget"}, diff)
 	}
 }
 
@@ -32,8 +33,8 @@ func TestConfigDirNamesWithoutAliasesIsThePrimaryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigDirNames error = %v", err)
 	}
-	if want := []string{"widget"}; !slices.Equal(got, want) {
-		t.Errorf("ConfigDirNames = %v, want %v", got, want)
+	if diff := cmp.Diff([]string{"widget"}, got); diff != "" {
+		t.Errorf("ConfigDirNames = %v, want %v (-want +got):\n%s", got, []string{"widget"}, diff)
 	}
 }
 

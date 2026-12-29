@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -250,8 +251,12 @@ func TestApproveSettingWriteKeepsTheLaunchersOwnChangeApproved(t *testing.T) {
 	approval, _, _ = LoadApproval("checkout-a")
 	got := Evaluate(f.compute(t), approval)
 	want := []string{`+ mounts./host: "/"`}
-	if got.Approved || len(got.Changes) != 1 || !slices.Equal(got.Changes[0].Lines, want) {
-		t.Errorf("after an agent edit: %+v, want only the agent's mount to need approval", got)
+	if got.Approved || len(got.Changes) != 1 || cmp.Diff(want, got.Changes[0].Lines) != "" {
+		t.Errorf(
+			"after an agent edit: %+v, want only the agent's mount to need approval (-want +got):\n%s",
+			got,
+			cmp.Diff(want, got.Changes[0].Lines),
+		)
 	}
 }
 

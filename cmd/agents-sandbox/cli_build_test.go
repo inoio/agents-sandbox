@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -798,11 +799,21 @@ func TestBuildCommandForwardsConfiguredBuildCache(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if want := []string{"type=registry,ref=example.com/cache:from"}; !slices.Equal(got.CacheFrom, want) {
-		t.Errorf("CacheFrom = %v, want %v", got.CacheFrom, want)
+	if diff := cmp.Diff([]string{"type=registry,ref=example.com/cache:from"}, got.CacheFrom); diff != "" {
+		t.Errorf(
+			"CacheFrom = %v, want %v (-want +got):\n%s",
+			got.CacheFrom,
+			[]string{"type=registry,ref=example.com/cache:from"},
+			diff,
+		)
 	}
-	if want := []string{"type=registry,ref=example.com/cache:to,mode=max"}; !slices.Equal(got.CacheTo, want) {
-		t.Errorf("CacheTo = %v, want %v", got.CacheTo, want)
+	if diff := cmp.Diff([]string{"type=registry,ref=example.com/cache:to,mode=max"}, got.CacheTo); diff != "" {
+		t.Errorf(
+			"CacheTo = %v, want %v (-want +got):\n%s",
+			got.CacheTo,
+			[]string{"type=registry,ref=example.com/cache:to,mode=max"},
+			diff,
+		)
 	}
 }
 
@@ -880,8 +891,8 @@ func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 	want := []string{"/etc/ssl/certs/corp.pem", "/etc/ssl/certs/extra.pem"}
-	if !slices.Equal(got.BuildCACertificates, want) {
-		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	if diff := cmp.Diff(want, got.BuildCACertificates); diff != "" {
+		t.Errorf("BuildCACertificates = %v, want %v (-want +got):\n%s", got.BuildCACertificates, want, diff)
 	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {

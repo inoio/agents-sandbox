@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // ambientTools are external commands whose behavior depends on the developer's
@@ -353,8 +355,8 @@ func TestX(t *testing.T) {
 			for _, use := range realCommandUses(t, root, modulePath, modulePackages(t, root)) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("realCommandUses() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("realCommandUses() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}
@@ -434,8 +436,8 @@ func Helper() { exec.Command("git", "status") }
 			for _, use := range realCommandUses(t, root, modulePath, modulePackages(t, root)) {
 				got = append(got, use.what)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("realCommandUses() = %v, want %v", got, tt.want)
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("realCommandUses() = %v, want %v (-want +got):\n%s", got, tt.want, diff)
 			}
 		})
 	}

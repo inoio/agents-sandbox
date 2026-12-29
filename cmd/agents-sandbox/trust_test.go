@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/cobra"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -105,8 +106,8 @@ func TestCommandAppliesProjectConfigNamesTheRunAndBuildCommands(t *testing.T) {
 	}
 	walk(buildRootCmd(&termiotest.Mock{}))
 	slices.Sort(got)
-	if !slices.Equal(got, want) {
-		t.Errorf("commands asking for approval = %q, want %q", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("commands asking for approval = %q, want %q (-want +got):\n%s", got, want, diff)
 	}
 }
 

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -57,8 +57,8 @@ func backgroundPlan(t *testing.T, a agent.Agent) ImagePlan {
 
 func assertPendingMarker(t *testing.T, got, want state.PendingImage) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("pending marker = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("pending marker = %+v, want %+v (-want +got):\n%s", got, want, diff)
 	}
 }
 
@@ -552,8 +552,8 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	if secondErr == nil || !strings.Contains(secondErr.Error(), "job already running") {
 		t.Fatalf("second MaterializeBackground error = %v, want job-already-running error", secondErr)
 	}
-	if !reflect.DeepEqual(secondOutcome, BackgroundOutcome{}) {
-		t.Errorf("second outcome = %+v, want zero outcome", secondOutcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, secondOutcome); diff != "" {
+		t.Errorf("second outcome = %+v, want zero outcome (-want +got):\n%s", secondOutcome, diff)
 	}
 	markerDuringFirst := readPendingImage(t, key)
 	if !pendingImagesEqualForTest(markerDuringFirst, firstMarker) {
@@ -799,8 +799,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Errorf("ImageRemove context error = %v, want the cleanup to outlive cancellation", removeCtxErr)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want %+v", msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf("RemovedImages = %+v, want %+v (-want +got):\n%s", msbClient.RemovedImages, wantRemoved, diff)
 		}
 		if reporterContains(reporter, "could not remove incomplete image") {
 			t.Errorf("reporter warnings = %v, want no removal warning when cleanup succeeded", reporter.WarnCalls)
@@ -855,9 +855,13 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap %v", err, loadErr)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want only the new content ref %+v",
-				msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf(
+				"RemovedImages = %+v, want only the new content ref %+v (-want +got):\n%s",
+				msbClient.RemovedImages,
+				wantRemoved,
+				diff,
+			)
 		}
 		if marker := readPendingImage(t, key); marker.Status != state.PendingImageStatusBuilt {
 			t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
@@ -951,8 +955,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
 		}
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
-		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
-			t.Errorf("RemovedImages = %+v, want %+v", msbClient.RemovedImages, wantRemoved)
+		if diff := cmp.Diff(wantRemoved, msbClient.RemovedImages); diff != "" {
+			t.Errorf("RemovedImages = %+v, want %+v (-want +got):\n%s", msbClient.RemovedImages, wantRemoved, diff)
 		}
 		if !reporterContains(reporter, "remove failed") {
 			t.Errorf("reporter output = (warn %v, verbose %v), want the removal failure reported",
@@ -1038,8 +1042,8 @@ func TestMaterializeBackgroundUnreadableMarkerStopsBeforeWrite(t *testing.T) {
 	if !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("MaterializeBackground error = %v, want wrapped EISDIR", err)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	if info, statErr := os.Stat(state.PendingImagePath(key)); statErr != nil || !info.IsDir() {
 		t.Errorf(
@@ -1266,8 +1270,8 @@ func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
 	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "write pending image marker") {
 		t.Fatalf("MaterializeBackground error = %v, want wrapped marker write error %v", err, writeErr)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	if buildCalls != 0 {
 		t.Errorf("docker build calls = %d, want 0", buildCalls)
@@ -1408,8 +1412,8 @@ func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
 			clearErr,
 		)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 	marker := readPendingImage(t, key)
 	if marker.Status != state.PendingImageStatusBuilding {
@@ -1669,8 +1673,8 @@ func TestMaterializeBackgroundJobLockAcquireFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "acquire background job lock") {
 		t.Fatalf("MaterializeBackground error = %v, want job-lock acquisition failure", err)
 	}
-	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
-		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	if diff := cmp.Diff(BackgroundOutcome{}, outcome); diff != "" {
+		t.Errorf("outcome = %+v, want zero outcome (-want +got):\n%s", outcome, diff)
 	}
 }
 

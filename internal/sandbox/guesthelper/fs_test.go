@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
@@ -71,8 +72,8 @@ func TestFSVerbsBuildDirectRootArgv(t *testing.T) {
 			if call.command != guest.HelperPath {
 				t.Errorf("Exec command = %q, want %q", call.command, guest.HelperPath)
 			}
-			if !slices.Equal(call.args, tc.want) {
-				t.Errorf("Exec args = %#v, want %#v", call.args, tc.want)
+			if diff := cmp.Diff(tc.want, call.args); diff != "" {
+				t.Errorf("Exec args = %#v, want %#v (-want +got):\n%s", call.args, tc.want, diff)
 			}
 			if call.req.User != guest.RootUser {
 				t.Errorf("Exec user = %q, want %q", call.req.User, guest.RootUser)
@@ -93,8 +94,8 @@ func TestChmodFormatsPermissionBitsOnly(t *testing.T) {
 		t.Fatalf("Chmod error = %v", err)
 	}
 	want := []string{"chmod", "0640", "/file"}
-	if !slices.Equal(sandbox.execCalls[0].args, want) {
-		t.Errorf("Exec args = %#v, want %#v", sandbox.execCalls[0].args, want)
+	if diff := cmp.Diff(want, sandbox.execCalls[0].args); diff != "" {
+		t.Errorf("Exec args = %#v, want %#v (-want +got):\n%s", sandbox.execCalls[0].args, want, diff)
 	}
 }
 

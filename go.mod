@@ -13,6 +13,7 @@ require (
 	github.com/go-git/go-git/v5 v5.19.5
 	github.com/go-json-experiment/json v1.27.2
 	github.com/go-viper/mapstructure/v2 v2.6.0
+	github.com/google/go-cmp v0.7.0
 	github.com/moby/buildkit v0.35.2
 	github.com/moby/docker-image-spec v1.3.1
 	github.com/moby/moby/api v1.57.1

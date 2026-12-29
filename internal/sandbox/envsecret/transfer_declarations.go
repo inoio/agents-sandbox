@@ -19,9 +19,6 @@ type TransferDeclarations struct {
 	// LiteralPlaceholders names the declarations whose placeholder is
 	// PlaceholderFor(name), the only ones a ${NAME} reference reaches.
 	LiteralPlaceholders map[string]bool
-	// ProjectOwned names the secrets the project's env.secret.yaml declares:
-	// it overrides any user-scope secret the seed writes.
-	ProjectOwned map[string]bool
 	// GroupOwned names the secrets a project-group scope wins: the seed may
 	// not reuse a broader declaration or write a per-slug secret under the
 	// name, because a descendant clone would launch with the group's value.
@@ -43,65 +40,71 @@ type HeaderScope struct {
 // A winner from the project or a project-group scope, or one that allows any
 // host, authorizes no reference: the per-slug target is shared more broadly
 // than either scope, so its name is left out (a group winner does not fall back
-// to a generic declaration it overrode). Project winners are recorded in
-// ProjectOwned and group winners in GroupOwned so the caller refuses to admit
-// an imported credential under a name those scopes would shadow. One limited to
-// named header fields is reported apart: which header a provider sends its key
-// in is not known to the transfer.
+// to a generic declaration it overrode). Group winners are recorded in
+// GroupOwned so the caller refuses to admit an imported credential under a name
+// the group scope would shadow; a group winner that allows any host is also
+// recorded in AnyHost. One limited to named header fields is reported apart:
+// which header a provider sends its key in is not known to the transfer.
 func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDeclarations {
-	type declaration struct {
-		spec    SecretSpec
-		project bool
-		group   bool
-		legacy  bool
-	}
-	effective := map[string]declaration{}
+	effective := map[string]transferDeclaration{}
 	scopes := configpaths.ConfigScopesWithGroups(paths, slug)
 	for _, legacy := range []bool{true, false} {
 		for _, scope := range scopes {
 			for name, spec := range scopeSecretSpecs(scope, legacy) {
-				effective[name] = declaration{
+				effective[name] = transferDeclaration{
 					spec:    spec,
 					project: scope.Kind == configpaths.ScopeProject,
 					group:   scope.Kind == configpaths.ScopeGroup,
-					legacy:  legacy,
 				}
 			}
 		}
 	}
 	declared := TransferDeclarations{
 		Hosts: map[string][]string{}, HeaderBound: map[string]HeaderScope{},
-		LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
-		GroupOwned: map[string]bool{}, AnyHost: map[string]bool{},
+		LiteralPlaceholders: map[string]bool{}, GroupOwned: map[string]bool{},
+		AnyHost: map[string]bool{},
 	}
 	for _, name := range slices.Sorted(maps.Keys(effective)) {
-		winner := effective[name]
-		if winner.project {
-			// The seed writes the per-slug env.secret.yaml, which only the
-			// project's own env.secret.yaml outranks.
-			declared.ProjectOwned[name] = !winner.legacy
-			continue
-		}
-		if winner.spec.AllowAnyHostDangerous {
-			declared.AnyHost[name] = true
-			continue
-		}
-		if winner.group {
-			declared.GroupOwned[name] = true
-			continue
-		}
-		hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
-			func(host string) bool { return host == "" })
-		if len(winner.spec.HeaderFields) > 0 {
-			declared.HeaderBound[name] = HeaderScope{Hosts: hosts, Fields: winner.spec.HeaderFields}
-		} else {
-			declared.Hosts[name] = hosts
-		}
-		if winner.spec.Placeholder == PlaceholderFor(name) {
-			declared.LiteralPlaceholders[name] = true
-		}
+		recordTransferDeclaration(name, effective[name], declared)
 	}
 	return declared
+}
+
+// transferDeclaration is the winning declaration of one name across the scope
+// chain, with the scope kinds that decide whether it may authorize references.
+type transferDeclaration struct {
+	spec    SecretSpec
+	project bool
+	group   bool
+}
+
+// recordTransferDeclaration files a winning declaration into declared: an
+// unauthorized one only records the scope that shadows its name, while an
+// authorized one reports its hosts, header limit, and literal placeholder.
+func recordTransferDeclaration(name string, winner transferDeclaration, declared TransferDeclarations) {
+	if winner.project {
+		return
+	}
+	if winner.group {
+		declared.GroupOwned[name] = true
+	}
+	if winner.spec.AllowAnyHostDangerous {
+		declared.AnyHost[name] = true
+		return
+	}
+	if winner.group {
+		return
+	}
+	hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
+		func(host string) bool { return host == "" })
+	if len(winner.spec.HeaderFields) > 0 {
+		declared.HeaderBound[name] = HeaderScope{Hosts: hosts, Fields: winner.spec.HeaderFields}
+	} else {
+		declared.Hosts[name] = hosts
+	}
+	if winner.spec.Placeholder == PlaceholderFor(name) {
+		declared.LiteralPlaceholders[name] = true
+	}
 }
 
 // scopeSecretSpecs reads one scope's legacy or YAML secret declarations; an

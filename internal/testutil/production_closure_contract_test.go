@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // Production closure of the CLI: the packages `go build ./cmd/agents-sandbox`
@@ -276,8 +278,8 @@ func TestProductionClosureMemoizesARepeatedLookup(t *testing.T) {
 	}
 
 	second := productionClosure(t, root, fixtureRootPackage)
-	if !slices.Equal(first, second) {
-		t.Errorf("second productionClosure = %v, want the first call's %v", second, first)
+	if diff := cmp.Diff(first, second); diff != "" {
+		t.Errorf("second productionClosure = %v, want the first call's %v (-want +got):\n%s", second, first, diff)
 	}
 }
 

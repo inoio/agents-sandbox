@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseLoginLinkNeedsALoopbackCallback(t *testing.T) {
@@ -128,7 +130,7 @@ func TestHostBrowserRecordsTheLinksItIsAskedToOpen(t *testing.T) {
 		}
 	}
 	opened, err := browser.Opened()
-	if err != nil || !slices.Equal(opened, links) {
+	if err != nil || cmp.Diff(links, opened) != "" {
 		t.Errorf("Opened() = %v, %v; want %v", opened, err, links)
 	}
 	if env := browser.FirstOnPath([]string{"HOME=/nowhere"}); !strings.HasPrefix(env[len(env)-1], "PATH="+browser.dir) {

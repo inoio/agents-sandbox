@@ -539,10 +539,9 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 	return candidates, unmergeable
 }
 
-// conflictedSeedEnvVars returns the env-var names two host files'
-// credentials claim with a different value or host scope. Such a name is not a
-// credential identity: whichever file the seed wrote first would win, so every
-// file claiming it is left unseeded instead, whatever the file order.
+// conflictedSeedEnvVars returns names claimed by host credentials with different
+// values, host scopes, or header scopes. Every file claiming one is refused,
+// whatever its order.
 func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 	claims := map[string][]envsecret.SecretSpec{}
 	for _, credential := range credentials {
@@ -956,9 +955,10 @@ func hostRelativePath(hostHome, hostPath string) string {
 }
 
 // bindings returns the credentials whose secret the seed writes: a credential
-// another host file claims differently, one a user scope declares differently,
-// or one whose new secret would activate an older agent config's reference
-// refuses the file; one a user scope already declares as the same binding is
+// another host file claims differently, one a project or user scope declares
+// differently, or one whose new secret would activate an older agent config's
+// reference refuses the file. A project declaration blocks the name before a
+// matching user binding can be reused; otherwise a compatible user binding is
 // reused, not rewritten. Its errors name a binding and a path, never a value.
 func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Credential, error) {
 	var newBindings []readback.Credential
@@ -966,6 +966,17 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 		if run.conflicted[credential.EnvVar] {
 			return nil, fmt.Errorf("%s is claimed with a different value or host scope by another host config",
 				credential.EnvVar)
+		}
+		projectFile, err := secretbinding.ProjectDeclaration(run.paths, credential.EnvVar)
+		if err != nil {
+			return nil, err
+		}
+		if projectFile != "" {
+			return nil, fmt.Errorf(
+				"%s is declared by the project in %s; a per-slug binding would send it to every clone",
+				credential.EnvVar,
+				projectFile,
+			)
 		}
 		decision, err := secretbinding.Decide(secretbinding.Request{
 			Paths:            run.paths,

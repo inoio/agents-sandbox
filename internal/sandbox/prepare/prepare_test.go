@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/google/go-cmp/cmp"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -615,8 +616,13 @@ func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 		got.PendingLiveModify.Token == "" {
 		t.Fatalf("state pending record = %+v, want a fresh env record", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.EnvState, seeded.EnvState) {
-		t.Errorf("EnvState = %+v, want the last verified %+v before setup completes", got.EnvState, seeded.EnvState)
+	if diff := cmp.Diff(seeded.EnvState, got.EnvState); diff != "" {
+		t.Errorf(
+			"EnvState = %+v, want the last verified %+v before setup completes (-want +got):\n%s",
+			got.EnvState,
+			seeded.EnvState,
+			diff,
+		)
 	}
 	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyEnv ||
 		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
@@ -710,8 +716,8 @@ func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 		got.PendingLiveModify.Token == "" || got.PendingLiveModify.Token == "persisted-boot-token" {
 		t.Fatalf("state pending record = %+v, want a fresh mount token replacing the old one", got.PendingLiveModify)
 	}
-	if !reflect.DeepEqual(got.MountState, wantMountState) {
-		t.Errorf("MountState = %+v, want untouched %+v", got.MountState, wantMountState)
+	if diff := cmp.Diff(wantMountState, got.MountState); diff != "" {
+		t.Errorf("MountState = %+v, want untouched %+v (-want +got):\n%s", got.MountState, wantMountState, diff)
 	}
 	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyMounts ||
 		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
@@ -809,8 +815,8 @@ func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testi
 	}
 	want := seeded
 	want.PendingLiveModify = got.PendingLiveModify
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record)", *got, want)
+	if diff := cmp.Diff(want, *got); diff != "" {
+		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record) (-want +got):\n%s", *got, want, diff)
 	}
 }
 
@@ -956,8 +962,13 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 					if !contains(warnings, "deferring the change") {
 						t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
 					}
-					if !reflect.DeepEqual(*got, seeded) {
-						t.Errorf("state = %+v, want rejected defer to preserve %+v", *got, seeded)
+					if diff := cmp.Diff(seeded, *got); diff != "" {
+						t.Errorf(
+							"state = %+v, want rejected defer to preserve %+v (-want +got):\n%s",
+							*got,
+							seeded,
+							diff,
+						)
 					}
 					return
 				}
@@ -977,8 +988,13 @@ func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
 				want.NetworkState = home.fingerprints.Network
 				want.MountState = home.fingerprints.Mount
 				want.PendingLiveModify = nil
-				if !reflect.DeepEqual(*got, want) {
-					t.Errorf("state after fallback recreate = %+v, want fresh fingerprints %+v", *got, want)
+				if diff := cmp.Diff(want, *got); diff != "" {
+					t.Errorf(
+						"state after fallback recreate = %+v, want fresh fingerprints %+v (-want +got):\n%s",
+						*got,
+						want,
+						diff,
+					)
 				}
 			})
 		}
@@ -1109,8 +1125,13 @@ func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.
 			}
 			want := seeded
 			want.PendingLiveModify = tc.record
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state = %+v, want stale EnvState and newer record %+v untouched", *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf(
+					"state = %+v, want stale EnvState and newer record %+v untouched (-want +got):\n%s",
+					*got,
+					want,
+					diff,
+				)
 			}
 		})
 	}
@@ -1237,8 +1258,8 @@ func TestBuildOptionsCarriesNoRebuild(t *testing.T) {
 func TestBuildOptionsCarriesBuildCACertificates(t *testing.T) {
 	want := []string{"/etc/ssl/certs/corp.pem"}
 	got := buildOptions(options.RunOptions{BuildCACertificates: want}, "1.0.0", false, false, "/checkout")
-	if !reflect.DeepEqual(got.BuildCACertificates, want) {
-		t.Errorf("BuildCACertificates = %v, want %v", got.BuildCACertificates, want)
+	if diff := cmp.Diff(want, got.BuildCACertificates); diff != "" {
+		t.Errorf("BuildCACertificates = %v, want %v (-want +got):\n%s", got.BuildCACertificates, want, diff)
 	}
 }
 
@@ -3067,9 +3088,13 @@ func TestMaterializeImageDecisionEarlyReturnConditions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("materializeImageDecision error = %v, want early no-build return", err)
 			}
-			if !reflect.DeepEqual(tc.decision.RunInfo, wantRunInfo) {
-				t.Errorf("RunInfo = %+v, want unchanged %+v on the early-return branch",
-					tc.decision.RunInfo, wantRunInfo)
+			if diff := cmp.Diff(wantRunInfo, tc.decision.RunInfo); diff != "" {
+				t.Errorf(
+					"RunInfo = %+v, want unchanged %+v on the early-return branch (-want +got):\n%s",
+					tc.decision.RunInfo,
+					wantRunInfo,
+					diff,
+				)
 			}
 			if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), want) {
 				t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, want)
@@ -4012,10 +4037,10 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const newDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	resolverCalls := 0
-	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, requested string) (string, error) {
+	latest := func(context.Context, agent.Agent) (string, error) {
 		resolverCalls++
-		return requested, nil
-	})
+		return "2.0.0", nil
+	}
 	built := false
 	buildCalls := 0
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -4044,8 +4069,11 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	decision, err := planImageStage(
 		context.Background(), docker.Get(), configpaths.Get(), session,
-		versionDecision{buildVersion: "2.0.0"}, false,
-		options.RunOptions{Agent: "opencode2"}, &ui,
+		versionDecision{}, false,
+		options.RunOptions{
+			Agent: "opencode2",
+			Seams: options.Seams{AgentLatestVersion: latest},
+		}, &ui,
 	)
 	if err != nil {
 		t.Fatalf("planImageStage: %v", err)

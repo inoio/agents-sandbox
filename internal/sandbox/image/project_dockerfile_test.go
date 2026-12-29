@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 )
 
@@ -771,8 +774,8 @@ func TestDockerDiagnostic(t *testing.T) {
 			if source != tc.wantSource {
 				t.Errorf("source = %q, want %q", source, tc.wantSource)
 			}
-			if !slices.Equal(messages, tc.wantMessages) {
-				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			if diff := cmp.Diff(tc.wantMessages, messages); diff != "" {
+				t.Errorf("messages = %v, want %v (-want +got):\n%s", messages, tc.wantMessages, diff)
 			}
 		})
 	}
@@ -848,8 +851,8 @@ func TestComposeDiagnostic(t *testing.T) {
 			if source != tc.wantSource {
 				t.Errorf("source = %q, want %q", source, tc.wantSource)
 			}
-			if !slices.Equal(messages, tc.wantMessages) {
-				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			if diff := cmp.Diff(tc.wantMessages, messages); diff != "" {
+				t.Errorf("messages = %v, want %v (-want +got):\n%s", messages, tc.wantMessages, diff)
 			}
 		})
 	}
@@ -916,8 +919,8 @@ func TestWarningMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := parseProjectDockerfile(nil).warningMessages(tc.setting)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("warningMessages(%+v) = %v, want %v", tc.setting, got, tc.want)
+			if diff := cmp.Diff(tc.want, got, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("warningMessages(%+v) = %v, want %v (-want +got):\n%s", tc.setting, got, tc.want, diff)
 			}
 		})
 	}

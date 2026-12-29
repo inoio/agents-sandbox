@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -66,11 +67,11 @@ func TestGrokCoreSessionSelectsTheStubModel(t *testing.T) {
 			config.UI.PermissionMode,
 		)
 	}
-	if !slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
-		t.Errorf("grok ResumeArgs = %v, want %s", harness.Drive.ResumeArgs, continueFlag)
+	if diff := cmp.Diff([]string{continueFlag}, harness.Drive.ResumeArgs); diff != "" {
+		t.Errorf("grok ResumeArgs (-want +got):\n%s", diff)
 	}
-	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--model", stubProviderID}) {
-		t.Errorf("grok LaunchArgs = %v, want --model %s", harness.Drive.LaunchArgs, stubProviderID)
+	if diff := cmp.Diff([]string{"--model", stubProviderID}, harness.Drive.LaunchArgs); diff != "" {
+		t.Errorf("grok LaunchArgs (-want +got):\n%s", diff)
 	}
 }
 

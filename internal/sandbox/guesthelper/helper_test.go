@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -411,8 +413,8 @@ func TestOpenStreamBuildsSSEArgv(t *testing.T) {
 	if !equalStrings(call.args, wantArgs) {
 		t.Fatalf("ExecStream args = %#v, want %#v", call.args, wantArgs)
 	}
-	if !reflect.DeepEqual(call.req, msb.ExecRequest{}) {
-		t.Fatalf("ExecStream request = %+v, want zero", call.req)
+	if diff := cmp.Diff(msb.ExecRequest{}, call.req); diff != "" {
+		t.Fatalf("ExecStream request = %+v, want zero (-want +got):\n%s", call.req, diff)
 	}
 	if len(sandbox.execCalls) != 0 {
 		t.Fatalf("Exec calls = %d, want 0", len(sandbox.execCalls))
@@ -1376,8 +1378,8 @@ func TestOpenStreamDoesNotFallBackWhenHelperPresent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Recv() error = %v", err)
 			}
-			if !reflect.DeepEqual(event, tc.event) {
-				t.Fatalf("Recv() = %+v, want the helper's %+v", event, tc.event)
+			if diff := cmp.Diff(tc.event, event); diff != "" {
+				t.Fatalf("Recv() = %+v, want the helper's %+v (-want +got):\n%s", event, tc.event, diff)
 			}
 			if len(sandbox.streamCalls) != 1 {
 				t.Fatalf("ExecStream calls = %d, want only the helper", len(sandbox.streamCalls))

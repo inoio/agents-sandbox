@@ -8,11 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/titanous/json5"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -188,8 +188,8 @@ func TestParseHomeSectionJSON(t *testing.T) {
 		".gitconfig":            Entry{Source: ""},
 		".config/tool/cfg.toml": Entry{Source: "./tool/cfg.toml"},
 	}
-	if !reflect.DeepEqual(m, want) {
-		t.Errorf("got %v, want %v", m, want)
+	if diff := cmp.Diff(want, m); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", m, want, diff)
 	}
 }
 
@@ -206,8 +206,8 @@ func TestParseHomeSection(t *testing.T) {
 		".gitconfig":            Entry{Source: ""},
 		".config/tool/cfg.toml": Entry{Source: "./tool/cfg.toml"},
 	}
-	if !reflect.DeepEqual(m, want) {
-		t.Errorf("got %v, want %v", m, want)
+	if diff := cmp.Diff(want, m); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", m, want, diff)
 	}
 }
 
@@ -251,8 +251,8 @@ func TestParseHomeSectionStructuredEntry(t *testing.T) {
 	want := Manifest{
 		".vpn/connect.sh": Entry{Source: "vpn/connect.sh", Hook: "startup", Root: true},
 	}
-	if !reflect.DeepEqual(m, want) {
-		t.Errorf("got %v, want %v", m, want)
+	if diff := cmp.Diff(want, m); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", m, want, diff)
 	}
 }
 
@@ -281,8 +281,8 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 				Order:    10,
 			},
 		}
-		if !reflect.DeepEqual(m, want) {
-			t.Errorf("got %v, want %v", m, want)
+		if diff := cmp.Diff(want, m); diff != "" {
+			t.Errorf("got %v, want %v (-want +got):\n%s", m, want, diff)
 		}
 	})
 
@@ -305,8 +305,8 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 				Order:    10,
 			},
 		}
-		if !reflect.DeepEqual(m, want) {
-			t.Errorf("got %v, want %v", m, want)
+		if diff := cmp.Diff(want, m); diff != "" {
+			t.Errorf("got %v, want %v (-want +got):\n%s", m, want, diff)
 		}
 	})
 
@@ -1297,8 +1297,8 @@ func TestDescribeLayersSortsPairsByVMPath(t *testing.T) {
 		"/home/dev/.config/tool/cfg.toml",
 		"/home/dev/.zshrc",
 	}
-	if !reflect.DeepEqual(paths, want) {
-		t.Errorf("DescribeLayers pairs not sorted by VM path:\ngot  %v\nwant %v", paths, want)
+	if diff := cmp.Diff(want, paths); diff != "" {
+		t.Errorf("DescribeLayers pairs not sorted by VM path:\ngot  %v\nwant %v (-want +got):\n%s", paths, want, diff)
 	}
 }
 
@@ -1506,8 +1506,8 @@ func TestBuildHooksFiltersAndSorts(t *testing.T) {
 			Phase:      HookPhaseStartup,
 		},
 	}
-	if !reflect.DeepEqual(hooks, want) {
-		t.Errorf("got %v, want %v", hooks, want)
+	if diff := cmp.Diff(want, hooks); diff != "" {
+		t.Errorf("got %v, want %v (-want +got):\n%s", hooks, want, diff)
 	}
 }
 
@@ -1645,8 +1645,8 @@ func TestBuildHooksSortsByPhaseOrderThenTarget(t *testing.T) {
 		"/home/dev/.docker-b",
 		"/home/dev/.ready-first",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("hook order = %v, want %v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("hook order = %v, want %v (-want +got):\n%s", got, want, diff)
 	}
 	if !hooks[0].Detached || hooks[0].Order != -1 || hooks[0].Phase != HookPhaseStartup {
 		t.Errorf("startup-b = %+v, want detached startup hook with order -1", hooks[0])

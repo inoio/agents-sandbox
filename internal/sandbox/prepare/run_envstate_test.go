@@ -4,9 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -176,8 +177,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 			}
 			want := seeded
 			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token}
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state after begin %s = %+v, want %+v", kind, *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("state after begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 
 			token2, resumed, err := beginPendingLiveModify(k, kind)
@@ -192,8 +193,8 @@ func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
 				t.Fatalf("ReadState: %v", err)
 			}
 			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token2}
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state after resumed begin %s = %+v, want %+v", kind, *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("state after resumed begin %s = %+v, want %+v (-want +got):\n%s", kind, *got, want, diff)
 			}
 		})
 	}
@@ -239,8 +240,13 @@ func TestBeginPendingLiveModifyRejectsOppositeKind(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadState: %v", err)
 			}
-			if !reflect.DeepEqual(*got, seeded) {
-				t.Errorf("state = %+v, want rejected begin to leave %+v untouched", *got, seeded)
+			if diff := cmp.Diff(seeded, *got); diff != "" {
+				t.Errorf(
+					"state = %+v, want rejected begin to leave %+v untouched (-want +got):\n%s",
+					*got,
+					seeded,
+					diff,
+				)
 			}
 		})
 	}
@@ -331,8 +337,8 @@ func TestCompletePendingLiveModifyCommitsMatchingKindAndClears(t *testing.T) {
 			want.EnvState = tc.wantEnv
 			want.MountState = tc.wantMount
 			want.PendingLiveModify = nil
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state = %+v, want %+v", *got, want)
+			if diff := cmp.Diff(want, *got); diff != "" {
+				t.Errorf("state = %+v, want %+v (-want +got):\n%s", *got, want, diff)
 			}
 		})
 	}
@@ -365,8 +371,13 @@ func TestCompletePendingLiveModifyStaleTokenLeavesNewerRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want newer-owned record and old fingerprint untouched %+v", *got, seeded)
+	if diff := cmp.Diff(seeded, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want newer-owned record and old fingerprint untouched %+v (-want +got):\n%s",
+			*got,
+			seeded,
+			diff,
+		)
 	}
 
 	// A matching token with a different kind must also be a no-op.
@@ -379,8 +390,8 @@ func TestCompletePendingLiveModifyStaleTokenLeavesNewerRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want same-kind guard to leave %+v untouched", *got, seeded)
+	if diff := cmp.Diff(seeded, *got); diff != "" {
+		t.Errorf("state = %+v, want same-kind guard to leave %+v untouched (-want +got):\n%s", *got, seeded, diff)
 	}
 }
 
@@ -429,8 +440,13 @@ func TestCompletePendingLiveModifyUnknownKindFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want unknown-kind completion to leave %+v untouched", *got, seeded)
+	if diff := cmp.Diff(seeded, *got); diff != "" {
+		t.Errorf(
+			"state = %+v, want unknown-kind completion to leave %+v untouched (-want +got):\n%s",
+			*got,
+			seeded,
+			diff,
+		)
 	}
 }
 

@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
 
@@ -368,8 +371,8 @@ func TestWaitLatestSelection(t *testing.T) {
 		if stdout != "checks: all pass at "+testHead+"\n" {
 			t.Errorf("stdout = %q", stdout)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{30 * time.Second}) {
-			t.Errorf("sleeps = %v, want one 30s poll", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{30 * time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want one 30s poll (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 	})
 
@@ -419,8 +422,8 @@ func TestWaitLatestSelection(t *testing.T) {
 		if stdout != "checks: all pass at "+testHead+"\n" {
 			t.Errorf("stdout = %q", stdout)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
-			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 	})
 }
@@ -477,8 +480,8 @@ func TestWaitRequiredOnly(t *testing.T) {
 		if stdout != "checks: required checks pass at "+testHead+"\n" {
 			t.Errorf("stdout = %q", stdout)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
-			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 		if slices.Contains(fake.calls, "pr checks 42 --json name,bucket,startedAt") {
 			t.Errorf("calls = %v, want no plain checks read", fake.calls)
@@ -552,8 +555,8 @@ func TestWaitHeadBinding(t *testing.T) {
 		if !strings.Contains(stderr, "could not read the head of PR #42 after reading checks; retrying in 1s") {
 			t.Errorf("stderr = %q", stderr)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
-			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 		if stdout != "checks: all pass at "+testHead+"\n" {
 			t.Errorf("stdout = %q", stdout)
@@ -605,8 +608,8 @@ func TestWaitHeadBinding(t *testing.T) {
 		if !strings.Contains(stderr, "timed out after 1s") {
 			t.Errorf("stderr = %q, want timeout", stderr)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
-			t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 		for _, call := range fake.calls {
 			if strings.Contains(call, "pr checks") {
@@ -661,8 +664,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			time.Second, 2 * time.Second, 4 * time.Second,
 			8 * time.Second, 16 * time.Second, 32 * time.Second,
 		}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 
@@ -682,8 +685,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
 		}
 		want := []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 
@@ -705,8 +708,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
 		}
-		if !slices.Equal(sleeper.sleeps, []time.Duration{7 * time.Second}) {
-			t.Errorf("sleeps = %v, want [7s]", sleeper.sleeps)
+		if diff := cmp.Diff([]time.Duration{7 * time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("sleeps = %v, want [7s] (-want +got):\n%s", sleeper.sleeps, diff)
 		}
 	})
 
@@ -725,8 +728,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Fatalf("status = %d, want 0; stderr %q", status, stderr)
 		}
 		want := []time.Duration{time.Second, time.Second, time.Second}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 
@@ -752,8 +755,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Errorf("stderr = %q, want timeout", stderr)
 		}
 		want := []time.Duration{time.Second, time.Second, time.Second}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 
@@ -776,8 +779,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Errorf("stderr = %q, want timeout", stderr)
 		}
 		want := []time.Duration{2 * time.Second, time.Second}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 
@@ -797,8 +800,8 @@ func TestWaitBackoffAndTimeout(t *testing.T) {
 			t.Fatalf("status = %d, want 1", status)
 		}
 		want := []time.Duration{time.Second - time.Nanosecond, time.Nanosecond}
-		if !slices.Equal(sleeper.sleeps, want) {
-			t.Errorf("sleeps = %v, want %v", sleeper.sleeps, want)
+		if diff := cmp.Diff(want, sleeper.sleeps); diff != "" {
+			t.Errorf("sleeps = %v, want %v (-want +got):\n%s", sleeper.sleeps, want, diff)
 		}
 	})
 }
@@ -835,8 +838,8 @@ func TestWaitReadFailures(t *testing.T) {
 				if stdout != "checks: all pass at "+testHead+"\n" {
 					t.Errorf("stdout = %q", stdout)
 				}
-				if !slices.Equal(sleeper.sleeps, []time.Duration{time.Second}) {
-					t.Errorf("sleeps = %v, want [1s]", sleeper.sleeps)
+				if diff := cmp.Diff([]time.Duration{time.Second}, sleeper.sleeps, cmpopts.EquateEmpty()); diff != "" {
+					t.Errorf("sleeps = %v, want [1s] (-want +got):\n%s", sleeper.sleeps, diff)
 				}
 			})
 		}
@@ -1151,7 +1154,11 @@ func TestEvaluateVerdictSkipsRequiredNameInAllAndKeepsLaterAdvisory(t *testing.T
 	}
 	required := []check{{Name: "aaa-lint", Bucket: bucketPass}}
 	got := evaluateVerdict(all, required, false)
-	if got.kind != verdictPass || !slices.Equal(got.advisory, []string{"codecov/patch=fail"}) {
-		t.Fatalf("verdict = %+v, want pass with codecov/patch=fail advisory", got)
+	if got.kind != verdictPass || cmp.Diff([]string{"codecov/patch=fail"}, got.advisory) != "" {
+		t.Fatalf(
+			"verdict = %+v, want pass with codecov/patch=fail advisory (-want +got):\n%s",
+			got,
+			cmp.Diff([]string{"codecov/patch=fail"}, got.advisory),
+		)
 	}
 }

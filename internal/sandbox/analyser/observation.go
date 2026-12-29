@@ -743,14 +743,14 @@ func conflictedEnvVars(readBack readback.ReadBack) map[string]bool {
 	for _, credential := range readBack.Static {
 		addClaim(credential.EnvVar, secretClaim{
 			value:         credential.Value,
-			hosts:         sortedUnique(credential.Hosts),
+			hosts:         sortedUniqueHostNames(credential.Hosts),
 			headerNames:   sortedUnique(headerFieldNames(credential.Field)),
 			hasHeaderHint: true,
 		})
 	}
 	for _, key := range readBack.Exposed {
 		//exhaustruct:ignore // a login key carries no header-field hint
-		addClaim(key.EnvVar, secretClaim{value: key.Value, hosts: sortedUnique(key.Hosts)})
+		addClaim(key.EnvVar, secretClaim{value: key.Value, hosts: sortedUniqueHostNames(key.Hosts)})
 	}
 	conflicted := map[string]bool{}
 	for name, claims := range byName {
@@ -912,4 +912,12 @@ func sortedUnique(values []string) []string {
 	copied := slices.Clone(values)
 	slices.Sort(copied)
 	return slices.Compact(copied)
+}
+
+func sortedUniqueHostNames(hosts []string) []string {
+	folded := slices.Clone(hosts)
+	for index := range folded {
+		folded[index] = strings.ToLower(folded[index])
+	}
+	return sortedUnique(folded)
 }

@@ -72,7 +72,7 @@ miss, and a typo that breaks both substrings (for example `dockr-compose`) is no
 `build dockerfile` (through `EmitProjectDockerfileDiagnostics`) — with explicit-source warnings using the same path.
 The bytes are an explicit input end to end: `ReadProjectDockerfile` is the
 single reader, called once at the CLI and run/shell boundary (`EnsureImage`/`Build`/`PreviewImage`/
-`RenderProjectDockerfile` take the bytes instead of reaching for the process-global path). `DiagnoseDockerfile` is a
+`RenderDockerfile` take the bytes instead of reaching for the process-global path). `DiagnoseDockerfile` is a
 thin wrapper over `parsedProjectDockerfile.diagnostics`. Messages are ordered: the Docker capability line
 (`docker: on (project Dockerfile marker)` / `docker: on (project Dockerfile base)` / a suppression notice such as
 `docker: off (config); project Dockerfile asks for docker`), the Compose capability or suppression line, the

@@ -1,9 +1,10 @@
 package coveragepatch
 
 import (
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestEvaluateMixedBlocks(t *testing.T) {
@@ -73,8 +74,8 @@ diff --git a/README.md b/README.md
 			{Path: "internal/other/other.go", Line: 2},
 		},
 	}
-	if result.Total != want.Total || result.Covered != want.Covered || !slices.Equal(result.Uncovered, want.Uncovered) {
-		t.Errorf("result = %+v, want %+v", result, want)
+	if diff := cmp.Diff(want, result); diff != "" {
+		t.Errorf("result (-want +got):\n%s", diff)
 	}
 }
 

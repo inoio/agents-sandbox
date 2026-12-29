@@ -24,7 +24,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `learnapply/` — The learn-mode applier
 
-- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
+- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all), `project_secret.go` (safe project-secret refusal messages), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
 
 ### `autogrow/` — Mid-session memory auto-grow policy and supervisor
 
@@ -188,9 +188,9 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 - `proposal.go`, `detect.go`, `disk.go` — offers to raise a memory/disk/workspace/tmp limit after a detected hit and persists an accepted raise to the owning config layer (`specs/resources/resource-limit-proposal.md`).
 
-### `secretbinding/` — Learned secret binding decision
+### `secretbinding/` — Secret-binding decisions and project checks
 
-- `binding.go` — `Decide` (write / reuse / conflict for one learned env-var binding against the user scopes and their agent config dirs) and `LockName`, the per-slug lock the learn applier and the UC4 seed share.
+- `binding.go` — `Decide` (write / reuse / conflict against user scopes and their agent config dirs) and `LockName`, the per-slug lock shared by learn and host import; `project.go` — project-config warnings; `project_secret.go` — `ProjectDeclaration`, the fail-closed read of project YAML and legacy secret names.
 
 ### `runtime/` — Runtime selection and private runtime home
 

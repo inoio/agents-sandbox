@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
@@ -97,8 +100,8 @@ func (s *openGitStub) install() {
 			args ...string,
 		) (string, error) {
 			s.inputContexts = append(s.inputContexts, ctx)
-			if !slices.Equal(args, []string{"patch-id", "--stable"}) {
-				s.t.Fatalf("unexpected git input args: %v", args)
+			if diff := cmp.Diff([]string{"patch-id", "--stable"}, args, cmpopts.EquateEmpty()); diff != "" {
+				s.t.Fatalf("unexpected git input args: %v (-want +got):\n%s", args, diff)
 			}
 			if output, ok := s.inputs[input]; ok {
 				return output, nil
@@ -294,8 +297,8 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 			"--title", "Backport #7 to 0.1",
 			"--body", "first\nsecond\nBackport of #7.\nPart of #42.",
 		}
-		if !slices.Equal(create, wantArgs) {
-			t.Fatalf("gh create args = %v, want %v", create, wantArgs)
+		if diff := cmp.Diff(wantArgs, create); diff != "" {
+			t.Fatalf("gh create args = %v, want %v (-want +got):\n%s", create, wantArgs, diff)
 		}
 	})
 

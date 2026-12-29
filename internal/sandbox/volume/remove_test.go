@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -148,8 +149,8 @@ func TestRemoveVolumesConfirmsEachRemovedVolume(t *testing.T) {
 			if err := RemoveVolumes(context.Background(), names, tt.force, ui); err != nil {
 				t.Fatalf("RemoveVolumes: %v", err)
 			}
-			if !slices.Equal(ui.InfoCalls, want) {
-				t.Errorf("confirmation output = %v, want %v", ui.InfoCalls, want)
+			if diff := cmp.Diff(want, ui.InfoCalls); diff != "" {
+				t.Errorf("confirmation output = %v, want %v (-want +got):\n%s", ui.InfoCalls, want, diff)
 			}
 		})
 	}

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestQwenDiagnosticsIsValidShell(t *testing.T) {
@@ -94,8 +96,8 @@ func TestQwenCoreSessionPointsTheSelectedProviderAtTheStub(t *testing.T) {
 	if got := harness.Stub.Env(addr)[provider.EnvKey]; got != stubProviderAPIKey {
 		t.Errorf("env key %q = %q, want the stub key", provider.EnvKey, got)
 	}
-	if !slices.Equal(harness.Drive.LaunchArgs, []string{"--approval-mode", "yolo"}) ||
-		!slices.Equal(harness.Drive.ResumeArgs, []string{continueFlag}) {
+	if cmp.Diff([]string{"--approval-mode", "yolo"}, harness.Drive.LaunchArgs) != "" ||
+		cmp.Diff([]string{continueFlag}, harness.Drive.ResumeArgs) != "" {
 		t.Fatal("the adapter does not approve the write tool or continue the last session")
 	}
 	if harness.Drive.Diagnostics != qwenDiagnostics || harness.Drive.ReplyDiagnostics != qwenDiagnostics {

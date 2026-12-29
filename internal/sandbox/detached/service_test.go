@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -71,8 +73,13 @@ func TestEnsureDetachedServiceKillsStaleThenLaunchesAndAwaits(t *testing.T) {
 	}
 	// The stale kill and the residue cleanup must precede the fresh launch, or
 	// the stale process keeps the socket/port the launch needs (#343).
-	if want := []string{"kill", "cleanup", "launch"}; !slices.Equal(sequence, want) {
-		t.Errorf("restart sequence = %v, want %v", sequence, want)
+	if diff := cmp.Diff([]string{"kill", "cleanup", "launch"}, sequence); diff != "" {
+		t.Errorf(
+			"restart sequence = %v, want %v (-want +got):\n%s",
+			sequence,
+			[]string{"kill", "cleanup", "launch"},
+			diff,
+		)
 	}
 	if !stale.DidKill {
 		t.Error("the stale service job was not killed before the launch")

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
 	"github.com/inoio/agents-sandbox/internal/devtool/poll"
 )
@@ -841,8 +843,8 @@ func TestStateGateColumn(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
 		}
-		if want := []string{"abc123def4567890", moved}; !slices.Equal(asked, want) {
-			t.Errorf("gate asked about %v, want %v", asked, want)
+		if diff := cmp.Diff([]string{"abc123def4567890", moved}, asked); diff != "" {
+			t.Errorf("gate asked about %v, want %v (-want +got):\n%s", asked, []string{"abc123def4567890", moved}, diff)
 		}
 		if got := stateTableCell(t, stdout, "42", "HEAD"); got != moved[:12] {
 			t.Errorf("HEAD = %q, want %q", got, moved[:12])
@@ -903,8 +905,13 @@ func TestStateGateColumn(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("status = %d, want 0; stderr %s", code, stderr)
 		}
-		if want := []string{"start", "moved1", "moved2"}; !slices.Equal(asked, want) {
-			t.Errorf("gate asked about %v, want %v", asked, want)
+		if diff := cmp.Diff([]string{"start", "moved1", "moved2"}, asked); diff != "" {
+			t.Errorf(
+				"gate asked about %v, want %v (-want +got):\n%s",
+				asked,
+				[]string{"start", "moved1", "moved2"},
+				diff,
+			)
 		}
 		if got := stateTableCell(t, stdout, "42", "GATE"); got != "fail(review-read-failed)" {
 			t.Errorf("GATE = %q, want fail(review-read-failed)", got)
@@ -1381,8 +1388,8 @@ func TestStateDiscovery(t *testing.T) {
 				t.Errorf("PR %d gate = %q, want nil", pull.Number, *pull.Gate)
 			}
 		}
-		if want := []int{3, 12, 57}; !slices.Equal(numbers, want) {
-			t.Errorf("snapshot numbers = %v, want %v", numbers, want)
+		if diff := cmp.Diff([]int{3, 12, 57}, numbers); diff != "" {
+			t.Errorf("snapshot numbers = %v, want %v (-want +got):\n%s", numbers, []int{3, 12, 57}, diff)
 		}
 		for _, number := range []string{"3", "12", "57"} {
 			if got := stateTableCell(t, stdout, number, "GATE"); got != "-" {

@@ -4,11 +4,11 @@ package msb
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest/runtime"
@@ -94,8 +94,13 @@ func TestJobsRoundTrip(t *testing.T) {
 	// The helper binary has to survive into JobInfo.Command for a stale helper
 	// to be found: if the runtime rewrote the argv (resolved argv[0], joined
 	// string), the launcher's binary would never match.
-	if len(info.Command) < len(wantCommand) || !slices.Equal(info.Command[:len(wantCommand)], wantCommand) {
-		t.Fatalf("JobInfo.Command = %q, want prefix %q", info.Command, wantCommand)
+	if len(info.Command) < len(wantCommand) || cmp.Diff(wantCommand, info.Command[:len(wantCommand)]) != "" {
+		t.Fatalf(
+			"JobInfo.Command = %q, want prefix %q (-want +got):\n%s",
+			info.Command,
+			wantCommand,
+			cmp.Diff(wantCommand, info.Command[:len(wantCommand)]),
+		)
 	}
 	// The position the matcher reads, asserted directly so a change to the
 	// launch shape and the matcher cannot drift apart here.

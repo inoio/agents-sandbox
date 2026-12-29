@@ -2,10 +2,10 @@ package dockertest
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
 
@@ -102,8 +102,8 @@ func TestMockDockerClientImageList(t *testing.T) {
 				if gotCtx != ctx {
 					t.Errorf("ImageList ctx = %v, want %v", gotCtx, ctx)
 				}
-				if !reflect.DeepEqual(gotOpts, opts) {
-					t.Errorf("ImageList options = %+v, want %+v", gotOpts, opts)
+				if diff := cmp.Diff(opts, gotOpts); diff != "" {
+					t.Errorf("ImageList options = %+v, want %+v (-want +got):\n%s", gotOpts, opts, diff)
 				}
 				return client.ImageListResult{Items: items}, nil
 			},
@@ -113,8 +113,8 @@ func TestMockDockerClientImageList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ImageList() error = %v", err)
 		}
-		if !reflect.DeepEqual(got.Items, items) {
-			t.Errorf("ImageList() items = %+v, want %+v", got.Items, items)
+		if diff := cmp.Diff(items, got.Items); diff != "" {
+			t.Errorf("ImageList() items = %+v, want %+v (-want +got):\n%s", got.Items, items, diff)
 		}
 	})
 

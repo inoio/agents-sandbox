@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
@@ -38,20 +40,20 @@ func TestResolverConfigCloneCopiesDockerAndComposeSources(t *testing.T) {
 	})
 
 	got := r.Config()
-	if !slices.Equal(got.DockerSources(), wantDocker) {
-		t.Fatalf("Config().DockerSources() = %+v, want %+v", got.DockerSources(), wantDocker)
+	if diff := cmp.Diff(wantDocker, got.DockerSources()); diff != "" {
+		t.Fatalf("Config().DockerSources() = %+v, want %+v (-want +got):\n%s", got.DockerSources(), wantDocker, diff)
 	}
-	if !slices.Equal(got.ComposeSources(), wantCompose) {
-		t.Fatalf("Config().ComposeSources() = %+v, want %+v", got.ComposeSources(), wantCompose)
+	if diff := cmp.Diff(wantCompose, got.ComposeSources()); diff != "" {
+		t.Fatalf("Config().ComposeSources() = %+v, want %+v (-want +got):\n%s", got.ComposeSources(), wantCompose, diff)
 	}
 
 	got.dockerSources[0].Value = false
 	got.composeSources[0].Value = true
 	again := r.Config()
-	if !slices.Equal(again.DockerSources(), wantDocker) {
-		t.Errorf("mutating Config() docker sources changed the resolver: %+v", again.DockerSources())
+	if diff := cmp.Diff(wantDocker, again.DockerSources()); diff != "" {
+		t.Errorf("mutating Config() docker sources changed the resolver (-want +got):\n%s", diff)
 	}
-	if !slices.Equal(again.ComposeSources(), wantCompose) {
-		t.Errorf("mutating Config() compose sources changed the resolver: %+v", again.ComposeSources())
+	if diff := cmp.Diff(wantCompose, again.ComposeSources()); diff != "" {
+		t.Errorf("mutating Config() compose sources changed the resolver (-want +got):\n%s", diff)
 	}
 }

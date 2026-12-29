@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -75,15 +76,15 @@ func TestDetachedHelperDirectCommand(t *testing.T) {
 	if binary != "dockerd-rootless.sh" {
 		t.Errorf("launch binary = %q, want %q", binary, "dockerd-rootless.sh")
 	}
-	if !slices.Equal(commandArgs, args) {
-		t.Errorf("launch args = %v, want %v", commandArgs, args)
+	if diff := cmp.Diff(args, commandArgs); diff != "" {
+		t.Errorf("launch args = %v, want %v (-want +got):\n%s", commandArgs, args, diff)
 	}
 	// The helper's own arguments are copied, never aliased: the caller keeps
 	// using the slice it passed.
 	args[0] = "-H"
 	args[1] = "changed"
-	if !slices.Equal(commandArgs, []string{"-H", "unix:///var/run/docker.sock"}) {
-		t.Errorf("launch args aliased the caller's slice: %v", commandArgs)
+	if diff := cmp.Diff([]string{"-H", "unix:///var/run/docker.sock"}, commandArgs); diff != "" {
+		t.Errorf("launch args aliased the caller's slice (-want +got):\n%s", diff)
 	}
 }
 

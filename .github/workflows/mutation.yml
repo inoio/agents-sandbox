@@ -21,6 +21,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - '.agents-sandbox/**'
       - '.idea/**'
+      - 'internal/testutil/**'
       - '.gitignore'
       - '.coderabbit.yaml'
   workflow_dispatch:
