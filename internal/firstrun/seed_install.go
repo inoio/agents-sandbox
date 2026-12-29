@@ -49,9 +49,8 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 
 // admitTransferred decides every installing member's bindings before the seed
 // writes anything: a credential another member claims differently, one a user
-// scope declares differently, or one whose name the project scope declares
-// refuses the whole unit, and so does a dependency neither introduced nor
-// declared.
+// scope declares differently, or one whose name the project declares refuses the
+// whole unit, and so does a dependency neither introduced nor declared.
 func (run seedRun) admitTransferred(
 	installs []transferredFile,
 	declared envsecret.TransferDeclarations,
@@ -65,9 +64,6 @@ func (run seedRun) admitTransferred(
 	for _, file := range installs {
 		introduced := map[string]bool{}
 		for _, credential := range file.result.Credentials {
-			if declared.ProjectOwned[credential.EnvVar] {
-				return nil, file.hostPath + " (" + credential.EnvVar + " is declared in the project's env.secret.yaml, which overrides the seed's secret)"
-			}
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {

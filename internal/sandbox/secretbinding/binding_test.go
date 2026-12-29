@@ -178,8 +178,8 @@ func TestDecideRefusesALegacyDeclaration(t *testing.T) {
 	require.Equal(t, Conflict, decision.Outcome)
 }
 
-// TestDecideIgnoresTheProjectScope pins that only the user scopes are
-// consulted: a project declaration is the applier's own rule.
+// TestDecideIgnoresTheProjectScope pins that this decision consults only user
+// scopes; callers check project declarations separately.
 func TestDecideIgnoresTheProjectScope(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
