@@ -66,11 +66,14 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	if err != nil {
 		return SeedResult{}, fmt.Errorf("firstrun: agent %s config dir names: %w", f.Agent, err)
 	}
-	scopeDir := paths.UserSlugConfigDir(f.Slug)
-	targetDir := configpaths.ConfigScope{
+	targetScope := configpaths.ConfigScope{
 		Kind: configpaths.ScopePerSlugUser,
-		Dir:  scopeDir,
-	}.AgentConfigDir(dirNames[0])
+		Dir:  paths.UserSlugConfigDir(f.Slug),
+	}
+	if err = symlinkedDestination(profile, targetScope); err != nil {
+		return SeedResult{}, err
+	}
+	targetDir := targetScope.AgentConfigDir(dirNames[0])
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	scopes := configpaths.ConfigScopes(paths, f.Slug)
 	run := seedRun{
@@ -78,7 +81,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		profile:   profile,
 		paths:     paths,
 		slug:      f.Slug,
-		scopeDir:  scopeDir,
+		scopeDir:  targetScope.Dir,
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
 		conflicted:     nil,
@@ -96,8 +99,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	// A setup that already found a config conflict asks nothing about the config.
 	importsConfig := f.seedConflict == nil
-	var codexHooks codexHookChoice
-	var decl declarations
+	var (
+		codexHooks codexHookChoice
+		decl       declarations
+	)
 	if importsConfig {
 		codexHooks = run.screenAndChooseHooks(f, hostHome, scopes, opts)
 	}
@@ -117,6 +122,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
 	defer release()
+	if err = symlinkedDestination(profile, targetScope); err != nil {
+		return SeedResult{}, err
+	}
 	if f.reopenSetup {
 		conflict := run.joinSetupSnippets(f, scopes, policy)
 		if conflict != nil || len(f.HostFiles) == 0 {
@@ -126,8 +134,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	// The names the seed adds to the per-slug scope are new bindings. A file
 	// that cannot be listed fails the seed's own write.
 	declaredBefore, _ := envsecret.SecretSpecNames(run.scopeDir)
-	var result SeedResult
-	var skips seedSkips
+	var (
+		result SeedResult
+		skips  seedSkips
+	)
 	if strict {
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
@@ -183,6 +193,7 @@ func (run seedRun) seedInstructionsOnly(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 	}, errors.Join(conflict, skips.err())
 }
@@ -251,6 +262,7 @@ func (run seedRun) seedHeuristic(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
@@ -363,6 +375,7 @@ func (run seedRun) seedStrict(
 		InstructionDir:         run.targetDir,
 		UnreviewedInstructions: instructions.unreviewed,
 		KeptInstructions:       instructions.kept,
+		SymlinkedInstructions:  instructions.symlinked,
 		DeclinedSkills:         instructions.declinedSkills,
 		// The caller adds them once every write is done.
 		ProjectReferenceWarnings: nil,
@@ -555,9 +568,9 @@ type seedRun struct {
 	targetDir   string
 	conflicted  map[string]bool
 	reopenSetup bool
-	// managedCopyOf finds the managed copy that keeps
-	// an instruction file or skill from being copied.
-	managedCopyOf func(unitName string) string
+	// managedCopyOf reports an existing managed copy or a destination path that
+	// passes through a symlink.
+	managedCopyOf func(unitName string) instructionDestination
 	// plannedSources are the instruction units as they were at the questions, by
 	// name.
 	plannedSources map[string][]instructionSource
@@ -622,9 +635,12 @@ type SeedResult struct {
 	// UnreviewedInstructions are the copied instruction files whose frontmatter
 	// declares what no one reviewed.
 	UnreviewedInstructions []UnreviewedInstruction
-	// KeptInstructions are the managed instruction files and skills a reopened
-	// setup left in place of the host copy.
+	// KeptInstructions are the managed instruction files and skills the seed left
+	// in place of the host copy.
 	KeptInstructions []string
+	// SymlinkedInstructions are managed destinations for host instruction files
+	// and skills whose paths pass through a symlink.
+	SymlinkedInstructions []string
 	// DeclinedSkills are the skills with scripts the user chose not to copy.
 	DeclinedSkills []string
 	// ProjectReferenceWarnings name the project config files that already

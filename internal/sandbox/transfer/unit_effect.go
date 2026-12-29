@@ -29,12 +29,12 @@ type UnitRefusal struct {
 }
 
 // UnitEffect parses the unit's members and merges the ones the transfer copies
-// into the effect the harness applies. An uncopied member (opencode2's
-// config.json) stays out of the effect, and refuses the unit when it holds a
-// path the write-back compares. Members may not overlap: two members setting
-// one value, splitting one ordered group, or carrying the two spellings of one
-// pair refuse the unit, since the harness's order across its files is not a
-// reviewed fact.
+// into the effect the harness applies, dropping harness-owned state first. An
+// uncopied member (opencode2's config.json) stays out of the effect, and refuses
+// the unit when it holds a path the write-back compares. Members may not overlap:
+// two members setting one value, splitting one ordered group, or carrying the two
+// spellings of one pair refuse the unit, since the harness's order across its
+// files is not a reviewed fact.
 func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.TransferDocument, *UnitRefusal) {
 	var members []UnitDocument
 	for _, file := range files {
@@ -47,6 +47,9 @@ func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.Transfer
 				return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
 			}
 			continue
+		}
+		if dropper, ok := policy.(stateDropper); ok {
+			dropper.DropState(document)
 		}
 		members = append(members, UnitDocument{File: file.Path, Document: document})
 	}
@@ -97,7 +100,7 @@ func mergeDisjoint(
 		})
 		if index < 0 {
 			target.Members = append(target.Members, configdecode.TransferMember{
-				Key: member.Key, KeyOffset: member.KeyOffset, Value: cloneTransferValue(member.Value),
+				Key: member.Key, KeyOffset: member.KeyOffset, Value: CloneTransferValue(member.Value),
 			})
 			continue
 		}

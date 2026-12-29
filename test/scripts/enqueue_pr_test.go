@@ -143,6 +143,7 @@ func TestEnqueuePr(t *testing.T) {
 		assertEnqueuePrCallOrder(t, h.argv(), "pulls/41/merge-async", "pr edit 42 --base main")
 		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pulls/42/merge-async")
 		assertContains(t, "argv", h.argv(), "sha=b42")
+		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pr checks 42 --required --watch")
 	})
 
 	t.Run("native stack derives its members and lands through the derived top", func(t *testing.T) {
@@ -425,6 +426,96 @@ func TestEnqueuePr(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
 		// The upper PR's guard refuses before it pays for its check watch.
 		assertNotContains(t, "argv", h.argv(), "pr checks 42")
+		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack leaves the upper PR's base unchanged when its review gate fails", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":                "1",
+			"ENQUEUE_PR_FAKE_GATE_FAIL_FOR": "42",
+			"ENQUEUE_PR_FAKE_GATE_ARGV":     filepath.Join(h.workDir, "gate_argv"),
+		}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
+		assertContains(t, "gate argv", readText(t, filepath.Join(h.workDir, "gate_argv")), "42")
+		assertNotContains(t, "argv", h.argv(), "pr edit 42 --base")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack restores the upper PR's base when the gate fails after retargeting", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		// PR #41 and #42's early preflight pass (three gate calls); the gate
+		// re-read after retargeting PR #42 fails and must restore its base.
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":                  "1",
+			"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "3",
+			"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
+			"ENQUEUE_PR_FAKE_GATE_ARGV":       filepath.Join(h.workDir, "gate_argv"),
+		}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "review-gate: PR #42: fail (no-review)")
+		assertContains(t, "gate argv", readText(t, filepath.Join(h.workDir, "gate_argv")), "42")
+		assertContains(t, "argv", h.argv(), "pulls/41/merge-async")
+		assertContains(t, "argv", h.argv(), "pr edit 42 --base main")
+		assertContains(t, "argv", h.argv(), "pr edit 42 --base feat-a")
+		assertContains(t, "stdout", result.Stdout, "restored its base to feat-a")
+		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pr edit 42 --base feat-a")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack reports a failed base restore after retargeting", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":                  "1",
+			"ENQUEUE_PR_FAKE_GATE_FAIL_AFTER": "3",
+			"ENQUEUE_PR_FAKE_GATE_COUNT":      filepath.Join(h.workDir, "gate_calls"),
+			"GH_PR_EDIT_FAIL_BASE":            "feat-a",
+		}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not restore its base to feat-a; it remains on main")
+		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
+	})
+
+	t.Run("stack restores the upper PR's base when its check watch fails after retargeting", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runStack(map[string]string{
+			"41": `{"state":"OPEN","id":"PR_41","baseRefName":"main","headRefName":"feat-a","headRefOid":"a41"}`,
+			"42": `{"state":"OPEN","id":"PR_42","baseRefName":"feat-a","headRefName":"feat-b","headRefOid":"b42"}`,
+		}, map[string]string{
+			"GH_STACK_MERGE":         "1",
+			"GH_CHECKS_FAIL_FOR":     "42",
+			"GH_CHECKS_FAIL_WATCHES": "1",
+			"GH_CHECKS_WATCHES_FILE": filepath.Join(h.workDir, "watches"),
+		}, "41", "42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "checks did not pass")
+		assertContains(t, "argv", h.argv(), "pr edit 42 --base main")
+		assertContains(t, "argv", h.argv(), "pr edit 42 --base feat-a")
+		assertEnqueuePrCallOrder(t, h.argv(), "pr edit 42 --base main", "pr checks 42 --required --watch")
 		assertNotContains(t, "argv", h.argv(), "pulls/42/merge-async")
 	})
 
@@ -1215,7 +1306,7 @@ func enqueuePrFakeGh(args []string) (handled bool, stdout, stderr string, status
 	case args[0] == "pr" && args[1] == "checks":
 		stdout, stderr, status = enqueuePrChecks(args)
 	case args[0] == "pr" && args[1] == "edit":
-		status = enqueuePrEnvInt("GH_PR_EDIT_EXIT")
+		status = enqueuePrEdit(args)
 	case args[0] == "issue" && args[1] == "view":
 		stdout, stderr, status = enqueuePrIssueView(args)
 	case args[0] == "api" && strings.Contains(strings.Join(args, " "), "/merge-async"):
@@ -1481,7 +1572,28 @@ func enqueuePrMovingHead(args []string, moves int) (string, string, int) {
 // the calls already served (counted in GH_CHECKS_NOREPORT_FILE), it reports "no
 // checks reported" and exits 1; otherwise it prints a passing check line and
 // exits GH_CHECKS_EXIT.
+// enqueuePrEdit serves `gh pr edit`: GH_PR_EDIT_EXIT fails every edit, while
+// GH_PR_EDIT_FAIL_BASE fails only the edit whose --base value matches.
+func enqueuePrEdit(args []string) int {
+	if status := enqueuePrEnvInt("GH_PR_EDIT_EXIT"); status != 0 {
+		return status
+	}
+	failBase := envOption("GH_PR_EDIT_FAIL_BASE")
+	if failBase == "" {
+		return 0
+	}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--base" && args[i+1] == failBase {
+			return 1
+		}
+	}
+	return 0
+}
+
 func enqueuePrChecks(args []string) (string, string, int) {
+	if target := envOption("GH_CHECKS_FAIL_FOR"); target != "" && slices.Contains(args[2:], target) {
+		return "fake-tests\tfail\tfail\t1m\thttps://example.test/checks\n", "", 1
+	}
 	if threshold := enqueuePrEnvInt("GH_CHECKS_NOREPORT"); threshold > 0 {
 		path := envOption("GH_CHECKS_NOREPORT_FILE")
 		count := enqueuePrReadCount(path)

@@ -33,6 +33,9 @@ type Context struct {
 	// prompts maps a client to where its last prompt started, so a reply check
 	// only accepts what followed.
 	prompts map[*driver.Session]promptMark
+	// scopeBaseline records the per-slug scope before a run that must leave it
+	// unchanged, for a later comparison.
+	scopeBaseline map[string]string
 	// dockerBuildRunID ties the host-visible Docker result to this journey run.
 	dockerBuildRunID string
 	// HostEnv holds the variables StepSetHostEnv added to the environment every

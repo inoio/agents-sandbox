@@ -76,7 +76,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the upgrade journey needs a strict write-back over a default copy, which only opencode2 has (#1455)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the journey drives opencode2's default-copy to strict-write-back transition; the other agents need their own journeys (#1455)
 
 ```gherkin
 Scenario: strict-upgrade-from-default-copy
@@ -118,12 +118,13 @@ Scenario: strict-upgrade-from-default-copy
 
 ## config-learn-replay
 
-Runs on: opencode2, pi, oh-my-pi, codex
+Runs on: pi, oh-my-pi, codex
 
 Not yet:
 
 - claude-code: learn mode on this harness waits for the product (the strict seed has its own journeys): its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
+- opencode2: opencode2's real Later session replay is driven by later-config-learn
 
 ```gherkin
 Scenario: config-learn-replay
@@ -144,7 +145,61 @@ Scenario: config-learn-replay
   # check
   Then the per-slug scope holds the learned credential
   # check
-  And a strict replay writes no managed config
+  And the per-slug scope holds no managed agent config
+  # check
+  And the learn artefact is deleted
+  # check
+  And the learn session record is cleared
+```
+
+## later-config-learn
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the Later-then-`config learn` journey drives opencode2; the other harnesses replay through config-learn-replay
+
+```gherkin
+Scenario: later-config-learn
+  Given a harness that writes its provider config gets a project of its own (later)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the provider is configured inside the VM
+  And the per-slug scope is recorded before the run
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  Then a learning session with its capture is recorded for review
+  When the user answers the exit prompt with Discard
+  # check
+  Then the learn session record is cleared
+  # check
+  And the learn artefact is deleted
+  # check
+  And the credential value is absent from every config scope
+  # check
+  And the per-slug scope holds no managed agent config
+  # check
+  And the per-slug scope is unchanged
+  When the user runs `agents-sandbox config learn`
+  # check
+  Then config learn reports no learning session to review
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Later
+  Then a learning session with its capture is recorded for review
+  When the user runs `agents-sandbox config learn`
+  And the user applies every proposal
+  # check
+  Then the per-slug scope holds the learned credential
+  # check
+  And the per-slug scope holds no managed agent config
   # check
   And the learn artefact is deleted
   # check
@@ -197,7 +252,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the journey drives opencode2's JSON/JSONC write-back; claude-code and Codex have dedicated save journeys (#1151, #1459)
 
 ```gherkin
 Scenario: strict-config-write-back
@@ -215,6 +270,14 @@ Scenario: strict-config-write-back
   And the user answers the exit prompt with Save all
   # check
   Then the per-slug managed config holds only the changed setting
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved compaction setting
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## strict-config-seed
@@ -385,6 +448,51 @@ Scenario: strict-claude-subscription-seed
   And the user answers the exit prompt with Save all
 ```
 
+## run-setup-instructions
+
+Runs on: claude-code
+
+Network profile: `public`
+
+Not yet:
+
+- codex: codex follows the claude-code J5 `run --setup` journey
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the `run --setup` instruction-import journey starts with claude-code; other harnesses need separate adapter coverage
+- opencode2: opencode2 follows the claude-code J5 `run --setup` journey
+
+```gherkin
+Scenario: run-setup-instructions
+  Given the journey runs on a project of its own (run-setup-instructions)
+  And a fresh isolated home
+  And Claude Code's startup state is provisioned through the home manifest
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the user sets `provision-host-config: false`
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-by-using
+  When the user chooses learn-by-using in the first-run menu
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the first-run decision is recorded
+  And the host holds instruction files and two scripted skills
+  When the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  When the user quits the harness and the launcher exits 0
+  When the user runs `agents-sandbox run --setup`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  And the user answers yes to one scripted skill and no to another
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  And a shell verifies the setup import was provisioned to the VM, but the declined skill was not
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Discard
+```
+
 ## strict-claude-save
 
 Runs on: claude-code
@@ -393,7 +501,7 @@ Network profile: `host`
 
 Not yet:
 
-- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back, and the other harnesses have no reviewed write-back policy (#1151)
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves claude-code's settings.json; strict-config-write-back drives opencode2's write-back and strict-codex-save drives Codex
 
 ```gherkin
 Scenario: strict-claude-save
@@ -412,6 +520,47 @@ Scenario: strict-claude-save
   And the user answers the exit prompt with Save all
   # check
   Then the per-slug managed settings hold the model and its effort level
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds the saved model and effort level
+  When the user quits the harness and the launcher exits 0
+```
+
+## review-and-save
+
+Runs on: claude-code
+
+Network profile: `host`
+
+Not yet:
+
+- codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the Review-and-save journey offers claude-code's settings write-back and login-key proposal; only claude-code has both proposals to review (#1542)
+
+```gherkin
+Scenario: review-and-save
+  Given the journey runs on a project of its own (reviewsave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  And the harness's login store holds a plain-text API key
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user runs /model claude-opus-5-5
+  And the user runs /effort high
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Review and save
+  And the user accepts the proposal to save the changed settings and declines the proposal to move the login key into a secret
+  # check
+  Then the per-slug managed settings hold the model and its effort level
+  # check
+  And the credential value is absent from every config scope
 ```
 
 ## strict-codex-seed
@@ -480,7 +629,7 @@ Scenario: strict-codex-seed
   When the user quits the harness and the learn exit prompt appears
   And the user answers the exit prompt with Save all
   # check
-  Then the launcher says the config change is not saved
+  Then the per-slug config saves the session's plain setting
   # check
   And the per-slug scope holds the chosen hooks, and a config without hooks, trust or the MCP server
   When the user stops the project VM
@@ -498,6 +647,46 @@ Scenario: strict-codex-seed
   # check
   And codex does not ask to review the hooks again
   And the user quits the harness and the launcher exits 0
+```
+
+## strict-codex-save
+
+Runs on: codex
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: the journey saves a reviewed plain setting from Codex config.toml; the other harnesses have their own save journeys or no reviewed write-back policy (#1459)
+
+```gherkin
+Scenario: strict-codex-save
+  Given the journey runs on a project of its own (strictcodexsave)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher is configured with the harness's stub settings
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the stub answers the next turn by running "sed -i '1i model_verbosity = \"high\"' ~/.codex/config.toml"
+  And the user sends the prompt "journeys codex save plain setting"
+  # check
+  Then the harness shows the stub's reply
+  And the stub provider served the turn
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug config holds Codex's saved plain setting
+  And the old home holds a reset sentinel
+  When the user stops the project VM
+  And the user resets the home volume
+  And the user runs `agents-sandbox run`
+  Then the harness TUI comes up
+  # check
+  And the VM's new home has no old-home sentinel and holds Codex's saved plain setting
+  When the user quits the harness and the launcher exits 0
 ```
 
 ## imported-key-upstream
@@ -541,6 +730,8 @@ Scenario: imported-key-upstream
   Then the harness shows the stub's reply
   # check
   And the provider's host receives the turn with the real key in its header
+  # check
+  And the VM home and environment hold no copy of the imported host credential
 ```
 
 ## core-session
@@ -809,6 +1000,27 @@ Scenario: home-hook
   # check
   And "journeys-home-hook.txt" is in the project on the host, owned by the host user
   When the user quits the harness and the launcher exits 0
+```
+
+## host-copy-switch-off
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the host-copy switch-off journey drives opencode2; the question about the home volume is harness-independent
+
+```gherkin
+Scenario: host-copy-switch-off
+  Given the journey runs on a project of its own (switch-off)
+  And a fresh isolated home
+  And the host holds the harness's own config
+  And the launcher copies the host config into the sandbox
+  And the launcher is configured
+  When the user works in a sandbox that holds the copy
+  And the user stops the project VM
+  And the user sets `provision-host-config: false`
+  Then the user confirms a new home volume, and the old one is kept
 ```
 
 ## agent-config-merge

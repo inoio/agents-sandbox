@@ -36,7 +36,7 @@ func TestStrictWriteBackNeverCopiesAChangedUnreviewedSetting(t *testing.T) {
 
 	require.JSONEq(t, `{`+managedAgents+`,"model":"openai/gpt-4o-mini"}`, managedContent(t, findings))
 	require.Len(t, ui.WarnCalls, 1)
-	require.Contains(t, ui.WarnCalls[0], "`agents`, `command`: agents-sandbox has not reviewed")
+	require.Contains(t, ui.WarnCalls[0], "`agents`, `command`: agents-sandbox does not save this setting automatically")
 	require.NotContains(t, ui.WarnCalls[0], "ignore the rules")
 }
 

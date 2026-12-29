@@ -18,6 +18,7 @@ const (
 	strictWriteBackSnippetBody = `{"compaction":{"auto":true}}`
 	strictWriteBackGuestConfig = guestHome + "/.config/opencode/opencode.jsonc"
 	strictWriteBackManagedFile = "opencode2/opencode.jsonc"
+	compactionOffPattern       = `("auto"[[:space:]]*:[[:space:]]*)false`
 )
 
 // strictWriteBackWant is the per-slug managed config the write-back must
@@ -50,6 +51,13 @@ var strictWriteBackJourney = Journey{
 		And(StepQuit()),
 		And(StepChooseExit(exitSaveAllKey)),
 		Then(StepAssertStrictWriteBack()),
+		And(StepPlantOldHomeSentinel()),
+		When(StepStopVM()),
+		And(StepResetHomeVolume()),
+		And(StepLaunch("run")),
+		Then(StepWaitReady()),
+		And(StepAssertStrictWriteBackInNewHome()),
+		When(StepQuitToExit()),
 	},
 }
 
@@ -84,14 +92,7 @@ const turnOffCompactionCommand = "grep -Eq '" + compactionOnPattern + "' " + str
 // changeGuestConfig runs command, which changes the managed config inside the
 // VM, from a shell beside the running agent.
 func changeGuestConfig(c *Context, runShell worktreeShellRunner, command string) error {
-	code, ses, err := runShell(c, command)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("changing %s in the VM exited %d: %s", strictWriteBackGuestConfig, code, ses.OutputTail())
-	}
-	return nil
+	return requireShellSuccess(c, runShell, command, "changing "+strictWriteBackGuestConfig+" in the VM")
 }
 
 // StepAssertStrictWriteBack asserts the per-slug managed config holds exactly
@@ -118,4 +119,23 @@ func StepAssertStrictWriteBack() Step {
 			return nil
 		}},
 	)
+}
+
+// StepAssertStrictWriteBackInNewHome checks the restarted VM has no old-home
+// sentinel and holds the saved setting.
+func StepAssertStrictWriteBackInNewHome() Step {
+	return stepAssertStrictWriteBackInNewHomeWithRunner(runInShellAside)
+}
+
+func stepAssertStrictWriteBackInNewHomeWithRunner(runShell worktreeShellRunner) Step {
+	return AsCheck(Step{
+		Name: "the VM's new home has no old-home sentinel and holds the saved compaction setting",
+		Run: func(c *Context) error {
+			configPath := shellQuote(strictWriteBackGuestConfig)
+			command := "test ! -e " + shellQuote(oldHomeSentinelPath) +
+				" && test -f " + configPath + " && grep -Eq " + shellQuote(compactionOffPattern) + " " + configPath
+			return requireShellSuccess(c, runShell, command,
+				"checking the new home for no old-home sentinel and the saved compaction setting")
+		},
+	})
 }

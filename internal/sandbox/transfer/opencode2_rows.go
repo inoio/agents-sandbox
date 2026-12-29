@@ -159,7 +159,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(outsideDomain, named(keyPermission)),
 
 		rowAndBelow(valueRow(shellDecision), named(keyShell)).comparingBelow(CompareExact).having(harmless),
-		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).comparingBelow(CompareExact).having(harmless),
+		rowAndBelow(inSetRow(opencode2Share), named(keyShare)).leftOut().having(harmless),
 		rowAndBelow(
 			inSetRow(opencode2Agents),
 			named(keyDefaultAgent),
@@ -182,8 +182,7 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(
 			boolRow,
 			named(keyLSP),
-		).comparingBelow(CompareExact).
-			havingByValue(map[string]settingEffect{jsonTrue: harmless, jsonFalse: harmless}, undecided),
+		).leftOut().havingByValue(map[string]settingEffect{jsonTrue: harmless, jsonFalse: harmless}, undecided),
 
 		row(objectRow, named(keyMCP)).comparingBelow(CompareExact).consenting(mcpConsent).having(harmless),
 		row(objectRow, named(keyMCP), named(keyMCPServers)).having(harmless),
@@ -328,12 +327,6 @@ func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferVa
 		return unreviewed()
 	}
 	return p.table().decide(keyPath, node, ctx)
-}
-
-func (p opencode2Policy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
 }
 
 // Compare is the comparison of the row that spells keyPath or a prefix of it.

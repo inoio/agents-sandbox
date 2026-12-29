@@ -94,6 +94,26 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
     --description "Parked: review churn; a human must choose the approach" --color B60205
   ```
 
+### Commits before landing
+
+`main` takes merge commits only, so every commit on a branch lands in its history.
+
+- **While the PR is open**, add each review round, CI fix, or test follow-up as its own commit, so a reviewer
+  sees what changed since the last look.
+- **Before enqueueing**, regroup the branch into commits that each describe one change of the result. No
+  review-round or fixup commit reaches `main`.
+- Rewrite from the merge base with the PR's **own base branch** (`git merge-base origin/<base> HEAD`). The base
+  branch's tip is wrong once it has moved, since resetting to it reverts what merged since. Confirm
+  `git diff <old-head> HEAD` is empty and push with `--force-with-lease=<branch>:<old-head>`.
+- On a single PR, a rewrite that leaves the content unchanged keeps the recorded review
+  ([freshness](ai-code-review.md#freshness)). The checks run again on the new head.
+- **In a stack**, regroup the lower branch and rebuild the branches above it (see **Iterating on a stack**)
+  before requesting the upper PR's review, and always before the lower PR lands: otherwise the old commits reach
+  `main` through the upper PR. An upper PR reviewed before the rewrite may need a new review.
+- **Backports** to `release/*` keep their cherry-picked commits, which the release containment check matches by
+  patch.
+- Replies on review threads may then name commits that are no longer on the branch.
+
 ### Merging through the queue
 
 `main` carries a `merge_queue` rule and repo auto-merge is disabled, so `gh pr merge` is refused

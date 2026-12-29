@@ -162,20 +162,21 @@ func transferTreeContains(node *configdecode.TransferValue, value string) bool {
 // original intact.
 func cloneTransferDocument(document *configdecode.TransferDocument) *configdecode.TransferDocument {
 	clone := *document
-	clone.Root = cloneTransferValue(document.Root)
+	clone.Root = CloneTransferValue(document.Root)
 	return &clone
 }
 
-func cloneTransferValue(node *configdecode.TransferValue) *configdecode.TransferValue {
+// CloneTransferValue deep-copies a transfer value.
+func CloneTransferValue(node *configdecode.TransferValue) *configdecode.TransferValue {
 	clone := *node
 	clone.Members = nil
 	clone.Elements = nil
 	for _, member := range node.Members {
-		member.Value = cloneTransferValue(member.Value)
+		member.Value = CloneTransferValue(member.Value)
 		clone.Members = append(clone.Members, member)
 	}
 	for _, element := range node.Elements {
-		clone.Elements = append(clone.Elements, cloneTransferValue(element))
+		clone.Elements = append(clone.Elements, CloneTransferValue(element))
 	}
 	return &clone
 }

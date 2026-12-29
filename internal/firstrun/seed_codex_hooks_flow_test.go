@@ -87,6 +87,21 @@ func TestCodexSeedImportsTheHooksOfBothFiles(t *testing.T) {
 	require.Equal(t, map[string]any{"model": "gpt-5"}, settings, "neither hooks nor their trust travel in the config")
 }
 
+func TestCodexSeedWritesNoHookScriptThroughASymlinkedHooksDirectory(t *testing.T) {
+	host := newCodexHost(t, map[string]string{
+		".codex/config.toml":    codexTOMLHooks,
+		".codex/hooks/guard.sh": codexGuard,
+	})
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(host.slugDir, "codex"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(host.slugDir, "codex", "hooks")))
+
+	_, err := host.seed(t, true, SeedOptions{SelectHooks: importAllHooks})
+
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(outside, "guard.sh"))
+}
+
 func TestCodexSeedSaysWhenTheHostTurnedHooksOff(t *testing.T) {
 	for enabled, turnedOff := range map[string]bool{"false": true, "true": false} {
 		t.Run(enabled, func(t *testing.T) {

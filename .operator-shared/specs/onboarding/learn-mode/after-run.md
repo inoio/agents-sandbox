@@ -35,8 +35,8 @@ session alone. Only a session that describes the resolved home is eligible for r
 The live after-run keeps this run's record and its capture on **Later**, on a finding whose write failed, and on a review
 or Save all that accepted none and left a proposal newly declined or otherwise unresolved (a non-interactive terminal
 included), when this run recorded a session and the same record remains after the prompt. If another operation retired or
-replaced the record while the prompt was open, it says the session was discarded instead of naming a review command;
-otherwise it names `config learn --agent <agent>`. The exit prompt omits **Later** when this run recorded no session, and
+replaced the record while the prompt was open, it says the session was discarded, deletes this run's capture, and
+names no review command; otherwise it names `config learn --agent <agent>`. The exit prompt omits **Later** when this run recorded no session, and
 end-of-input then selects the default **Review and save**. Findings skipped only because their unchanged declines were
 saved earlier do not by themselves keep the session. A passive run saves an empty observation then, so the next run does
 not take its session for an unfinished one. **Discard**, an accepted finding with no failed writes, and a session with

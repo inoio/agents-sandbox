@@ -57,11 +57,9 @@ var (
 	codexBuiltInAuthNames = []string{"OpenAI", "Amazon Bedrock", "Amazon Bedrock Runtime", "Google Cloud Vertex AI"}
 	codexBasePaths        = []string{"", "/v1", "/openai/v1", "/api/v1"}
 
-	// codexFeatures are the switches reviewed to neither reduce an approval prompt
-	// nor load remote code, whichever way they are set; any other is the user
-	// tier's.
-	codexFeatures = []string{
-		codexShellTool, "view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
+	// codexFeaturesLeftOut are the reviewed switches the write-back does not save.
+	codexFeaturesLeftOut = []string{
+		"view_image", "sleep_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals",
 		"fast_mode", "ultrafast_mode", "image_generation", "mentions_v2", "prevent_idle_sleep",
 		"enable_request_compression", "unbounded_connection_retries", "default_mode_request_user_input",
 	}
@@ -86,8 +84,8 @@ var (
 var codexConfigUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(codexPolicyName) })
 
 // codexPolicy is the reviewed strict-transfer policy for codex's
-// ~/.codex/config.toml. It decides the seed only: the rows admit plain settings
-// and custom providers, whose key becomes a scoped secret.
+// ~/.codex/config.toml: the rows admit the host seed, and save selected plain
+// settings while holding every other reviewed setting at the baseline.
 type codexPolicy struct{}
 
 func codexTransferPolicy() TransferPolicy { return codexPolicy{} }
@@ -108,8 +106,30 @@ func (codexPolicy) UnitMember(filePath string) bool {
 // SpellingPairs is empty: codex has no second spelling of a reviewed setting.
 func (codexPolicy) SpellingPairs() [][2]string { return nil }
 
-// Compare is CompareNone: the policy supports no write-back.
-func (codexPolicy) Compare([]string) CompareMode { return CompareNone }
+// Compare is the comparison of the row that spells keyPath or a prefix of it.
+func (codexPolicy) Compare(keyPath []string) CompareMode { return codexTable.compareMode(keyPath) }
+
+// Consent is the consent a write-back addition at keyPath needs.
+func (codexPolicy) Consent(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	return codexTable.consentFor(codexTable.receiver, keyPath, node, ctx)
+}
+
+// UnitFiles lists the file codex reads: config.toml.
+func (codexPolicy) UnitFiles() []string { return codexConfigUnit().HomePaths() }
+
+// ManagedFile is the file the launcher merges its config into.
+func (codexPolicy) ManagedFile() string { return codexConfigUnit().ManagedPath() }
+
+// ProviderEntry is a configured provider's model_providers.<id> table. Built-in
+// providers have no user-config entry.
+func (codexPolicy) ProviderEntry(provider string) []string {
+	if slices.Contains(codexBuiltInProviders, provider) {
+		return nil
+	}
+	return []string{codexConfigUnit().ProviderKey, provider}
+}
 
 // StaticSegment reports whether a row spells the last segment of keyPath.
 func (codexPolicy) StaticSegment(keyPath []string) bool { return codexTable.staticSegment(keyPath) }
@@ -118,16 +138,17 @@ func (codexPolicy) StaticSegment(keyPath []string) bool { return codexTable.stat
 // a provider or MCP server id, or an unreviewed setting, that is a plain name.
 func (codexPolicy) ShownSegment(keyPath []string) bool { return codexTable.shownSegment(keyPath) }
 
-func (p codexPolicy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
 // Decides finds the first row that decides keyPath; a path no row matches is
 // unreviewed.
 func (codexPolicy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	return codexTable.decide(keyPath, node, ctx)
+	decision := codexTable.decide(keyPath, node, ctx)
+	if ctx != nil && ctx.Direction == TransferWriteBack && decision.Disposition == Unreviewed &&
+		codexTable.compareMode(keyPath) != CompareNone {
+		// A deciding fixed row that does not admit a seed value still holds that
+		// value at the write-back baseline; only a change refuses the save.
+		return allow()
+	}
+	return decision
 }
 
 // DropState removes codex's own state and its hooks, which are imported on
@@ -165,6 +186,28 @@ func (codexPolicy) OmittableEntries(document *configdecode.TransferDocument) [][
 	return entries
 }
 
+func codexModelProviderConsent(
+	_ opencode2Policy, _ []string, _ *configdecode.TransferValue, ctx *PolicyContext,
+) (Consent, bool) {
+	if ctx == nil || ctx.Document == nil {
+		return Consent{}, false
+	}
+	provider := "openai"
+	if configured := lookupMember(ctx.Document, "model_provider"); configured != nil {
+		if configured.Kind != configdecode.TransferString {
+			return Consent{}, false
+		}
+		provider = configured.Scalar
+	}
+	if !slices.Contains(codexBuiltInProviders, provider) &&
+		lookupMember(ctx.Document, codexConfigUnit().ProviderKey, provider) == nil {
+		return Consent{}, false
+	}
+	return Consent{
+		Kind: ConsentProvider, Provider: provider, Host: "", EnvVar: "", Integration: "",
+	}, true
+}
+
 // codexRows is the reviewed codex policy: the first row that matches a path
 // decides it, and a path no row matches is unreviewed.
 var codexRows = func() []policyRow {
@@ -175,14 +218,17 @@ var codexRows = func() []policyRow {
 	return []policyRow{
 		row(pathRow(codexCredentialStoreDecision),
 			named(secretshape.CredentialStoreKey, secretshape.MCPCredentialStoreKey)).having(harmless),
-		row(valueRow(modelNameDecision), named(keyModel, "review_model")).having(harmless),
+		row(valueRow(modelNameDecision), named(keyModel, "review_model")).saved().
+			consenting(codexModelProviderConsent).having(harmless),
 		row(pathRow(codexModelProviderDecision), named("model_provider")).having(harmless),
-		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).having(harmless),
+		row(valueRow(codexProfileSelectionDecision), named("profile")).comparingExactly(),
+		row(matchingRow(codexEffort), named("model_reasoning_effort", "plan_mode_reasoning_effort")).saved().
+			having(harmless),
 		row(
 			inSetRow([]string{keyAuto, "concise", "detailed", jsonNone}),
 			named("model_reasoning_summary"),
-		).having(harmless),
-		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).having(harmless),
+		).saved().having(harmless),
+		row(inSetRow([]string{"low", "medium", "high"}), named("model_verbosity")).saved().having(harmless),
 		row(
 			inSetRow([]string{codexSearchOff, "cached", "indexed", "live"}),
 			named("web_search"),
@@ -190,18 +236,20 @@ var codexRows = func() []policyRow {
 		row(
 			inSetRow([]string{"vscode", "vscode-insiders", "windsurf", "cursor", jsonNone}),
 			named("file_opener"),
-		).having(harmless),
-		row(valueRow(codexSizeDecision), named(codexSizes...)).having(harmless),
-		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")).having(harmless),
-		row(objectRow, named(keyCodexTUI)).having(harmless),
-		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")).having(harmless),
-		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")).having(harmless),
-		row(objectRow, named("features")).having(harmless),
+		).saved().having(harmless),
+		row(valueRow(codexSizeDecision), named(codexSizes...)).leftOut().having(harmless),
+		row(boolRow, named("hide_agent_reasoning", "show_raw_agent_reasoning")).saved().having(harmless),
+		row(objectRow, named(keyCodexTUI)).saved().having(harmless),
+		row(boolRow, named(keyCodexTUI), named("animations", "show_tooltips", "vim_mode_default")).
+			saved().having(harmless),
+		row(matchingRow(codexTheme), named(keyCodexTUI), named("theme")).saved().having(harmless),
+		row(objectRow, named("features")).saved().having(harmless),
 		row(switchRow, named("features"), named(codexShellTool)).
+			saved().
 			havingByValue(map[string]settingEffect{
 				jsonFalse: restricts("the agent runs no commands").otherwise("the agent runs commands"),
 			}, harmless),
-		row(switchRow, named("features"), named(codexFeatures...)).having(harmless),
+		row(switchRow, named("features"), named(codexFeaturesLeftOut...)).leftOut().having(harmless),
 		// "never" asks for nothing, so the user has to declare it.
 		row(valueRow(codexApprovalDecision), named("approval_policy")).
 			havingEffect(codexApprovalEffect),
@@ -230,13 +278,14 @@ var codexRows = func() []policyRow {
 		row(pathRow(unsupportedSetting), named("openai_base_url", "chatgpt_base_url")),
 		rowAndBelow(pathRow(unsupportedSetting), named("profiles"), id, named("openai_base_url", "chatgpt_base_url")),
 
-		// A helper that prints headers or a token yields a credential. A profile
-		// may repeat each table.
+		// A helper that prints headers or a token yields a credential.
 		rowAndBelow(credentialHelper, named(keyCodexMCP), id, headersHelpers),
 		rowAndBelow(credentialHelper, named("otel"), headersHelpers),
-		rowAndBelow(credentialHelper, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
-		rowAndBelow(credentialHelper, named("profiles"), id, named("otel"), headersHelpers),
-		rowAndBelow(credentialHelper, named("profiles"), id, providers, id, named("auth")),
+		// Profile-scoped helpers can redirect credentials, so they refuse even in
+		// write-back rather than being left out while another setting is saved.
+		rowAndBelow(excluded, named("profiles"), id, named(keyCodexMCP), id, headersHelpers),
+		rowAndBelow(excluded, named("profiles"), id, named("otel"), headersHelpers),
+		rowAndBelow(excluded, named("profiles"), id, providers, id, named("auth")),
 		row(objectRow, named(keyCodexMCP)).having(harmless),
 		row(nil, named(keyCodexMCP), id).asMCPServer(mcpServerEffect),
 		rowAndBelow(nil, named(keyCodexMCP), id),
@@ -247,6 +296,9 @@ var codexRows = func() []policyRow {
 		rowAndBelow(nil, providers, id, id),
 		rowAndBelow(nil, named(keyCodexTUI), id),
 		rowAndBelow(nil, named("features"), id),
+		// Profiles select models and configure their providers, so a save holds
+		// the entire profile tree at its recorded value.
+		rowAndBelow(nil, named("profiles")).comparingBelow(CompareExact),
 		rowAndBelow(nil, id),
 	}
 }()
@@ -257,7 +309,7 @@ var codexRows = func() []policyRow {
 func codexApprovalDecision(node *configdecode.TransferValue) Decision {
 	switch {
 	case node.Kind != configdecode.TransferString:
-		return unreviewed()
+		return refuseNonString(node)
 	case node.Scalar == "on-request":
 		return allow()
 	case node.Scalar == "untrusted":
@@ -267,6 +319,15 @@ func codexApprovalDecision(node *configdecode.TransferValue) Decision {
 	default:
 		return unreviewed()
 	}
+}
+
+// codexProfileSelectionDecision leaves profile names to the user on import but
+// rejects non-string forms before write-back can compare them as unreviewed.
+func codexProfileSelectionDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind != configdecode.TransferString {
+		return refuseNonString(node)
+	}
+	return unreviewed()
 }
 
 // What codex does without a setting of the user's, in the sandbox: its sandbox

@@ -600,7 +600,7 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 			secret.headerNames,
 			secret.attributed,
 		)
-		if s.namedByHand(name) {
+		if s.needsManualEnvIndirection(name) {
 			finding.Writes[0].Text += fmt.Sprintf(" Your launcher config needs %s = %q for the provider, "+
 				"in place of the literal token.", nativeEnvIndirectionKey(s.Agent), name)
 		}
@@ -609,27 +609,48 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	return findings
 }
 
-// scannedSecrets returns the static credentials the scan stores itself. The
-// strict write-back stores the secrets of the config unit's settings a session
-// changed, so the scan leaves those out; their claims still count for conflicts.
-// It stores the others, and all of them without a baseline to compare with.
+// scannedSecrets returns the static credentials the scan stores itself. For an
+// accepted unit, the scan leaves changed provider entries to write-back; their
+// claims still count for conflicts. A refused unit leaves Codex's fixed native-
+// indirection credentials to the independent observation finding. Without a
+// baseline to compare with, the scan stores all credentials.
 func (s SessionFacts) scannedSecrets() []readback.Credential {
 	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
 	if !s.StrictTransfer || !writesBack || s.Baseline == nil {
 		return s.ReadBack.Static
 	}
-	effect := unitEffect(s.Home, policy)
+	needsManualIndirection := slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
+		return s.needsManualEnvIndirection(credential.EnvVar)
+	})
+	files, refusal := transfer.ReadUnit(s.Home, policy)
+	if refusal != nil {
+		return s.scannedSecretsAfterWriteBackRefusal(policy)
+	}
+	// A refused unit has no trusted effect; only native-indirection credentials may fall back to observation.
+	effect, _ := transfer.UnitEffect(policy, files)
+	if needsManualIndirection {
+		writeBack := transfer.WriteBack(transfer.WriteBackRequest{
+			Policy: policy, Baseline: s.Baseline, Held: nil, Files: files, UserPatterns: nil,
+			SelectedParts: nil, DeclaredEnvVars: nil, HeaderScopes: nil, LiteralPlaceholders: nil,
+		})
+		if writeBack.Effect == nil {
+			return s.scannedSecretsAfterWriteBackRefusal(policy)
+		}
+	}
 	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
 		return slices.Contains(policy.UnitFiles(), credential.Source) && !s.provisioned(effect, credential.Path)
 	})
 }
 
-// unitEffect is the merged config unit under home, without an entry when the
-// unit is refused.
-func unitEffect(home string, policy transfer.WriteBackPolicy) *configdecode.TransferDocument {
-	files, _ := transfer.ReadUnit(home, policy) // a refused read has no files
-	effect, _ := transfer.UnitEffect(policy, files)
-	return effect
+// scannedSecretsAfterWriteBackRefusal keeps Codex credentials the fixed config
+// cannot save, because Codex needs their native env_key indirection. Other unit
+// credentials stay with the strict write-back, preserving the single-source
+// rule.
+func (s SessionFacts) scannedSecretsAfterWriteBackRefusal(policy transfer.WriteBackPolicy) []readback.Credential {
+	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
+		return slices.Contains(policy.UnitFiles(), credential.Source) &&
+			!s.needsManualEnvIndirection(credential.EnvVar)
+	})
 }
 
 // providerEntryDepth is the length of a provider entry's path, which holds the
@@ -643,7 +664,7 @@ func (s SessionFacts) provisioned(effect *configdecode.TransferDocument, keyPath
 		return false
 	}
 	entry := keyPath[:min(providerEntryDepth, len(keyPath))]
-	node := lookupTransferPath(effect, entry)
+	node := transfer.LookupTransferPath(effect, entry)
 	if node == nil {
 		return false
 	}
@@ -658,12 +679,22 @@ func outsideUnit(policy transfer.WriteBackPolicy, credentials []readback.Credent
 	})
 }
 
-// namedByHand reports whether the secret replaces a literal token in a config
-// file that is not written back, so the launcher config must name it by hand.
-func (s SessionFacts) namedByHand(envVar string) bool {
-	policy, seedOnly := seedOnlyPolicy(s.Agent, s.StrictTransfer)
-	return seedOnly && slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
-		return credential.EnvVar == envVar && policy.FileSupported(credential.Source)
+// needsManualEnvIndirection reports whether a config credential is held at a
+// path the strict write-back keeps fixed, so the launcher config must name it
+// by its native environment-variable key.
+func (s SessionFacts) needsManualEnvIndirection(envVar string) bool {
+	if !s.StrictTransfer || nativeEnvIndirectionKey(s.Agent) == "" {
+		return false
+	}
+	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
+	if !writesBack {
+		return false
+	}
+	return slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
+		if credential.EnvVar != envVar || !policy.FileSupported(credential.Source) {
+			return false
+		}
+		return policy.Compare(credential.Path) != transfer.CompareNone
 	})
 }
 

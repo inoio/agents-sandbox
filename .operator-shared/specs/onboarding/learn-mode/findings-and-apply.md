@@ -65,11 +65,10 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-With `experimental.strict-config-transfer` on, codex's config is not written back at all
-([codex `config.toml`](config-transfer.md#codex-configtoml)), and opencode2's write-back follows the [strict automatic-transfer
-contract](config-transfer.md) and its [write-back comparison](config-transfer.md#write-back-comparison) instead of
-what follows; the heuristic behavior described below is the default. A declaration's `placeholder:` and
-host/header scope are not checked against the config's use; only the declaration's presence is verified.
+With `experimental.strict-config-transfer` on, Codex, opencode2 and Claude Code use their reviewed strict write-back
+policies, rather than the heuristic behavior described below. An agent without a write-back policy, and any agent with
+the strict switch off, still uses that heuristic. A declaration's `placeholder:` and host/header scope are not checked
+against the config's use; only the declaration's presence is verified.
 
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
 `secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the

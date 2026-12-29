@@ -20,6 +20,10 @@ type WriteBackRequest struct {
 	// Files is the session home's unit, as ReadUnit read it.
 	Files        []UnitFile
 	UserPatterns []keypattern.Pattern
+	// SelectedParts limits the write to these setting parts. Nil keeps every
+	// eligible change; a non-nil selection with no parts keeps none.
+	//exhaustruct:optional
+	SelectedParts *WriteBackSelection
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
@@ -39,6 +43,10 @@ type WriteBackResult struct {
 	// Changes are the decoded paths of the values the session added or
 	// changed, in effect order; a new object is reported by its leaves.
 	Changes [][]string
+	// Settings are the candidate's changed parts, rendered with import's
+	// redaction. SettingsFor returns only parts covered by a proposed write.
+	//exhaustruct:optional
+	Settings []ImportSetting
 	// Consents are the individual consents the changes need.
 	Consents    []Consent
 	Credentials []readback.Credential
@@ -57,6 +65,29 @@ type WriteBackResult struct {
 	consentPaths []consentAt
 	// request is what the result was derived from.
 	request WriteBackRequest
+}
+
+// SettingsFor returns the changed parts that contain any of the paths to write,
+// with stored credentials limited to paths those writes contain. Write-back
+// changes are at or below their row part because changed objects are divided
+// before the comparison records their paths.
+func (r WriteBackResult) SettingsFor(changes [][]string) []ImportSetting {
+	settings := slices.DeleteFunc(slices.Clone(r.Settings), func(setting ImportSetting) bool {
+		return !slices.ContainsFunc(setting.Paths, func(partPath []string) bool {
+			return slices.ContainsFunc(changes, func(change []string) bool {
+				return PathWithin(change, partPath)
+			})
+		})
+	})
+	for index := range settings {
+		settings[index].Secrets = slices.DeleteFunc(
+			slices.Clone(settings[index].Secrets),
+			func(secret HeaderSecret) bool {
+				return !overlaps(secret.Path, changes)
+			},
+		)
+	}
+	return settings
 }
 
 // ConsentsFor returns each consent whose admitted path holds a change or lies
@@ -91,7 +122,7 @@ func appendUniqueConsent(consents []Consent, consent Consent) []Consent {
 
 func (addition consentAt) appliesTo(changes [][]string) bool {
 	return slices.ContainsFunc(changes, func(change []string) bool {
-		return pathWithin(change, addition.path) || pathWithin(addition.path, change)
+		return PathWithin(change, addition.path) || PathWithin(addition.path, change)
 	})
 }
 
@@ -147,8 +178,8 @@ func configuredPluginList(document *configdecode.TransferDocument, key string) b
 	return list != nil && (list.Kind != configdecode.TransferArray || len(list.Elements) > 0)
 }
 
-// pathWithin reports whether keyPath equals prefix or lies below it.
-func pathWithin(keyPath, prefix []string) bool {
+// PathWithin reports whether keyPath equals prefix or lies below it.
+func PathWithin(keyPath, prefix []string) bool {
 	return len(prefix) <= len(keyPath) && slices.Equal(keyPath[:len(prefix)], prefix)
 }
 
@@ -157,7 +188,8 @@ func pathWithin(keyPath, prefix []string) bool {
 // written: it is left out of the effect, and named when the session changed it.
 // A path the policy compares, or one the user tier authorized, must equal the
 // baseline: an addition, change, removal, or reordering refuses unless the policy
-// admits the addition with consent.
+// admits the addition with consent. SelectedParts filters eligible changes only
+// after these whole-unit checks.
 func WriteBack(req WriteBackRequest) WriteBackResult {
 	walked, refusals := walkUnit(req)
 	if len(refusals) > 0 {
@@ -182,8 +214,11 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 		return refusedWriteBack(refusals)
 	}
 	changes, dependent := comparison.withoutDependent(comparison.changes(nil, original.Root))
+	parts := writeBackParts(req.Policy, original)
+	settings := writeBackSettingLines(req.Policy, original, walked.walk, req.Files, parts, changes)
+	changes = selectedWriteBackChanges(req.SelectedParts, parts, changes)
 	result := WriteBackResult{
-		Effect: installed, Changes: changes,
+		Effect: installed, Changes: changes, Settings: settings,
 		Consents:    nil,
 		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		Unreviewed: walked.unreviewed, LeftOut: walked.displayNames(comparison.leftOut),

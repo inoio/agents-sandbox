@@ -30,7 +30,13 @@ func LatestBranch(repo string) (Branch, bool, error) {
 	if err != nil {
 		return Branch{}, false, err
 	}
+	branch, found := LatestBranchFromOutput(output)
+	return branch, found, nil
+}
 
+// LatestBranchFromOutput selects the highest release branch from
+// `for-each-ref --format=%(refname)` output.
+func LatestBranchFromOutput(output string) (Branch, bool) {
 	var branches []Branch
 	for _, ref := range splitLines(output) {
 		var name string
@@ -48,7 +54,7 @@ func LatestBranch(repo string) (Branch, bool, error) {
 		branches = append(branches, Branch{Major: major, Minor: minor, Ref: ref, Name: name})
 	}
 	if len(branches) == 0 {
-		return Branch{}, false, nil
+		return Branch{}, false
 	}
 	slices.SortFunc(branches, func(left, right Branch) int {
 		if order := compareNumericPrefix(left.Major, right.Major); order != 0 {
@@ -59,7 +65,7 @@ func LatestBranch(repo string) (Branch, bool, error) {
 		}
 		return strings.Compare(left.Line(), right.Line())
 	})
-	return branches[len(branches)-1], true, nil
+	return branches[len(branches)-1], true
 }
 
 func splitLines(output string) []string {
