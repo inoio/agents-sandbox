@@ -27,7 +27,7 @@ under prompt injection; saved settings persist for every clone sharing the repos
 | Classify | Strict paths use a unit walk and row policy. | Heuristic import stays per-file. Import asks about undecided settings; save sets them aside and compares against a baseline. Callers still assemble unit-level checks (C1). |
 | Select | Group settings into parts and redacted lines. | Import settles dependencies and asks about hooks/programs; save step 8 uses one shared selection list. Import and save keep distinct dialog loops and most rendering. |
 | Consent | Show a proposal before writing. | Import may preselect the user's own loosening settings and save consent patterns. Save does neither. |
-| Transform | Replace literal credentials with placeholders or native references. | Rules are directional; the endpoint-port refusal is import-only. `nativeEnvIndirectionKey` is duplicated (C7). |
+| Transform | Replace literal credentials with placeholders or native references. | Rules are directional; the endpoint-port refusal is import-only. |
 | Secret handling | Decide a name, value, host, and header binding. | Generic and per-slug binding is already shared. Project-name admission differs today; the accepted rule aligns strict and heuristic import with learn. Learn name conflicts will fold host case. |
 | Write | Write secrets before config. | Strict import keeps its unit rollback; heuristic import writes per-file. Save can patch an existing managed config or create the first snippet when nothing else would be displaced, and keeps a written secret if the config write later fails. Only strict import refuses a symlinked secret file; heuristic import and learn write through it. |
 | Verify | Check references and the resulting config. | Import re-reads after its prompt and compares digests. Save simulates the merge and holds the session baseline. |
@@ -78,7 +78,6 @@ under prompt injection; saved settings persist for every clone sharing the repos
 | C4 — selection list | Build with save step 8 and #1597. Reuse one list; extract only number parsing, switching, and column sizing for the small ~35–40-line share. Keep import's dependency settling and direction-specific rendering; the broader import dialog machinery is about 150 lines. An undecided import setting still counts as taken over. Step 8 also depends on save-plan PRs 6 and 7. |
 | C5 — managed-config patcher | No ticket; wait for repeated import I6. Keep baseline comparison outside the patcher. |
 | C6 — reference scanner | No ticket. `secretbinding.Decide` already brings its scanner into import, and it scans provisioned home sources while the custom-placeholder scanner does not. Risk is high: scope, project-guarded bounded reads versus streaming user reads, error semantics, and regex forms differ. |
-| C7 — native indirection key | Tiny, safe extraction into `agent`; optional small duplicate cleanup in #1598. |
 
 Order: PR #1590 (duplicates), #1595 (endpoint refusal), #1596 (project-secret names), #1597 (row contract and dependencies),
 save step 8 (one shared selection list, after #1597 and save steps 6/7), then optional small duplicates in #1598. C1 is after
