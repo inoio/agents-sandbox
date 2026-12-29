@@ -146,4 +146,4 @@ pure data. A shared base type for the policies' repeated methods waits for the f
 - Codex's source self-writes are recorded in [config transfer](../specs/onboarding/learn-mode/config-transfer.md); the built
   release artifact was not run, and dynamic config writes were not exhaustively enumerated.
 - That the TOML codec round-trips every Codex-authored value remains unverified; dates and non-finite numbers already refuse.
-- The VM journey and remaining PR sizes are unverified.
+- The broader VM journey matrix and remaining PR sizes are unverified.
