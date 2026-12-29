@@ -9,8 +9,8 @@
   - Description: This catalog.
   - Read If: Auto-injected.
 - `README.md`
-  - Description: Operator Memory overview and install.
-  - Read If: Setting up Operator.
+  - Description: Operator Memory overview and install instructions.
+  - Read If: Onboarding to Operator / setting up the plugin.
 
 ### `adr/` - Architecture decision records
 
@@ -223,21 +223,18 @@
 - `plans/2026-12-29-pi-strict-transfer.md`
   - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
   - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
-- `plans/2026-12-29-image-provenance-opener-seams.md`
-  - Description: '#1307: binary provenance, one resolver, one render, typed opener.'
-  - Read If: '#1307; `agentBinary`, `GuestFetcher`.'
 - `plans/2026-12-28-learn-journeys.md`
   - Description: The learn-mode flows that still lack an msb journey, their order, and the product step each lands with.
   - Read If: Adding a learn-mode/transfer journey; changing a learn-mode flow.
 - `plans/2026-12-28-group-shared-env-secrets.md`, `plans/2026-12-28-group-shared-env-secrets-plan.md`
-  - Description: #1554 slice 1: group discovery, boundaries, shared env/secrets.
-  - Read If: `WorkspaceRoot`, `ScopeGroup`, group env/secrets.
+  - Description: Slice 1 (#1554): group discovery, boundaries, staging helper, shared env/secrets.
+  - Read If: Group env/secrets, `WorkspaceRoot`, `ScopeGroup`, `ConfigScopesWithGroups`, bare/anchor rules.
 - `plans/2026-12-28-group-shared-project-config.md`, `plans/2026-12-28-group-shared-project-config-plan.md`
-  - Description: #1556 slice 2: group launcher/agent/home/hooks readers+labels.
-  - Read If: `config.yaml`, `ConfigSource` labels, `config paths` group rows.
+  - Description: Slice 2 (#1556): group launcher/agent/home/hooks readers+labels.
+  - Read If: Group `config.yaml`, agent/home scopes, `ConfigSource` labels, `config paths` group rows.
 - `plans/2026-12-28-group-config-audit-safety.md`, `plans/2026-12-28-group-config-audit-safety-plan.md`
-  - Description: #1555 slice 3: flip ConfigScopes; harden/learn/seed.
-  - Read If: harden read-only, learn/seed conflicts.
+  - Description: Slice 3 (#1555): flip ConfigScopes; group harden/learn/seed.
+  - Read If: Group harden read-only, learn/seed/binding conflicts, `ConfigScopesWithGroups` removal.
 
 ### `research/` - Findings on external tools and services
 
