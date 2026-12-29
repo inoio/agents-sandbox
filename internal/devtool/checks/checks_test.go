@@ -1207,4 +1207,15 @@ func TestLatestBucket(t *testing.T) {
 			t.Fatalf("LatestBucket error = %v, want gh failed", err)
 		}
 	})
+
+	t.Run("propagates a malformed payload error", func(t *testing.T) {
+		runner := gh.RunnerFunc(func(context.Context, ...string) (string, error) {
+			return "not json", nil
+		})
+
+		_, _, err := LatestBucket(context.Background(), runner, 42, "codecov/patch")
+		if err == nil {
+			t.Fatal("LatestBucket error = nil, want parse error")
+		}
+	})
 }
