@@ -140,6 +140,7 @@ func TestStepAssertNoLearnedCredentialRejectsDeclinedValueFromEveryConfigScope(t
 				configpaths.ScopeGenericUser: filepath.Join(c.Home, isolatedConfigDir, launcherConfigDirName),
 				configpaths.ScopePerSlugUser: perSlugDir,
 				configpaths.ScopeProject:     filepath.Join(c.LaunchDirectory(), configpaths.ProjectConfigDir),
+				configpaths.ScopeGroup:       "",
 			}[test.kind]
 			if scopeDir == "" {
 				t.Fatalf("no directory for config scope %s", test.name)

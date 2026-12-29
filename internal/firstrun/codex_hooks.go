@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,18 +130,17 @@ func (run seedRun) chooseCodexHooks(hostHome string, opts SeedOptions) codexHook
 		choice.selected.leftOut = review.Blocked
 		return choice
 	}
+	needs, groupOnly := run.hookNeeds(sources.document, review.Runnable)
 	selected, accepted := run.selectHooks(HookOffer{
-		Agent:         run.agentName,
-		HostPath:      sources.paths[0],
-		MoreHostPaths: sources.paths[1:],
-		Runnable:      review.Runnable,
-		Blocked:       review.Blocked,
-		Needs: run.hookNeeds(
-			sources.document,
-			review.Runnable,
-		),
-		NeedsNode:       run.hookScripts.needingNode(review.Runnable),
-		TurnedOffOnHost: sources.turnedOff,
+		Agent:              run.agentName,
+		HostPath:           sources.paths[0],
+		MoreHostPaths:      sources.paths[1:],
+		Runnable:           review.Runnable,
+		Blocked:            review.Blocked,
+		Needs:              needs,
+		GroupOnlyVariables: slices.Sorted(maps.Keys(groupOnly)),
+		NeedsNode:          run.hookScripts.needingNode(review.Runnable),
+		TurnedOffOnHost:    sources.turnedOff,
 	}, opts)
 	if !accepted {
 		choice.outcome.Declined = true

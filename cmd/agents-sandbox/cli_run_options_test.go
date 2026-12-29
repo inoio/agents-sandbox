@@ -1866,6 +1866,23 @@ func hookOfferPrompt(t *testing.T, offer firstrun.HookOffer) string {
 	return prompts[0]
 }
 
+func TestSelectRunnableHooksWarnsOfAGroupOnlyVariable(t *testing.T) {
+	prompt := hookOfferPrompt(t, firstrun.HookOffer{
+		Agent:              "codex",
+		Runnable:           []transfer.Hook{{Event: "Stop", Matcher: "", Shown: "echo $GROUP_TOKEN", Reason: ""}},
+		GroupOnlyVariables: []string{"GROUP_TOKEN"},
+	})
+
+	for _, want := range []string{
+		"  Stop: echo $GROUP_TOKEN\n    reads GROUP_TOKEN, which only a project group of this project supplies",
+		"other projects of this repo get the same hook without it",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q", prompt, want)
+		}
+	}
+}
+
 func TestSelectRunnableHooksPromptFollowsWhatCanRun(t *testing.T) {
 	const (
 		leftOut  = "These cannot run in the sandbox and are left out:"

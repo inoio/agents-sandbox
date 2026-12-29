@@ -543,9 +543,10 @@ func TestHookNeedsCountWhatTheConfiguredFilesProvide(t *testing.T) {
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{}`), 100)
 	require.NoError(t, err)
 
-	needs := run.hookNeeds(document, []transfer.Hook{hook, provided})
+	needs, groupOnly := run.hookNeeds(document, []transfer.Hook{hook, provided})
 
 	require.Equal(t, map[transfer.Hook]hookcheck.Needs{hook: {Variables: []string{"MISSING"}}}, needs)
+	require.Empty(t, groupOnly)
 }
 
 // TestStrictSeedRefusesTheUnitWhenAGroupSecretFileIsInvalid pins that the seed
