@@ -298,7 +298,7 @@ func TestRenderUnitRefusalForSameFileSpellingsNamesTheFileAndBaselineRecovery(t 
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
 	t.Parallel()
 	result := Transfer(TransferRequest{
-		Path: ".config/other/settings.json", Content: []byte(`[1]`), Policy: nil,
+		Path: ".config/other/settings.json", Content: []byte(`[1]`), Policy: tierOnlyPolicy{},
 		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
 	})
 
@@ -547,7 +547,7 @@ func TestRefusalLocationsHideAKeyEqualToAnyCredentialOfTheUnit(t *testing.T) {
 	t.Parallel()
 	const password = "correcthorse"
 	removed := Transfer(TransferRequest{
-		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		Path: ".config/opencode/opencode.json", Policy: tierOnlyPolicy{}, Direction: TransferSeed, UserPatterns: nil,
 		DeclaredEnvVars: nil, LeftOut: [][]string{{"first"}},
 		Content: []byte(`{"first":{"password":"` + password + `"},"` + password + `":1}`),
 	})
@@ -555,7 +555,7 @@ func TestRefusalLocationsHideAKeyEqualToAnyCredentialOfTheUnit(t *testing.T) {
 		[]byte(`{"password":"`+password+`"}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	elsewhere := Transfer(TransferRequest{
-		Path: ".config/opencode/opencode.json", Policy: nil, Direction: TransferSeed, UserPatterns: nil,
+		Path: ".config/opencode/opencode.json", Policy: tierOnlyPolicy{}, Direction: TransferSeed, UserPatterns: nil,
 		DeclaredEnvVars: nil, UnitDocuments: []*configdecode.TransferDocument{other},
 		Content: []byte(`{"` + password + `":1}`),
 	})
