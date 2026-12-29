@@ -1,6 +1,6 @@
 ---
-description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the upgrade from the default copy, the exposed-login-key and env-route journeys, assertion granularity, and the attribution journey.'
-read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, `learn-exposed-login-key`, `learn-login-key-env-route`, the attribution journey, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
+description: 'Learn-mode journey suite v1: UC1, UC4 and the `config learn` replay, the upgrade from the default copy, J5 `run --setup` instruction and scripted-skill import, the exposed-login-key and env-route journeys, assertion granularity, and attribution.'
+read_if: 'Working on a learn-mode journey (UC1, UC4, `config learn`, J5 `run --setup`, instruction files or scripted skills, `learn-exposed-login-key`, `learn-login-key-env-route`, attribution, `strict-upgrade-from-default-copy`), or a secret/write-back assertion in the automated tier.'
 ---
 
 # Harness journeys (msb) — learn mode
@@ -147,5 +147,17 @@ a journey's scope assertion is read-back-driven
 uses real-value channel attribution when present and otherwise falls back to the config entry's hosts), so
 UC1 and UC4 pass even if no request leaves the VM. The core-session journey asserts real turns outside learn mode, and
 `proxy-observes-the-stub` and the attribution journey assert them through the learn proxy.
+
+## Explicit setup instructions and scripted skills (J5)
+
+`run-setup-instructions` drives claude-code first; codex and opencode2 follow. It records a first-run decision before
+adding host instruction files, then confirms an ordinary `run` stays quiet before using `run --setup` to choose the host
+setup. Instruction files do not re-arm the decision, so only explicit setup opens the second menu. `provision-host-config`
+stays off after the home manifest is initialized, because the raw host drop-in could copy a scripted skill without the
+user's answer. The host fixture uses run-specific skill paths and distinct content markers per file. A later shell client
+re-provisions the VM from the home volume before checking the imported global and agent instruction files, the accepted
+skill and its executable script, and the absence of the declined skill directory. This proves that `run --setup` saved
+content is provisioned to the VM, not that the setup run's own session received it; old home-volume content cannot
+satisfy those checks.
 
 Non-interactive and dry-run behaviour are asserted per the repo's invariants (warn, never hang).
