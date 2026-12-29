@@ -23,18 +23,26 @@ func callbackRequest(url string) guest.HTTPRequest {
 	return guest.HTTPRequest{Method: http.MethodGet, URL: url, Timeout: 110 * time.Second, Include: true}
 }
 
+func assertEmptyGuestResponse(t *testing.T, response opener.GuestResponse) {
+	t.Helper()
+	if response.Status != 0 || response.Header != nil || len(response.Body) != 0 {
+		t.Fatalf("response %+v, want the zero value", response)
+	}
+}
+
 func TestGuestFetcherReplaysCallbackWithHelper(t *testing.T) {
 	var calls []string
 	sb := &msbtest.MockSandbox{ExecCalls: &calls}
 	url := "http://127.0.0.1:43117/callback?code=secret"
 	key := guesthelpertest.ExecKey(callbackRequest(url))
-	wantResponse := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	wantResponse := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
 	sb.ExecOut = map[string]msb.ShellResult{key: msbtest.NewTestResult(true, 0, wantResponse, "", nil)}
 
-	raw, err := guestFetcher(sb)(context.Background(), url)
+	response, err := guestFetcher(sb)(context.Background(), url)
 
-	if err != nil || string(raw) != wantResponse {
-		t.Fatalf("raw %q, err %v", raw, err)
+	if err != nil || response.Status != http.StatusOK ||
+		response.Header.Get("Content-Type") != "text/plain" || string(response.Body) != "ok" {
+		t.Fatalf("response %+v, err %v", response, err)
 	}
 	if len(calls) != 1 || calls[0] != key {
 		t.Fatalf("calls %q, want [%s]", calls, key)
@@ -54,10 +62,10 @@ func TestGuestFetcherRetriesOnIPv6WhenIPv4IsRefused(t *testing.T) {
 		ipv6Key: msbtest.NewTestResult(true, 0, wantResponse, "", nil),
 	}
 
-	raw, err := guestFetcher(sb)(context.Background(), url)
+	response, err := guestFetcher(sb)(context.Background(), url)
 
-	if err != nil || string(raw) != wantResponse {
-		t.Fatalf("raw %q, err %v", raw, err)
+	if err != nil || response.Status != http.StatusOK || len(response.Body) != 0 {
+		t.Fatalf("response %+v, err %v", response, err)
 	}
 	if len(calls) != 2 || calls[0] != ipv4Key || calls[1] != ipv6Key {
 		t.Fatalf("calls %q, want [%s %s]", calls, ipv4Key, ipv6Key)
@@ -78,8 +86,9 @@ func TestGuestFetcherRetriesOnlyTheCallbackHost(t *testing.T) {
 		ipv6Key: msbtest.NewTestResult(true, 0, "HTTP/1.1 200 OK\r\n\r\n", "", nil),
 	}
 
-	if _, err := guestFetcher(sb)(context.Background(), url); err != nil {
-		t.Fatalf("err %v", err)
+	response, err := guestFetcher(sb)(context.Background(), url)
+	if err != nil || response.Status != http.StatusOK || len(response.Body) != 0 {
+		t.Fatalf("response %+v, err %v", response, err)
 	}
 	if len(calls) != 2 || calls[0] != ipv4Key || calls[1] != ipv6Key {
 		t.Fatalf("calls %q, want only the callback host rewritten", calls)
@@ -123,13 +132,11 @@ func TestGuestFetcherErrorsNeverContainTheCallbackURL(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			raw, err := guestFetcher(testCase.sb)(context.Background(), url)
+			response, err := guestFetcher(testCase.sb)(context.Background(), url)
 			if err == nil || err.Error() != guestFetcherFailure {
 				t.Fatalf("err = %v, want the generic failure", err)
 			}
-			if len(raw) != 0 {
-				t.Fatalf("output %q, want it empty and free of the callback URL", raw)
-			}
+			assertEmptyGuestResponse(t, response)
 		})
 	}
 }
@@ -149,16 +156,79 @@ func TestGuestFetcherRejectsNonSuccessHelperExit(t *testing.T) {
 		),
 	}
 
-	raw, err := guestFetcher(sb)(context.Background(), url)
+	response, err := guestFetcher(sb)(context.Background(), url)
 
 	if err == nil || err.Error() != guestFetcherFailure {
 		t.Fatalf("err = %v, want the generic failure", err)
 	}
-	if len(raw) != 0 {
-		t.Fatalf("raw %q, want no output on a non-success helper exit", raw)
-	}
+	assertEmptyGuestResponse(t, response)
 	if len(calls) != 1 || calls[0] != key {
 		t.Fatalf("calls %q, want only the IPv4 attempt", calls)
+	}
+}
+
+func TestGuestFetcherDecodesChunkedResponse(t *testing.T) {
+	var calls []string
+	sb := &msbtest.MockSandbox{ExecCalls: &calls}
+	url := "http://127.0.0.1:1455/cb?code=secret"
+	key := guesthelpertest.ExecKey(callbackRequest(url))
+	sb.ExecOut = map[string]msb.ShellResult{
+		key: msbtest.NewTestResult(
+			true,
+			0,
+			"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n"+
+				"6\r\n<p>ok \r\n5\r\nlogin\r\n0\r\n\r\n",
+			"",
+			nil,
+		),
+	}
+
+	response, err := guestFetcher(sb)(context.Background(), url)
+	if err != nil {
+		t.Fatalf("err %v", err)
+	}
+	if response.Status != http.StatusOK || response.Header.Get("Content-Type") != "text/html" ||
+		string(response.Body) != "<p>ok login" {
+		t.Fatalf("response %+v, want status 200, text/html, decoded body", response)
+	}
+}
+
+func TestGuestFetcherRejectsMalformedFraming(t *testing.T) {
+	url := "http://127.0.0.1:1455/cb?code=secret"
+	key := guesthelpertest.ExecKey(callbackRequest(url))
+	for _, raw := range []string{
+		"not http at all",
+		"",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
+				key: msbtest.NewTestResult(true, 0, raw, "", nil),
+			}}
+
+			response, err := guestFetcher(sb)(context.Background(), url)
+
+			if err == nil || err.Error() != guestFetcherFailure {
+				t.Fatalf("err = %v, want the generic failure", err)
+			}
+			assertEmptyGuestResponse(t, response)
+		})
+	}
+}
+
+func TestGuestFetcherToleratesTruncatedResponseBody(t *testing.T) {
+	var calls []string
+	sb := &msbtest.MockSandbox{ExecCalls: &calls}
+	url := "http://127.0.0.1:1455/cb?code=secret"
+	key := guesthelpertest.ExecKey(callbackRequest(url))
+	sb.ExecOut = map[string]msb.ShellResult{
+		key: msbtest.NewTestResult(true, 0, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\npart", "", nil),
+	}
+
+	response, err := guestFetcher(sb)(context.Background(), url)
+
+	if err != nil || response.Status != http.StatusOK || string(response.Body) != "part" {
+		t.Fatalf("response %+v, err %v", response, err)
 	}
 }
 

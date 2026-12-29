@@ -1,6 +1,8 @@
 package opener
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +29,21 @@ func freePort(t *testing.T) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
+// guestResponseFromRaw parses a test's HTTP/1.1 response string into the typed
+// guest response the opener seam carries.
+func guestResponseFromRaw(raw string) (GuestResponse, error) {
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader([]byte(raw))), nil)
+	if err != nil {
+		return GuestResponse{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return GuestResponse{}, err
+	}
+	return GuestResponse{Status: response.StatusCode, Header: response.Header, Body: body}, nil
+}
+
 // recordingFetcher answers every in-guest fetch with response and records the
 // requested URLs.
 type recordingFetcher struct {
@@ -36,11 +53,14 @@ type recordingFetcher struct {
 	err      error
 }
 
-func (f *recordingFetcher) fetch(_ context.Context, url string) ([]byte, error) {
+func (f *recordingFetcher) fetch(_ context.Context, url string) (GuestResponse, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.urls = append(f.urls, url)
-	return []byte(f.response), f.err
+	if f.err != nil {
+		return GuestResponse{}, f.err
+	}
+	return guestResponseFromRaw(f.response)
 }
 
 func (f *recordingFetcher) fetched() []string {
@@ -94,7 +114,8 @@ func TestForwarderReplaysCallbackInGuestAndRelaysResponse(t *testing.T) {
 }
 
 // TestForwarderRelaysChunkedGuestResponse covers a guest server that streams
-// its page: the helper's chunked framing is decoded once, not twice.
+// its page: the session adapter has already decoded the chunked body into the
+// typed response, and the relay writes that body verbatim.
 func TestForwarderRelaysChunkedGuestResponse(t *testing.T) {
 	port := freePort(t)
 	fetcher := &recordingFetcher{
@@ -276,7 +297,7 @@ func TestForwarderKeepsReusedListenerWhenEarlierCallbackReturns(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	var mutex sync.Mutex
 	calls := 0
-	fetcher := func(_ context.Context, _ string) ([]byte, error) {
+	fetcher := func(_ context.Context, _ string) (GuestResponse, error) {
 		mutex.Lock()
 		calls++
 		call := calls
@@ -285,7 +306,8 @@ func TestForwarderKeepsReusedListenerWhenEarlierCallbackReturns(t *testing.T) {
 			close(firstStarted)
 			<-releaseFirst
 		}
-		return []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), nil
+		response, err := guestResponseFromRaw("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		return response, err
 	}
 	forwarder := NewCallbackForwarder(fetcher)
 	ctx := t.Context()
@@ -587,54 +609,16 @@ func TestHostHandlerRefusesLoopbackRedirectWhenForwardFails(t *testing.T) {
 	}
 }
 
-func TestForwarderAnswersBadGatewayForMalformedGuestResponses(t *testing.T) {
-	for _, raw := range []string{
-		"not http at all",
-		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
-	} {
-		t.Run(raw, func(t *testing.T) {
-			port := freePort(t)
-			forwarder := NewCallbackForwarder((&recordingFetcher{response: raw}).fetch)
-			if err := forwarder.Forward(t.Context(), LoopbackRedirect{Port: port, Path: "/cb"}); err != nil {
-				t.Fatalf("Forward: %v", err)
-			}
-			response, err := noRedirectClient.Get(fmt.Sprintf("http://127.0.0.1:%d/cb", port))
-			if err != nil {
-				t.Fatalf("GET: %v", err)
-			}
-			response.Body.Close()
-			if response.StatusCode != http.StatusBadGateway {
-				t.Fatalf("status %d, want 502", response.StatusCode)
-			}
-		})
-	}
-}
-
-func TestForwarderRelaysTruncatedGuestBody(t *testing.T) {
-	port := freePort(t)
-	forwarder := NewCallbackForwarder(
-		(&recordingFetcher{response: "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\npart"}).fetch,
-	)
-	if err := forwarder.Forward(t.Context(), LoopbackRedirect{Port: port, Path: "/cb"}); err != nil {
-		t.Fatalf("Forward: %v", err)
-	}
-	response, err := noRedirectClient.Get(fmt.Sprintf("http://127.0.0.1:%d/cb", port))
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	body, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if response.StatusCode != http.StatusOK || string(body) != "part" {
-		t.Fatalf("status %d, body %q", response.StatusCode, body)
-	}
-}
-
 // TestRelayResponseSetsSandboxHeaders covers the headers the relay adds to a
 // guest page, which keep it from reaching another local service.
 func TestRelayResponseSetsSandboxHeaders(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	raw := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\nhi"
-	if _, err := relayResponse(recorder, []byte(raw), 0); err != nil {
+	response := GuestResponse{
+		Status: http.StatusOK,
+		Header: http.Header{"Content-Type": []string{"text/html"}},
+		Body:   []byte("hi"),
+	}
+	if _, err := relayResponse(recorder, response, 0); err != nil {
 		t.Fatalf("relayResponse: %v", err)
 	}
 	if got := recorder.Header().Get("Content-Security-Policy"); got != guestPagePolicy {
@@ -643,19 +627,37 @@ func TestRelayResponseSetsSandboxHeaders(t *testing.T) {
 	if got := recorder.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "hi" {
+		t.Fatalf("status %d, body %q", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "text/html" {
+		t.Fatalf("Content-Type = %q, want text/html", got)
+	}
 }
 
-// TestRelayResponseWrapsGuestErrors covers the parse and read failures carrying
-// their cause, so a caller can inspect it.
-func TestRelayResponseWrapsGuestErrors(t *testing.T) {
-	for _, raw := range []string{
-		"not http at all",
-		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
-	} {
-		_, err := relayResponse(httptest.NewRecorder(), []byte(raw), 0)
-		if err == nil || errors.Unwrap(err) == nil {
-			t.Fatalf("relayResponse(%q) = %v, want a wrapped cause", raw, err)
-		}
+// TestRelayResponseRejectsUnsafeRedirect covers the typed relay's redirect
+// filter: a loopback Location is replaced with the local notice.
+func TestRelayResponseRejectsUnsafeRedirect(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	response := GuestResponse{
+		Status: http.StatusFound,
+		Header: http.Header{"Location": []string{"http://127.0.0.1:9999/admin"}},
+	}
+	followUpPath, err := relayResponse(recorder, response, 1455)
+	if err != nil {
+		t.Fatalf("relayResponse: %v", err)
+	}
+	if followUpPath != "" {
+		t.Fatalf("followUpPath = %q, want empty", followUpPath)
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200 local page", recorder.Code)
+	}
+	if leaked := recorder.Header().Get("Location"); leaked != "" {
+		t.Fatalf("blocked redirect leaked Location %q", leaked)
+	}
+	if !strings.Contains(recorder.Body.String(), "blocked") {
+		t.Fatalf("body %q, want a blocked-redirect notice", recorder.Body.String())
 	}
 }
 
@@ -803,16 +805,16 @@ type pathFetcher struct {
 	responses map[string]string
 }
 
-func (f *pathFetcher) fetch(_ context.Context, guestURL string) ([]byte, error) {
+func (f *pathFetcher) fetch(_ context.Context, guestURL string) (GuestResponse, error) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
 	f.urls = append(f.urls, guestURL)
 	for path, response := range f.responses {
 		if strings.Contains(guestURL, path+"?") {
-			return []byte(response), nil
+			return guestResponseFromRaw(response)
 		}
 	}
-	return []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"), nil
+	return guestResponseFromRaw("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
 }
 
 func (f *pathFetcher) fetched() []string {
