@@ -101,8 +101,10 @@ within that band; `scripts/devtool.sh coderabbit-allowance` and `scripts/devtool
 `scripts/request-coderabbit-review.sh` schedules, against the two-slot rolling window. On 29 Dec 2026 the
 developer was observed to be the PR author, not the requester: a trigger on #1566 (author `Beehtrix`)
 charged Beehtrix's pool and left `neurolabs`'s own review at `1 remain`; a trigger invalidated by a head move
-spent no slot (two #1566 requests produced one review, leaving `1 remain`), while a request whose review had not
-landed yet counted as pending until a move or no-review notice cleared it.
+spent no slot (two #1566 requests produced one review, leaving `1 remain`), while a request whose review had
+not landed yet counted as pending until a move or no-review notice cleared it. The allowance anchors a
+charged trigger at the matching CodeRabbit check run's `started_at` (falling back to the trigger time) and
+looks back 24 hours for delayed starts.
 
 To learn a specific repository's applied cap, read the "Included review availability" line in its CodeRabbit
 summary comment, or the plan/usage view in the CodeRabbit app. Anything claiming a concrete star table (for

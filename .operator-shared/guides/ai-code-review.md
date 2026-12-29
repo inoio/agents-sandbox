@@ -56,16 +56,18 @@ role; use `reviewer-senior`.
   `review-record` at the head, and an ordinary PR passes the gate on that record alone instead of waiting
   for CodeRabbit.
 - **Hosted rounds are budgeted.** This repository's tier allows two CodeRabbit reviews per PR author per
-  hour, counted from the request, so a third request inside the hour only earns a rate-limit notice. A
-  request that produces no review (a head/base move, a rate-limit or skip notice, or a coalesced repeat)
-  spends no slot; a request whose review has not landed yet still counts as pending until a review, move, or
-  notice resolves it.
+  hour. Each charged trigger is anchored at the matching CodeRabbit check run's `started_at`, falling back
+  to the trigger time when no check run is available, so a third request inside the hour only earns a
+  rate-limit notice. A request that produces no review (a head/base move, a rate-limit or skip notice, or a
+  coalesced repeat) spends no slot; a request whose review has not landed yet still counts as pending until a
+  review, move, or notice resolves it.
   Before requesting, run `scripts/devtool.sh request-coderabbit <PR>`: it reads the PR's changed-file count and
   author, refuses above the concrete **≤100 files before requesting CodeRabbit** limit (exit 4), runs
-  `scripts/devtool.sh coderabbit-allowance <PR>` (or without a PR for the gh account's own pool; it counts
-  triggers of the last hour on the author's PRs - anyone's comments or label adds - counts pending triggers
-  and those a CodeRabbit review ran for, and reports `free` when fewer than two stand, or `spent until <time>` naming
-  the trigger whose expiry opens the next slot, exit 3), and only when both pass posts the request.
+  `scripts/devtool.sh coderabbit-allowance <PR>` (or without a PR for the gh account's own pool; it looks
+  back 24 hours for triggers on the author's PRs - anyone's comments or label adds - counts pending triggers
+  and those a CodeRabbit review ran for, anchors charged triggers at the matching check run's start, and
+  reports `free` when fewer than two stand, or `spent until <time>` naming the trigger whose expiry opens the
+  next slot, exit 3), and only when both pass posts the request.
   On a non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback it
   adds the `review-ready` label so CodeRabbit picks up the hosted review automatically; a trivial PR
   needs no review and gets no label. It comments `@coderabbitai review` instead when the label is already
@@ -290,11 +292,12 @@ the contract in [Review churn](../specs/ci/review-gate.md#review-churn); the `ha
 - **PR reviews:** 1-10 per developer per hour, scoped per repository; the tier varies with the
   repository's star count. This repository's applied allowance is 2 per PR author per hour (observed
   23 Dec 2026), within that band; a trigger by anyone on that author's PR consumes the author's pool.
-  Rolling window, not a reset quota, and the hour is counted from the request that produced a review
-  (the label add or the request comment), not from the report: the notice's "next available" countdown
-  follows the trigger, so schedule the next round from when the review was asked for. A request a head
-  or base move invalidates, or a rate-limit/skip/coalesced request, spends no slot (observed 29 Dec
-  2026 on #1566).
+  Rolling window, not a reset quota. The hour is anchored at the matching CodeRabbit check run's
+  `started_at`, falling back to the trigger time when no check run is available; discovery looks back
+  24 hours so a delayed start still counts. The review notice's "next available" countdown follows the
+  request (the label add or the request comment), so the local anchor can lag by the start delay. A
+  request a head or base move invalidates, or a rate-limit/skip/coalesced request, spends no slot
+  (observed 29 Dec 2026 on #1566).
   Repositories under 10 stars can require a manual trigger (`@coderabbitai review`).
 - **Files per PR review:** this repository's observed limit is 100 changed files; `scripts/devtool.sh request-coderabbit`
   enforces ≤100 before posting a request. The plan's published range is 100-300, varying with project

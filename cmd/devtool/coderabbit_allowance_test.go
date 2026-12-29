@@ -65,6 +65,7 @@ func TestRunCoderabbitAllowance(t *testing.T) {
 			}
 			for _, want := range []string{
 				"devtool coderabbit-allowance", "Usage:", "PR_NUMBER", "Exit status",
+				"started_at", "24",
 			} {
 				if !strings.Contains(stdout.String(), want) {
 					t.Errorf("stdout = %q, want %q", stdout.String(), want)

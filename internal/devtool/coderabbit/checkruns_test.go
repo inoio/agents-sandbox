@@ -41,37 +41,44 @@ func newSlotFakeGH() *slotFakeGH {
 func (f *slotFakeGH) runner() gh.Runner {
 	return gh.RunnerFunc(func(_ context.Context, args ...string) (string, error) {
 		if len(args) >= 2 && args[0] == "api" {
-			match := checkRunsPathPattern.FindStringSubmatch(args[1])
-			if match != nil {
-				commit := match[1]
-				page, _ := strconv.Atoi(match[2])
-				f.runCalls[commit]++
-				if f.runErr != nil {
-					return "", f.runErr
-				}
-				runs := []gh.CheckRun{}
-				if page == 1 {
-					runs = f.runs[commit]
-				}
-				data, err := json.Marshal(map[string]any{
-					"total_count": len(f.runs[commit]),
-					"check_runs":  runs,
-				})
-				return string(data), err
+			if match := checkRunsPathPattern.FindStringSubmatch(args[1]); match != nil {
+				return f.serveCheckRuns(match)
 			}
 		}
 		if len(args) == 5 && args[0] == "pr" && args[1] == "view" && args[3] == "--json" && args[4] == "headRefOid" {
-			pr, _ := strconv.Atoi(args[2])
-			f.headCalls[pr]++
-			if err := f.headErr[pr]; err != nil {
-				return "", err
-			}
-			data, err := json.Marshal(map[string]string{"headRefOid": f.heads[pr]})
-			return string(data), err
+			return f.serveHead(args[2])
 		}
 		f.unexpected = append(f.unexpected, strings.Join(args, " "))
 		return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
 	})
+}
+
+func (f *slotFakeGH) serveCheckRuns(match []string) (string, error) {
+	commit := match[1]
+	page, _ := strconv.Atoi(match[2])
+	f.runCalls[commit]++
+	if f.runErr != nil {
+		return "", f.runErr
+	}
+	runs := []gh.CheckRun{}
+	if page == 1 {
+		runs = f.runs[commit]
+	}
+	data, err := json.Marshal(map[string]any{
+		"total_count": len(f.runs[commit]),
+		"check_runs":  runs,
+	})
+	return string(data), err
+}
+
+func (f *slotFakeGH) serveHead(prValue string) (string, error) {
+	pr, _ := strconv.Atoi(prValue)
+	f.headCalls[pr]++
+	if err := f.headErr[pr]; err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(map[string]string{"headRefOid": f.heads[pr]})
+	return string(data), err
 }
 
 func slotRun(
@@ -93,8 +100,6 @@ func testRun(id int64, status, title string, started *time.Time) gh.CheckRun {
 	return slotRun(id, "CodeRabbit", "coderabbitai", status, title, started)
 }
 
-func atPtr(at time.Time) *time.Time { return &at }
-
 func assertAnchor(t *testing.T, got, want time.Time) {
 	t.Helper()
 	if !got.Equal(want) {
@@ -114,7 +119,6 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		slots := []trigger{{at: triggerAt, url: "https://example.test/pull/1", commit: commit}}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}
@@ -132,7 +136,6 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		slots := []trigger{{at: triggerAt, url: "https://example.test/pull/1", commit: commit}}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}
@@ -151,7 +154,6 @@ func TestResolveSlotAnchorsCharged(t *testing.T) {
 		}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}
@@ -180,7 +182,6 @@ func TestResolveSlotAnchorsOneToOne(t *testing.T) {
 	}
 
 	resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 	if err != nil {
 		t.Fatalf("resolveSlotAnchors: %v", err)
 	}
@@ -225,7 +226,6 @@ func TestResolveSlotAnchorsFiltersRuns(t *testing.T) {
 	slots := []trigger{{at: triggerAt, url: "trigger", commit: commit}}
 
 	resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 	if err != nil {
 		t.Fatalf("resolveSlotAnchors: %v", err)
 	}
@@ -253,7 +253,6 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		}}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}
@@ -271,7 +270,6 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		}}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}
@@ -290,7 +288,6 @@ func TestResolveSlotAnchorsPending(t *testing.T) {
 		}}
 
 		resolved, err := resolveSlotAnchors(context.Background(), fake.runner(), slots, now)
-
 		if err != nil {
 			t.Fatalf("resolveSlotAnchors: %v", err)
 		}

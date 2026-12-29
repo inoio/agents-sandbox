@@ -36,6 +36,10 @@ type fakeCoderabbitGH struct {
 	prViewErr       error
 	prViewErrStdout string
 	postErr         error
+	checkRuns       map[string][]gh.CheckRun
+	checkRunsErr    error
+	prHeads         map[int]string
+	prHeadErr       error
 	calls           []string
 }
 
@@ -48,6 +52,8 @@ func newFakeCoderabbitGH() *fakeCoderabbitGH {
 		prTimeline:  map[int][]timelineEvent{},
 		comments:    map[int][]gh.IssueComment{},
 		events:      map[int][]gh.IssueEvent{},
+		checkRuns:   map[string][]gh.CheckRun{},
+		prHeads:     map[int]string{},
 	}
 }
 
@@ -78,6 +84,25 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 			return serveCoderabbitPage(path, "comments", f.comments, f.commentsErr)
 		case strings.HasPrefix(path, "repos/{owner}/{repo}/issues/events?"):
 			return serveCoderabbitPage(path, "events", f.events, f.eventsErr)
+		case checkRunsPathPattern.MatchString(path):
+			if f.checkRunsErr != nil {
+				return "", f.checkRunsErr
+			}
+			match := checkRunsPathPattern.FindStringSubmatch(path)
+			commit := match[1]
+			page, _ := strconv.Atoi(match[2])
+			runs := []gh.CheckRun{}
+			if page == 1 {
+				runs = f.checkRuns[commit]
+				if runs == nil {
+					runs = []gh.CheckRun{}
+				}
+			}
+			data, err := json.Marshal(map[string]any{
+				"total_count": len(f.checkRuns[commit]),
+				"check_runs":  runs,
+			})
+			return string(data), err
 		case pullAuthorPathPattern.MatchString(path):
 			if f.pullAuthorErr != nil {
 				return "", f.pullAuthorErr
@@ -143,6 +168,18 @@ func serveCoderabbitSlurped[T any](records []T) (string, error) {
 func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
 	switch args[1] {
 	case "view":
+		if len(args) >= 5 && args[3] == "--json" && args[4] == "headRefOid" {
+			if f.prHeadErr != nil {
+				return "", f.prHeadErr
+			}
+			pr, _ := strconv.Atoi(args[2])
+			head := f.prHeads[pr]
+			if head == "" {
+				head = fmt.Sprintf("%040x", pr)
+			}
+			data, err := json.Marshal(map[string]string{"headRefOid": head})
+			return string(data), err
+		}
 		if f.prViewErr != nil {
 			return f.prViewErrStdout, f.prViewErr
 		}
@@ -526,6 +563,172 @@ func TestAllowanceSpent(t *testing.T) {
 		wantUntil := middle.Add(time.Hour).UTC()
 		if !result.Until.Equal(wantUntil) {
 			t.Errorf("Until = %s, want %s", result.Until, wantUntil)
+		}
+	})
+}
+
+func TestAllowanceAnchorsAtCheckRunStartedAt(t *testing.T) {
+	now := time.Date(2026, 12, 29, 15, 30, 0, 0, time.UTC)
+
+	t.Run("#1611 trigger starts review 43 seconds later", func(t *testing.T) {
+		labelAt := time.Date(2026, 12, 29, 15, 21, 16, 0, time.UTC)
+		started := time.Date(2026, 12, 29, 15, 21, 59, 0, time.UTC)
+		reviewAt := time.Date(2026, 12, 29, 15, 24, 16, 0, time.UTC)
+		secondAt := time.Date(2026, 12, 29, 15, 25, 0, 0, time.UTC)
+		secondStarted := time.Date(2026, 12, 29, 15, 25, 30, 0, time.UTC)
+		secondReviewAt := time.Date(2026, 12, 29, 15, 27, 0, 0, time.UTC)
+		fake := newAllowanceFake()
+		fake.events[1] = []gh.IssueEvent{
+			coderabbitLabelEvent("someone", "review-ready", labelAt, "https://example.test/pull/6", true),
+		}
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", secondAt, "https://example.test/pull/7#c"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", secondReviewAt, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &started)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &secondStarted)}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		wantUntil := started.Add(time.Hour)
+		if status != 3 || !result.Until.Equal(wantUntil) ||
+			result.URL != "https://example.test/pull/6" {
+			t.Fatalf("status = %d result = %+v, want spent until %s at label URL", status, result, wantUntil)
+		}
+	})
+
+	t.Run("no check run or a no-review check run falls back to trigger time", func(t *testing.T) {
+		firstAt := now.Add(-30 * time.Minute)
+		secondAt := now.Add(-20 * time.Minute)
+		firstReview := firstAt.Add(5 * time.Minute)
+		secondReview := secondAt.Add(5 * time.Minute)
+		skippedAt := firstAt.Add(43 * time.Second)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", firstAt, "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", secondAt, "https://example.test/pull/7#b"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", firstReview, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", secondReview, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{
+			testRun(1, "completed", "Review skipped: excluded by label configuration", &skippedAt),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		wantUntil := firstAt.Add(time.Hour)
+		if status != 3 || !result.Until.Equal(wantUntil) || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want fallback to trigger time", status, result)
+		}
+	})
+
+	t.Run("an old trigger whose review started inside the hour still counts", func(t *testing.T) {
+		oldTrigger := now.Add(-90 * time.Minute)
+		oldStarted := now.Add(-25 * time.Minute)
+		oldReview := now.Add(-20 * time.Minute)
+		recentTrigger := now.Add(-15 * time.Minute)
+		recentStarted := now.Add(-10 * time.Minute)
+		recentReview := now.Add(-5 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", oldTrigger, "https://example.test/pull/6#old"),
+			coderabbitComment("me", "@coderabbitai review", recentTrigger, "https://example.test/pull/7#new"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", oldReview, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", recentReview, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &oldStarted)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &recentStarted)}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		wantUntil := oldStarted.Add(time.Hour)
+		if status != 3 || !result.Until.Equal(wantUntil) || result.URL != "https://example.test/pull/6#old" {
+			t.Fatalf("status = %d result = %+v, want old trigger anchored at %s", status, result, wantUntil)
+		}
+	})
+
+	t.Run("a trigger older than the lookback is ignored", func(t *testing.T) {
+		oldTrigger := now.Add(-25 * time.Hour)
+		oldReview := now.Add(-20 * time.Minute)
+		oldStarted := now.Add(-25 * time.Minute)
+		recentTrigger := now.Add(-15 * time.Minute)
+		recentReview := now.Add(-10 * time.Minute)
+		recentStarted := now.Add(-10 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", oldTrigger, "https://example.test/pull/6#old"),
+			coderabbitComment("me", "@coderabbitai review", recentTrigger, "https://example.test/pull/7#new"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", oldReview, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", recentReview, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &oldStarted)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &recentStarted)}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("an anchor at exactly one hour is excluded", func(t *testing.T) {
+		cutoff := now.Add(-time.Hour)
+		triggerAt := now.Add(-70 * time.Minute)
+		reviewAt := now.Add(-50 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", triggerAt, "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", triggerAt, "https://example.test/pull/7#b"),
+		}
+		fake.prReviews[6] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffA),
+		}
+		fake.prReviews[7] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffB),
+		}
+		fake.checkRuns[diffA] = []gh.CheckRun{testRun(1, "completed", "Finished", &cutoff)}
+		fake.checkRuns[diffB] = []gh.CheckRun{testRun(2, "completed", "Finished", &cutoff)}
+
+		_, status, stdout, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		assertFreeAllowance(t, status, stdout)
+	})
+
+	t.Run("pending trigger anchors at an in-progress head check run", func(t *testing.T) {
+		firstAt := now.Add(-10 * time.Minute)
+		secondAt := now.Add(-5 * time.Minute)
+		started := now.Add(-8 * time.Minute)
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", firstAt, "https://example.test/pull/6#a"),
+			coderabbitComment("me", "@coderabbitai review", secondAt, "https://example.test/pull/7#b"),
+		}
+		fake.prHeads[6] = diffA
+		fake.prHeads[7] = diffB
+		fake.checkRuns[diffA] = []gh.CheckRun{
+			testRun(1, "in_progress", "Review in progress", &started),
+		}
+
+		result, status, _, _ := runAllowance(t, allowanceDeps(fake, now))
+
+		wantUntil := started.Add(time.Hour)
+		if status != 3 || !result.Until.Equal(wantUntil) || result.URL != "https://example.test/pull/6#a" {
+			t.Fatalf("status = %d result = %+v, want pending anchor at %s", status, result, wantUntil)
 		}
 	})
 }
@@ -1547,7 +1750,7 @@ func TestAllowanceCountsTriggersOutsideCode(t *testing.T) {
 func TestAllowancePagination(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)
-	stale := now.Add(-90 * time.Minute)
+	stale := now.Add(-25 * time.Hour)
 
 	t.Run("pages past a full recent page", func(t *testing.T) {
 		fake := newAllowanceFake()
@@ -1579,7 +1782,7 @@ func TestAllowancePagination(t *testing.T) {
 		}
 	})
 
-	t.Run("stops paging at a page reaching past the hour", func(t *testing.T) {
+	t.Run("stops paging at a page reaching past the lookback", func(t *testing.T) {
 		fake := newAllowanceFake()
 		oldPage := make([]gh.IssueEvent, 100)
 		for index := range oldPage {
@@ -1821,6 +2024,60 @@ func TestAllowanceErrors(t *testing.T) {
 				f.prComments[1] = []gh.IssueComment{summary}
 			},
 			stderr: "cannot parse the pull request #1: comments timestamp",
+		},
+		{
+			name: "check-run timestamp parse failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviews[1] = []gh.Review{
+					coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+				}
+				bad := "not-a-time"
+				run := testRun(42, "completed", "Finished", nil)
+				run.StartedAt = &bad
+				f.checkRuns[diffA] = []gh.CheckRun{run}
+			},
+			stderr: "cannot resolve check runs",
+		},
+		{
+			name: "check-run read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviews[1] = []gh.Review{
+					coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+				}
+				f.checkRunsErr = errors.New("check runs down")
+			},
+			stderr: "cannot resolve check runs",
+		},
+		{
+			name: "pending head read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prHeadErr = errors.New("head down")
+			},
+			stderr: "cannot resolve check runs",
 		},
 	}
 	for _, tc := range cases {

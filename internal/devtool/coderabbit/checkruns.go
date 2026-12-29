@@ -11,12 +11,27 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
+type slotAnchorResolver struct {
+	runner       gh.Runner
+	now          time.Time
+	runsByCommit map[string][]gh.CheckRun
+	heads        map[int]string
+	used         map[int64]bool
+}
+
 func resolveSlotAnchors(
 	ctx context.Context,
 	runner gh.Runner,
 	slots []trigger,
 	now time.Time,
 ) ([]trigger, error) {
+	resolver := &slotAnchorResolver{
+		runner:       runner,
+		now:          now,
+		runsByCommit: map[string][]gh.CheckRun{},
+		heads:        map[int]string{},
+		used:         map[int64]bool{},
+	}
 	ordered := slices.Clone(slots)
 	slices.SortStableFunc(ordered, func(left, right trigger) int {
 		if compared := left.at.Compare(right.at); compared != 0 {
@@ -24,87 +39,104 @@ func resolveSlotAnchors(
 		}
 		return strings.Compare(left.url, right.url)
 	})
-	runsByCommit := map[string][]gh.CheckRun{}
-	heads := map[int]string{}
-	used := map[int64]bool{}
 	for index := range ordered {
 		slot := &ordered[index]
 		slot.anchor = slot.at
-		target := slot.commit
-		if slot.pending {
-			head, err := pendingHead(ctx, runner, *slot, heads)
-			if err != nil {
-				return nil, err
-			}
-			target = head
-		}
-		if target == "" {
-			continue
-		}
-		runs, ok := runsByCommit[target]
-		if !ok {
-			var err error
-			runs, err = gh.CheckRuns(ctx, runner, target)
-			if err != nil {
-				return nil, fmt.Errorf("cannot read the check runs for %s: %w", target, err)
-			}
-			runsByCommit[target] = runs
-		}
-		bestID := int64(0)
-		bestAt := time.Time{}
-		found := false
-		for _, run := range runs {
-			if used[run.ID] || !prreview.IsCodeRabbitReviewCheckRun(
-				run.Name,
-				run.App.Slug,
-				run.Output.Title,
-			) {
-				continue
-			}
-			if slot.pending {
-				if run.Status != "in_progress" {
-					continue
-				}
-			} else if run.Status != "in_progress" && run.Status != "completed" {
-				continue
-			}
-			started, ok, err := checkRunStartedAt(run)
-			if err != nil {
-				return nil, err
-			}
-			if !ok || started.Before(slot.at) || started.After(now) {
-				continue
-			}
-			if !found || started.Before(bestAt) || (started.Equal(bestAt) && run.ID < bestID) {
-				found = true
-				bestAt = started
-				bestID = run.ID
-			}
-		}
-		if found {
-			used[bestID] = true
-			slot.anchor = bestAt
+		if err := resolver.resolve(ctx, slot); err != nil {
+			return nil, err
 		}
 	}
 	return ordered, nil
 }
 
-func pendingHead(
-	ctx context.Context,
-	runner gh.Runner,
+func (r *slotAnchorResolver) resolve(ctx context.Context, slot *trigger) error {
+	target := slot.commit
+	if slot.pending {
+		head, err := r.pendingHead(ctx, *slot)
+		if err != nil {
+			return err
+		}
+		target = head
+	}
+	if target == "" {
+		return nil
+	}
+	runs, err := r.runsFor(ctx, target)
+	if err != nil {
+		return err
+	}
+	bestAt, bestID, found, err := r.bestRun(runs, *slot)
+	if err != nil {
+		return err
+	}
+	if found {
+		r.used[bestID] = true
+		slot.anchor = bestAt
+	}
+	return nil
+}
+
+func (r *slotAnchorResolver) runsFor(ctx context.Context, commit string) ([]gh.CheckRun, error) {
+	if runs, ok := r.runsByCommit[commit]; ok {
+		return runs, nil
+	}
+	runs, err := gh.CheckRuns(ctx, r.runner, commit)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the check runs for %s: %w", commit, err)
+	}
+	r.runsByCommit[commit] = runs
+	return runs, nil
+}
+
+func (r *slotAnchorResolver) bestRun(
+	runs []gh.CheckRun,
 	slot trigger,
-	heads map[int]string,
-) (string, error) {
+) (time.Time, int64, bool, error) {
+	bestID := int64(0)
+	bestAt := time.Time{}
+	found := false
+	for _, run := range runs {
+		if r.used[run.ID] || !prreview.IsCodeRabbitReviewCheckRun(
+			run.Name,
+			run.App.Slug,
+			run.Output.Title,
+		) {
+			continue
+		}
+		if slot.pending {
+			if run.Status != "in_progress" {
+				continue
+			}
+		} else if run.Status != "in_progress" && run.Status != "completed" {
+			continue
+		}
+		started, ok, err := checkRunStartedAt(run)
+		if err != nil {
+			return time.Time{}, 0, false, err
+		}
+		if !ok || started.Before(slot.at) || started.After(r.now) {
+			continue
+		}
+		if !found || started.Before(bestAt) || (started.Equal(bestAt) && run.ID < bestID) {
+			found = true
+			bestAt = started
+			bestID = run.ID
+		}
+	}
+	return bestAt, bestID, found, nil
+}
+
+func (r *slotAnchorResolver) pendingHead(ctx context.Context, slot trigger) (string, error) {
 	if slot.head != "" {
 		return slot.head, nil
 	}
 	if slot.pullRequest <= 0 {
 		return "", nil
 	}
-	if head, ok := heads[slot.pullRequest]; ok {
+	if head, ok := r.heads[slot.pullRequest]; ok {
 		return head, nil
 	}
-	head, err := gh.PullRequestHead(ctx, runner, slot.pullRequest)
+	head, err := gh.PullRequestHead(ctx, r.runner, slot.pullRequest)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the head of pull request #%d: %w", slot.pullRequest, err)
 	}
@@ -112,7 +144,7 @@ func pendingHead(
 	if head == "" {
 		return "", fmt.Errorf("pull request #%d has no head commit", slot.pullRequest)
 	}
-	heads[slot.pullRequest] = head
+	r.heads[slot.pullRequest] = head
 	return head, nil
 }
 
