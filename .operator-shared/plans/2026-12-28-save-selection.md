@@ -26,7 +26,7 @@ strand and names what the default needs. The import's selection, whose dialog th
 |---|---|
 | Rows, effects, parts | Shared: all three policies decide through a `rowTable` |
 | Import | Shared: `WalkUnit`, `ReviewImport`, one summary dialog |
-| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`), but JSON only, and codex has no `WriteBackPolicy` |
+| Comparison and write | Shared (`WriteBack`, `strictManagedConfigFindings`) across JSON and TOML; codex has a `WriteBackPolicy` |
 | What may be saved | On the row (`rule`, `compare`, `consent`); a deciding row without a rule is fixed |
 | Secrets | Shared: the strict walk binds them and the managed-config finding writes them |
 | Consent on save | One yes/no question for the whole proposal |

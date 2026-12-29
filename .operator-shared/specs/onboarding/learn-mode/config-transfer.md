@@ -225,10 +225,12 @@ structural and secrecy checks.
   finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
   it. A removed uncompared setting is not written back: the digest baseline cannot name it. A
   literal credential in a written leaf is replaced by its placeholder, and the same finding writes its secret,
-  before the config, with the value and scope read at that setting; the observation scan writes no secret for a
-  unit file's changed entry under the strict switch, though its claim still counts for conflicts. No changed setting
-  written, no secret stored. An entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's path)
-  that equals the baseline is the scan's, as is every entry without a baseline: no write-back stores those keys.
+  before the config, with the value and scope read at that setting. For an accepted unit, the observation scan leaves
+  credentials in changed entries to write-back; their claims still count for conflicts. When a Codex unit refuses,
+  its fixed provider leaves a literal `experimental_bearer_token` to the independent observation proposal, with the
+  `env_key` hint the user needs to put in their launcher config. No changed setting written by write-back, no
+  write-back secret stored. An unchanged entry (`provider.<id>`, `providers.<id>`: the first two segments of the key's
+  path), and every credential without a usable baseline, remain the observation scan's.
   A name whose sources (settings, `.env`, login store) disagree on value, host or header scope, or that has
   no host, refuses the write. A secret already declared is reused only if `secretbinding.Decide` finds it the same
   binding. A failed config write leaves the secret, reports its name, and a retry reuses it. A literal under an

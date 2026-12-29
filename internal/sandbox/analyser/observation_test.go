@@ -108,6 +108,69 @@ func TestObservationSecretNamesEnvKeyWhenTheConfigIsNotSaved(t *testing.T) {
 	require.NotContains(t, findings[1].Writes[0].Text, "env_key")
 }
 
+func TestObservationKeepsCodexSecretWhenAChangedProviderRefusesWriteBack(t *testing.T) {
+	const (
+		configPath     = ".codex/config.toml"
+		envVar         = "CORP_API_KEY"
+		token          = "codex-session-token-value"
+		baselineConfig = `model_provider = "corp"
+[model_providers.corp]
+base_url = "https://api.example/v1"
+`
+	)
+	candidateConfig := baselineConfig + `experimental_bearer_token = "` + token + `"
+`
+	policy, ok := transfer.WriteBackPolicyFor("codex")
+	if !ok {
+		t.Fatal("codex has no strict write-back policy")
+	}
+	baselineEffect, refusal := transfer.UnitEffect(policy, []transfer.UnitFile{{
+		Path: configPath, Content: []byte(baselineConfig),
+	}})
+	if refusal != nil {
+		t.Fatal("the Codex baseline was refused")
+	}
+	baseline, err := transfer.FingerprintEffect(policy, baselineEffect)
+	require.NoError(t, err)
+
+	home := t.TempDir()
+	writeManagedConfig(t, home, configPath, candidateConfig)
+	files, refusal := transfer.ReadUnit(home, policy)
+	if refusal != nil {
+		t.Fatal("the session config was refused before write-back comparison")
+	}
+	writeBack := transfer.WriteBack(transfer.WriteBackRequest{Policy: policy, Baseline: baseline, Files: files})
+	if len(writeBack.Refusals) == 0 {
+		t.Fatal("the changed fixed provider did not refuse write-back")
+	}
+
+	findings := ObservationFindings(SessionFacts{
+		Agent: "codex", StrictTransfer: true, Home: home, Baseline: baseline,
+		ReadBack: readback.ReadBack{Static: []readback.Credential{{
+			Kind: readback.CredentialStatic, Source: configPath, Provider: "corp", EnvVar: envVar,
+			Value: token, Hosts: []string{"api.example"}, Path: []string{
+				"model_providers", "corp", "experimental_bearer_token",
+			},
+		}}},
+	})
+	if len(findings) != 1 {
+		t.Fatalf("got %d findings, want the independent secret proposal", len(findings))
+	}
+	if len(findings[0].Writes) != 1 {
+		t.Fatalf("got %d writes, want one secret write", len(findings[0].Writes))
+	}
+	secret := findings[0].Writes[0].Secret()
+	if secret == nil || secret.EnvVar != envVar {
+		t.Fatal("the finding does not propose the Codex provider secret")
+	}
+	if !strings.Contains(findings[0].Writes[0].Text, `env_key = "CORP_API_KEY"`) {
+		t.Error("the secret proposal lacks the Codex env_key hint")
+	}
+	if strings.Contains(findings[0].Writes[0].Text, token) || strings.Contains(findings[0].Evidence.Summary, token) {
+		t.Error("the secret proposal exposed the token value")
+	}
+}
+
 func TestNeedsManualEnvIndirectionRequiresNativeProviderKey(t *testing.T) {
 	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)

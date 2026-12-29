@@ -354,8 +354,9 @@ per-slug user config for this repository; it never writes a project or group con
 file inside the sandbox, learn mode still proposes to store it as a secret; name it with `env_key` in your own
 `config.toml`, in place of the token.
 
-With `provision-host-config: true` and no agents-sandbox config for Codex, nothing is saved. Import the host config with
-`agents-sandbox run --agent codex --setup`, then set `provision-host-config: false`.
+If `provision-host-config: true` copies your host `~/.codex/config.toml` into the sandbox and no agents-sandbox config
+for Codex exists yet, learn mode does not save a new one because it would replace the copied file. In that case, import
+the host config with `agents-sandbox run --agent codex --setup`, then set `provision-host-config: false`.
 
 ### Codex hooks
 

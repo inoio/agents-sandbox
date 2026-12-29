@@ -32,9 +32,9 @@ var strictCodexSaveJourney = Journey{
 		When(StepLaunch("run", "--learn")),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
-		When(StepScriptShellCommand("printf '%s\\n' " +
-			shellQuote(codexModelVerbositySetting+` = "`+codexSaveModelVerbosity+`"`) +
-			" >> ~/.codex/config.toml")),
+		When(StepScriptShellCommand("sed -i " +
+			shellQuote("1i "+codexModelVerbositySetting+` = "`+codexSaveModelVerbosity+`"`) +
+			" ~/.codex/config.toml")),
 		And(StepSendPrompt(codexSavePrompt)),
 		Then(StepAssertReplyShown()),
 		And(StepAssertStubServed()),

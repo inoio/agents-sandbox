@@ -670,7 +670,7 @@ Scenario: strict-codex-save
   When the user runs `agents-sandbox run --learn`
   And the user leaves the harness's own setup, if it shows one
   Then the harness TUI comes up
-  When the stub answers the next turn by running "printf '%s\\n' 'model_verbosity = \"high\"' >> ~/.codex/config.toml"
+  When the stub answers the next turn by running "sed -i '1i model_verbosity = \"high\"' ~/.codex/config.toml"
   And the user sends the prompt "journeys codex save plain setting"
   # check
   Then the harness shows the stub's reply

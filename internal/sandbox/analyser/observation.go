@@ -609,27 +609,50 @@ func (s SessionFacts) secretFindings(conflicted map[string]bool) []Finding {
 	return findings
 }
 
-// scannedSecrets returns the static credentials the scan stores itself. The
-// strict write-back stores the secrets of the config unit's settings a session
-// changed, so the scan leaves those out; their claims still count for conflicts.
-// It stores the others, and all of them without a baseline to compare with.
+// scannedSecrets returns the static credentials the scan stores itself. For an
+// accepted unit, the scan leaves changed provider entries to write-back; their
+// claims still count for conflicts. A refused unit leaves Codex's fixed native-
+// indirection credentials to the independent observation finding. Without a
+// baseline to compare with, the scan stores all credentials.
 func (s SessionFacts) scannedSecrets() []readback.Credential {
 	policy, writesBack := transfer.WriteBackPolicyFor(s.Agent)
 	if !s.StrictTransfer || !writesBack || s.Baseline == nil {
 		return s.ReadBack.Static
 	}
-	effect := unitEffect(s.Home, policy)
+	needsManualIndirection := slices.ContainsFunc(s.ReadBack.Static, func(credential readback.Credential) bool {
+		return s.needsManualEnvIndirection(credential.EnvVar)
+	})
+	files, refusal := transfer.ReadUnit(s.Home, policy)
+	if refusal != nil {
+		return s.scannedSecretsAfterWriteBackRefusal(policy)
+	}
+	effect, refusal := transfer.UnitEffect(policy, files)
+	if refusal != nil {
+		return s.scannedSecretsAfterWriteBackRefusal(policy)
+	}
+	if needsManualIndirection {
+		writeBack := transfer.WriteBack(transfer.WriteBackRequest{
+			Policy: policy, Baseline: s.Baseline, Held: nil, Files: files, UserPatterns: nil,
+			SelectedParts: nil, DeclaredEnvVars: nil, HeaderScopes: nil, LiteralPlaceholders: nil,
+		})
+		if len(writeBack.Refusals) > 0 {
+			return s.scannedSecretsAfterWriteBackRefusal(policy)
+		}
+	}
 	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
 		return slices.Contains(policy.UnitFiles(), credential.Source) && !s.provisioned(effect, credential.Path)
 	})
 }
 
-// unitEffect is the merged config unit under home, without an entry when the
-// unit is refused.
-func unitEffect(home string, policy transfer.WriteBackPolicy) *configdecode.TransferDocument {
-	files, _ := transfer.ReadUnit(home, policy) // a refused read has no files
-	effect, _ := transfer.UnitEffect(policy, files)
-	return effect
+// scannedSecretsAfterWriteBackRefusal keeps Codex credentials the fixed config
+// cannot save, because Codex needs their native env_key indirection. Other unit
+// credentials stay with the strict write-back, preserving the single-source
+// rule.
+func (s SessionFacts) scannedSecretsAfterWriteBackRefusal(policy transfer.WriteBackPolicy) []readback.Credential {
+	return slices.DeleteFunc(slices.Clone(s.ReadBack.Static), func(credential readback.Credential) bool {
+		return slices.Contains(policy.UnitFiles(), credential.Source) &&
+			!s.needsManualEnvIndirection(credential.EnvVar)
+	})
 }
 
 // providerEntryDepth is the length of a provider entry's path, which holds the
