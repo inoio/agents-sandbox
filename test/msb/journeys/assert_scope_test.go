@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -168,8 +169,8 @@ func TestAssertCredentialValueAbsentReportsScopeInspectionErrors(t *testing.T) {
 	err := assertCredentialValueAbsent([]configpaths.ConfigScope{{
 		Kind: configpaths.ScopeGenericUser, Dir: dirWithTooLongComponent,
 	}}, "unmatched")
-	if err == nil || !strings.Contains(err.Error(), "inspect config scope") {
-		t.Fatal("a scope that cannot be inspected was accepted")
+	if !errors.Is(err, syscall.ENAMETOOLONG) || !strings.Contains(err.Error(), "inspect config scope") {
+		t.Fatalf("err = %v, want the wrapped inspection error", err)
 	}
 
 	nonDirectory := filepath.Join(t.TempDir(), "scope")
