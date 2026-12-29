@@ -109,8 +109,7 @@ that follows.
   the runtime's mount default (stat-virtualization overlay / fallback owner).
 - **Verified manually (2026-10-16):** this presentation does make a copied
   volume readable and writable as `dev` end-to-end, so no ownership-mapping step
-  is needed (see [Verification](runtime-home-decoupling.md#verification); a single successful KVM run, not an automated
-  proof). The `chown -R dev:dev` in the throwaway-VM copy path
+  is needed (verified manually on 2026-10-16; a single successful KVM run, not an automated proof). The `chown -R dev:dev` in the throwaway-VM copy path
   (`internal/sandbox/volume/volume.go`) is a **guest-side** normalization to
   `dev` after a guest-side copy — consistent with `dev` being the owner, not
   evidence of a host→guest translation.

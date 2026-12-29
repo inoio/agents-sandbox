@@ -9,8 +9,7 @@ The secure default `provision-host-config: false` removes raw host credentials f
 "it just works" convenience of the old drop-in copy. The first-run flow guides a user from a host machine with existing
 agent configuration to a working, reviewable sandbox configuration without ever copying raw host credentials into the
 VM. It is landed: `internal/firstrun` decides and drives the menu, and a learning choice hands off to
-[learn mode](learn-mode.md). The declaration-model migration/wizard this replaces never landed on `main` (see
-[Superseded design](#superseded-design)).
+[learn mode](learn-mode.md). The declaration-model migration/wizard this replaces never landed on `main`.
 
 ## Principles
 
@@ -212,20 +211,3 @@ Pages about running agents-sandbox — the tutorial and the README quick start �
 
 `docs/troubleshooting.md` owns the fix prose; the doctor messages stay terse and defer to it. The Docker prerequisite is stated as any container engine that serves the Docker API, in three tiers: the tested engines named (Docker Engine, Docker Desktop, colima, podman), other engines as an open, untested list, and engines with no Docker API as unsupported. An engine that refuses an unqualified `FROM` — podman without search registries — is documented as its own build-failure subsection with the engine-side remedies.
 
-## Superseded design
-
-The declaration model was a first-run flow that copied (migrated) host config into a managed layer, driven by curated
-knowledge: a `ConfigMigrationSpec` per agent (login auth types, per-provider login hosts), a curated known-provider host
-table, a derived-state `Guide` decision tree, and a tiered `config wizard` (a T1–T4 `SetupQuestion` catalog). It never
-landed on `main` — it existed only on the stale `issue-99-guided-config-setup` branch (PR #103). Learn mode supersedes
-it: the user declares nothing, the launcher derives the configuration from one real session
-([learn mode](learn-mode.md) §Intent), and the UC4 seed derives each host from the endpoint the config entry names,
-never from a provider table. Its `config-migration.yaml` manifest is not recreated; the first-run decision lives in
-`RootState`. The tiered `config wizard` is out of scope.
-
-## Deferred / open
-
-- Auto-confirming in-sandbox login by statting the VM home (enhancement only).
-- Whether a per-provider login-host structure richer than a host list is ever needed after real-provider testing.
-- The first-run end-to-end acceptance (a real KVM host) is the UC1/UC4 journey; it is the seed for the new-user-journey
-  e2e (#252), not a harness specified here.
