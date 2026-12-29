@@ -638,6 +638,9 @@ func TestReadFileRefusesAnUnapprovedPathWhoseGuardedDirectoryEscaped(t *testing.
 	if !errors.Is(Violation(), ErrNotApproved) {
 		t.Errorf("Violation() = %v, want ErrNotApproved", Violation())
 	}
+	if err := Missing(filepath.Join(root, "sub", "env")); !errors.Is(err, ErrNotApproved) {
+		t.Errorf("Missing(escaped symlink) = %v, want ErrNotApproved", err)
+	}
 }
 
 // TestReadFileRefusesARelinkedInnerGroupBorrowingTheOuterApproval pins the
