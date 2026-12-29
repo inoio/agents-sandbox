@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,62 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			"nothing: no PR needs a CodeRabbit review")
 		assertNotContains(t, "stdout", result.Stdout, "request-coderabbit-review:")
 		assertNoWrites(t, h)
+	})
+
+	t.Run("continuous repeats after a nothing pass every five minutes", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.useStoppingSleep(1)
+
+		result := h.run("--continuous")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout,
+			"nothing: no PR needs a CodeRabbit review")
+		assertContains(t, "stderr", result.Stderr, "gh: simulated read failure")
+		sleeps := strings.Split(strings.TrimSuffix(readText(t, h.sleepLogPath), "\n"), "\n")
+		if len(sleeps) != 1 || sleeps[0] != "300" {
+			t.Fatalf("sleep calls = %q, want [\"300\"]", sleeps)
+		}
+	})
+
+	t.Run("continuous waits out a spent allowance before the next pass", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.useStoppingSleep(2)
+		h.setAllowanceSequence(
+			"coderabbit-allowance: spent until "+time.Now().UTC().Add(2*time.Minute).Format(time.RFC3339)+
+				" (https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round",
+			"coderabbit-allowance: free - request CodeRabbit",
+		)
+
+		result := h.run("--continuous")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout,
+			"nothing: no PR needs a CodeRabbit review")
+		assertNotContains(t, "stdout", result.Stdout, "nothing: coderabbit-allowance")
+		assertContains(t, "stderr", result.Stderr, "gh: simulated read failure")
+		sleeps := strings.Split(strings.TrimSuffix(readText(t, h.sleepLogPath), "\n"), "\n")
+		if len(sleeps) != 2 || sleeps[1] != "300" {
+			t.Fatalf("sleep calls = %q, want allowance wait then 300", sleeps)
+		}
+		allowanceSleep, err := strconv.Atoi(sleeps[0])
+		if err != nil || allowanceSleep < 60 || allowanceSleep > 120 {
+			t.Fatalf("allowance sleep = %q, want about 120 seconds", sleeps[0])
+		}
+	})
+
+	t.Run("continuous rejects one-shot flags", func(t *testing.T) {
+		t.Parallel()
+		for _, flag := range []string{"--once", "--dry-run", "--list"} {
+			h := newCoderabbitSweepHarness(t)
+
+			result := h.run("--continuous", flag)
+
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "cannot combine --continuous and "+flag)
+		}
 	})
 
 	t.Run("skips excluded pull requests", func(t *testing.T) {
@@ -617,6 +674,7 @@ type coderabbitSweepHarness struct {
 	dataDir       string
 	argvPath      string
 	allowancePath string
+	sleepLogPath  string
 }
 
 type coderabbitSweepPR struct {
@@ -644,6 +702,7 @@ func newCoderabbitSweepHarness(t *testing.T) *coderabbitSweepHarness {
 		dataDir:       dataDir,
 		argvPath:      filepath.Join(root, "argv.txt"),
 		allowancePath: filepath.Join(root, "allowance.sh"),
+		sleepLogPath:  filepath.Join(root, "sleep.log"),
 	}
 	h.setAllowance(0, "coderabbit-allowance: free - request CodeRabbit\n", "")
 	writeJSON(t, filepath.Join(dataDir, "prs.json"), []any{})
@@ -659,6 +718,25 @@ func (h *coderabbitSweepHarness) run(args ...string) ScriptResult {
 		"REQUEST_CODERABBIT_REVIEW_FAKE_GH":   h.dataDir,
 		"PATH":                                h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}, repositoryScript(h.t, "request-coderabbit-review.sh"), args...)
+}
+
+// useStoppingSleep installs a fake sleep that records its arguments and makes
+// the pass after the given sleep call fail, so a continuous loop terminates.
+func (h *coderabbitSweepHarness) useStoppingSleep(stopOnCall int) {
+	h.t.Helper()
+	countPath := filepath.Join(h.workDir, "sleep-count")
+	failReadsPath := filepath.Join(h.dataDir, "fail-reads.txt")
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\n"+
+			"printf '%%s\\n' \"$*\" >> %q\n"+
+			"count=0\n"+
+			"[ -f %q ] && count=\"$(cat %q)\"\n"+
+			"count=$((count + 1))\n"+
+			"printf '%%s\\n' \"$count\" > %q\n"+
+			"if [ \"$count\" -ge %d ]; then printf 'list\\n' > %q; fi\n",
+		h.sleepLogPath, countPath, countPath, countPath, stopOnCall, failReadsPath,
+	)
+	testutil.WriteExecutable(h.t, filepath.Join(h.binDir, "sleep"), []byte(script))
 }
 
 func (h *coderabbitSweepHarness) setAllowance(status int, stdout, stderr string) {
