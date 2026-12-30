@@ -125,6 +125,20 @@ func TestRunDocsExamplesDefaultsRootFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestRunDocsExamplesDefaultsRootFromWorkingDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeDocsExampleFixture(t, root, "docs/page.md", "# Page\n")
+	stub(t, &workingDirectory, func() (string, error) { return root, nil })
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"docs-examples"}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	if stdout.String() != "docs-examples: ok\n" {
+		t.Errorf("stdout = %q, want ok", stdout.String())
+	}
+}
+
 func TestRunDocsExamplesReportsWorkingDirectoryFailure(t *testing.T) {
 	stub(t, &workingDirectory, func() (string, error) {
 		return "", errors.New("no working directory")

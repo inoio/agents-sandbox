@@ -197,8 +197,9 @@ func TestExtractSkipsIgnoredAndNonYAMLFences(t *testing.T) {
 	writeFixture(t, root, "docs/_site/page.md", "```yaml\nsite: true\n```\n")
 	writeFixture(t, root, "docs/vendor/readme.md", "```yaml\nvendor: true\n```\n")
 	writeFixture(t, root, "docs/guide.md",
-		"```sh\necho hi\n```\n\n```json\n{\"json\": true}\n```\n\n``\nnot a fence\n\n"+
+		"```sh\necho hi\n```\n\n```json\n{\"json\": true}\n```\n\n``x\nnot a fence\n\n"+
 			"```ya`ml\nnot a fence either\n\n```\nplain\n```\n")
+	writeFixture(t, root, "docs/notes.txt", "ignored\n")
 	writeFixture(t, root, "README.md", "<!-- doc-example: config -->\n```yaml\nroot: true\n```\n")
 	writeFixture(t, root, "docs/page.md", "<!-- doc-example: yaml -->\n```yaml\ndocs: true\n```\n")
 
