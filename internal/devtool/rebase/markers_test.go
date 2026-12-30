@@ -83,6 +83,7 @@ func (f failingReadFile) Read([]byte) (int, error) {
 
 type errorAfterDataFile struct {
 	fs.File
+
 	data       []byte
 	offset     int
 	errorAfter bool
