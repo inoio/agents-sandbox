@@ -100,6 +100,8 @@ role; use `reviewer-senior`.
 has none at its head. It asks `scripts/devtool.sh coderabbit-allowance` (the gh account's own PR pool) first: when both slots are spent, the default
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
+`--continuous` repeats the pass every 5 minutes after each completed pass, including one that found nothing;
+a spent allowance still waits for its reset first. It cannot be combined with `--once`, `--dry-run`, or `--list`.
 Each pass selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
@@ -123,7 +125,7 @@ allowance pool is each PR author's; `github-actions[bot]` is ignored by `.codera
 ```
 
 Without `--once` the same command can run as a single background process that sleeps through a spent
-window and fires when it opens.
+window and fires when it opens. Add `--continuous` to keep rechecking every 5 minutes after each pass.
 
 The loop remains free to request directly while a slot is free (for example before the next sweep
 tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.
@@ -134,7 +136,7 @@ What counts as a record, the truth of a marker, and the freshness rule are the c
 [the review gate](../specs/ci/review-gate.md#records) and its
 [Freshness](../specs/ci/review-gate.md#freshness). The procedure around recording:
 
-- **Greptile** - wait for and adopt the summary with `scripts/wait-for-greptile.sh <n> <sha> [--record]`
+- **Greptile** - wait for and adopt the summary with `scripts/devtool.sh wait-for-greptile <n> <sha> [--record]`
   (or `--body-file <file>` to capture its body first): Greptile edits its existing
   `<!-- greptile_summary -->` comment in place, so the waiter matches the footer's full 40-character
   reviewed commit, prints the confidence score and findings, and builds the adoption body. `--record`
@@ -155,7 +157,7 @@ again, never adopting a stale report.
 The clauses, the trivial/high-risk definitions, and the verdict line and exit codes are in
 [the review gate](../specs/ci/review-gate.md#the-gate); the script and waiter behavior is in its
 [Enforcement](../specs/ci/review-gate.md#enforcement). Run `scripts/devtool.sh pr-review-gate <n> [<sha>]`
-directly, or let `scripts/enqueue-pr.sh` call it as the preflight.
+directly, or let `scripts/devtool.sh enqueue-pr` call it as the preflight.
 
 ## Pre-push vs gate reviews
 
@@ -192,7 +194,7 @@ posted as the delegated record. Otherwise the gate asks for a review of the push
 
 Rounds inside `handle-pr-feedback` follow the hosted/delegated mix above. The gate decides whether the
 PR has enough: a delegated record at content is enough for an ordinary PR, while a high-risk PR also
-needs a hosted review at content; `enqueue-pr.sh` refuses the rest.
+needs a hosted review at content; `scripts/devtool.sh enqueue-pr` refuses the rest.
 
 ## Review rounds
 
@@ -224,7 +226,7 @@ request. Reply on each addressed thread with the commit or test that closes it a
 next round starts clean. An unresolved thread is clause 3 of the gate: a non-trivial PR is refused while
 one stands, so an addressed finding that is neither fixed nor deferred keeps the PR out of the queue. A
 `CHANGES_REQUESTED` can now only come from a human reviewer or another bot, and is cleared by an explicit
-approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
+approving review or a dismissal from someone authorized to dismiss it. `scripts/devtool.sh enqueue-pr` refuses an
 observed `CHANGES_REQUESTED`.
 
 **Reading CodeRabbit's status.** The review signal and the `pr-review-state` parsing of
@@ -251,7 +253,7 @@ fixes.
 `scripts/devtool.sh pr-review-state` snapshots the same state to a file for a briefing; its columns,
 `--attention`, `--mine`, `--search`, `--no-gate`, and the `checks` array are specified in
 [Enforcement](../specs/ci/review-gate.md#enforcement). Read `review_body` and `--attention` before reporting
-a round done. The `checks` array does not classify required versus advisory, so `scripts/enqueue-pr.sh`'s
+a round done. The `checks` array does not classify required versus advisory, so `scripts/devtool.sh enqueue-pr`'s
 `gh pr checks --required` read is the authoritative merge preflight. Required-check settlement does not
 cover the advisory `codecov/patch` result or the mutation sweep; inspect both for the head as
 `handle-pr-feedback` describes. Wait for mergeability with

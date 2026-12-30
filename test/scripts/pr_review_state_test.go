@@ -96,7 +96,7 @@ func TestPrReviewState(t *testing.T) {
 		assertContains(t, "table header", result.Stdout, "CHECKS")
 		assertContains(t, "table", result.Stdout, "ok=7/8 fail=hermetic")
 		assertContains(t, "table footer", result.Stdout, "the full statusCheckRollup set")
-		assertContains(t, "table footer", result.Stdout, "scripts/enqueue-pr.sh is the merge preflight")
+		assertContains(t, "table footer", result.Stdout, "scripts/devtool.sh enqueue-pr is the merge preflight")
 		assertNotContains(t, "table", result.Stdout, "KNOWN_CHECKS")
 		assertNotContains(t, "table", result.Stdout, "ADVISORY_CHECKS")
 	})
