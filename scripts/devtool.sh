@@ -43,8 +43,10 @@ forward_signal() {
 	# The child can report ready before child_pid=$! captures its pid; defer
 	# forwarding until the launch path has assigned it.
 	if [ -z "$child_pid" ] && [ "$launching_child" = 1 ]; then
-		deferred_signal_status=$exit_status
-		deferred_signal_name=$signal_name
+		if [ -z "$deferred_signal_name" ]; then
+			deferred_signal_status=$exit_status
+			deferred_signal_name=$signal_name
+		fi
 		return 0
 	fi
 	if [ -n "$child_pid" ]; then

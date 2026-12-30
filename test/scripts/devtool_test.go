@@ -387,6 +387,49 @@ trap inject_signal DEBUG
 	}
 }
 
+// TestDevtoolLauncherKeepsFirstDeferredSignalBeforePIDCapture pins that a
+// second signal arriving before child_pid=$! does not replace the first
+// deferred signal forwarded to the child.
+func TestDevtoolLauncherKeepsFirstDeferredSignalBeforePIDCapture(t *testing.T) {
+	t.Parallel()
+	bashEnvPath := filepath.Join(t.TempDir(), "inject-signal.sh")
+	bashEnv := `inject_signal() {
+	case "${BASH_COMMAND:-}" in
+	'child_pid=$!')
+		trap - DEBUG
+		attempts=0
+		while [ ! -f "$LAUNCHER_TEST_STARTED" ] && [ "$attempts" -lt 500 ]; do
+			sleep 0.01
+			attempts=$((attempts + 1))
+		done
+		forward_signal 143 TERM
+		forward_signal 129 HUP
+		;;
+	esac
+}
+trap inject_signal DEBUG
+`
+	if err := os.WriteFile(bashEnvPath, []byte(bashEnv), 0o600); err != nil {
+		t.Fatalf("write bash env: %v", err)
+	}
+	fixture := newLauncherSignalFixture(
+		t,
+		[]string{"wait-for-review", "42", strings.Repeat("a", 40)},
+		map[string]string{"BASH_ENV": bashEnvPath},
+	)
+	waited := startLauncherCommand(t, fixture.command)
+	if status := waited.wait(t, 5*time.Second); status != 143 {
+		t.Fatalf("launcher exit status = %d, want 143", status)
+	}
+	data, err := os.ReadFile(fixture.signaled)
+	if err != nil {
+		t.Fatalf("read child signal marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "term" {
+		t.Fatalf("child received %q, want term", got)
+	}
+}
+
 // TestDevtoolLauncherStopsForegroundCommandOnCtrlC pins that a non-cancellation
 // command keeps normal foreground Ctrl+C delivery, stopping the launcher and
 // its git subprocess instead of leaving the child blocking on ignored SIGINT.
