@@ -240,11 +240,7 @@ func (r *sweepRun) checkAllowance() (sweepAllowanceOutcome, int) {
 	case 3:
 		return r.spentAllowance(allowanceOut.String())
 	default:
-		reason := firstLine(allowanceErr.String())
-		if reason == "" {
-			reason = fmt.Sprintf("CodeRabbit allowance check failed (exit %d)", status)
-		}
-		return sweepAllowanceWait, r.fail(reason)
+		return sweepAllowanceWait, r.fail(firstLine(allowanceErr.String()))
 	}
 }
 

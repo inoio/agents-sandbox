@@ -618,6 +618,51 @@ func TestRequestCoderabbitReviewContinuous(t *testing.T) {
 		}
 		h.assertNoWrites()
 	})
+
+	t.Run("continuous does not retrigger after a review lands at head", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.sleeper.stopOnCall = 2
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.fake.onCall = func(args []string) {
+			if len(args) > 1 && args[0] == "pr" && args[1] == "edit" {
+				h.fake.reviews[42] = []gh.Review{
+					sweepReview("coderabbitai[bot]", "findings", "COMMENTED", "head42"),
+				}
+			}
+		}
+
+		status := h.run(RequestReviewOptions{Continuous: true, SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stdout.String(), "12:05:00 "+sweepNothingNoCandidate) {
+			t.Errorf("stdout = %q, want the nothing line on the second pass", h.stdout.String())
+		}
+		h.assertWrites("pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("continuous exits on a read failure without sleeping or retrying", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.sleeper.stopOnCall = 1
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "pr list --state open",
+			err:     &gh.CommandError{Stderr: "HTTP 502: Bad Gateway\n", ExitCode: 1},
+		})
+
+		status := h.run(RequestReviewOptions{Continuous: true, SettleWindow: 900 * time.Second})
+
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr: %s", status, h.stderr.String())
+		}
+		if !strings.Contains(h.stderr.String(), "could not list open PRs") {
+			t.Errorf("stderr = %q, want the list failure", h.stderr.String())
+		}
+		if len(h.sleeper.delays) != 0 {
+			t.Errorf("sleeps = %v, want none", h.sleeper.delays)
+		}
+		h.assertNoWrites()
+	})
 }
 
 func TestRequestCoderabbitReviewAllowance(t *testing.T) {
