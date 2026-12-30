@@ -55,10 +55,17 @@ call site:
 | Value class | Source | Notes |
 | --- | --- | --- |
 | Agent profiles | registered agent profile names (`agent.Names()`) | `stop`/`kill` also accept removed profile names that can still own a legacy VM |
-| Sandbox names | local read-only sandbox listing | never creates or starts a sandbox; includes task sandboxes only where the command accepts them (`sandbox inspect`, `sandbox remove --force`) |
-| Project targets | the project slugs and `<slug>-<agent>` keys the purge engine accepts | excludes the implicit current-checkout default |
-| Volume names | local read-only managed-volume listing | matches the names `volume inspect`/`remove`/ops accept |
-| Image references | private-home catalog read-only listing | only launcher-owned runner image references; scoped to the private microsandbox home, not the process-global `MSB_HOME` |
+| Sandbox names | private-home catalog read-only listing | never creates or starts a sandbox; includes task sandboxes only where the command accepts them (`sandbox inspect`, `sandbox remove --force`) |
+| Project targets | the project slugs and `<slug>-<agent>` keys the purge engine accepts | excludes the implicit current-checkout default; runtime artifacts are read from the private-home catalog |
+| Volume names | private-home catalog read-only listing | matches the names `volume inspect`/`remove`/ops accept |
+| Image references | private-home catalog read-only listing | only launcher-owned runner image references |
+
+Every catalog-backed listing is scoped to the private microsandbox home, not the
+process-global `MSB_HOME`, and opens the SQLite catalog through a read-only VFS
+that creates no database, WAL, shared-memory, or migration-lock files. A live
+WAL is read with in-memory shared memory so uncheckpointed entries remain
+visible; if the read-only constraint prevents reading the catalog, completion
+returns no candidates.
 
 Multi-value flags and variadic positionals do not suggest a candidate already
 present for the same flag or argument list.
@@ -131,7 +138,10 @@ present for the same flag or argument list.
 - A failing backing listing yields no candidates and a successful exit.
 - An empty cache returns no candidates from dynamic completers and writes no
   library files into the private home.
-- Image completion reads the private home catalog, not a different default
+- With a cached library present and no catalog, sandbox, volume, project-target,
+  and image completion return successfully without creating the catalog database,
+  WAL, shared-memory, or migration-lock files.
+- Catalog completion reads a seeded private-home catalog, not a different default
   microsandbox home, and creates no SQLite sidecar files.
 - Rendered `completion bash` and `completion zsh` output is covered, and the
   existing `cli_*_test.go` suite still passes.

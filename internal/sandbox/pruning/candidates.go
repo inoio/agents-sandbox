@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 )
 
@@ -61,6 +63,31 @@ func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, e
 	})
 }
 
+// EnumerateCandidatesReadOnly is EnumerateCandidates using the private
+// microsandbox catalog read-only for volumes, runner images, and sandboxes. It
+// loads no SDK and creates no SQLite sidecar files, backing read-only callers
+// such as shell completion.
+func EnumerateCandidatesReadOnly(ctx context.Context, age time.Duration) ([]Candidate, error) {
+	return enumerateCandidatesWithSources(
+		ctx,
+		age,
+		enumerateVolumeCandidatesReadOnly,
+		func(builderFor func(string) *candidateBuilder) error {
+			images, err := image.ListImagesReadOnly(ctx)
+			if err != nil {
+				return err
+			}
+			references := make([]string, 0, len(images))
+			for _, item := range images {
+				references = append(references, item.Reference)
+			}
+			enumerateImageReferences(references, builderFor)
+			return nil
+		},
+		enumerateSandboxCandidatesReadOnly,
+	)
+}
+
 // EnumerateCandidatesFromImages is EnumerateCandidates with the runner-image
 // source supplied by the caller instead of listed through the runtime SDK. The
 // supplied references contribute candidate identity only; their activity stays
@@ -81,6 +108,22 @@ func enumerateCandidates(
 	ctx context.Context,
 	age time.Duration,
 	enumerateImages func(func(string) *candidateBuilder) error,
+) ([]Candidate, error) {
+	return enumerateCandidatesWithSources(
+		ctx,
+		age,
+		enumerateVolumeCandidates,
+		enumerateImages,
+		enumerateSandboxCandidates,
+	)
+}
+
+func enumerateCandidatesWithSources(
+	ctx context.Context,
+	age time.Duration,
+	enumerateVolumes func(context.Context, *volume.VolumeOwnership, func(string) *candidateBuilder) error,
+	enumerateImages func(func(string) *candidateBuilder) error,
+	enumerateSandboxes func(context.Context, time.Duration, func(string) *candidateBuilder) error,
 ) ([]Candidate, error) {
 	builders := map[string]*candidateBuilder{}
 	builderFor := func(slug string) *candidateBuilder {
@@ -105,13 +148,13 @@ func enumerateCandidates(
 	}
 	ownership := volume.NewVolumeOwnership(references, root)
 	claims := volume.AdoptionClaims(root)
-	if err := enumerateVolumeCandidates(ctx, ownership, builderFor); err != nil {
+	if err := enumerateVolumes(ctx, ownership, builderFor); err != nil {
 		return nil, err
 	}
 	if err := enumerateImages(builderFor); err != nil {
 		return nil, err
 	}
-	if err := enumerateSandboxCandidates(ctx, age, builderFor); err != nil {
+	if err := enumerateSandboxes(ctx, age, builderFor); err != nil {
 		return nil, err
 	}
 	enumerateAdoptionClaims(claims, builderFor)
@@ -201,27 +244,50 @@ func enumerateVolumeCandidates(
 		return err
 	}
 	for _, handle := range handles {
-		name := handle.Name()
-		keys := ownership.AttributionKeys(name)
-		if len(keys) == 0 {
-			if len(ownership.OwnersOf(name)) > 0 {
-				// Owned, but by a malformed or checkout-less claim with no
-				// attributable key: it credits no candidate.
-				continue
-			}
-			artifact := naming.ParseHomeVolumeName(name)
-			if artifact.Slug == "" {
-				continue
-			}
-			keys = []state.Key{{Slug: artifact.Slug, Agent: artifact.Agent}}
-		}
-		for _, key := range keys {
-			builder := builderFor(key.Slug)
-			builder.keys[key] = struct{}{}
-			builder.noteActivity(handle.CreatedAt())
-		}
+		noteVolumeCandidate(handle.Name(), handle.CreatedAt(), ownership, builderFor)
 	}
 	return nil
+}
+
+func enumerateVolumeCandidatesReadOnly(
+	ctx context.Context,
+	ownership *volume.VolumeOwnership,
+	builderFor func(string) *candidateBuilder,
+) error {
+	volumes, err := volume.ListVolumesReadOnly(ctx)
+	if err != nil {
+		return err
+	}
+	for _, item := range volumes {
+		noteVolumeCandidate(item.Name, item.CreatedAt, ownership, builderFor)
+	}
+	return nil
+}
+
+func noteVolumeCandidate(
+	name string,
+	createdAt time.Time,
+	ownership *volume.VolumeOwnership,
+	builderFor func(string) *candidateBuilder,
+) {
+	keys := ownership.AttributionKeys(name)
+	if len(keys) == 0 {
+		if len(ownership.OwnersOf(name)) > 0 {
+			// Owned, but by a malformed or checkout-less claim with no
+			// attributable key: it credits no candidate.
+			return
+		}
+		artifact := naming.ParseHomeVolumeName(name)
+		if artifact.Slug == "" {
+			return
+		}
+		keys = []state.Key{{Slug: artifact.Slug, Agent: artifact.Agent}}
+	}
+	for _, key := range keys {
+		builder := builderFor(key.Slug)
+		builder.keys[key] = struct{}{}
+		builder.noteActivity(createdAt)
+	}
 }
 
 // enumerateImageCandidates adds the parsed slug and agent of every launcher
@@ -291,27 +357,53 @@ func enumerateSandboxCandidates(
 	}
 	for _, handle := range handles {
 		labels, _ := sandboxLabels(handle)
-		if !naming.IsLauncherSandbox(handle.Name(), labels) {
-			continue
-		}
-		identity := naming.SandboxIdentity(handle.Name(), labels)
-		if identity.Slug == "" {
-			continue
-		}
-		builder := builderFor(identity.Slug)
-		builder.keys[state.Key{Slug: identity.Slug, Agent: identity.Agent}] = struct{}{}
-		if identity.Task {
-			if !msb.IsSandboxInactive(handle.Status()) {
-				builder.hasRunningTask = true
-			}
-			continue
-		}
-		builder.noteActivity(handle.UpdatedAt())
-		if !prunable(handle, age) {
-			builder.hasKeptSandbox = true
-		}
+		noteSandboxCandidate(handle.Name(), labels, handle.Status(), handle.UpdatedAt(), age, builderFor)
 	}
 	return nil
+}
+
+func enumerateSandboxCandidatesReadOnly(
+	ctx context.Context,
+	age time.Duration,
+	builderFor func(string) *candidateBuilder,
+) error {
+	sandboxes, err := vm.ListSandboxesReadOnly(ctx, vm.ListOption{IncludeTasks: true})
+	if err != nil {
+		return err
+	}
+	for _, item := range sandboxes {
+		noteSandboxCandidate(item.Name, item.Labels, item.Status, item.UpdatedAt, age, builderFor)
+	}
+	return nil
+}
+
+func noteSandboxCandidate(
+	name string,
+	labels map[string]string,
+	status msb.SandboxStatus,
+	updatedAt time.Time,
+	age time.Duration,
+	builderFor func(string) *candidateBuilder,
+) {
+	if !naming.IsLauncherSandbox(name, labels) {
+		return
+	}
+	identity := naming.SandboxIdentity(name, labels)
+	if identity.Slug == "" {
+		return
+	}
+	builder := builderFor(identity.Slug)
+	builder.keys[state.Key{Slug: identity.Slug, Agent: identity.Agent}] = struct{}{}
+	if identity.Task {
+		if !msb.IsSandboxInactive(status) {
+			builder.hasRunningTask = true
+		}
+		return
+	}
+	builder.noteActivity(updatedAt)
+	if !prunableAt(status, updatedAt, age) {
+		builder.hasKeptSandbox = true
+	}
 }
 
 // enumerateAdoptionClaims adds the owning checkout of every root-state adoption

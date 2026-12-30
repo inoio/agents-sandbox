@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/catalog"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
@@ -300,11 +302,23 @@ func TestListImagesReadOnlyWithoutWALCreatesNoSidecarFiles(t *testing.T) {
 func TestListImagesReadOnlyRejectsUnreadableCatalog(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	databasePath := filepath.Join(runtime.PrivateHome(), "db", "msb.db")
+	openCalls := 0
+	swapImageSeam(t, &openCatalogDatabase, func(path string) (*catalog.Database, error) {
+		openCalls++
+		return catalog.OpenReadOnly(path)
+	})
 	if err := os.MkdirAll(databasePath, 0o700); err != nil {
 		t.Fatalf("create catalog directory at file path: %v", err)
 	}
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	_, err := ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want error for non-regular catalog")
+	}
+	if !strings.Contains(err.Error(), "is not a regular file") {
+		t.Errorf("ListImagesReadOnly() error = %v, want non-regular catalog error", err)
+	}
+	if openCalls != 0 {
+		t.Errorf("openCatalogDatabase called %d times for non-regular catalog, want 0", openCalls)
 	}
 	if err := os.Remove(databasePath); err != nil {
 		t.Fatalf("remove directory: %v", err)
@@ -314,8 +328,15 @@ func TestListImagesReadOnlyRejectsUnreadableCatalog(t *testing.T) {
 	if err := os.Symlink(databasePath, databasePath); err != nil {
 		t.Fatalf("create symlink loop: %v", err)
 	}
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	_, err = ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want error for unreadable catalog stat")
+	}
+	if _, ok := errors.AsType[*os.PathError](err); !ok {
+		t.Errorf("ListImagesReadOnly() error = %v, want wrapped stat error", err)
+	}
+	if openCalls != 0 {
+		t.Errorf("openCatalogDatabase called %d times for unreadable catalog, want 0", openCalls)
 	}
 	if err := os.Remove(databasePath); err != nil {
 		t.Fatalf("remove symlink loop: %v", err)
@@ -324,19 +345,31 @@ func TestListImagesReadOnlyRejectsUnreadableCatalog(t *testing.T) {
 	if err := os.WriteFile(databasePath, []byte("not a database"), 0o600); err != nil {
 		t.Fatalf("write corrupt catalog: %v", err)
 	}
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	_, err = ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want error for corrupt catalog")
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListImagesReadOnly() error = %v, want wrapped query failure cause", err)
+	}
+	if openCalls != 1 {
+		t.Errorf("openCatalogDatabase called %d times, want 1", openCalls)
 	}
 }
 
 func TestListImagesReadOnlyOpenFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	seedImageCatalog(t, nil)
-	swapImageSeam(t, &openCatalogDatabase, func(string) (*sql.DB, error) {
-		return nil, errors.New("open failed")
+	openErr := errors.New("open failed")
+	swapImageSeam(t, &openCatalogDatabase, func(string) (*catalog.Database, error) {
+		return nil, openErr
 	})
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	_, err := ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want open failure")
+	}
+	if !errors.Is(err, openErr) {
+		t.Errorf("ListImagesReadOnly() error = %v, want wrapped %v", err, openErr)
 	}
 }
 
@@ -359,21 +392,37 @@ func TestListImagesReadOnlyScanFailure(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close seeded catalog: %v", err)
 	}
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	_, err = ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want scan failure")
 	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListImagesReadOnly() error = %v, want wrapped scan failure cause", err)
+	}
 }
+
+var registerRowErrorDriver sync.Once
 
 func TestListImagesReadOnlyRowIterationFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	seedImageCatalog(t, nil)
-	driverName := "image-row-error-" + t.Name()
-	sql.Register(driverName, rowErrorDriver{})
-	swapImageSeam(t, &openCatalogDatabase, func(string) (*sql.DB, error) {
-		return sql.Open(driverName, "")
+	const driverName = "image-row-error"
+	registerRowErrorDriver.Do(func() {
+		sql.Register(driverName, rowErrorDriver{})
 	})
-	if _, err := ListImagesReadOnly(context.Background()); err == nil {
+	swapImageSeam(t, &openCatalogDatabase, func(string) (*catalog.Database, error) {
+		db, err := sql.Open(driverName, "")
+		if err != nil {
+			return nil, err
+		}
+		return &catalog.Database{DB: db}, nil
+	})
+	_, err := ListImagesReadOnly(context.Background())
+	if err == nil {
 		t.Fatal("ListImagesReadOnly() error = nil, want row iteration failure")
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("ListImagesReadOnly() error = %v, want wrapped row iteration cause", err)
 	}
 }
 

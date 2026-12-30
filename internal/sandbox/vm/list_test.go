@@ -2,12 +2,18 @@ package vm
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -189,3 +195,158 @@ func TestListSandboxesWrapsListError(t *testing.T) {
 }
 
 func intPtr(n uint32) *uint32 { return new(n) }
+
+type readOnlySandboxSeed struct {
+	name, status string
+	labels       map[string]string
+}
+
+func seedSandboxCatalog(t *testing.T, sandboxes []readOnlySandboxSeed) string {
+	t.Helper()
+	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		t.Fatalf("create catalog directory: %v", err)
+	}
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatalf("open seeded catalog: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, statement := range []string{
+		`CREATE TABLE sandbox (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			config TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE sandbox_labels (
+			sandbox_id INTEGER NOT NULL,
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			PRIMARY KEY (sandbox_id, key)
+		)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("create catalog table: %v", err)
+		}
+	}
+	for _, sandbox := range sandboxes {
+		result, err := db.Exec(
+			`INSERT INTO sandbox (name, config, status, created_at, updated_at)
+			 VALUES (?, '{}', ?, '2026-12-01 00:00:00', '2026-12-02 03:04:05')`,
+			sandbox.name,
+			sandbox.status,
+		)
+		if err != nil {
+			t.Fatalf("insert sandbox %q: %v", sandbox.name, err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("sandbox id: %v", err)
+		}
+		for key, value := range sandbox.labels {
+			if _, err := db.Exec(
+				`INSERT INTO sandbox_labels (sandbox_id, key, value) VALUES (?, ?, ?)`,
+				id,
+				key,
+				value,
+			); err != nil {
+				t.Fatalf("insert sandbox label: %v", err)
+			}
+		}
+	}
+	return databasePath
+}
+
+func TestListSandboxesReadOnlyMissingCatalogIsEmpty(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	result, err := ListSandboxesReadOnly(context.Background(), ListOption{})
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly() error = %v", err)
+	}
+	if result != nil {
+		t.Errorf("ListSandboxesReadOnly() = %+v, want nil", result)
+	}
+}
+
+func TestListSandboxesReadOnlyReadsPrivateCatalog(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	projectName := "agents-sandbox-vm-proj-1mjusbm3wikhb0"
+	taskName := "agents-sandbox-task-proj-1mjusbm3wikhb0-opencode-1729"
+	seedSandboxCatalog(t, []readOnlySandboxSeed{
+		{
+			name:   projectName,
+			status: "Running",
+			labels: map[string]string{
+				naming.LabelType:  naming.SandboxTypeProject,
+				naming.LabelSlug:  "proj-1mjusbm3wikhb0",
+				naming.LabelAgent: "opencode",
+			},
+		},
+		{
+			name:   taskName,
+			status: "Stopped",
+			labels: map[string]string{
+				naming.LabelType:  naming.SandboxTypeTask,
+				naming.LabelSlug:  "proj-1mjusbm3wikhb0",
+				naming.LabelAgent: "opencode",
+			},
+		},
+	})
+
+	infos, err := ListSandboxesReadOnly(context.Background(), ListOption{})
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly() error = %v", err)
+	}
+	if len(infos) != 1 || infos[0].Name != projectName {
+		t.Fatalf("default listing = %+v, want only the project VM", infos)
+	}
+	info := infos[0]
+	if info.Status != msb.SandboxStatusRunning {
+		t.Errorf("Status = %q, want running", info.Status)
+	}
+	if info.Labels[naming.LabelSlug] != "proj-1mjusbm3wikhb0" {
+		t.Errorf("Labels = %+v, want catalog labels", info.Labels)
+	}
+	if got := info.CreatedAt.Format("2006-01-02 15:04:05"); got != "2026-12-01 00:00:00" {
+		t.Errorf("CreatedAt = %q, want catalog timestamp", got)
+	}
+	if got := info.UpdatedAt.Format("2006-01-02 15:04:05"); got != "2026-12-02 03:04:05" {
+		t.Errorf("UpdatedAt = %q, want catalog timestamp", got)
+	}
+
+	withTasks, err := ListSandboxesReadOnly(context.Background(), ListOption{IncludeTasks: true})
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly(IncludeTasks) error = %v", err)
+	}
+	var names []string
+	for _, item := range withTasks {
+		names = append(names, item.Name)
+	}
+	slices.Sort(names)
+	want := []string{projectName, taskName}
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("include-tasks names = %v, want %v", names, want)
+	}
+
+	limited, err := ListSandboxesReadOnly(context.Background(), ListOption{Limit: intPtr(1)})
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly(Limit) error = %v", err)
+	}
+	if len(limited) != 1 {
+		t.Errorf("limited listing = %+v, want one entry", limited)
+	}
+	filtered, err := ListSandboxesReadOnly(
+		context.Background(),
+		ListOption{RunningOnly: true, Labels: map[string]string{naming.LabelAgent: "opencode"}},
+	)
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly(filter) error = %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].Name != projectName {
+		t.Errorf("filtered listing = %+v, want only the running project VM", filtered)
+	}
+}

@@ -19,14 +19,17 @@ import (
 // candidates and an error, which the real adapters normalize to nil, so the
 // best-effort error branches are observable.
 var (
-	listCompletionSandboxes                 = sandbox.ListSandboxes
-	listCompletionVolumes                   = volume.ListVolumes
-	listCompletionImages                    = completionImages
-	listCompletionReadOnlyImages            = image.ListImagesReadOnly
-	listCompletionProjectTargets            = completionProjectTargets
-	enumerateCompletionCandidatesFromImages = pruning.EnumerateCandidatesFromImages
-	completionSDKReady                      = func() bool {
-		return !msb.IsRealClient() || msb.LoadCachedFFILibrary()
+	listCompletionSandboxes               = sandbox.ListSandboxes
+	listCompletionVolumes                 = volume.ListVolumes
+	listCompletionImages                  = completionImages
+	listCompletionReadOnlyImages          = image.ListImagesReadOnly
+	listCompletionReadOnlySandboxes       = sandbox.ListSandboxesReadOnly
+	listCompletionReadOnlyVolumes         = volume.ListVolumesReadOnly
+	listCompletionProjectTargets          = completionProjectTargets
+	enumerateCompletionCandidatesReadOnly = pruning.EnumerateCandidatesReadOnly
+	loadCompletionFFILibrary              = msb.LoadCachedFFILibrary
+	completionSDKReady                    = func() bool {
+		return !msb.IsRealClient() || loadCompletionFFILibrary()
 	}
 )
 
@@ -42,16 +45,25 @@ func completionProjectTargets(ctx context.Context) ([]pruning.Candidate, error) 
 		// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="completion reads only candidate slugs and keys, while the age only affects retirement liveness fields it never emits"
 		return pruning.EnumerateCandidates(ctx, 0)
 	}
-	images, err := listCompletionReadOnlyImages(ctx)
-	if err != nil {
-		return nil, err
-	}
-	references := make([]string, 0, len(images))
-	for _, item := range images {
-		references = append(references, item.Reference)
-	}
 	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="completion reads only candidate slugs and keys, while the age only affects retirement liveness fields it never emits"
-	return enumerateCompletionCandidatesFromImages(ctx, 0, references)
+	return enumerateCompletionCandidatesReadOnly(ctx, 0)
+}
+
+func completionSandboxes(
+	ctx context.Context,
+	opt sandbox.ListOption,
+) ([]sandbox.Info, error) {
+	if msb.IsRealClient() {
+		return listCompletionReadOnlySandboxes(ctx, opt)
+	}
+	return listCompletionSandboxes(ctx, opt)
+}
+
+func completionVolumes(ctx context.Context) ([]volume.VolumeInfo, error) {
+	if msb.IsRealClient() {
+		return listCompletionReadOnlyVolumes(ctx)
+	}
+	return listCompletionVolumes(ctx)
 }
 
 func isCompletionCommand(cmd *cobra.Command) bool {
@@ -90,7 +102,7 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 			if cmd.Name() == cmdStop || cmd.Name() == cmdKill {
 				completer = completeLifecycleAgentProfiles
 			}
-			registerFlagCompletion(cmd, flagAgent, completer)
+			registerFlagCompletion(cmd, flagAgent, completeFlagIgnoringArgs(completer))
 		}
 		switch commandPath(cmd) {
 		case "config agent":
@@ -128,6 +140,15 @@ func registerCompletionFunctions(rootCmd *cobra.Command) {
 
 func registerFlagCompletion(cmd *cobra.Command, flagName string, fn cobra.CompletionFunc) {
 	_ = cmd.RegisterFlagCompletionFunc(flagName, fn)
+}
+
+// completeFlagIgnoringArgs drops the command's positional arguments before
+// delegating, so flag values are not mistaken for already-selected positionals
+// with the same name.
+func completeFlagIgnoringArgs(fn cobra.CompletionFunc) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return fn(cmd, nil, toComplete)
+	}
 }
 
 func completeSingle(fn cobra.CompletionFunc) cobra.CompletionFunc {
@@ -171,7 +192,7 @@ func completeSandboxNames(includeTasks bool) cobra.CompletionFunc {
 		if !completionSDKReady() {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
-		sandboxes, err := listCompletionSandboxes(
+		sandboxes, err := completionSandboxes(
 			completionContext(cmd),
 			sandbox.ListOption{IncludeTasks: includeTasks},
 		)
@@ -194,7 +215,7 @@ func completeVolumeNames(
 	if !completionSDKReady() {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	volumes, err := listCompletionVolumes(completionContext(cmd))
+	volumes, err := completionVolumes(completionContext(cmd))
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

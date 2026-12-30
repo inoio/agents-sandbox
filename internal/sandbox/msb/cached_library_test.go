@@ -82,6 +82,31 @@ func TestLoadCachedFFILibraryPropagatesLoadFailure(t *testing.T) {
 	}
 }
 
+func TestLoadCachedFFILibraryRejectsNonRegularCachePath(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := filepath.Join(
+		configpaths.MSBHome(),
+		"lib",
+		"v"+msbSdk.SDKVersion(),
+		ffiLibraryFilename(),
+	)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatalf("create directory at cached library path: %v", err)
+	}
+	called := false
+	swapSeam(t, &loadFullNative, func(string) error {
+		called = true
+		return nil
+	})
+
+	if LoadCachedFFILibrary() {
+		t.Fatal("LoadCachedFFILibrary() = true, want false for a non-regular cache path")
+	}
+	if called {
+		t.Error("loadFullNative was called for a non-regular cache path")
+	}
+}
+
 func TestFFILibraryFilenamePerPlatform(t *testing.T) {
 	tests := []struct {
 		goos string

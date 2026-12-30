@@ -852,9 +852,10 @@ func TestEnumerateCandidatesFromImagesUsesSuppliedReferences(t *testing.T) {
 	runnerRef := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
 
 	candidates, err := EnumerateCandidatesFromImages(context.Background(), 0, []string{
-		runnerRef,
 		"docker.io/library/foreign:1",
 		"manualimage:latest",
+		runnerRef,
+		"ghcr.io/acme/app:v2",
 	})
 	if err != nil {
 		t.Fatalf("EnumerateCandidatesFromImages: %v", err)

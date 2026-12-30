@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goRuntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -297,6 +298,23 @@ func TestCompletionAgentProfiles(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("flag completion ignores matching positional arguments", func(t *testing.T) {
+		for _, test := range []struct {
+			args []string
+			want []string
+		}{
+			{args: []string{"config", "provision", "pi", "--agent", ""}, want: agent.Names()},
+			{args: []string{"config", "agent", "pi", "--agent", ""}, want: agent.Names()},
+			{args: []string{"stop", "opencode", "--agent", ""}, want: agent.LifecycleNames()},
+		} {
+			candidates, directive := runCompletion(t, test.args...)
+			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		}
+	})
 }
 
 func TestCompletionDynamicObjectNames(t *testing.T) {
@@ -483,6 +501,11 @@ func TestCompletionPathValues(t *testing.T) {
 			directive: cobra.ShellCompDirectiveNoFileComp,
 		},
 		{
+			name:      "copy third operand after vm source suppresses host files",
+			args:      []string{"copy", "vm:/inside/sandbox", "existing-host-path", ""},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
 			name:      "sandbox compact disk",
 			args:      []string{"sandbox", "compact", "--disk", ""},
 			want:      []string{"/"},
@@ -506,6 +529,11 @@ func TestCompletionPathValues(t *testing.T) {
 		{
 			name:      "sandbox copy vm prefix suppresses host files",
 			args:      []string{"sandbox", "copy", "vm:"},
+			directive: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:      "sandbox copy third operand after vm source suppresses host files",
+			args:      []string{"sandbox", "copy", "vm:/inside/sandbox", "existing-host-path", ""},
 			directive: cobra.ShellCompDirectiveNoFileComp,
 		},
 	}
@@ -752,23 +780,40 @@ func TestCompletionListingErrorBranchesDropPartialCandidates(t *testing.T) {
 	}
 }
 
-func TestCompletionRealProjectTargetsUseReadOnlyImageReferences(t *testing.T) {
+func TestCompletionMockProjectTargetsUseRuntimeListing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	volumeName := homeVolumeNameFor(purgeTestSlug)
+	mock := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{homeVol(volumeName)},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	candidates, directive := runCompletion(t, "prune", "--purge=")
+	assertCompletions(t, candidates, purgeTestSlug, purgeTestSlug+"-"+purgeTestAgent)
+	if directive != cobra.ShellCompDirectiveNoFileComp {
+		t.Errorf("directive = %v, want NoFileComp", directive)
+	}
+}
+
+func TestCompletionRealProjectTargetsUseReadOnlyCatalog(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &completionSDKReady, func() bool { return true })
-	ref := purgeTestSlug + ":" + purgeTestAgent + "-latest"
-	swapCompletionSeam(t, &listCompletionReadOnlyImages, func(context.Context) ([]image.Info, error) {
-		return []image.Info{{Reference: ref}}, nil
-	})
-	var gotReferences []string
+	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
+	enumerationCalled := false
 	swapCompletionSeam(
 		t,
-		&enumerateCompletionCandidatesFromImages,
-		func(_ context.Context, _ time.Duration, references []string) ([]pruning.Candidate, error) {
-			gotReferences = references
-			return []pruning.Candidate{{Slug: purgeTestSlug}}, nil
+		&enumerateCompletionCandidatesReadOnly,
+		func(_ context.Context, age time.Duration) ([]pruning.Candidate, error) {
+			enumerationCalled = true
+			if age != 0 {
+				t.Errorf("age = %v, want 0", age)
+			}
+			return []pruning.Candidate{{
+				Slug: purgeTestSlug,
+				Keys: []state.Key{{Slug: purgeTestSlug, Agent: purgeTestAgent}},
+			}}, nil
 		},
 	)
 
@@ -777,31 +822,26 @@ func TestCompletionRealProjectTargetsUseReadOnlyImageReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	assertCompletions(t, candidates, purgeTestSlug)
+	assertCompletions(t, candidates, purgeTestSlug, purgeTestSlug+"-"+purgeTestAgent)
 	if directive != cobra.ShellCompDirectiveNoFileComp {
 		t.Errorf("directive = %v, want NoFileComp", directive)
 	}
-	if !slices.Equal(gotReferences, []string{ref}) {
-		t.Errorf("enumerated image references = %v, want [%s]", gotReferences, ref)
+	if !enumerationCalled {
+		t.Error("read-only project-target enumeration was not called")
 	}
 }
 
-func TestCompletionRealProjectTargetsImageErrorDropsCandidates(t *testing.T) {
+func TestCompletionRealProjectTargetsErrorDropsCandidates(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	originalGet := msb.Get
 	msb.Get = msb.RealClient
 	t.Cleanup(func() { msb.Get = originalGet })
-	swapCompletionSeam(t, &completionSDKReady, func() bool { return true })
-	swapCompletionSeam(t, &listCompletionReadOnlyImages, func(context.Context) ([]image.Info, error) {
-		return []image.Info{{Reference: purgeTestSlug + ":" + purgeTestAgent + "-latest"}}, errors.New("catalog failed")
-	})
-	enumerationCalled := false
+	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
 	swapCompletionSeam(
 		t,
-		&enumerateCompletionCandidatesFromImages,
-		func(context.Context, time.Duration, []string) ([]pruning.Candidate, error) {
-			enumerationCalled = true
-			return []pruning.Candidate{{Slug: purgeTestSlug}}, nil
+		&enumerateCompletionCandidatesReadOnly,
+		func(context.Context, time.Duration) ([]pruning.Candidate, error) {
+			return []pruning.Candidate{{Slug: purgeTestSlug}}, errors.New("catalog failed")
 		},
 	)
 
@@ -814,8 +854,25 @@ func TestCompletionRealProjectTargetsImageErrorDropsCandidates(t *testing.T) {
 	if directive != cobra.ShellCompDirectiveNoFileComp {
 		t.Errorf("directive = %v, want NoFileComp", directive)
 	}
-	if enumerationCalled {
-		t.Error("project-target enumeration ran after the read-only image listing failed")
+}
+
+func TestCompletionProjectTargetsPropagatesReadOnlyError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	originalGet := msb.Get
+	msb.Get = msb.RealClient
+	t.Cleanup(func() { msb.Get = originalGet })
+	sentinel := errors.New("catalog failed")
+	swapCompletionSeam(
+		t,
+		&enumerateCompletionCandidatesReadOnly,
+		func(context.Context, time.Duration) ([]pruning.Candidate, error) {
+			return nil, sentinel
+		},
+	)
+
+	_, err := completionProjectTargets(context.Background())
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("completionProjectTargets() error = %v, want wrapped %v", err, sentinel)
 	}
 }
 
@@ -889,6 +946,229 @@ func TestCompletionImageRefsUseOnlyPrivateHomeCache(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompletionWithCachedLibraryAndMissingCatalogCreatesNoCatalogFiles(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	privateHome := configpaths.MSBHome()
+	cachedPath := filepath.Join(
+		privateHome,
+		"lib",
+		"v"+msb.PinnedRuntimeVersion(),
+		cachedLibraryFilename(),
+	)
+	if err := os.MkdirAll(filepath.Dir(cachedPath), 0o700); err != nil {
+		t.Fatalf("create cached library directory: %v", err)
+	}
+	if err := os.WriteFile(cachedPath, []byte("cached"), 0o700); err != nil {
+		t.Fatalf("write cached library: %v", err)
+	}
+	originalGet := msb.Get
+	msb.Get = msb.RealClient
+	t.Cleanup(func() { msb.Get = originalGet })
+	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
+
+	for _, args := range [][]string{
+		{"sandbox", "inspect", ""},
+		{"volume", "inspect", ""},
+		{"prune", "--purge="},
+		{"image", "inspect", ""},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			candidates, directive, err := runCompletionWithUI(t, &ui, args...)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			assertCompletions(t, candidates)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+	for _, relative := range []string{
+		"db/msb.db",
+		"db/msb.db-wal",
+		"db/msb.db-shm",
+		"db/msb.db.migration.lock",
+	} {
+		if _, err := os.Stat(filepath.Join(privateHome, relative)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("completion created %s (stat error = %v), want not-exist", relative, err)
+		}
+	}
+}
+
+func cachedLibraryFilename() string {
+	switch goRuntime.GOOS {
+	case "darwin":
+		return "libmicrosandbox_go_ffi.dylib"
+	case "windows":
+		return "microsandbox_go_ffi.dll"
+	default:
+		return "libmicrosandbox_go_ffi.so"
+	}
+}
+
+func TestCompletionRealReadOnlyListsSeededCatalogWithoutSidecars(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	privateHome := configpaths.MSBHome()
+	seedReadOnlyCatalog(t, privateHome)
+	originalGet := msb.Get
+	msb.Get = msb.RealClient
+	t.Cleanup(func() { msb.Get = originalGet })
+	swapCompletionSeam(t, &loadCompletionFFILibrary, func() bool { return true })
+
+	projectName := "agents-sandbox-vm-" + purgeTestSlug
+	taskName := naming.TaskSandboxName(purgeTestSlug, purgeTestAgent, 1729000000000000000)
+	volumeName := homeVolumeNameFor(purgeTestSlug)
+	imageRef := purgeTestSlug + ":" + purgeTestAgent + "-latest"
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"sandbox inspect includes tasks", []string{"sandbox", "inspect", ""}, []string{projectName, taskName}},
+		{"sandbox compact excludes tasks", []string{"sandbox", "compact", ""}, []string{projectName}},
+		{"volume inspect reads catalog", []string{"volume", "inspect", ""}, []string{volumeName}},
+		{"image inspect reads catalog", []string{"image", "inspect", ""}, []string{imageRef}},
+		{
+			"project targets read catalog",
+			[]string{"prune", "--purge="},
+			[]string{purgeTestSlug, purgeTestSlug + "-" + purgeTestAgent},
+		},
+	}
+	dbDir := filepath.Join(privateHome, "db")
+	before := catalogFileNames(t, dbDir)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			candidates, directive, err := runCompletionWithUI(t, &ui, test.args...)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			assertCompletions(t, candidates, test.want...)
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Errorf("directive = %v, want NoFileComp", directive)
+			}
+		})
+	}
+	if after := catalogFileNames(t, dbDir); !slices.Equal(before, after) {
+		t.Errorf("catalog entries after completion = %v, want unchanged %v", after, before)
+	}
+}
+
+func seedReadOnlyCatalog(t *testing.T, home string) {
+	t.Helper()
+	databasePath := filepath.Join(home, "db", "msb.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		t.Fatalf("create catalog directory: %v", err)
+	}
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatalf("open seeded catalog: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	statements := []string{
+		`CREATE TABLE sandbox (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			config TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE sandbox_labels (
+			sandbox_id INTEGER NOT NULL,
+			key TEXT NOT NULL,
+			value TEXT NOT NULL,
+			PRIMARY KEY (sandbox_id, key)
+		)`,
+		`CREATE TABLE volume (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			quota_mib INTEGER,
+			capacity_bytes INTEGER,
+			created_at TEXT,
+			kind TEXT NOT NULL DEFAULT 'dir'
+		)`,
+		`CREATE TABLE image_ref (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			reference TEXT NOT NULL UNIQUE
+		)`,
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("create catalog table: %v", err)
+		}
+	}
+	projectName := "agents-sandbox-vm-" + purgeTestSlug
+	taskName := naming.TaskSandboxName(purgeTestSlug, purgeTestAgent, 1729000000000000000)
+	insertSandbox := func(name, status string, labels map[string]string) {
+		result, err := db.Exec(
+			`INSERT INTO sandbox (name, config, status, created_at, updated_at) VALUES (?, '{}', ?, ?, ?)`,
+			name,
+			status,
+			"2026-12-01 00:00:00",
+			"2026-12-01 00:00:00",
+		)
+		if err != nil {
+			t.Fatalf("insert sandbox %q: %v", name, err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("sandbox id: %v", err)
+		}
+		for key, value := range labels {
+			if _, err := db.Exec(
+				`INSERT INTO sandbox_labels (sandbox_id, key, value) VALUES (?, ?, ?)`,
+				id,
+				key,
+				value,
+			); err != nil {
+				t.Fatalf("insert sandbox label: %v", err)
+			}
+		}
+	}
+	insertSandbox(projectName, "Running", map[string]string{
+		naming.LabelType:  naming.SandboxTypeProject,
+		naming.LabelSlug:  purgeTestSlug,
+		naming.LabelAgent: purgeTestAgent,
+	})
+	insertSandbox(taskName, "Stopped", map[string]string{
+		naming.LabelType:  naming.SandboxTypeTask,
+		naming.LabelSlug:  purgeTestSlug,
+		naming.LabelAgent: purgeTestAgent,
+	})
+	if _, err := db.Exec(
+		`INSERT INTO volume (name, quota_mib, capacity_bytes, created_at, kind) VALUES (?, ?, ?, ?, ?)`,
+		homeVolumeNameFor(purgeTestSlug),
+		nil,
+		nil,
+		"2026-12-01 00:00:00",
+		"dir",
+	); err != nil {
+		t.Fatalf("insert volume: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO image_ref (reference) VALUES (?)`,
+		purgeTestSlug+":"+purgeTestAgent+"-latest",
+	); err != nil {
+		t.Fatalf("insert image ref: %v", err)
+	}
+}
+
+func catalogFileNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read catalog directory: %v", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+	return names
 }
 
 func seedImageCatalog(t *testing.T, home string, references []string) {

@@ -2,15 +2,13 @@ package image
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
-	_ "modernc.org/sqlite" // pure-Go sqlite driver, so a read-only catalog scan needs no CGO
-
+	"github.com/inoio/agents-sandbox/internal/sandbox/catalog"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
@@ -53,17 +51,15 @@ func ListImages(ctx context.Context) ([]Info, error) {
 
 // openCatalogDatabase opens the read-only SQLite catalog. It is a seam so a
 // test can drive the open-failure branch: sql.Open defers the connection.
-var openCatalogDatabase = func(dsn string) (*sql.DB, error) {
-	return sql.Open("sqlite", dsn)
-}
+var openCatalogDatabase = catalog.OpenReadOnly
 
 // ListImagesReadOnly lists the runner images recorded in the private
 // microsandbox home's catalog without loading the microsandbox SDK. It opens
-// the catalog read-only and never writes: when the home has no live WAL it
-// opens immutable, and when a WAL and its shared-memory file already exist it
-// allows SQLite to see the uncheckpointed entries without creating either file.
-// A missing catalog is an empty image list; any other read failure is returned
-// so the caller can fall back to no candidates.
+// the catalog through the read-only catalog VFS, which refuses to create
+// SQLite sidecars, and reads uncheckpointed WAL entries through in-memory
+// shared memory when a WAL is present. A missing catalog is an empty image
+// list; any other read failure is returned so the caller can fall back to no
+// candidates.
 func ListImagesReadOnly(ctx context.Context) ([]Info, error) {
 	databasePath := filepath.Join(runtime.PrivateHome(), "db", "msb.db")
 	info, err := os.Stat(databasePath)
@@ -76,13 +72,13 @@ func ListImagesReadOnly(ctx context.Context) ([]Info, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("private image catalog %s is not a regular file", databasePath)
 	}
-	db, err := openCatalogDatabase(privateCatalogDSN(databasePath))
+	database, err := openCatalogDatabase(databasePath)
 	if err != nil {
 		return nil, fmt.Errorf("open private image catalog: %w", err)
 	}
-	defer func() { _ = db.Close() }()
+	defer func() { _ = database.Close() }()
 
-	rows, err := db.QueryContext(ctx, `SELECT reference FROM image_ref ORDER BY reference`)
+	rows, err := database.DB.QueryContext(ctx, `SELECT reference FROM image_ref ORDER BY reference`)
 	if err != nil {
 		return nil, fmt.Errorf("query private image catalog: %w", err)
 	}
@@ -108,16 +104,4 @@ func ListImagesReadOnly(ctx context.Context) ([]Info, error) {
 		return nil, fmt.Errorf("read private image references: %w", err)
 	}
 	return result, nil
-}
-
-// privateCatalogDSN selects a read-only SQLite URI that creates no files. A
-// live WAL with its shared-memory file already present is read through SQLite's
-// normal read-only WAL path; otherwise immutable mode avoids creating one.
-func privateCatalogDSN(databasePath string) string {
-	_, walErr := os.Stat(databasePath + "-wal")
-	_, shmErr := os.Stat(databasePath + "-shm")
-	if walErr == nil && shmErr == nil {
-		return "file:" + databasePath + "?mode=ro"
-	}
-	return "file:" + databasePath + "?mode=ro&immutable=1"
 }
