@@ -255,8 +255,9 @@ The scoped inner-loop targets (`test-changed`, `coverage-patch-changed`, `compil
 `PKGS=<patterns>` on `test`/`test-uncached`/`test-race`/`coverage`/`coverage-junit`/`coverage-patch`/`compile-all`/
 `test-integration`) use the same flags as their full counterparts, so they reuse the gate's cache variants instead of
 building a separate path- or tag-dependent one. `test-integration` also accepts `TEST=<run-regexp>`, mirroring the
-`test-msb*` family. `coverage-patch-changed` runs only the changed Go packages; this matches patch coverage because
-Go's per-package profile measures each package's own tests (`specs/testing/test-coverage.md`).
+`test-msb*` family. The scoped targets select `./...` when the diff changes `go.mod`, `go.sum`, or `.golangci.yml`,
+or when the base cannot be resolved. `coverage-patch-changed` normally runs only the changed Go packages; this matches
+patch coverage because Go's per-package profile measures each package's own tests (`specs/testing/test-coverage.md`).
 
 Inside `make check` that leaves two necessary variants: the unit set (A) and the tagged lint/compile set (B). They share every package whose file set the extra tags do not change. `-race` and `-cover` add their own variants on top, which is why `test-race`/`coverage` are not in `check`.
 

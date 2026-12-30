@@ -172,8 +172,9 @@ branch into that remote's tracking ref with `scripts/fetch-base.sh <remote> <bas
 (the fetch runs with hooks disabled and automatic maintenance suppressed), so both checks evaluate the same
 snapshot even if another fetch moves the tracking ref. Pass the pinned commit quoted to
 `scripts/check-base-merge.sh "$base"` (rerun the check if HEAD changes) and `make coverage-patch BASE="$base"` once at
-the final head; while iterating, `make coverage-patch-changed BASE="$base"` runs only the changed Go packages and exits
-immediately when none changed.
+the final head; while iterating, `make coverage-patch-changed BASE="$base"` runs only the changed Go packages
+(falling back to `./...` for `go.mod`, `go.sum`, or `.golangci.yml` changes, or when the base cannot be resolved) and
+exits immediately when none changed.
 The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
 (resolving a symbolic remote-tracking base such as `origin/HEAD` to its target branch and using the fully qualified
 tracking ref `fetch-base.sh` prints, so a colliding tag or local branch cannot shadow it), but use a full commit SHA

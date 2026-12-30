@@ -38,6 +38,8 @@
 #   --repo DIR       Repository worktree to inspect (default: the CWD).
 #   --check-clean    Only verify the working tree has no uncommitted Go,
 #                    .codecov.yml, or go.mod changes, then exit 0 or 2.
+#   --resolve-base   Normalize and fetch the base as above, print its full
+#                    commit SHA, and exit 0 or 2.
 #   -h, --help       Show this help.
 
 set -euo pipefail
@@ -50,6 +52,7 @@ profile="coverage.out"
 base="origin/main"
 repo="$invocation_dir"
 check_clean=false
+resolve_base=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -70,6 +73,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --check-clean)
       check_clean=true
+      shift
+      ;;
+    --resolve-base)
+      resolve_base=true
       shift
       ;;
     -h|--help)
@@ -115,13 +122,15 @@ if [[ "$check_clean" == true ]]; then
   exit 0
 fi
 
-case "$profile" in
-  /*) ;;
-  *) profile="$invocation_dir/$profile" ;;
-esac
-if [[ ! -r "$profile" ]]; then
-  printf 'coverage-patch: cannot read coverage profile: %s\n' "$profile" >&2
-  exit 2
+if [[ "$resolve_base" != true ]]; then
+  case "$profile" in
+    /*) ;;
+    *) profile="$invocation_dir/$profile" ;;
+  esac
+  if [[ ! -r "$profile" ]]; then
+    printf 'coverage-patch: cannot read coverage profile: %s\n' "$profile" >&2
+    exit 2
+  fi
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -159,7 +168,16 @@ if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   base_ref="$fetched_ref"
 fi
 
-if ! merge_base="$(git -C "$repo" merge-base "$base_ref" HEAD)"; then
+if ! base_tip="$(git -C "$repo" rev-parse --verify --quiet "${base_ref}^{commit}")"; then
+  printf 'coverage-patch: cannot resolve base ref: %s\n' "$base" >&2
+  exit 2
+fi
+if [[ "$resolve_base" == true ]]; then
+  printf '%s\n' "$base_tip"
+  exit 0
+fi
+
+if ! merge_base="$(git -C "$repo" merge-base "$base_tip" HEAD)"; then
   printf 'coverage-patch: no merge-base between %s and HEAD\n' "$base" >&2
   exit 2
 fi

@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -494,6 +495,64 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
 	})
 
+	t.Run("resolve-base prints the normalized fetched commit", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--resolve-base",
+			"--base",
+			"release/0.8",
+		)
+
+		assertStatus(t, result, 0)
+		if got, want := strings.TrimSpace(result.Stdout), repo.BranchHash("feature").String(); got != want {
+			t.Errorf("--resolve-base = %q, want fetched commit %s", got, want)
+		}
+	})
+
+	t.Run("resolve-base honors skip-fetch", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--resolve-base",
+			"--base",
+			"release/0.8",
+		)
+
+		assertStatus(t, result, 0)
+		if got, want := strings.TrimSpace(result.Stdout), repo.BranchHash("main").String(); got != want {
+			t.Errorf("--resolve-base skip-fetch = %q, want stale commit %s", got, want)
+		}
+	})
+
+	t.Run("resolve-base rejects an unknown base", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--resolve-base",
+			"--base",
+			"no-such-base",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "cannot resolve base ref: no-such-base")
+	})
+
 	t.Run("explicit commit SHA base is not normalized under origin", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchStaleOriginRepo(t, "main")
@@ -813,6 +872,8 @@ func TestCoveragePatchScript(t *testing.T) {
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help status = %d, want 0", result.Status)
+		} else if !strings.Contains(result.Stdout, "--resolve-base") {
+			t.Errorf("--help does not document --resolve-base:\n%s", result.Stdout)
 		}
 		if result := RunScript(
 			t,

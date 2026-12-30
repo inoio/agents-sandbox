@@ -93,8 +93,10 @@ tests never execute is the failure mode this catches.
 Capture the fetched base ref and pin its commit in shell variables (`base_ref="$(scripts/fetch-base.sh <remote> <branch>)"` then `base="$(git rev-parse "$base_ref^{commit}")"`; hooks
 disabled, automatic maintenance suppressed) and pass the pinned commit quoted: `make coverage-patch BASE="$base"` once
 at the final head, or `make coverage-patch-changed BASE="$base"` while iterating to check only the changed Go packages
-(both default to `origin/main`; pass the PR's base branch for a stacked or release PR) to turn the local profile into a
-deterministic pre-push patch-coverage check. An unprefixed `<base>` branch name is resolved as `origin/<base>` when an origin
+(falling back to `./...` for `go.mod`, `go.sum`, or `.golangci.yml` changes, or when the base cannot be resolved; both
+default to `origin/main`, so pass the PR's base branch for a stacked or release PR) to turn the local profile into a
+deterministic pre-push patch-coverage check. `coverage-patch-changed` resolves and pins the base once and passes that
+same commit to both package selection and the coverage check. An unprefixed `<base>` branch name is resolved as `origin/<base>` when an origin
 remote exists and fetched first (explicit `origin/...` refs are fetched
 too; a full commit SHA, another remote's ref, or a `refs/...` ref is used as given without fetching it, so fetch that
 remote first, and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs

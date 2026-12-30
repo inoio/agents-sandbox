@@ -93,10 +93,12 @@ Common development commands (run from the Go module root):
   pending targets and reports them as `SKIP`, while already-running targets finish (`KEEP_GOING=1` runs
   every target). The CPU-heavy targets run one at a time and the rest in a `JOBS=<n>` pool, and on a
   terminal a live status line names the running targets (`VERBOSE=1` streams raw output, `SERIAL=1` runs
-  one target at a time, `CHECK_PROGRESS=1`/`0` forces the status line). Execute `make check` once at finalization, after
-  the last edit — not after each fix; after a failing target, rerun that target alone until green. If it reports
-  unformatted files, run `make fmt` to fix them. `make verify` adds `test-race`, `vulncheck`,
-  and `deadcode` to the heavy set.
+  one target at a time, `CHECK_PROGRESS=1` or `0` forces the status line). `make check` is the finalization gate: run a
+  complete `make check` after the last edit, not after each fix. While fixing, rerun only the failing target until green,
+  but require a successful complete `make check` after the last fix: `make check` stops launching pending targets after
+  a failure and reports them as `SKIP`, so rerunning only the failed target leaves the others unrun, and a fix can
+  invalidate an earlier pass. If it reports unformatted files, run `make fmt` to fix them. `make verify` adds
+  `test-race`, `vulncheck`, and `deadcode` to the heavy set.
 - `make check-docs` — finalize a docs/brain-only branch: the brain check and documentation link gate, without the
   Go-heavy targets. It already runs `brain-check`, so never chain `make brain-check && make check-docs`; batch doc
   edits and run it once at the end. CI still runs the full `make check`.
@@ -104,8 +106,8 @@ Common development commands (run from the Go module root):
   run only the targets a change can affect — the `make check` gate targets plus the selectable-only
   `*-test` harnesses (the map lives in `internal/devtool/changed/changed.go` as `changed.MapTargets`,
   invoked through `cmd/devtool changed-targets`). Go changes select scoped `lint-changed`, `test-changed`, and
-  `compile-changed` for the packages the diff touches; module-input changes and `make check`/CI keep the full
-  `lint`, `test`, and `compile-all`. It pays only when the edit loop runs after it: skip it when `make check`
+  `compile-changed` for the packages the diff touches; module-input changes, an unresolvable base, and `make check`/CI
+  keep the full `lint`, `test`, and `compile-all`. It pays only when the edit loop runs after it: skip it when `make check`
   follows closely (typically the finalize step), because it repeats most of the gate. Its one addition over
   `make check` is the changelog presence check
   (`changelog-presence`, which `make check` does not run): in branch mode it also checks the slug of each
@@ -136,8 +138,9 @@ Common development commands (run from the Go module root):
   `test-msb-startup`, or `test-msb-sdk` to matching tests. The suite matrix, cache, run lock, and tuning are in
   `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
 - `make coverage-patch`/`make coverage-patch-changed` — check patch coverage against `BASE` (default `origin/main`);
-  use `coverage-patch-changed` while iterating (it runs only the changed Go packages and exits immediately when none
-  changed) and full `coverage-patch` once at the final head. Both reject uncommitted Go/.codecov.yml/go.mod changes.
+  use `coverage-patch-changed` while iterating (it normally runs only the changed Go packages, falling back to `./...`
+  for `go.mod`/`go.sum`/`.golangci.yml` changes or an unresolvable base, and exits immediately when none changed) and
+  full `coverage-patch` once at the final head. Both reject uncommitted Go/.codecov.yml/go.mod changes.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`! While iterating use `make lint-changed` or pass the changed
   packages to `golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' <packages>`; full `make lint` is
