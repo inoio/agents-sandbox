@@ -473,7 +473,7 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "devtool launcher test selects its harness test",
 			files: []string{"test/scripts/devtool_test.go"},
-			want:  []string{"compile-all", "devtool-test", "lint-changed", "test", "validate-fmt"},
+			want:  []string{"compile-changed", "devtool-test", "lint-changed", "test-changed", "validate-fmt"},
 		},
 		{
 			name:  "run lock script selects its harness test",
@@ -483,12 +483,12 @@ func TestMapTargets(t *testing.T) {
 		{
 			name:  "run lock harness test selects its harness test",
 			files: []string{"test/scripts/with_run_lock_test.go"},
-			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
 		},
 		{
 			name:  "run lock targets test selects its harness test",
 			files: []string{"test/scripts/run_lock_targets_test.go"},
-			want:  []string{"compile-all", "lint-changed", "test", "validate-fmt", "with-run-lock-test"},
+			want:  []string{"compile-changed", "lint-changed", "test-changed", "validate-fmt", "with-run-lock-test"},
 		},
 	}
 	for _, tt := range cases {
