@@ -211,6 +211,8 @@ var reviewSaveJourney = Journey{
 		And(StepConfigureLauncherEnv()),
 		And(StepSeedExposedLoginKey()),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepRunClaudeCommand("/model "+claudeSaveModel, `"model": "`+claudeSaveModel+`"`)),

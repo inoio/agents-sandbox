@@ -137,6 +137,9 @@ func runSetupMenu(
 		}
 		return learn.SetupReservation{}, nil
 	}
+	if outcome.Learn && !learningRequiresHostCopyOff(ui, opts, slug, key.Agent) {
+		return learn.SetupReservation{}, nil
+	}
 	// A "no" to the host config stands even if the menu cannot finish.
 	outcome.ApplyRefusal(opts)
 	identity, err := resolveIdentity(".")
@@ -235,8 +238,6 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: %s declares %s in its frontmatter; it was copied unchanged and not reviewed",
 			termio.EscapeControl(file.Path), strings.Join(file.Keys, ", "))
 	}
-	warnUnchangedHostConfig(ui, facts.Agent, facts.Slug, hostHome,
-		opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
 }
 
 // reportLeftOutSettings names what of the host config the user left out.
@@ -829,6 +830,14 @@ func offerRunLearning(
 ) (context.Context, learn.SetupReservation) {
 	explicitLearn := opts.Learn
 	continueUnfinishedLearning(ctx, ui, opts, mode)
+	// Learning on this run requires the raw host-config copy off: the gate asks
+	// while the resolved setting is on, and a refusal keeps learning off and
+	// returns before the menu, which would otherwise re-offer a learning
+	// choice and re-ask the question.
+	if opts.Learn && !mode.SkipsVM() && !opts.ServeOnly &&
+		!learningRequiresHostCopyOff(ui, opts, opts.ConfigSlug, opts.Agent) {
+		return ctx, learn.SetupReservation{}
+	}
 	continuing := opts.Learn && !explicitLearn
 	reservation := offerFirstRunMenu(ui, opts, mode)
 	if opts.Learn && !explicitLearn {

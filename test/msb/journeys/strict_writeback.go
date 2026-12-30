@@ -44,6 +44,8 @@ var strictWriteBackJourney = Journey{
 		And(StepEnableStrictConfigTransfer()),
 		And(StepSeedAgentSnippets(map[string]string{strictWriteBackSnippet: strictWriteBackSnippetBody})),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepTurnOffCompactionAndAddAskedProviderInGuest()),

@@ -76,6 +76,160 @@ const (
 // record and the save use.
 const learnArtefactStartedUnix = 1763458200
 
+// The #1525 copy-off gate's words: the launcher asks a learning run whose
+// resolved provision-host-config is still on before it starts learning, and a
+// yes prints the write notice once the per-slug write landed, while a no
+// prints the refusal. The prefixes are the questions' short starts, used like
+// the first-run and volume-question markers.
+const (
+	hostCopyGateQuestionMarker = "Learning needs the raw host-config copy off"
+	hostCopyGateWriteMarker    = "Wrote provision-host-config: false"
+	hostCopyGateStaysOnMarker  = "Learning stays off: provision-host-config stays on deliberately"
+)
+
+// homeVolumeKeptMarker is what the launcher prints when the user declines the
+// new-home-volume offer, so the run continues on the volume the offer was for.
+const homeVolumeKeptMarker = "Keeping home volume"
+
+// StepAnswerHomeVolumeOffer declines the launcher's new-home-volume offer when
+// it asks one: a run that switched the raw host-config copy off for learning
+// (#1525) offers a new volume on any home volume the launcher cannot prove
+// clean, and on the suite's shared project that offer's volume is the previous
+// journey cell's fresh home volume, whose state ran with that cell's temporary
+// home and is gone — a recovered volume the launcher may not assume clean. The
+// journey keeps it. When the launcher does not ask, the step sits until the
+// launcher reaches its harness (the readiness or setup-screen marker the spec
+// names, or a full-screen TUI when the spec names none, which is what
+// driver.WaitReady waits on), so a prompt the launcher shows later is never
+// mistaken for the offer.
+func StepAnswerHomeVolumeOffer() Step {
+	return Step{Name: "the user declines a new home volume, if the launcher offers one", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		budget := scaled(driver.TuiReadyTimeout)
+		winner, err := waitOfferProgress(ses, c, budget)
+		if err != nil {
+			return err
+		}
+		if winner != 0 {
+			return nil
+		}
+		askedAt := len(ses.Output())
+		if err = writeLine(c, "n"); err != nil {
+			return fmt.Errorf("answer the new-home-volume question: %w", err)
+		}
+		_, err = waitForFirstMarker(ses, []string{homeVolumeKeptMarker}, askedAt, budget)
+		return err
+	}}
+}
+
+// waitOfferProgress waits until the launcher either asks the new-home-volume
+// question or reaches its harness, whichever comes first. It reports the
+// winning index into the race markers: 0 means the launcher asked the offer, a
+// positive index its own progress. -1 is the launcher's drawn full-screen TUI,
+// the progress signal of a spec that names no readiness marker (the signal
+// driver.WaitReady blocks on), and the initializer is the value that branch
+// reads. A budget that expires with neither is what a stuck launch already
+// produces.
+func waitOfferProgress(ses *driver.Session, c *Context, budget time.Duration) (int, error) {
+	markers := offerRaceMarkers(c)
+	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_INCREMENT reason="the initializer is the drawn-TUI winner itself; its +1 and -2 forms read as the same no-ask progress as -1"
+	winner := -1
+	err := pollUntil(budget, stubPollInterval, func() (bool, error) {
+		if index := firstShownMarker(string(ses.Output()), markers); index >= 0 {
+			winner = index
+			return true, nil
+		}
+		if c.Spec.ReadyMarker == "" && driver.TUIStarted(ses.Output()) && !ses.HasExited() {
+			return true, nil
+		}
+		if ses.HasExited() {
+			// gomutants:disable-next-line RETURN_TRUE reason="the closure already returns the exit error, so its done flag reads identically"
+			return false, fmt.Errorf("the launcher exited before the offer and any progress signal (%s); output: %s",
+				ses.ExitStatus(), ses.OutputTail())
+		}
+		return false, nil
+	}, func() error {
+		return fmt.Errorf("none of %q appeared and no full-screen TUI was drawn within %s; output: %s",
+			markers, budget, ses.OutputTail())
+	})
+	return winner, err
+}
+
+// offerRaceMarkers lists what the answer step waits between, question first: a
+// launcher that asks the offer has not reached its setup screen or its harness
+// yet, so the first non-question marker settles the run's volume and leaves the
+// offer unasked. The env-key dialog a harness asks about an imported key with
+// joins the later screens: it can be up before the ready marker (claude-code
+// shows it before its splash) and means the launcher's questions are over, with
+// the approval steps after this one to answer it.
+func offerRaceMarkers(c *Context) []string {
+	markers := []string{newHomeVolumeQuestion}
+	if route := exposedLoginKeys[c.Agent].envRoute; route != nil {
+		markers = append(markers, route.Approval.Marker)
+	}
+	if setup := c.Harness.Drive.Setup; setup != nil {
+		markers = append(markers, setup.Marker)
+	}
+	return append(markers, c.Spec.ReadyMarker)
+}
+
+// StepAcceptHostCopyGate answers the launcher's copy-off question with yes:
+// the gate writes provision-host-config: false to the per-slug user config and
+// the run learns on the copy off, so a later launch resolves off and is not
+// asked again. It waits for the write notice, so a swallowed answer or a write
+// that never landed fails here rather than skewing the later LearnFacts.
+func StepAcceptHostCopyGate() Step {
+	return Step{Name: "the user switches the raw host-config copy off for learning", Run: func(c *Context) error {
+		ses, err := session(c)
+		if err != nil {
+			return err
+		}
+		budget := scaled(driver.TuiReadyTimeout)
+		if err = ses.WaitForMarker(hostCopyGateQuestionMarker, budget); err != nil {
+			return fmt.Errorf("the copy-off question was not asked: %w", err)
+		}
+		if err = writeLine(c, "y"); err != nil {
+			return err
+		}
+		if err = ses.WaitForMarker(hostCopyGateWriteMarker, budget); err != nil {
+			return fmt.Errorf("the copy-off write was not reported: %w", err)
+		}
+		return nil
+	}}
+}
+
+// StepDeclineHostCopyGate answers the launcher's copy-off question with no:
+// learning stays off, the launcher warns that the copy stays on deliberately,
+// and nothing is written. It requires the refusal line, so a question the
+// launcher never delivered, or a no that did not stick, fails here; a fresh
+// session's own output is what the wait reads, so a declined run's re-asked
+// question is the wait the second decline passes.
+func StepDeclineHostCopyGate() Step {
+	return Step{
+		Name: "the user declines switching the raw host-config copy off for learning",
+		Run: func(c *Context) error {
+			ses, err := session(c)
+			if err != nil {
+				return err
+			}
+			budget := scaled(driver.TuiReadyTimeout)
+			if err = ses.WaitForMarker(hostCopyGateQuestionMarker, budget); err != nil {
+				return fmt.Errorf("the copy-off question was not asked: %w", err)
+			}
+			if err = writeLine(c, "n"); err != nil {
+				return err
+			}
+			if err = ses.WaitForMarker(hostCopyGateStaysOnMarker, budget); err != nil {
+				return fmt.Errorf("the copy-off refusal was not reported: %w", err)
+			}
+			return nil
+		},
+	}
+}
+
 // StepQuit quits the harness and waits for the launcher's learn exit prompt, so
 // the journey can answer it in StepChooseExit. The prompt holds the process
 // open, so the step does not wait for its exit. The budget scales with the smoke
@@ -417,6 +571,28 @@ func StepAssertSecretHostQuestionShown() Step {
 func secretHostQuestionShown(output string) bool {
 	_, ok := completeLearnPrompt(output, []learnPrompt{secretHostPrompt})
 	return ok
+}
+
+// StepAssertNoSecretHostQuestionShown requires the session output to show no
+// secret host question. On a run the #1525 copy-off gate governs, the provider
+// config the harness reads is what the launcher itself provisions into the home,
+// so the learned credential's host is an endpoint the launcher provisioned, one
+// host #1550's secret host gate trusts without asking; a host the session's own
+// config named would still be asked about.
+func StepAssertNoSecretHostQuestionShown() Step {
+	return AsCheck(Step{Name: "the copy-off save asks no secret host question", Run: func(c *Context) error {
+		ses, sessionErr := session(c)
+		if sessionErr != nil {
+			return sessionErr
+		}
+		if secretHostQuestionShown(driver.MarkerText(string(ses.Output()))) {
+			return fmt.Errorf(
+				"the launcher asked a secret host question under the copy-off; output: %s",
+				ses.OutputTail(),
+			)
+		}
+		return nil
+	}})
 }
 
 // requireSecretHostQuestionNamesStubHost requires at least one secret host

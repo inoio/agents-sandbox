@@ -36,6 +36,8 @@ var strictClaudeSaveJourney = Journey{
 		And(StepEnableStrictConfigTransfer()),
 		And(StepConfigureLauncherEnv()),
 		When(StepLaunch("run", "--learn")),
+		When(StepAcceptHostCopyGate()),
+		And(StepAnswerHomeVolumeOffer()),
 		And(StepExitHarnessSetup()),
 		Then(StepWaitReady()),
 		When(StepRunClaudeCommand("/model "+claudeSaveModel, `"model": "`+claudeSaveModel+`"`)),
