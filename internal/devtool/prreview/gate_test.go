@@ -29,29 +29,30 @@ type gateView struct {
 }
 
 type fakeGateGH struct {
-	view                  gateView
-	viewError             error
-	headAfter             string
-	headError             error
-	files                 []gh.ChangedFile
-	filesError            error
-	reviews               []gh.Review
-	reviewsError          error
-	comments              []gh.IssueComment
-	commentsError         error
-	runner                string
-	runnerError           error
-	permissions           map[string]string
-	permissionErrors      map[string]error
-	threadPages           map[string]string
-	threadsError          error
-	checksOutput          string
-	checksError           error
-	checksCalled          bool
-	checksWaitForDeadline bool
-	headAfterChecks       string
-	headErrorAfterChecks  error
-	calls                 []string
+	view                           gateView
+	viewError                      error
+	headAfter                      string
+	headError                      error
+	files                          []gh.ChangedFile
+	filesError                     error
+	reviews                        []gh.Review
+	reviewsError                   error
+	comments                       []gh.IssueComment
+	commentsError                  error
+	runner                         string
+	runnerError                    error
+	permissions                    map[string]string
+	permissionErrors               map[string]error
+	threadPages                    map[string]string
+	threadsError                   error
+	checksOutput                   string
+	checksError                    error
+	checksCalled                   bool
+	checksWaitForDeadline          bool
+	headAfterChecks                string
+	headErrorAfterChecks           error
+	headWaitForDeadlineAfterChecks bool
+	calls                          []string
 }
 
 func newFakeGateGH() *fakeGateGH {
@@ -86,7 +87,7 @@ func (f *fakeGateGH) Run(ctx context.Context, args ...string) (string, error) {
 		return "", err
 	}
 	if args[0] == "pr" && args[1] == "view" {
-		return f.viewPullRequest(args)
+		return f.viewPullRequest(ctx, args)
 	}
 	if args[0] == "pr" && args[1] == "checks" {
 		f.checksCalled = true
@@ -156,13 +157,17 @@ func (f *fakeGateGH) Run(ctx context.Context, args ...string) (string, error) {
 	}
 }
 
-func (f *fakeGateGH) viewPullRequest(args []string) (string, error) {
+func (f *fakeGateGH) viewPullRequest(ctx context.Context, args []string) (string, error) {
 	hasBase := strings.Contains(strings.Join(args, " "), "baseRefOid")
 	if hasBase {
 		if f.viewError != nil {
 			return "", f.viewError
 		}
 		return gateJSON(f.view), nil
+	}
+	if f.checksCalled && f.headWaitForDeadlineAfterChecks {
+		<-ctx.Done()
+		return "", ctx.Err()
 	}
 	if f.checksCalled && f.headErrorAfterChecks != nil {
 		return "", f.headErrorAfterChecks
@@ -2192,6 +2197,61 @@ func TestGateCoveragePatchWarning(t *testing.T) {
 			if strings.HasPrefix(call, "pr checks") {
 				t.Errorf("EvaluateGate read checks: %q", call)
 			}
+		}
+	})
+}
+
+func TestGateCoveragePatchAdvisoryReadBounds(t *testing.T) {
+	previousTimeout := codecovPatchReadTimeout
+	codecovPatchReadTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { codecovPatchReadTimeout = previousTimeout })
+
+	runBounded := func(t *testing.T, fixture *gateFixture) (string, time.Duration) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var stdout bytes.Buffer
+		start := time.Now()
+		code := Gate(ctx, GateOptions{PullRequest: 42, ExpectedHead: ""}, fixture.deps(), &stdout, &bytes.Buffer{})
+		elapsed := time.Since(start)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stdout=%q", code, stdout.String())
+		}
+		return stdout.String(), elapsed
+	}
+
+	t.Run("bounds a stalled checks read", func(t *testing.T) {
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1")}
+		f.gh.checksWaitForDeadline = true
+
+		stdout, elapsed := runBounded(t, f)
+
+		if elapsed >= time.Second {
+			t.Fatalf("Gate took %s with a %s advisory read bound", elapsed, codecovPatchReadTimeout)
+		}
+		want := "review-gate: PR #42: pass (review at head from coderabbit)\n" +
+			"review-gate: PR #42: warning: codecov/patch unreadable at " + gateHeadSHA +
+			": context deadline exceeded\n"
+		if stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	})
+
+	t.Run("bounds a stalled head read", func(t *testing.T) {
+		f := newGateFixture()
+		f.gh.reviews = []gh.Review{gateReview("coderabbitai[bot]", gateHeadSHA, "Actionable comments posted: 1")}
+		f.gh.checksOutput = `[{"name":"codecov/patch","bucket":"fail"}]`
+		f.gh.headWaitForDeadlineAfterChecks = true
+
+		stdout, elapsed := runBounded(t, f)
+
+		if elapsed >= time.Second {
+			t.Fatalf("Gate took %s with a %s advisory read bound", elapsed, codecovPatchReadTimeout)
+		}
+		want := "review-gate: PR #42: pass (review at head from coderabbit)\n"
+		if stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
 		}
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/checks"
 	"github.com/inoio/agents-sandbox/internal/devtool/gh"
@@ -30,6 +31,10 @@ const (
 
 	codecovPatchCheck = "codecov/patch"
 )
+
+// codecovPatchReadTimeout bounds each advisory codecov/patch read so a stalled
+// gh invocation cannot hold the gate verdict or a wait-for-review poll.
+var codecovPatchReadTimeout = 10 * time.Second // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="a ceiling on a hung advisory read, not a contract; tests set their own"
 
 var (
 	reviewRecordMarkerPattern = regexp.MustCompile(
@@ -430,12 +435,25 @@ func (r *gateRun) pass(detail string) gateOutcome {
 	}
 }
 
+func (r *gateRun) codecovPatchBucket() (string, bool, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, codecovPatchReadTimeout)
+	defer cancel()
+	return checks.LatestBucket(ctx, r.deps.GH, r.options.PullRequest, codecovPatchCheck)
+}
+
+func (r *gateRun) codecovPatchHead() string {
+	ctx, cancel := context.WithTimeout(r.ctx, codecovPatchReadTimeout)
+	defer cancel()
+	current, _ := gh.PullRequestHead(ctx, r.deps.GH, r.options.PullRequest)
+	return current
+}
+
 func (r *gateRun) codecovPatchWarning() string {
-	bucket, found, err := checks.LatestBucket(r.ctx, r.deps.GH, r.options.PullRequest, codecovPatchCheck)
+	bucket, found, err := r.codecovPatchBucket()
 	// LatestBucket reads the pull request's current checks. Discard the
 	// advisory unless the head still matches the one the verdict evaluated.
 	// PullRequestHead returns an empty string on error, which cannot equal r.head.
-	current, _ := gh.PullRequestHead(r.ctx, r.deps.GH, r.options.PullRequest)
+	current := r.codecovPatchHead()
 	if current != r.head {
 		return ""
 	}
