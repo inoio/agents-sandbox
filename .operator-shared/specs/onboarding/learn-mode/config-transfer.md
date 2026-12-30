@@ -81,9 +81,9 @@ compared settings stay fixed against
 the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
 Write-back uses the import's shared numbered selection for each eligible changed part of the managed config. It lists
-the setting name, the escaped whole redacted value when that value and name can be shown safely, consent details, and
-stored credentials; a credential's host appears only when it passes the same printable and secret checks, and its value
-is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
+the setting name, the escaped redacted value of the leaves the write will hold when that value and name can be shown
+safely, consent details, and stored credentials; a credential's host appears only when it passes the same printable and
+secret checks, and its value is never shown. A part whose complete redacted value cannot be shown safely, or whose complete name cannot be shown,
 is not offered, and is named, without its value, in a warning. A recognized credential can still be selected inside a
 fully displayable redacted value. A selected part that needs another part left out is left out with a note naming the
 needed part, and the selection is shown again.

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -161,6 +162,34 @@ func TestWriteBackSettingsExcludeSecretsOutsideWrittenChanges(t *testing.T) {
 	require.Len(t, settings, 1)
 	require.Equal(t, "provider.p", settings[0].Name)
 	require.Empty(t, settings[0].Secrets, "an unchanged key is not stored with the model change")
+}
+
+func TestNarrowSettingsToChangesKeepsASettingWithoutARenderedLine(t *testing.T) {
+	t.Parallel()
+	setting := ImportSetting{Name: "original", Paths: [][]string{{"a"}}}
+	narrowed := narrowSettingsToChanges(
+		[]ImportSetting{setting}, []ImportSetting{{Name: "other", Paths: [][]string{{"b"}}}})
+	if diff := cmp.Diff([]ImportSetting{setting}, narrowed); diff != "" {
+		t.Fatalf("narrowed settings (-want +got):\n%s", diff)
+	}
+}
+
+func TestWriteBackSettingsForShowsOnlyTheLeavesOfTheChanges(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"p":{"name":"P","options":{"baseURL":"https://llm.example.com/v1"}}}}`)
+	require.Empty(t, result.Refusals)
+
+	settings := result.SettingsFor([][]string{{"provider", "p", "options", "baseURL"}})
+
+	require.Len(t, settings, 1)
+	if diff := cmp.Diff(`{"options": {"baseURL": "https://llm.example.com/v1"}}`, settings[0].Value); diff != "" {
+		t.Fatalf("shown value (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([][]string{{"provider", "p"}}, settings[0].Paths); diff != "" {
+		t.Fatalf("part paths (-want +got):\n%s", diff)
+	}
+	require.Equal(t, "provider.p", settings[0].Name)
 }
 
 func TestWriteBackSettingsListOnlyChangedParts(t *testing.T) {
