@@ -214,6 +214,7 @@ Subcommands:
   rebase-status             Summarize a rebase in progress: step, unmerged paths, and conflict markers.
   upstream-drift            Report how far the upstream branch moved and which overlapping files changed.
   new-changelog-fragment    Create a changelog fragment under changelog.d/.
+  classify-changes          Classify a changed-file list into code, exec, and harness flags.
 
 Exit status: 0 on success (each command documents its other clean or domain
 exit codes); 2 on a usage error; git and gh failures propagate their stderr and
@@ -413,6 +414,8 @@ func dispatchSubcommand(
 		return runUpstreamDrift(args, stdout, stderr)
 	case "new-changelog-fragment":
 		return runNewChangelogFragment(args, stdout, stderr)
+	case "classify-changes":
+		return runClassifyChanges(args, stdout, stderr)
 	default:
 		return writeUnknownSubcommand(stderr, command)
 	}
@@ -421,7 +424,7 @@ func dispatchSubcommand(
 func writeMissingSubcommand(stderr io.Writer) int {
 	fmt.Fprintln(
 		stderr,
-		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment",
+		"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch, backport-audit, open-backport-pr, pr-review-state, pr-review-record, pr-review-resolve, pr-review-gate, coderabbit-allowance, request-coderabbit, request-coderabbit-review, wait-for-checks, wait-for-review, wait-for-greptile, enqueue-pr, journeys-summary, brain-check, rebase-status, upstream-drift, new-changelog-fragment, classify-changes",
 	)
 	return 2
 }
