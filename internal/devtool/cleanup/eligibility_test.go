@@ -434,6 +434,13 @@ func isHexSHA(value string) bool {
 	return true
 }
 
+func stubBirthTime(t *testing.T, fn func(string) (int64, bool)) {
+	t.Helper()
+	previous := readBirthTime
+	readBirthTime = fn
+	t.Cleanup(func() { readBirthTime = previous })
+}
+
 func testOptions() Options {
 	return Options{
 		DryRun:     true,
@@ -813,6 +820,7 @@ func TestBuildPlan(t *testing.T) {
 		unknownPath := repository.addDetachedWorktree("fresh-unknown", shaShared)
 		repository.setWorktreeTime(unknownPath, 20*24*60*60)
 		repository.markMerged(shaShared)
+		stubBirthTime(t, func(string) (int64, bool) { return 0, false })
 
 		options := testOptions()
 		options.NoGH = true
@@ -829,6 +837,53 @@ func TestBuildPlan(t *testing.T) {
 		unknown := findWorktreeEntry(t, plan, unknownPath)
 		if unknown.Remove || unknown.Reason != "fresh session; kept" || !unknown.Fresh {
 			t.Fatalf("fresh unknown creation time = %+v, want retained fresh", unknown)
+		}
+	})
+
+	t.Run("no reflog uses birth time fallback", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		oldPath := repository.addDetachedWorktree("birth-old", shaUnique)
+		repository.setWorktreeTime(oldPath, 20*24*60*60)
+		repository.markMerged(shaUnique)
+		freshPath := repository.addDetachedWorktree("birth-fresh", shaShared)
+		repository.setWorktreeTime(freshPath, 20*24*60*60)
+		repository.markMerged(shaShared)
+		stubBirthTime(t, func(path string) (int64, bool) {
+			if path == oldPath {
+				return nowUnix - 3600, true
+			}
+			return nowUnix - 60, true
+		})
+
+		options := testOptions()
+		options.NoGH = true
+		options.FreshAfter = 30 * time.Minute
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		if entry := findWorktreeEntry(t, plan, oldPath); !entry.Remove || entry.Fresh {
+			t.Fatalf("old birth-time worktree = %+v, want planned removal", entry)
+		}
+		fresh := findWorktreeEntry(t, plan, freshPath)
+		if fresh.Remove || fresh.Reason != "fresh session; kept" || !fresh.Fresh {
+			t.Fatalf("fresh birth-time worktree = %+v, want retained fresh", fresh)
+		}
+	})
+
+	t.Run("unknown birth time kept fresh", func(t *testing.T) {
+		repository := newFakeRepository(t)
+		path := repository.addDetachedWorktree("birth-unknown", shaUnique)
+		repository.setWorktreeTime(path, 20*24*60*60)
+		repository.markMerged(shaUnique)
+		stubBirthTime(t, func(string) (int64, bool) { return 0, false })
+
+		options := testOptions()
+		options.NoGH = true
+		options.FreshAfter = 30 * time.Minute
+		plan := mustBuildPlan(t, repository, newFakeGH(), options)
+
+		entry := findWorktreeEntry(t, plan, path)
+		if entry.Remove || entry.Reason != "fresh session; kept" || !entry.Fresh {
+			t.Fatalf("unknown birth time worktree = %+v, want retained fresh", entry)
 		}
 	})
 
@@ -1078,10 +1133,16 @@ func TestBuildPlan(t *testing.T) {
 		keepDetached := repository.addDetachedWorktree("keep-detached", shaUnique)
 		repository.setWorktreeTime(keepDetached, 20*24*60*60)
 		repository.markMerged(shaUnique)
+		repository.addLocalBranch("release-1")
+		repository.setBranchTime("release-1", 20*24*60*60)
+		repository.markMerged("release-1")
+		repository.addLocalBranch("release-x")
+		repository.setBranchTime("release-x", 20*24*60*60)
+		repository.markMerged("release-x")
 
 		options := testOptions()
 		options.NoGH = true
-		options.Excludes = []string{"keep-*", "feature/*", "*keep-detached*"}
+		options.Excludes = []string{"keep-*", "feature/*", "*keep-detached*", "release-[0-9]"}
 		plan := mustBuildPlan(t, repository, newFakeGH(), options)
 
 		for _, branch := range []string{"keep-me", "feature/one"} {
@@ -1104,6 +1165,13 @@ func TestBuildPlan(t *testing.T) {
 		if entry := findWorktreeEntry(t, plan, keepDetached); entry.Remove ||
 			entry.Reason != "excluded (merged)" {
 			t.Fatalf("excluded detached worktree = %+v, want retained excluded", entry)
+		}
+		if entry := findLocalEntry(t, plan, "release-1"); entry.Remove ||
+			entry.Reason != "excluded (merged)" {
+			t.Fatalf("bracket-class excluded branch = %+v, want retained excluded", entry)
+		}
+		if entry := findLocalEntry(t, plan, "release-x"); !entry.Remove {
+			t.Fatalf("non-matching bracket-class branch = %+v, want planned removal", entry)
 		}
 	})
 
@@ -1297,6 +1365,39 @@ func newConfigFixture(
 		t.Fatalf("symlink %s: %v", target, err)
 	}
 	return repository, configPath
+}
+
+func TestShellMatch(t *testing.T) {
+	cases := []struct {
+		pattern string
+		name    string
+		want    bool
+	}{
+		{pattern: "*", name: "a/b", want: true},
+		{pattern: "feature/*", name: "feature/one/two", want: true},
+		{pattern: "v?", name: "v1", want: true},
+		{pattern: "v?", name: "v12", want: false},
+		{pattern: "release-[0-9]", name: "release-5", want: true},
+		{pattern: "release-[0-9]", name: "release-a", want: false},
+		{pattern: "release-[a-c]", name: "release-b", want: true},
+		{pattern: "release-[a-c]", name: "release-d", want: false},
+		{pattern: "skip-[!0-9]", name: "skip-a", want: true},
+		{pattern: "skip-[!0-9]", name: "skip-5", want: false},
+		{pattern: "skip-[^0-9]", name: "skip-a", want: true},
+		{pattern: "skip-[^0-9]", name: "skip-5", want: false},
+		{pattern: "keep-[a-]", name: "keep--", want: true},
+		{pattern: "*[0-9]", name: "abc7", want: true},
+		{pattern: "*[0-9]", name: "abc", want: false},
+		{pattern: "a[b", name: "a[b", want: true},
+		{pattern: "[]a]", name: "]", want: true},
+		{pattern: "[]a]", name: "a", want: true},
+		{pattern: "[]a]", name: "b", want: false},
+	}
+	for _, tc := range cases {
+		if got := shellMatch(tc.pattern, tc.name); got != tc.want {
+			t.Errorf("shellMatch(%q, %q) = %v, want %v", tc.pattern, tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestDefaultDeps(t *testing.T) {

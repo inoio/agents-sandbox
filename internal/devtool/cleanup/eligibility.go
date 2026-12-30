@@ -56,6 +56,8 @@ const (
 
 var reflogTimestampPattern = regexp.MustCompile(`HEAD@\{([0-9]+)\}`)
 
+var readBirthTime = fileBirthTime
+
 type worktree struct {
 	path     string
 	branch   string
@@ -831,25 +833,25 @@ func (p *planner) worktreeCreatedRecently(path string) bool {
 	return age < p.options.FreshAfter
 }
 
-// worktreeCreationAge reads the oldest HEAD reflog entry. When it cannot be
-// established, the caller keeps the worktree as fresh.
+// worktreeCreationAge reads the oldest HEAD reflog entry, falling back to the
+// directory birth time. When neither is available, the caller keeps the
+// worktree as fresh.
 func (p *planner) worktreeCreationAge(path string) (time.Duration, bool) {
 	reflog, _ := p.deps.Git.Run(p.ctx, path, "reflog", "show", "--date=unix", "HEAD")
 	reflog = strings.TrimRight(reflog, "\n")
-	if reflog == "" {
-		return 0, false
+	if reflog != "" {
+		lines := strings.Split(reflog, "\n")
+		oldest := lines[len(lines)-1]
+		if match := reflogTimestampPattern.FindStringSubmatch(oldest); len(match) == 2 {
+			if timestamp, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+				return time.Duration(p.now-timestamp) * time.Second, true
+			}
+		}
 	}
-	lines := strings.Split(reflog, "\n")
-	oldest := lines[len(lines)-1]
-	match := reflogTimestampPattern.FindStringSubmatch(oldest)
-	if len(match) != 2 {
-		return 0, false
+	if birth, ok := readBirthTime(path); ok {
+		return time.Duration(p.now-birth) * time.Second, true
 	}
-	timestamp, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return time.Duration(p.now-timestamp) * time.Second, true
+	return 0, false
 }
 
 func (p *planner) commitAge(ref string) time.Duration {
@@ -981,31 +983,84 @@ func canonicalDir(path string) (string, bool) {
 	return filepath.Clean(resolved), true
 }
 
-// shellMatch matches a shell case glob, where `*` also matches `/`.
+// shellMatch matches a bash case glob, where `*` also matches `/`.
 func shellMatch(pattern, name string) bool {
 	patternIndex, nameIndex := 0, 0
 	starIndex := -1
 	var starNameIndex int
 	for nameIndex < len(name) {
-		switch {
-		case patternIndex < len(pattern) && pattern[patternIndex] == '*':
+		if patternIndex < len(pattern) && pattern[patternIndex] == '*' {
 			starIndex = patternIndex
 			starNameIndex = nameIndex
 			patternIndex++
-		case patternIndex < len(pattern) &&
-			(pattern[patternIndex] == '?' || pattern[patternIndex] == name[nameIndex]):
-			patternIndex++
+			continue
+		}
+		nextPattern, matched := matchShellAtom(pattern, patternIndex, name[nameIndex])
+		if matched {
+			patternIndex = nextPattern
 			nameIndex++
-		case starIndex != -1:
-			patternIndex = starIndex + 1
-			starNameIndex++
-			nameIndex = starNameIndex
-		default:
+			continue
+		}
+		if starIndex == -1 {
 			return false
 		}
+		patternIndex = starIndex + 1
+		starNameIndex++
+		nameIndex = starNameIndex
 	}
 	for patternIndex < len(pattern) && pattern[patternIndex] == '*' {
 		patternIndex++
 	}
 	return patternIndex == len(pattern)
+}
+
+func matchShellAtom(pattern string, index int, char byte) (int, bool) {
+	if index >= len(pattern) {
+		return index, false
+	}
+	switch pattern[index] {
+	case '?':
+		return index + 1, true
+	case '[':
+		return matchShellClass(pattern, index, char)
+	default:
+		return index + 1, char == pattern[index]
+	}
+}
+
+func matchShellClass(pattern string, start int, char byte) (int, bool) {
+	index := start + 1
+	if index >= len(pattern) {
+		return start + 1, char == '['
+	}
+	negated := false
+	if pattern[index] == '!' || pattern[index] == '^' {
+		negated = true
+		index++
+	}
+	matched := false
+	first := true
+	for index < len(pattern) {
+		if pattern[index] == ']' && !first {
+			if negated {
+				matched = !matched
+			}
+			return index + 1, matched
+		}
+		first = false
+		low := pattern[index]
+		if index+2 < len(pattern) && pattern[index+1] == '-' && pattern[index+2] != ']' {
+			high := pattern[index+2]
+			if low <= char && char <= high {
+				matched = true
+			}
+			index += 3
+			continue
+		}
+		if low == char {
+			matched = true
+		}
+		index++
+	}
+	return start + 1, char == '['
 }
