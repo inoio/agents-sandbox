@@ -102,7 +102,7 @@ Each pass selects at most one open, non-draft PR with no CodeRabbit review at it
 (the record shapes are in [the review gate](../specs/ci/review-gate.md#records), with the summary markers
 outside fences and active skip or rate-limit notices excluded). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
-`main`/`release/*`, `review-churn` PRs,
+`main`/`release/*`, PRs in the merge queue or with auto-merge set, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from any account newer than max(head, now-3600s), ignoring code blocks and
 CodeRabbit's own comments; an older trigger stays retryable. Preference is labelled PRs, then oldest

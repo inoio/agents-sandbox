@@ -26,8 +26,9 @@ CodeRabbit review at its exact head commit and triggers it:
 
 Candidates are filtered like .coderabbit.yaml: drafts, pull requests not
 authored by the gh account, dependabot and github-actions authors (app/ or
-[bot] login), bases outside main or release/*, review-churn PRs, more than 100
-changed files, trivial changes (ci/classify-changes.sh code=false), heads
+[bot] login), bases outside main or release/*, PRs in the merge queue or with
+auto-merge set, review-churn PRs, more than 100 changed files, trivial changes
+(ci/classify-changes.sh code=false), heads
 quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
 default 900), a pending CodeRabbit check, and a trigger from any account newer
 than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact

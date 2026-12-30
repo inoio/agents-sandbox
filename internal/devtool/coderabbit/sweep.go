@@ -16,6 +16,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/prreview"
 )
 
+const sweepLandingQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){isInMergeQueue autoMergeRequest{enabledAt}}}}`
+
 const (
 	sweepOpenLimit          = 1000
 	sweepInflightSeconds    = int64(3600)
@@ -309,6 +311,13 @@ func (r *sweepRun) isCandidate(pullRequest sweepPullRequest) bool {
 }
 
 func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
+	landing, code := r.readLandingState(*candidate)
+	if code != 0 {
+		return false, code
+	}
+	if landing {
+		return false, 0
+	}
 	headEpoch, code := r.readHeadCommitTime(*candidate)
 	if code != 0 {
 		return false, code
@@ -355,6 +364,38 @@ func (r *sweepRun) evaluateCandidate(candidate *sweepCandidate) (bool, int) {
 		return false, code
 	}
 	return hasCode, 0
+}
+
+func (r *sweepRun) readLandingState(candidate sweepCandidate) (bool, int) {
+	var response struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					IsInMergeQueue   bool `json:"isInMergeQueue"`
+					AutoMergeRequest *struct {
+						EnabledAt string `json:"enabledAt"`
+					} `json:"autoMergeRequest"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := gh.GraphQLJSON(
+		r.ctx,
+		r.deps.GH,
+		&response,
+		sweepLandingQuery,
+		gh.TypedVar("owner", "{owner}"),
+		gh.TypedVar("name", "{repo}"),
+		gh.TypedVar("n", strconv.Itoa(candidate.number)),
+	); err != nil {
+		return false, r.fail(fmt.Sprintf(
+			"could not read landing state of PR #%d: %s",
+			candidate.number,
+			firstLine(commandErrorText(err)),
+		))
+	}
+	pull := response.Data.Repository.PullRequest
+	return pull.IsInMergeQueue || pull.AutoMergeRequest != nil, 0
 }
 
 func (r *sweepRun) readHeadCommitTime(candidate sweepCandidate) (int64, int) {

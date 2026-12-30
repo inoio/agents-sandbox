@@ -80,6 +80,8 @@ type sweepFake struct {
 	headRaw           map[int]string
 	checksRaw         map[int]string
 	commitRaw         map[string]string
+	queued            map[int]bool
+	autoMerge         map[int]bool
 	allowanceComments []gh.IssueComment
 	allowanceEvents   []gh.IssueEvent
 	readErrors        []sweepFakeError
@@ -104,6 +106,8 @@ func newSweepFake() *sweepFake {
 		headRaw:           map[int]string{},
 		checksRaw:         map[int]string{},
 		commitRaw:         map[string]string{},
+		queued:            map[int]bool{},
+		autoMerge:         map[int]bool{},
 		allowanceComments: nil,
 		allowanceEvents:   nil,
 		readErrors:        nil,
@@ -148,6 +152,9 @@ func (f *sweepFake) Run(ctx context.Context, args ...string) (string, error) {
 	case "pr":
 		return f.handlePR(args)
 	case "api":
+		if len(args) > 2 && args[1] == "graphql" {
+			return f.handleGraphQL(args)
+		}
 		return f.handleAPI(args[1])
 	default:
 		return "", fmt.Errorf("unexpected gh call: %s", joined)
@@ -223,6 +230,38 @@ func (f *sweepFake) handlePR(args []string) (string, error) {
 	default:
 		return "", fmt.Errorf("unexpected gh call: %s", strings.Join(args, " "))
 	}
+}
+
+func (f *sweepFake) handleGraphQL(args []string) (string, error) {
+	number := 0
+	for _, arg := range args {
+		if value, found := strings.CutPrefix(arg, "n="); found {
+			if _, err := fmt.Sscanf(value, "%d", &number); err != nil {
+				return "", err
+			}
+		}
+	}
+	if number == 0 {
+		return "", fmt.Errorf("unexpected graphql call: %s", strings.Join(args, " "))
+	}
+	pull := map[string]any{
+		"isInMergeQueue":   f.queued[number],
+		"autoMergeRequest": nil,
+	}
+	if f.autoMerge[number] {
+		pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-20T11:00:00Z"}
+	}
+	data, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"repository": map[string]any{
+				"pullRequest": pull,
+			},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }
 
 func (f *sweepFake) handleAPI(path string) (string, error) {
@@ -421,6 +460,16 @@ func (h *sweepHarness) setEvents(number int, events ...gh.IssueEvent) {
 func (h *sweepHarness) setChecks(number int, checks ...map[string]any) {
 	h.t.Helper()
 	h.fake.checks[number] = checks
+}
+
+func (h *sweepHarness) setQueued(number int) {
+	h.t.Helper()
+	h.fake.queued[number] = true
+}
+
+func (h *sweepHarness) setAutoMerge(number int) {
+	h.t.Helper()
+	h.fake.autoMerge[number] = true
 }
 
 func (h *sweepHarness) setAllowanceSpent(older, newer time.Time) {
@@ -740,6 +789,34 @@ func TestRequestCoderabbitReviewSelection(t *testing.T) {
 		h.classifier = func(_ context.Context, paths []string) (bool, error) {
 			return len(paths) != 1 || !strings.HasSuffix(paths[0], ".md"), nil
 		}
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 || h.stdout.String() != sweepNothingNoCandidate {
+			t.Fatalf("status = %d stdout = %q, want 0 and the nothing line", status, h.stdout.String())
+		}
+		h.assertNoWrites()
+	})
+
+	t.Run("skips a pull request in the merge queue", func(t *testing.T) {
+		h := newSweepHarness(t)
+		old := sweepNow.Add(-30 * time.Minute)
+		h.addPR(sweepPRFixture{number: 1, head: "head1", headDate: old})
+		h.addPR(sweepPRFixture{number: 2, head: "head2", headDate: old})
+		h.setQueued(1)
+
+		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
+
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, h.stderr.String())
+		}
+		h.assertWrites("pr edit 2 --add-label review-ready")
+	})
+
+	t.Run("skips a pull request with auto-merge set", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.addPR(sweepPRFixture{number: 42, head: "head42"})
+		h.setAutoMerge(42)
 
 		status := h.run(RequestReviewOptions{SettleWindow: 900 * time.Second})
 
@@ -2209,6 +2286,7 @@ func TestEvaluateCandidateErrorReturns(t *testing.T) {
 		pattern string
 	}{
 		{name: "head commit", pattern: "/commits/head42"},
+		{name: "landing state", pattern: "isInMergeQueue"},
 		{name: "reviews", pattern: "/pulls/42/reviews"},
 		{name: "comments", pattern: "/issues/42/comments"},
 		{name: "checks", pattern: "--json statusCheckRollup"},
@@ -2236,6 +2314,21 @@ func TestEvaluateCandidateErrorReturns(t *testing.T) {
 }
 
 func TestSweepHelpersErrorReturns(t *testing.T) {
+	t.Run("readLandingState reports false on failure", func(t *testing.T) {
+		h := newSweepHarness(t)
+		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
+			pattern: "isInMergeQueue",
+			err:     errors.New("boom"),
+		})
+		run := h.directRun()
+
+		landing, code := run.readLandingState(sweepCandidate{number: 42, head: "head42"})
+
+		if landing || code != 1 {
+			t.Fatalf("readLandingState = %v/%d, want false/1", landing, code)
+		}
+	})
+
 	t.Run("readHeadCommitTime returns zero epoch on failure", func(t *testing.T) {
 		h := newSweepHarness(t)
 		h.fake.readErrors = append(h.fake.readErrors, sweepFakeError{
