@@ -5,6 +5,12 @@ read_if: 'Finding or continuing an active implementation plan; checking whether 
 
 # Implementation plans
 
+- `plans/2026-12-30-1349-secret-writer-conflict.md`
+  - Description: Design spec for #1349 item 3: conditional `env.secret.yaml` writes and removals that refuse a competing edit.
+  - Read If: #1349 item 3; `envsecret.EditSecretSpec`/`RemoveSecretSpec`/`writeSecretDocument`, `ErrSecretFileChanged`, seed/learnapplier conflict handling.
+- `plans/2026-12-30-1349-secret-writer-conflict-plan.md`
+  - Description: TDD plan for #1349 item 3 conditional secret-file writes and caller conflict handling.
+  - Read If: Executing #1349 item 3; `envsecret` version check, `firstrun` conflict reporting, `learnapply` regression coverage.
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
   - Description: Design for 0.8.0 and optional 0.9.0-beta.1: release shapes, one-way doors, downgrade constraints.
   - Read If: 0.8/0.9 release sequencing, `experimental.learn-mode` gate, or #849 read-back rewrite.
