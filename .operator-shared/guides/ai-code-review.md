@@ -327,10 +327,10 @@ summary comment when no review object covers the commit; one run's object and su
 comment also carrying a notice still evidences its completed review via
 `prreview.CodeRabbitReviewedCommit`: the notice answers the newest active pending request and the review
 charges the latest matching candidate excluding that newest request when another candidate matches. Pending
-requests count at an in-progress head run's `started_at` when one exists, else at their own timestamps. A charged
-trigger counts from its matching check run's `started_at`, falling back to its trigger time. Charged triggers in
-`(now-3600s, now]` fill the two
-slots, and a spent verdict names the older blocking trigger and expires one hour after it.
+requests each count at an unused eligible in-progress head run's `started_at`, matched one-to-one, and otherwise at
+their own timestamps. A charged trigger counts from its matching check run's `started_at`, falling back to its
+trigger time. Charged triggers in `(now-3600s, now]` fill the two slots, and a spent verdict names the older
+blocking trigger and expires one hour after it.
 
 ## CodeRabbit configuration
 
