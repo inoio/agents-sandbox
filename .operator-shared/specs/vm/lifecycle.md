@@ -293,7 +293,16 @@ the boot's removal, the provisioning's read that decides the home files, and the
 under the exclusive per-project `ensure-vm.lock` (`SetUpSandbox`'s `provisionWrittenHomeFiles`), which releases before
 provenance recording, hooks, and daemon work, so a client attaching while another one boots the VM cannot write the
 record in between the removal and the read and make the boot skip its home files and run its hooks against the
-attaching client's host snapshot (#1500). No home target is in `ConfigFiles.Remove`, since
+attaching client's host snapshot (#1500). The boot-scoped run also takes the per-key `boot-setup.lock`
+(`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that handover and holds it through its ready hooks:
+a second run that owes the boot setup waits interruptibly on it, printing one note, then rewrites the home
+files and runs its own boot setup (detached hooks may run twice; accepted), while an ordinary connect takes
+no boot-setup lock. A further mount update that replaced a started mount waiter's pending token while it
+waited makes its post-provisioning ownership check (`dropSupersededPending`) drop the stale record: the run
+still rewrites the home files but then runs connected-only setup, skipping the boot pipeline's hooks. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
+`ensure-vm.lock` (creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock.
+Every return from `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a
+hard process exit drops the flock. No home target is in `ConfigFiles.Remove`, since
 nothing would write a removed one again. On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
 pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
 hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
