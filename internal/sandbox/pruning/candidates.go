@@ -73,7 +73,7 @@ func EnumerateCandidatesReadOnly(ctx context.Context, age time.Duration) ([]Cand
 		age,
 		enumerateVolumeCandidatesReadOnly,
 		func(builderFor func(string) *candidateBuilder) error {
-			images, err := image.ListImagesReadOnly(ctx)
+			images, err := listReadOnlyImages(ctx)
 			if err != nil {
 				return err
 			}
@@ -204,6 +204,14 @@ func enumerateStateCandidates(builderFor func(string) *candidateBuilder) error {
 // of 0 bypasses.
 var statefulAgentNames = state.StatefulAgentNames
 
+// Read-only source seams so tests can drive the catalog-backed listing success
+// and error branches without depending on the private home's catalog state.
+var (
+	listReadOnlyImages    = image.ListImagesReadOnly
+	listReadOnlyVolumes   = volume.ListVolumesReadOnly
+	listReadOnlySandboxes = vm.ListSandboxesReadOnly
+)
+
 // noteStateFile records a key and its state-file mtime when the state file
 // exists. A state file removed between enumeration and the stat is absence, not
 // an error. It is a variable so tests can drive the per-agent stat failure that
@@ -254,7 +262,7 @@ func enumerateVolumeCandidatesReadOnly(
 	ownership *volume.VolumeOwnership,
 	builderFor func(string) *candidateBuilder,
 ) error {
-	volumes, err := volume.ListVolumesReadOnly(ctx)
+	volumes, err := listReadOnlyVolumes(ctx)
 	if err != nil {
 		return err
 	}
@@ -367,7 +375,7 @@ func enumerateSandboxCandidatesReadOnly(
 	age time.Duration,
 	builderFor func(string) *candidateBuilder,
 ) error {
-	sandboxes, err := vm.ListSandboxesReadOnly(ctx, vm.ListOption{IncludeTasks: true})
+	sandboxes, err := listReadOnlySandboxes(ctx, vm.ListOption{IncludeTasks: true})
 	if err != nil {
 		return err
 	}

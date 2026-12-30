@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,5 +349,33 @@ func TestListSandboxesReadOnlyReadsPrivateCatalog(t *testing.T) {
 	}
 	if len(filtered) != 1 || filtered[0].Name != projectName {
 		t.Errorf("filtered listing = %+v, want only the running project VM", filtered)
+	}
+	unmatched, err := ListSandboxesReadOnly(
+		context.Background(),
+		ListOption{Labels: map[string]string{naming.LabelAgent: "codex"}},
+	)
+	if err != nil {
+		t.Fatalf("ListSandboxesReadOnly(unmatched labels) error = %v", err)
+	}
+	if len(unmatched) != 0 {
+		t.Errorf("unmatched labels listing = %+v, want empty", unmatched)
+	}
+}
+
+func TestListSandboxesReadOnlyPropagatesCatalogError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
+	if err := os.MkdirAll(databasePath, 0o700); err != nil {
+		t.Fatalf("create directory at catalog path: %v", err)
+	}
+	result, err := ListSandboxesReadOnly(context.Background(), ListOption{})
+	if err == nil {
+		t.Fatal("ListSandboxesReadOnly() error = nil, want catalog error")
+	}
+	if !strings.Contains(err.Error(), "list sandboxes:") {
+		t.Errorf("ListSandboxesReadOnly() error = %v, want list sandboxes wrap", err)
+	}
+	if result != nil {
+		t.Errorf("ListSandboxesReadOnly() = %+v, want nil", result)
 	}
 }

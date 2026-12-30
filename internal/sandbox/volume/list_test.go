@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,5 +209,27 @@ func TestListVolumesReadOnlyReadsPrivateCatalog(t *testing.T) {
 	}
 	if got.CreatedAt.Format("2006-01-02 15:04:05") != "2026-12-02 03:04:05" {
 		t.Errorf("CreatedAt = %v, want catalog timestamp", got.CreatedAt)
+	}
+}
+
+func TestListVolumesReadOnlyPropagatesCatalogError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	databasePath := filepath.Join(configpaths.MSBHome(), "db", "msb.db")
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		t.Fatalf("create catalog directory: %v", err)
+	}
+	if err := os.WriteFile(databasePath, []byte("not a database"), 0o600); err != nil {
+		t.Fatalf("write corrupt catalog: %v", err)
+	}
+
+	result, err := ListVolumesReadOnly(context.Background())
+	if err == nil {
+		t.Fatal("ListVolumesReadOnly() error = nil, want catalog error")
+	}
+	if !strings.Contains(err.Error(), "list volumes:") {
+		t.Errorf("ListVolumesReadOnly() error = %v, want list volumes wrap", err)
+	}
+	if result != nil {
+		t.Errorf("ListVolumesReadOnly() = %+v, want nil", result)
 	}
 }
