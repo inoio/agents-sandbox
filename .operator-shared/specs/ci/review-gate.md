@@ -38,7 +38,7 @@ contract those procedures implement.
 
 A pull request may be enqueued when all of these hold:
 
-1. no standing `CHANGES_REQUESTED` review decision. This is `scripts/enqueue-pr.sh`'s own check and
+1. no standing `CHANGES_REQUESTED` review decision. This is `scripts/devtool.sh enqueue-pr`'s own check and
    applies to trivial PRs too;
 2. it is trivial, or it carries a review at content from an accepted source;
 3. it is trivial, or every review thread on it is resolved;
@@ -159,7 +159,7 @@ refuses the PR rather than assuming equality.
 next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
 it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
 exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
-second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
+second argument is a usage error, never the one-argument form. `scripts/devtool.sh enqueue-pr` calls the
 one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
 again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
 the gate's lines. For a single PR, `--skip-review-gate` explicitly skips those gate calls and
