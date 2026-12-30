@@ -339,7 +339,6 @@ func (h *waitHarness) run() (int, string, string) {
 			Git:        nil,
 			Clock:      h.clock,
 			Sleeper:    h.sleeper,
-			RepoRoot:   "",
 			Classifier: nil,
 		},
 		&stdout,
@@ -1334,7 +1333,7 @@ func TestWaitReviewCancellationStopsWaiting(t *testing.T) {
 			gate,
 			Deps{GH: ghFake, Git: nil, Clock: clock, Sleeper: &waitFakeSleeper{
 				clock: clock, mu: sync.Mutex{}, delays: nil, err: nil,
-			}, RepoRoot: "", Classifier: nil},
+			}, Classifier: nil},
 			&stdout,
 			&stderr,
 		)
@@ -1361,7 +1360,7 @@ func TestWaitReviewCancellationStopsWaiting(t *testing.T) {
 }
 
 func waitHarnessDeps(h *waitHarness) Deps {
-	return Deps{GH: h.gh, Git: nil, Clock: h.clock, Sleeper: h.sleeper, RepoRoot: "", Classifier: nil}
+	return Deps{GH: h.gh, Git: nil, Clock: h.clock, Sleeper: h.sleeper, Classifier: nil}
 }
 
 func TestWaitReviewEdgeCases(t *testing.T) {

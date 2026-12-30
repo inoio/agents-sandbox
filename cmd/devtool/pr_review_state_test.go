@@ -246,7 +246,7 @@ func TestRunPrReviewState(t *testing.T) {
 		}
 	})
 
-	t.Run("passes repo root from injected environment", func(t *testing.T) {
+	t.Run("defaults without repo root environment", func(t *testing.T) {
 		var capture stateCapture
 		stubState(t, &capture)
 		var stdout, stderr bytes.Buffer
@@ -254,13 +254,14 @@ func TestRunPrReviewState(t *testing.T) {
 			[]string{"pr-review-state", "42"},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr %s", status, stderr.String())
 		}
-		if capture.deps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
+		if capture.deps.GH == nil || capture.deps.Git == nil || capture.deps.Clock == nil ||
+			capture.deps.Sleeper == nil {
+			t.Errorf("deps = %+v, want production defaults", capture.deps)
 		}
 	})
 

@@ -1120,68 +1120,97 @@ func TestRunFirstRunMenuLeavesReviewSavedWhileChoosing(t *testing.T) {
 	}
 }
 
-func TestRunSetupKeepsConfiguredProvisioningAndReleasesItsReservation(t *testing.T) {
-	for _, rawProvisioning := range []bool{false, true} {
-		t.Run(strconv.FormatBool(rawProvisioning), func(t *testing.T) {
-			t.Chdir(newOriginClone(t))
-			enableLearnMode(t)
-			t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", strconv.FormatBool(rawProvisioning))
-			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
-			key := learnTestKey(t)
-			asked := stubOfferUnfinishedLearn(t, true)
-			ui.IsInteractiveResult = true
-			ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
-				assertSetupOwnerAvailable(t, key)
-				if warns := strings.Contains(
-					question,
-					"Raw host provisioning is already enabled",
-				); warns != rawProvisioning {
-					t.Errorf("setup prompt = %q, want raw provisioning notice: %v", question, rawProvisioning)
-				}
-				return string(firstrun.ChoiceLearnByUsing), nil
-			}
-			sessionErr := errors.New("test session failed")
-			run := sessionRun
-			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
-				if !opts.Learn || opts.ProvisionHostConfig == nil || *opts.ProvisionHostConfig != rawProvisioning {
-					t.Fatalf("setup should start learning with configured raw provisioning = %v", rawProvisioning)
-				}
-				if ctx == nil {
-					t.Fatal("the session did not receive a context")
-				}
-				other := state.Key{Slug: "another-checkout", Agent: key.Agent}
-				if err := learn.VerifySetupReservation(ctx, other); err == nil {
-					t.Fatal("the session context did not carry the reservation for the selected checkout")
-				}
-				// Setup keeps ownership past the point the VM is prepared.
-				opts.StartMaintenance(ctx)
-				if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
-					if err == nil {
-						release()
-					}
-					t.Fatalf("setup must still own the session: %v", err)
-				}
-				// With the reservation, capture checks for a review instead of
-				// trying to claim the owner lock held by this same invocation.
-				seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
-				learning := learn.Passive(network.Policy{})
-				defer learning.Close()
-				if _, err := learning.CaptureBaseline(ctx, key, key.Agent); err == nil ||
-					!strings.Contains(err.Error(), "review the pending learning session") {
-					t.Fatalf("baseline capture did not reuse the setup reservation: %v", err)
-				}
-				return sessionErr
-			}
-			t.Cleanup(func() { sessionRun = run })
-			if err := root.Execute(); !errors.Is(err, sessionErr) {
-				t.Fatalf("run error = %v, want the session failure", err)
-			}
-			if len(*asked) != 0 {
-				t.Errorf("setup offered to continue a learning session: %v", *asked)
-			}
-			assertSetupOwnerAvailable(t, key)
-		})
+// TestRunSetupKeepsAReleasedCopyAndReleasesItsReservation pins that a
+// learning setup whose resolved raw copy is off starts the session on the
+// resolved setting, under its own reservation, which setup keeps ownership of
+// past the prepared VM.
+func TestRunSetupKeepsAReleasedCopyAndReleasesItsReservation(t *testing.T) {
+	t.Chdir(newOriginClone(t))
+	enableLearnMode(t)
+	t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", "false")
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	key := learnTestKey(t)
+	asked := stubOfferUnfinishedLearn(t, true)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		assertSetupOwnerAvailable(t, key)
+		return string(firstrun.ChoiceLearnByUsing), nil
 	}
+	sessionErr := errors.New("test session failed")
+	run := sessionRun
+	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
+		if !opts.Learn || opts.ProvisionHostConfig == nil || *opts.ProvisionHostConfig {
+			t.Fatalf("setup should start learning with the resolved raw copy off, got %+v", opts)
+		}
+		if ctx == nil {
+			t.Fatal("the session did not receive a context")
+		}
+		other := state.Key{Slug: "another-checkout", Agent: key.Agent}
+		if err := learn.VerifySetupReservation(ctx, other); err == nil {
+			t.Fatal("the session context did not carry the reservation for the selected checkout")
+		}
+		// Setup keeps ownership past the point the VM is prepared.
+		opts.StartMaintenance(ctx)
+		if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
+			if err == nil {
+				release()
+			}
+			t.Fatalf("setup must still own the session: %v", err)
+		}
+		// With the reservation, capture checks for a review instead of
+		// trying to claim the owner lock held by this same invocation.
+		seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+		learning := learn.Passive(network.Policy{})
+		defer learning.Close()
+		if _, err := learning.CaptureBaseline(ctx, key, key.Agent); err == nil ||
+			!strings.Contains(err.Error(), "review the pending learning session") {
+			t.Fatalf("baseline capture did not reuse the setup reservation: %v", err)
+		}
+		return sessionErr
+	}
+	t.Cleanup(func() { sessionRun = run })
+	if err := root.Execute(); !errors.Is(err, sessionErr) {
+		t.Fatalf("run error = %v, want the session failure", err)
+	}
+	if len(*asked) != 0 {
+		t.Errorf("setup offered to continue a learning session: %v", *asked)
+	}
+	assertSetupOwnerAvailable(t, key)
+}
+
+// TestRunSetupRefusesLearningWhileTheEnvOwnsTheRawCopy pins that an
+// environment-set raw copy refuses the menu's learning choice without asking,
+// and that the refusal leaves no question, no decision, and no reservation
+// behind: unsetting the variable is the way back.
+func TestRunSetupRefusesLearningWhileTheEnvOwnsTheRawCopy(t *testing.T) {
+	t.Chdir(newOriginClone(t))
+	enableLearnMode(t)
+	t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", "true")
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	key := learnTestKey(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(question, "Raw host provisioning is already enabled") {
+			t.Errorf("setup prompt = %q, want the raw provisioning notice", question)
+		}
+		return string(firstrun.ChoiceLearnByUsing), nil
+	}
+	run := sessionRun
+	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
+		if opts.Learn {
+			t.Fatal("a learning choice must not start a session while the env owns the raw copy")
+		}
+		if _, owned := ctx.Value(setupStateKey{}).(learn.SetupReservation); owned {
+			t.Fatal("the refused choice must not reserve the session")
+		}
+		return nil
+	}
+	t.Cleanup(func() { sessionRun = run })
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	assertWarnContains(t, ui, "AGENTS_SANDBOX_PROVISION_HOST_CONFIG environment variable")
+	assertSetupOwnerAvailable(t, key)
 }
 
 func TestRunSetupDoesNotProvisionWithoutARecordedChoice(t *testing.T) {

@@ -5,13 +5,13 @@ description: Summarize a rebase in progress in one call - the step counter, unme
 
 # Rebase status
 
-`scripts/rebase-status.sh` is the one call that replaces the several `git status` / `git log` /
+`devtool rebase-status` is the one call that replaces the several `git status` / `git log` /
 conflict-marker scans a conflict resolution otherwise needs after every step. It reports the rebase
 step, the unmerged paths, and every file still carrying conflict markers, and is safe to run whether
 or not a rebase is active.
 
 ```console
-scripts/rebase-status.sh
+./scripts/devtool.sh rebase-status
 ```
 
 ```

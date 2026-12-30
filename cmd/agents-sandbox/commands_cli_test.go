@@ -32,6 +32,15 @@ func chooseFirstRunMenu(t *testing.T, ui loggerPrompterUI, opts *options.RunOpti
 	return err
 }
 
+// copyOffMenuOptions returns the seam tests' run options with the resolved raw
+// host copy off, as runoptions.Build materializes a launcher-config false.
+func copyOffMenuOptions(t *testing.T, base options.RunOptions) *options.RunOptions {
+	t.Helper()
+	off := false
+	base.ProvisionHostConfig = &off
+	return &base
+}
+
 // TestFirstRunMenuNoopWhenLearnAlreadySet pins that an explicit --learn is left
 // alone: the menu must not override the user's flag, so it returns before any
 // config or host probing.
@@ -100,7 +109,7 @@ func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
+	err := chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, options.RunOptions{LearnModeEnabled: true}), "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -127,7 +136,7 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
+	err := chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, options.RunOptions{LearnModeEnabled: true}), "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -163,7 +172,7 @@ func TestFirstRunMenuWarnsOfASeededSecretWhileInterceptionIsOff(t *testing.T) {
 			}
 			opts := &options.RunOptions{LearnModeEnabled: true, Network: network.Policy{InterceptTLS: test.mode}}
 
-			require.NoError(t, chooseFirstRunMenu(t, ui, opts, "hermes"))
+			require.NoError(t, chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, *opts), "hermes"))
 
 			require.Equal(t, test.warns, containsSubstring(ui.WarnCalls,
 				"first-run setup: TLS interception is off for hermes in this checkout"), "warnings = %v", ui.WarnCalls)
@@ -185,7 +194,7 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "claude-code")
+	err := chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, options.RunOptions{LearnModeEnabled: true}), "claude-code")
 
 	require.NoError(t, err)
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
@@ -207,7 +216,7 @@ func TestFirstRunMenuNamesCopiedFilesWithUnreviewedFrontmatter(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "claude-code")
+	err := chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, options.RunOptions{LearnModeEnabled: true}), "claude-code")
 
 	require.NoError(t, err)
 	require.Contains(t, ui.InfoCalls, "first-run setup: agents/de\\x1bploy.md declares hooks, permissionMode in its "+
@@ -241,7 +250,7 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
+	err := chooseFirstRunMenu(t, ui, copyOffMenuOptions(t, options.RunOptions{LearnModeEnabled: true}), "hermes")
 
 	require.NoError(t, err)
 	require.False(
@@ -350,8 +359,15 @@ func TestOfferRunLearningMarksOnlyChosenLearningAsImplicit(t *testing.T) {
 				opts.Learn = opts.Learn || testCase.menuChooses
 				return learn.SetupReservation{}, nil
 			}
-			//exhaustruct:ignore // only the gate, the flag, and the agent matter here
-			opts := options.RunOptions{LearnModeEnabled: true, Learn: testCase.explicit, Agent: key.Agent}
+			//exhaustruct:ignore // only the gate, the flag, the agent, and the
+			// copy-off the gate reads matter here
+			hostCopyOff := false
+			opts := options.RunOptions{
+				LearnModeEnabled:    true,
+				Learn:               testCase.explicit,
+				Agent:               key.Agent,
+				ProvisionHostConfig: &hostCopyOff,
+			}
 
 			ctx, _ := offerRunLearning(t.Context(), &termiotest.Mock{}, &opts, options.ModeRun)
 			run := learn.Passive(network.Policy{})
@@ -448,4 +464,49 @@ func TestMaintenanceAfterPrepareReleasesOwnershipOnlyWhenNothingLearns(t *testin
 			release()
 		})
 	}
+}
+
+// TestOfferRunLearningSkipsTheCopyGateOnServeOnly pins that the wrapper's
+// serve-only run never asks about the raw copy: --learn cannot combine with
+// --serve-only at flag resolution, so the gate's guard is only reachable on
+// the seam and must not ask there either.
+func TestOfferRunLearningSkipsTheCopyGateOnServeOnly(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	copyOn := true
+	opts := &options.RunOptions{Learn: true, ServeOnly: true, ProvisionHostConfig: &copyOn}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.ConfirmFn = func(string) bool {
+		t.Error("a serve-only run must not be asked about the raw copy")
+		return false
+	}
+	writes := stubCopyOffWrite(t, nil)
+
+	offerRunLearning(t.Context(), ui, opts, options.ModeRun)
+
+	require.Zero(t, writes.calls)
+	require.True(t, opts.Learn, "the run keeps the learning flag the user asked for")
+}
+
+// contextProbe marks the running context the wrapper must carry through a
+// gate refusal, so a mutated return cannot swap it for an empty context.
+type contextProbe struct{}
+
+// TestOfferRunLearningRefusalKeepsTheRunContext pins that the gate's refusal
+// hands the caller's context on: the learning flag and the reservation are
+// what the refusal drops, never the context the run lives in.
+func TestOfferRunLearningRefusalKeepsTheRunContext(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	copyOn := true
+	opts := &options.RunOptions{Learn: true, ProvisionHostConfig: &copyOn}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.ConfirmFn = func(prompt string) bool {
+		return strings.Contains(prompt, "Set provision-host-config: false in the per-repository agents-sandbox config?")
+	}
+	base := context.WithValue(t.Context(), contextProbe{}, true)
+
+	ctx, reservation := offerRunLearning(base, ui, opts, options.ModeRun)
+
+	require.True(t, ctx.Value(contextProbe{}).(bool), "the refused run keeps the caller's context")
+	reservation.Release()
+	require.False(t, opts.Learn, "the refusal keeps learning off")
 }

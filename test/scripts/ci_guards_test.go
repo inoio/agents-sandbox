@@ -65,8 +65,8 @@ func TestCIGuards(t *testing.T) {
 	t.Run("classifier regex renaming an entry", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replaceAll("ci/classify-changes.sh", "Formula/", "Formulae/")
-		ciGuardsExpect(t, f.root, 1, "ci/classify-changes.sh")
+		f.replaceAll("internal/devtool/classify/rules.go", "Formula/", "Formulae/")
+		ciGuardsExpect(t, f.root, 1, "rules.go")
 	})
 
 	t.Run("check-changelog.sh dropping the *_test.go exemption", func(t *testing.T) {
@@ -79,15 +79,40 @@ func TestCIGuards(t *testing.T) {
 	t.Run("classifier regex gaining an unmodeled alternative", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", `^\.gitignore$`, `^Makefile$|^\.gitignore$`)
+		f.replace("internal/devtool/classify/rules.go", `^\.gitignore$`, `^Makefile$|^\.gitignore$`)
 		ciGuardsExpect(t, f.root, 1, "unrecognized alternative")
 	})
 
 	t.Run("derivation diagnostics are counted and kept out of the glob set", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", `^\.gitignore$`, `^\.gitignore$|^Foo$|^Bar$`)
+		f.replace("internal/devtool/classify/rules.go", `^\.gitignore$`, `^\.gitignore$|^Foo$|^Bar$`)
 		ciGuardsExpect(t, f.root, 1, "2 violation(s) found")
+	})
+
+	t.Run("rules.go missing the InertPattern raw literal", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.write("internal/devtool/classify/rules.go", "package classify\n")
+		ciGuardsExpect(t, f.root, 1, "InertPattern raw literal not found")
+	})
+
+	t.Run("rules.go DocsPattern drifting", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace("internal/devtool/classify/rules.go", "DocsPattern = `^docs/`", "DocsPattern = `^doc/`")
+		ciGuardsExpect(t, f.root, 1, "DocsPattern")
+	})
+
+	t.Run("classify.go exec derivation mutated", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			"internal/devtool/classify/classify.go",
+			"if code || docsPattern.MatchString(path) {",
+			`if code || strings.HasPrefix(path, "docs/") {`,
+		)
+		ciGuardsExpect(t, f.root, 1, "exec derivation line")
 	})
 
 	t.Run("check-changelog.sh dropping the .gitignore clause", func(t *testing.T) {
@@ -194,51 +219,29 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "declares no types")
 	})
 
-	t.Run("classifier still emitting an exec output", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", "code=false\n", "exec=false\ncode=false\n")
-		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
-	})
-
-	t.Run("classifier printing a non-assignment exec output", func(t *testing.T) {
-		t.Parallel()
-		f := newCIGuardsFixture(t)
-		f.replace("ci/classify-changes.sh", "code=false\n", "printf 'exec=%s\\n' \"$code\"\ncode=false\n")
-		ciGuardsExpect(t, f.root, 1, "still emits an exec output")
-	})
-
 	t.Run("changes dropping the classifier invocation", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			"ci/classify-changes.sh /tmp/changed.txt",
+			"./scripts/devtool.sh classify-changes /tmp/changed.txt",
 			`grep -vqE "x" /tmp/changed.txt`,
 		)
-		ciGuardsExpect(t, f.root, 1, "does not call ci/classify-changes.sh")
+		ciGuardsExpect(t, f.root, 1, "does not call ./scripts/devtool.sh classify-changes")
 	})
 
-	t.Run("classifier re-inlining a producer into grep -q", func(t *testing.T) {
+	t.Run("changes dropping setup-go", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(
-			"ci/classify-changes.sh",
-			"code=false\n",
-			"printf \"%s\\n\" \"$changed_files\" | grep -q x || true\ncode=false\n",
-		)
-		ciGuardsExpect(t, f.root, 1, "ci/classify-changes.sh:4 pipes a producer into an early-exit reader")
+		f.removeLines(".github/workflows/ci.yml", "actions/setup-go@", true)
+		ciGuardsExpect(t, f.root, 1, "missing actions/setup-go")
 	})
 
-	t.Run("classifier piping cat into grep -vq", func(t *testing.T) {
+	t.Run("changes passing an unpinned go-version-file", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.replace(
-			"ci/classify-changes.sh",
-			"code=false\n",
-			"cat \"$changed_files\" | grep -vq x || true\ncode=false\n",
-		)
-		ciGuardsExpect(t, f.root, 1, "ci/classify-changes.sh:4 pipes a producer into an early-exit reader")
+		f.replace(".github/workflows/ci.yml", "go-version-file: .go-version", "go-version-file: go.mod")
+		ciGuardsExpect(t, f.root, 1, "go-version-file: .go-version")
 	})
 
 	t.Run("changes step piping a git diff into grep -q", func(t *testing.T) {
@@ -246,7 +249,7 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replace(
 			".github/workflows/ci.yml",
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"`,
 			`output="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" | grep -q foo)"`,
 		)
 		ciGuardsExpect(t, f.root, 1, "'changes' run body carries a pipe")
@@ -856,8 +859,26 @@ func TestCIGuards(t *testing.T) {
 	t.Run("msb PR workflow dropping the harness gate", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
-		f.removeLines(".github/workflows/msb-pr.yml", "ci/classify-changes.sh", false)
+		f.removeLines(".github/workflows/msb-pr.yml", "./scripts/devtool.sh classify-changes", false)
 		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: no harness gate")
+	})
+
+	t.Run("msb PR workflow drifting the harness call path", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replaceAll(
+			".github/workflows/msb-pr.yml",
+			"./scripts/devtool.sh classify-changes",
+			"ci/classify-changes.sh",
+		)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: no harness gate")
+	})
+
+	t.Run("msb PR harness dropping setup-go", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.removeLines(".github/workflows/msb-pr.yml", "actions/setup-go@", true)
+		ciGuardsExpect(t, f.root, 1, "msb-pr.yml: 'harness' is missing actions/setup-go")
 	})
 
 	t.Run("msb PR workflow dropping the gate's base resolver", func(t *testing.T) {
@@ -1095,8 +1116,8 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob("changes",
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
-			`output="$(ci/classify-changes.sh /tmp/changed.txt | head -1)"`, false)
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"`,
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt | head -1)"`, false)
 		ciGuardsExpect(t, f.root, 1, "'changes' run body carries a pipe")
 	})
 
@@ -1114,8 +1135,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changes",
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
-			"# the classifier's list | the exempt set\n            output=\"$(ci/classify-changes.sh /tmp/changed.txt)\"",
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"`,
+			"# the classifier's list | the exempt set\n            output=\"$(./scripts/devtool.sh classify-changes /tmp/changed.txt)\"",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -1135,8 +1156,8 @@ func TestCIGuards(t *testing.T) {
 		f := newCIGuardsFixture(t)
 		f.replaceInJob(
 			"changes",
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
-			"output=\"$(ci/classify-changes.sh /tmp/changed.txt)\" # pipe-guard: ok: names the pipe it forbids | here",
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"`,
+			"output=\"$(./scripts/devtool.sh classify-changes /tmp/changed.txt)\" # pipe-guard: ok: names the pipe it forbids | here",
 			false,
 		)
 		ciGuardsExpect(t, f.root, 0, "")
@@ -1146,8 +1167,8 @@ func TestCIGuards(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)
 		f.replaceInJob("changes",
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)"`,
-			`output="$(ci/classify-changes.sh /tmp/changed.txt)" || true`, false)
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"`,
+			`output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)" || true`, false)
 		ciGuardsExpect(t, f.root, 0, "")
 	})
 }
@@ -1204,7 +1225,8 @@ func newCIGuardsFixture(t *testing.T) *ciGuardsFixture {
 	t.Helper()
 	f := &ciGuardsFixture{t: t, root: t.TempDir()}
 	f.write(".github/workflows/ci.yml", ciGuardsCIContent)
-	f.write("ci/classify-changes.sh", ciGuardsClassifyContent)
+	f.write("internal/devtool/classify/rules.go", ciGuardsRulesContent)
+	f.write("internal/devtool/classify/classify.go", ciGuardsClassifyGoContent)
 	f.write(".github/workflows/mutation.yml", ciGuardsMutationContent)
 	f.write(".github/workflows/codeql.yml", ciGuardsCodeQLContent)
 	f.write(".github/workflows/msb.yml", ciGuardsMSBContent)
@@ -1461,10 +1483,15 @@ jobs:
     outputs:
       required: ${{ steps.classify.outputs.required }}
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Classify
         run: |
           if base=$(ci/event-base.sh); then
-            ci/classify-changes.sh /tmp/changed.txt
+            ./scripts/devtool.sh classify-changes /tmp/changed.txt
           fi
 
   msb:
@@ -1517,6 +1544,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .go-version
+          cache: true
       - name: Classify the changeset
         id: filter
         env:
@@ -1527,7 +1558,7 @@ jobs:
           code=false
           harness=false
           if base=$(ci/event-base.sh) && git diff --no-renames --name-only "$base" "$GITHUB_SHA" > /tmp/changed.txt; then
-            output="$(ci/classify-changes.sh /tmp/changed.txt)"
+            output="$(./scripts/devtool.sh classify-changes /tmp/changed.txt)"
             code="$(sed -n 's/^code=//p' <<<"$output")"
             harness="$(sed -n 's/^harness=//p' <<<"$output")"
           else
@@ -1739,18 +1770,34 @@ jobs:
       - run: echo attest
 `
 
-// ciGuardsClassifyContent is the fixture ci/classify-changes.sh the changes
-// regex is derived from.
-const ciGuardsClassifyContent = `#!/usr/bin/env bash
-set -euo pipefail
-changed_files="$1"
-code=false
-if grep -vqE '^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$' "$changed_files"; then
-  code=true
-fi
-harness=false
-printf 'code=%s\n' "$code"
-printf 'harness=%s\n' "$harness"
+// ciGuardsRulesContent is the fixture internal/devtool/classify/rules.go the
+// changes exempt set and docs pattern are derived from.
+const ciGuardsRulesContent = `package classify
+
+const (
+	InertPattern = ` + "`" + `^(docs/|\.operator-shared/|Formula/|\.github/ISSUE_TEMPLATE/|\.agents-sandbox/|\.agents/|\.idea/)|\.md$|^\.gitignore$|^opencode\.jsonc$|^\.coderabbit\.yaml$` + "`" + `
+	DocsPattern = ` + "`" + `^docs/` + "`" + `
+	HarnessPattern = ` + "`" + `^(cmd/agents-sandbox/)|^go\.(mod|sum)$` + "`" + `
+)
+`
+
+// ciGuardsClassifyGoContent is the fixture internal/devtool/classify/classify.go
+// carrying the pinned exec derivation line.
+const ciGuardsClassifyGoContent = `package classify
+
+func Paths(paths []string) Result {
+	code := false
+	exec := false
+	for _, path := range paths {
+		if !inertPattern.MatchString(path) {
+			code = true
+		}
+		if code || docsPattern.MatchString(path) {
+			exec = true
+		}
+	}
+	return Result{Code: code, Exec: exec}
+}
 `
 
 // ciGuardsMutationContent is the fixture mutation.yml with one paths-ignore block.

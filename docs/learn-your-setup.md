@@ -288,7 +288,7 @@ can be imported in the [summary](#settings-that-run-a-program).
 
 With `provision-host-config: true`, your host's `settings.json` reaches the sandbox unchanged, hooks and any secrets in
 it included, whatever you chose, unless agents-sandbox provides a `settings.json` of its own. A refused import writes
-none. The import warns you when this applies.
+none.
 
 For a notification, use `notify-send` in the hook instead of `osascript`: the sandbox
 [forwards it to your host]({% link configuration/notifications.md %}#notify-send-in-the-sandbox) while notifications are
@@ -597,9 +597,13 @@ nothing is copied while a config file of
 yours on the host cannot be read, because it could not be checked for your secrets.
 
 The import uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
-review after the session. Both learning choices keep your existing
-`provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
-for this run; answering no disables raw provisioning for this run even if you enabled it in your config.
+review after the session. While `provision-host-config` is on, both learning choices ask first to switch it off for
+this checkout, because learning derives its own config: a yes sets `provision-host-config: false` in the
+per-repository config, and a no keeps learning off. A copy the project config or
+`AGENTS_SANDBOX_PROVISION_HOST_CONFIG` sets is refused there without asking, since a written config value cannot
+override either: run `agents-sandbox config harden`, or unset the variable, to switch it off. **Configure it
+myself** asks whether to copy raw host config into the sandbox for this run; answering no disables raw
+provisioning for this run even if you enabled it in your config.
 
 A host import writes to the user config shared by all clones of the same repository. Setup checks the config layers
 visible from the checkout where you run it. If the import creates the primary `opencode2/` directory, another clone

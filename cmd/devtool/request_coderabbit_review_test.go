@@ -64,7 +64,6 @@ func TestRunRequestCoderabbitReviewHelp(t *testing.T) {
 			"--dry-run",
 			"--list",
 			"REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS",
-			"DEVTOOL_REPO_ROOT",
 			"HH:MM:SS",
 			"Exit status:",
 		} {
@@ -88,7 +87,7 @@ func TestRunRequestCoderabbitReviewOptions(t *testing.T) {
 			[]string{"request-coderabbit-review"},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
@@ -105,9 +104,6 @@ func TestRunRequestCoderabbitReviewOptions(t *testing.T) {
 		}
 		if capture.options != want {
 			t.Errorf("options = %+v, want %+v", capture.options, want)
-		}
-		if capture.deps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
 		}
 		if capture.deps.GH == nil || capture.deps.Clock == nil || capture.deps.Sleeper == nil {
 			t.Errorf("deps = %+v, want production defaults", capture.deps)

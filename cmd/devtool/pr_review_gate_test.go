@@ -178,7 +178,6 @@ func TestRunPrReviewGateHelp(t *testing.T) {
 			"writes nothing to GitHub",
 			"does not change the working tree",
 			"preflight, not a merge-queue guarantee",
-			"DEVTOOL_REPO_ROOT",
 			"Exit status",
 		} {
 			if !strings.Contains(stdout.String(), want) {
@@ -192,7 +191,7 @@ func TestRunPrReviewGateHelp(t *testing.T) {
 }
 
 func TestRunPrReviewGateOptions(t *testing.T) {
-	t.Run("passes options, repo root, writers, and status", func(t *testing.T) {
+	t.Run("passes options, writers, and status", func(t *testing.T) {
 		var capture gateCapture
 		capture.status = 1
 		stubGate(t, &capture)
@@ -202,7 +201,7 @@ func TestRunPrReviewGateOptions(t *testing.T) {
 			[]string{"pr-review-gate", "42", head},
 			&stdout,
 			&stderr,
-			envValues(map[string]string{"DEVTOOL_REPO_ROOT": "/trusted/checkout"}),
+			envMap(),
 		)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1", status)
@@ -212,9 +211,6 @@ func TestRunPrReviewGateOptions(t *testing.T) {
 		}
 		if capture.options.PullRequest != 42 || capture.options.ExpectedHead != head {
 			t.Errorf("options = %+v", capture.options)
-		}
-		if capture.deps.RepoRoot != "/trusted/checkout" {
-			t.Errorf("deps.RepoRoot = %q, want /trusted/checkout", capture.deps.RepoRoot)
 		}
 		if capture.deps.GH == nil || capture.deps.Git == nil || capture.deps.Clock == nil ||
 			capture.deps.Sleeper == nil {
@@ -235,9 +231,6 @@ func TestRunPrReviewGateOptions(t *testing.T) {
 		}
 		if capture.options.PullRequest != 7 || capture.options.ExpectedHead != "" {
 			t.Errorf("options = %+v", capture.options)
-		}
-		if capture.deps.RepoRoot != "" {
-			t.Errorf("deps.RepoRoot = %q, want empty when DEVTOOL_REPO_ROOT is unset", capture.deps.RepoRoot)
 		}
 	})
 }

@@ -24,7 +24,9 @@ type signaledCommandError struct {
 
 func (e *signaledCommandError) Unwrap() error { return e.CommandError }
 
-func isSignaledCommandError(err error) bool {
+// IsSignaledCommandError reports whether err is a git failure caused by the
+// command being terminated by a signal.
+func IsSignaledCommandError(err error) bool {
 	_, ok := errors.AsType[*signaledCommandError](err)
 	return ok
 }
@@ -198,7 +200,7 @@ func ConfigGet(ctx context.Context, runner Runner, repo, setting string) (string
 			return "", false, ctxErr
 		}
 		if commandErr, ok := errors.AsType[*CommandError](err); ok &&
-			!isSignaledCommandError(err) &&
+			!IsSignaledCommandError(err) &&
 			commandErr.ExitCode == 1 &&
 			strings.TrimSpace(commandErr.Stderr) == "" {
 			return "", false, nil

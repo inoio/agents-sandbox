@@ -215,19 +215,22 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
-	docsLinkcheck         = "docs-linkcheck"
-	docsLinkcheckTest     = "docs-linkcheck-test"
-	withRunLockTest       = "with-run-lock-test"
-	ciGuardsCheck         = "ci-guards-check"
-	prReviewGateTest      = "pr-review-gate-test"
-	prReviewStateTest     = "pr-review-state-test"
-	requestCoderabbitTest = "request-coderabbit-test"
-	waitForReviewTest     = "wait-for-review-test"
-	waitForGreptileTest   = "wait-for-greptile-test"
-	waitForChecksTest     = "wait-for-checks-test"
-	enqueuePRTest         = "enqueue-pr-test"
-	coveragePatchTest     = "coverage-patch-test"
-	journeysSummaryTest   = "journeys-summary-test"
+	docsLinkcheck            = "docs-linkcheck"
+	docsLinkcheckTest        = "docs-linkcheck-test"
+	withRunLockTest          = "with-run-lock-test"
+	ciGuardsCheck            = "ci-guards-check"
+	prReviewGateTest         = "pr-review-gate-test"
+	prReviewStateTest        = "pr-review-state-test"
+	requestCoderabbitTest    = "request-coderabbit-test"
+	waitForReviewTest        = "wait-for-review-test"
+	waitForGreptileTest      = "wait-for-greptile-test"
+	waitForChecksTest        = "wait-for-checks-test"
+	enqueuePRTest            = "enqueue-pr-test"
+	coveragePatchTest        = "coverage-patch-test"
+	journeysSummaryTest      = "journeys-summary-test"
+	rebaseStatusTest         = "rebase-status-test"
+	upstreamDriftTest        = "upstream-drift-test"
+	newChangelogFragmentTest = "new-changelog-fragment-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -242,7 +245,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/check_shell_portability_test.go":  {"shell-portability", "shell-portability-test"},
 	"ci/event-base.sh":                              {"event-base-test", ciGuardsCheck},
 	"test/scripts/event_base_test.go":               {"event-base-test", ciGuardsCheck},
-	"ci/classify-changes.sh":                        {"classify-changes-test", ciGuardsCheck},
 	"test/scripts/classify_changes_test.go":         {"classify-changes-test", ciGuardsCheck},
 	"ci/report-scheduled-failure.sh":                {"scheduled-failure-test"},
 	"test/scripts/scheduled_failure_test.go":        {"scheduled-failure-test"},
@@ -262,9 +264,7 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/journeys_summary_test.go":         {"journeys-summary-test"},
 	"scripts/hermetic-envelope.sh":                  {"envelope-test"},
 	"test/scripts/envelope_test.go":                 {"envelope-test"},
-	"scripts/upstream-drift.sh":                     {"upstream-drift-test"},
 	"test/scripts/upstream_drift_test.go":           {"upstream-drift-test"},
-	"scripts/rebase-status.sh":                      {"rebase-status-test"},
 	"test/scripts/rebase_status_test.go":            {"rebase-status-test"},
 	"test/scripts/enqueue_pr_test.go":               {enqueuePRTest},
 	"test/scripts/pr_review_gate_test.go":           {"pr-review-gate-test"},
@@ -285,7 +285,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/check_base_merge_test.go":         {"check-base-merge-test"},
 	"scripts/fetch-base.sh":                         {"fetch-base-test"},
 	"test/scripts/fetch_base_test.go":               {"fetch-base-test"},
-	"scripts/brain-check.sh":                        {"brain-check", "brain-check-test"},
 	"test/scripts/brain_check_test.go":              {"brain-check", "brain-check-test"},
 	"scripts/devtool.sh":                            {"devtool-test"},
 	"test/scripts/devtool_test.go":                  {"devtool-test"},
@@ -294,7 +293,6 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/run_lock_targets_test.go":         {withRunLockTest},
 	"test/scripts/backport_audit_test.go":           {"backport-audit-test"},
 	"test/scripts/open_backport_pr_test.go":         {"open-backport-pr-test"},
-	"scripts/new-changelog-fragment.sh":             {"new-changelog-fragment-test"},
 	"test/scripts/new_changelog_fragment_test.go":   {"new-changelog-fragment-test"},
 }
 
@@ -304,10 +302,37 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	}
 	switch {
+	case shellMatch("internal/devtool/braincheck/*", path),
+		path == "cmd/devtool/brain_check.go",
+		path == "cmd/devtool/brain_check_test.go":
+		add("brain-check", "brain-check-test")
+		return true
 	case shellMatch("internal/devtool/journeys/*", path),
 		path == "cmd/devtool/journeys_summary.go",
 		path == "cmd/devtool/journeys_summary_test.go":
 		add(journeysSummaryTest)
+		return true
+	case shellMatch("internal/devtool/rebase/*", path),
+		path == "cmd/devtool/rebase_status.go",
+		path == "cmd/devtool/rebase_status_test.go":
+		add(rebaseStatusTest)
+		return true
+	case shellMatch("internal/devtool/drift/*", path),
+		path == "cmd/devtool/upstream_drift.go",
+		path == "cmd/devtool/upstream_drift_test.go":
+		add(upstreamDriftTest)
+		return true
+	case shellMatch("internal/devtool/changelog/*", path),
+		path == "cmd/devtool/new_changelog_fragment.go",
+		path == "cmd/devtool/new_changelog_fragment_test.go":
+		add(newChangelogFragmentTest)
+		return true
+	case shellMatch("internal/devtool/classify/*", path):
+		add("classify-changes-test", ciGuardsCheck)
+		return true
+	case path == "cmd/devtool/classify_changes.go",
+		path == "cmd/devtool/classify_changes_test.go":
+		add("classify-changes-test")
 		return true
 	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
 		add(
