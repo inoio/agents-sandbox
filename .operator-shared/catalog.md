@@ -223,6 +223,9 @@
 - `plans/2026-12-29-pi-strict-transfer.md`
   - Description: Plan for pi strict transfer: files, settings, credentials, write-back, PR steps.
   - Read If: #1461; pi `settings.json`/`models.json`/`mcp.json` transfer, seed/save; #1356.
+- `plans/2026-12-29-coderabbit-review-start-allowance.md`
+  - Description: CodeRabbit check-run allowance.
+  - Read If: `coderabbit-allowance` timestamps, check-run reads.
 - `plans/2026-12-29-1605-shell-completion.md`
   - Description: TDD plan for #1605 completion.
   - Read If: #1605 completion.

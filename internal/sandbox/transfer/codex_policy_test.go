@@ -29,6 +29,13 @@ func codexSeed(t *testing.T, document string) TransferResult {
 
 func codexWriteBack(t *testing.T, baseline, candidate string) WriteBackResult {
 	t.Helper()
+	return codexWriteBackSelecting(t, baseline, candidate, nil)
+}
+
+func codexWriteBackSelecting(
+	t *testing.T, baseline, candidate string, selectedParts *WriteBackSelection,
+) WriteBackResult {
+	t.Helper()
 	policy, ok := WriteBackPolicyFor(codexPolicyName)
 	require.True(t, ok)
 	baselineEffect, refusal := UnitEffect(policy, []UnitFile{{
@@ -39,7 +46,8 @@ func codexWriteBack(t *testing.T, baseline, candidate string) WriteBackResult {
 	require.NoError(t, err)
 	return WriteBack(WriteBackRequest{
 		Policy: policy, Baseline: fingerprint,
-		Files: []UnitFile{{Path: codexConfigPath, Content: []byte(candidate)}},
+		Files:         []UnitFile{{Path: codexConfigPath, Content: []byte(candidate)}},
+		SelectedParts: selectedParts,
 	})
 }
 
@@ -56,6 +64,17 @@ func codexSettings(t *testing.T, result TransferResult) map[string]any {
 	t.Helper()
 	require.Empty(t, result.Refusals)
 	settings, err := configdecode.Decode(configdecode.FormatTOML, result.Content)
+	require.NoError(t, err)
+	return settings
+}
+
+func codexResultSettings(t *testing.T, result WriteBackResult) map[string]any {
+	t.Helper()
+	content, err := configdecode.Encode(&configdecode.TransferDocument{
+		Format: configdecode.FormatTOML, Root: result.Effect.Root,
+	})
+	require.NoError(t, err)
+	settings, err := configdecode.Decode(configdecode.FormatTOML, content)
 	require.NoError(t, err)
 	return settings
 }
@@ -252,18 +271,6 @@ base_url = "https://llm.corp.example/v1"
 func TestCodexWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ baseline, candidate string }{
-		"approval policy": {
-			baseline:  `model = "gpt-5"` + "\n" + `approval_policy = "on-request"`,
-			candidate: `model = "gpt-5"` + "\n" + `approval_policy = "never"`,
-		},
-		"sandbox mode": {
-			baseline:  `model = "gpt-5"` + "\n" + `sandbox_mode = "danger-full-access"`,
-			candidate: `model = "gpt-5"` + "\n" + `sandbox_mode = "workspace-write"`,
-		},
-		"web search": {
-			baseline:  `model = "gpt-5"` + "\n" + `web_search = "cached"`,
-			candidate: `model = "gpt-5"` + "\n" + `web_search = "live"`,
-		},
 		"model provider": {
 			baseline:  `model = "gpt-5"` + "\n" + `model_provider = "openai"`,
 			candidate: `model = "gpt-5"` + "\n" + `model_provider = "ollama"`,
@@ -283,6 +290,186 @@ func TestCodexWriteBackRefusesAChangedFixedSetting(t *testing.T) {
 			require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
 		})
 	}
+}
+
+func TestCodexWriteBackAsksForEveryReviewedSecuritySettingValue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, baseline, setting, value string
+	}{
+		{"sandbox read-only", `model = "gpt-5"`, "sandbox_mode", "read-only"},
+		{"sandbox workspace-write", `model = "gpt-5"`, "sandbox_mode", "workspace-write"},
+		{"sandbox danger-full-access", `model = "gpt-5"`, "sandbox_mode", "danger-full-access"},
+		{
+			"sandbox changed", `model = "gpt-5"` + "\n" + `sandbox_mode = "danger-full-access"`,
+			"sandbox_mode", "read-only",
+		},
+		{"search disabled", `model = "gpt-5"`, "web_search", "disabled"},
+		{"search cached", `model = "gpt-5"`, "web_search", "cached"},
+		{"search indexed", `model = "gpt-5"`, "web_search", "indexed"},
+		{"search live", `model = "gpt-5"`, "web_search", "live"},
+		{
+			"search changed", `model = "gpt-5"` + "\n" + `web_search = "cached"`,
+			"web_search", "live",
+		},
+		{"approval on-request", `model = "gpt-5"`, "approval_policy", "on-request"},
+		{
+			"approval from never", `model = "gpt-5"` + "\n" + `approval_policy = "never"`,
+			"approval_policy", "on-request",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			candidate := `model = "gpt-5.6"` + "\n" + test.setting + ` = "` + test.value + `"`
+			result := codexWriteBack(t, test.baseline, candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Equal(t, []Consent{{
+				Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: test.setting,
+			}}, result.Consents)
+			require.ElementsMatch(t, [][]string{{"model"}, {test.setting}}, result.Changes)
+			require.Equal(t, map[string]any{
+				"model": "gpt-5.6", test.setting: test.value,
+			}, codexResultSettings(t, result))
+		})
+	}
+}
+
+func TestCodexSecurityHelpersGuardTheirInputs(t *testing.T) {
+	t.Parallel()
+	policy := codexPolicy{}
+	for name, test := range map[string]struct {
+		keyPath []string
+		node    *configdecode.TransferValue
+	}{
+		"nested setting": {
+			keyPath: []string{"approval_policy", "nested"},
+			node:    &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "on-request"},
+		},
+		"non-string value": {
+			keyPath: []string{"sandbox_mode"},
+			node:    &configdecode.TransferValue{Kind: configdecode.TransferBool, Scalar: "true"},
+		},
+	} {
+		_, ok := codexSecurityConsent(opencode2Policy{}, test.keyPath, test.node, nil)
+		require.False(t, ok, name)
+	}
+	require.False(t, policy.unreviewedForSave(
+		[]string{"approval_policy", "nested"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "never"},
+	))
+	consent, ok := codexSecurityConsent(opencode2Policy{}, []string{"web_search"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "live"}, nil)
+	require.True(t, ok)
+	require.Equal(t, Consent{
+		Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "web_search",
+	}, consent)
+}
+
+func TestCodexWriteBackDoesNotAskForUnchangedSecuritySettings(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+web_search = "cached"
+`
+	result := codexWriteBack(t, baseline, strings.Replace(baseline, "gpt-5", "gpt-5.6", 1))
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Consents)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+}
+
+func TestCodexWriteBackKeepsUnreviewedApprovalPolicyUnreviewed(t *testing.T) {
+	t.Parallel()
+	added := codexWriteBack(t,
+		`model = "gpt-5"`,
+		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
+	)
+	require.Empty(t, added.Refusals)
+	require.Empty(t, added.Consents)
+	require.Equal(t, [][]string{{"model"}}, added.Changes)
+	require.Equal(t, []string{"approval_policy"}, added.LeftOut)
+	require.Nil(t, lookupMember(added.Effect, "approval_policy"))
+	require.Len(t, added.Effect.Root.Members, 1)
+
+	unchanged := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"never\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
+	)
+	require.Empty(t, unchanged.Refusals)
+	require.Empty(t, unchanged.Consents)
+	require.Equal(t, [][]string{{"model"}}, unchanged.Changes)
+	require.Empty(t, unchanged.LeftOut)
+
+	changed := codexWriteBack(t,
+		"model = \"gpt-5\"\napproval_policy = \"on-request\"\n",
+		"model = \"gpt-5.6\"\napproval_policy = \"never\"\n",
+	)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(changed))
+	require.Empty(t, changed.Changes)
+}
+
+func TestCodexWriteBackRefusesUntrustedAndGranularApprovalPolicy(t *testing.T) {
+	t.Parallel()
+	for name, candidate := range map[string]string{
+		"untrusted": `approval_policy = "untrusted"`,
+		"granular":  `approval_policy = { granular = { rules = true } }`,
+		"table":     "[approval_policy]\nnever = true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t, `model = "gpt-5"`, "model = \"gpt-5.6\"\n"+candidate+"\n")
+
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Empty(t, result.Consents)
+		})
+	}
+}
+
+func TestCodexWriteBackSecuritySettingsAreOnePartOrNotAtAll(t *testing.T) {
+	t.Parallel()
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+web_search = "cached"
+`
+	const candidate = `model = "gpt-5.6"
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+web_search = "live"
+`
+	all := codexWriteBack(t, baseline, candidate)
+	require.Empty(t, all.Refusals)
+	require.ElementsMatch(t, []Consent{
+		{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "sandbox_mode"},
+		{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "approval_policy"},
+		{Kind: ConsentSecurity, Provider: "", Host: "", EnvVar: "", Integration: "web_search"},
+	}, all.Consents)
+	security := all.SettingsFor([][]string{{"sandbox_mode"}, {"approval_policy"}, {"web_search"}})
+	require.Len(t, security, 1)
+	require.Equal(t, [][]string{{"approval_policy"}, {"sandbox_mode"}, {"web_search"}}, security[0].Paths)
+	require.Equal(t, "approval_policy, sandbox_mode, web_search", security[0].Name)
+
+	none := codexWriteBackSelecting(t, baseline, candidate,
+		&WriteBackSelection{Parts: []PartSelection{{Paths: [][]string{{"model"}}}}})
+	require.Empty(t, none.Refusals)
+	require.Equal(t, [][]string{{"model"}}, none.Changes)
+
+	partial := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
+		{Paths: [][]string{{"model"}}},
+		{Paths: [][]string{{"sandbox_mode"}}},
+	}})
+	require.Empty(t, partial.Refusals)
+	require.Equal(t, [][]string{{"model"}}, partial.Changes, "a security setting is chosen only with the whole part")
+
+	whole := codexWriteBackSelecting(t, baseline, candidate, &WriteBackSelection{Parts: []PartSelection{
+		{Paths: security[0].Paths},
+	}})
+	require.Empty(t, whole.Refusals)
+	require.ElementsMatch(t, [][]string{
+		{"sandbox_mode"}, {"approval_policy"}, {"web_search"},
+	}, whole.Changes)
 }
 
 func TestCodexWriteBackRefusesSecuritySettingsChangedToTables(t *testing.T) {
@@ -450,15 +637,26 @@ func TestCodexCheckSavedRefusesProfileSecuritySettings(t *testing.T) {
 	}
 }
 
-func TestCodexWriteBackRefusesRemovingAFixedSecuritySetting(t *testing.T) {
-	result := codexWriteBack(t,
-		"model = \"gpt-5\"\nsandbox_mode = \"danger-full-access\"\n",
-		"model = \"gpt-5.6\"\n",
-	)
+func TestCodexWriteBackRefusesRemovingASecuritySetting(t *testing.T) {
+	t.Parallel()
+	for name, setting := range map[string]string{
+		"sandbox mode":               `sandbox_mode = "danger-full-access"`,
+		"approval policy":            `approval_policy = "on-request"`,
+		"unreviewed approval policy": `approval_policy = "never"`,
+		"web search":                 `web_search = "cached"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := codexWriteBack(t,
+				"model = \"gpt-5\"\n"+setting+"\n",
+				"model = \"gpt-5.6\"\n",
+			)
 
-	require.NotEmpty(t, result.Refusals)
-	require.Empty(t, result.Changes)
-	require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
+			require.NotEmpty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.Equal(t, ReasonWriteBackChanged, result.Refusals[0].Refusal.Reason)
+		})
+	}
 }
 
 func TestCodexWriteBackIgnoresCodexOwnedStateOnEitherSide(t *testing.T) {

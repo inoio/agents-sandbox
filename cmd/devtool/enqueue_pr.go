@@ -22,19 +22,20 @@ A single PR is enqueued and the command returns; it does not wait for the queue 
 A native stack (GitHub's stacked pull requests) has no per-PR queue entry: the landing is requested through its top PR only, and that request pins only the top head. The stack, not the caller, owns membership: the PR given here is a handle, and the members come from GitHub. The command watches each pending member's required checks bottom-up and stops on the first failure, pins each head and re-reads it, re-reads each review decision, then requests the landing and waits for the pending members to merge. A member already merged is skipped, so a re-run after a partial landing continues from the pending members. The queue re-runs the members' checks on the ref it builds - integration, hermetic, and the msb suite do not run there - so the per-member watches are the only place those pass. A push after the request is not covered, exactly as for a single PR.
 
 Usage:
-  devtool enqueue-pr [--force] <PR_NUMBER>
+  devtool enqueue-pr [--force] [--skip-review-gate] <PR_NUMBER>
   devtool enqueue-pr [--force] --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
   devtool enqueue-pr [--force] --native-stack <PR_NUMBER>           (any member of the stack)
 
 Options:
-  --force         Skip waiting for the required checks and submit the current head immediately (for a native stack, every pending member's current head). The conflict, CHANGES_REQUESTED, and review-gate preflights still run; the merge queue still runs the required checks on its merge ref and ejects a failure.
-  --stack         Land a manual stack bottom first, one PR at a time.
-  --native-stack  Land a GitHub stacked pull request through its top pending member.
-  -h, --help      Show this help.
+  --force              Skip waiting for the required checks and submit the current head immediately (for a native stack, every pending member's current head). The conflict, CHANGES_REQUESTED, and review-gate preflights still run; the merge queue still runs the required checks on its merge ref and ejects a failure.
+  --skip-review-gate   Skip the in-process review-gate preflight and submit the PR without a review at its current content. Prints a warning. Single PRs only; merge conflicts and CHANGES_REQUESTED still refuse.
+  --stack              Land a manual stack bottom first, one PR at a time.
+  --native-stack       Land a GitHub stacked pull request through its top pending member.
+  -h, --help           Show this help.
 
 A --stack list starts at its bottom PR, the one based on the default branch; the command cannot tell which PR a merged base branch belonged to.
 
-The review-gate preflight runs in-process and refuses on its verdict. The conflict and CHANGES_REQUESTED preflights are not queue guarantees: a decision or conflict changed after the read is not covered.
+The review-gate preflight runs in-process and refuses on its verdict; --skip-review-gate skips it for a single PR and prints a warning. The conflict and CHANGES_REQUESTED preflights are not queue guarantees: a decision or conflict changed after the read is not covered.
 
 Environment:
   ENQUEUE_PR_RETRY_SECONDS   Poll interval while waiting for freshly pushed checks to register, in whole seconds (default: 10).
@@ -50,9 +51,10 @@ Exit status: 0 when every PR is merged or was enqueued (with --stack or --native
 const expectedPullRequestNumber = "expected a pull request number"
 
 type enqueuePrArgs struct {
-	mode         enqueue.Mode
-	pullRequests []int
-	force        bool
+	mode           enqueue.Mode
+	pullRequests   []int
+	force          bool
+	skipReviewGate bool
 }
 
 func runEnqueuePr(
@@ -81,9 +83,10 @@ func runEnqueuePr(
 
 func parseEnqueuePrArgs(args []string) (enqueuePrArgs, prReviewParseOutcome, string) {
 	parsed := enqueuePrArgs{
-		mode:         enqueue.ModeSingle,
-		pullRequests: nil,
-		force:        false,
+		mode:           enqueue.ModeSingle,
+		pullRequests:   nil,
+		force:          false,
+		skipReviewGate: false,
 	}
 	remaining := args
 	for len(remaining) > 0 {
@@ -96,6 +99,9 @@ func parseEnqueuePrArgs(args []string) (enqueuePrArgs, prReviewParseOutcome, str
 			remaining = remaining[1:]
 		case "--force":
 			parsed.force = true
+			remaining = remaining[1:]
+		case "--skip-review-gate":
+			parsed.skipReviewGate = true
 			remaining = remaining[1:]
 		default:
 			goto positional
@@ -128,6 +134,7 @@ func buildEnqueuePrOptions(
 	options.Mode = parsed.mode
 	options.PullRequests = parsed.pullRequests
 	options.Force = parsed.force
+	options.SkipReviewGate = parsed.skipReviewGate
 	retryDelay, ok := enqueueIntervalFromEnvironment(
 		getenv,
 		"ENQUEUE_PR_RETRY_SECONDS",

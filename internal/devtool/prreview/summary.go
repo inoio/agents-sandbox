@@ -10,6 +10,11 @@ import (
 )
 
 const (
+	CodeRabbitCheckRunName    = "CodeRabbit"
+	CodeRabbitCheckRunAppSlug = "coderabbitai"
+)
+
+const (
 	checkBucketPass        = "pass"
 	checkBucketFail        = "fail"
 	checkBucketPending     = "pending"
@@ -100,6 +105,31 @@ func IsCodeRabbitTrigger(body string) bool {
 // IsCodeRabbitAuthor reports whether login is CodeRabbit's account.
 func IsCodeRabbitAuthor(login string) bool {
 	return coderabbitAuthorPattern.MatchString(login)
+}
+
+// IsCodeRabbitReviewCheckRun reports whether a check run represents a started
+// CodeRabbit review rather than a skipped or rate-limited notice.
+func IsCodeRabbitReviewCheckRun(name, appSlug, title string) bool {
+	if name != CodeRabbitCheckRunName || appSlug != CodeRabbitCheckRunAppSlug {
+		return false
+	}
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return false
+	}
+	for _, prefix := range []string{
+		"Review skipped",
+		"Review paused",
+		"No files to review",
+		"Too many files to review",
+		"Incremental review skipped",
+		"Review rate limited",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // GreptileSummaryFor reports whether body is Greptile's summary for sha.

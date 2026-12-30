@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,6 +108,57 @@ func TestRequestCoderabbit(t *testing.T) {
 		assertStatus(t, result, 3)
 		assertContains(t, "stdout", result.Stdout,
 			"spent until "+older.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/1#older)")
+		assertNotContains(t, "argv", h.argv(), "pr edit")
+		assertNotContains(t, "argv", h.argv(), "pr comment")
+	})
+
+	t.Run("anchors a charged trigger at its CodeRabbit check run start", func(t *testing.T) {
+		t.Parallel()
+		h := newRequestCoderabbitHarness(t)
+		h.writePR(12, false)
+		now := time.Now().UTC()
+		older := now.Add(-20 * time.Minute).Truncate(time.Second)
+		newer := now.Add(-10 * time.Minute).Truncate(time.Second)
+		startedAt := older.Add(43 * time.Second)
+		commit := strings.Repeat("a", 40)
+		h.writeComments(
+			coderabbitComment(
+				"me",
+				"@coderabbitai review",
+				older.Format(time.RFC3339),
+				"https://example.test/pull/1#older",
+			),
+			coderabbitComment(
+				"me",
+				"@coderabbitai review",
+				newer.Format(time.RFC3339),
+				"https://example.test/pull/2#newer",
+			),
+		)
+		h.writeReviews(1, map[string]any{
+			"user":         map[string]any{"login": "coderabbitai[bot]", "type": "Bot"},
+			"state":        "COMMENTED",
+			"body":         "review body",
+			"commit_id":    commit,
+			"submitted_at": older.Add(5 * time.Minute).Format(time.RFC3339),
+		})
+		h.writeCheckRuns(commit, map[string]any{
+			"id":           float64(1),
+			"name":         "CodeRabbit",
+			"status":       "completed",
+			"conclusion":   "success",
+			"started_at":   startedAt.Format(time.RFC3339),
+			"completed_at": startedAt.Add(2 * time.Minute).Format(time.RFC3339),
+			"app":          map[string]any{"slug": "coderabbitai"},
+			"output":       map[string]any{"title": "Finished"},
+		})
+		h.writeHead(1, commit)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 3)
+		assertContains(t, "stdout", result.Stdout,
+			"spent until "+startedAt.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/1#older)")
 		assertNotContains(t, "argv", h.argv(), "pr edit")
 		assertNotContains(t, "argv", h.argv(), "pr comment")
 	})
@@ -264,6 +316,24 @@ func (h *requestCoderabbitHarness) writeEvents(events ...map[string]any) {
 	writeJSON(h.t, filepath.Join(h.dataDir, "events-1.json"), append([]map[string]any{}, events...))
 }
 
+func (h *requestCoderabbitHarness) writeReviews(pullRequest int, reviews ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pull-%d-reviews.json", pullRequest)),
+		[][]map[string]any{append([]map[string]any{}, reviews...)})
+}
+
+func (h *requestCoderabbitHarness) writeCheckRuns(commit string, runs ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("checkruns-%s.json", commit)),
+		append([]map[string]any{}, runs...))
+}
+
+func (h *requestCoderabbitHarness) writeHead(pullRequest int, head string) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-head.json", pullRequest)),
+		map[string]any{"headRefOid": head})
+}
+
 func (h *requestCoderabbitHarness) writePostError(message string) {
 	h.t.Helper()
 	writeDoc(h.t, filepath.Join(h.dataDir, "post-error.txt"), message)
@@ -283,6 +353,8 @@ func requestCoderabbitFakeGh(args []string) (handled bool, stdout, stderr string
 	dir := envOption("REQUEST_CODERABBIT_DIR")
 	joined := strings.Join(args, " ")
 	switch {
+	case args[0] == "pr" && args[1] == "view" && requestsJSONField(args, "headRefOid"):
+		return coderabbitAllowanceServeHead(args, dir)
 	case args[0] == "pr" && args[1] == "view":
 		return prReviewRecordServe(args, filepath.Join(dir, "pr.json"))
 	case (args[0] == "pr" && args[1] == "edit") || (args[0] == "pr" && args[1] == "comment"):

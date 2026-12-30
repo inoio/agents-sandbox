@@ -11,9 +11,11 @@ import (
 
 const coderabbitAllowanceHelp = `devtool coderabbit-allowance - report whether a CodeRabbit review can be requested now.
 
-CodeRabbit allows two reviews per PR author per hour in this repository,
-scoped to the pull request author and counted from the request. The command
-reads triggers of the last hour on that author's pull requests - an
+CodeRabbit allows two reviews per PR author per hour in this repository. Each
+charged trigger is anchored at the matching CodeRabbit check run's started_at,
+falling back to the trigger time when no check run is available, so a third
+request inside the hour only earns a rate-limit notice. The command reads
+triggers from the last 24 hours on that author's pull requests - an
 @coderabbitai review or full review comment outside code (fenced or indented
 blocks and inline spans, which CodeRabbit ignores), or a review-ready label
 add the repository's .coderabbit.yaml label path accepts (not a draft when
@@ -28,7 +30,8 @@ It prints one line:
 
 Without PR_NUMBER it evaluates the gh account's own pool; with PR_NUMBER it
 evaluates that pull request author's pool. When both slots are spent, it names
-the trigger whose expiry frees the next slot (the older of the two most recent).
+the trigger whose anchored expiry frees the next slot (the older of the two
+most recent).
 
 Usage:
   devtool coderabbit-allowance [PR_NUMBER]

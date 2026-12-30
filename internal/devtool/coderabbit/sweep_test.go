@@ -249,6 +249,9 @@ func (f *sweepFake) handleAPI(path string) (string, error) {
 			at.UTC().Format(time.RFC3339),
 		), nil
 	}
+	if len(parts) == 6 && parts[3] == "commits" && strings.HasPrefix(parts[5], "check-runs") {
+		return `{"total_count":0,"check_runs":[]}`, nil
+	}
 	if len(parts) == 5 && parts[3] == "pulls" {
 		return `{"user":{"login":"me"}}`, nil
 	}
@@ -425,6 +428,8 @@ func (h *sweepHarness) setChecks(number int, checks ...map[string]any) {
 
 func (h *sweepHarness) setAllowanceSpent(older, newer time.Time) {
 	h.t.Helper()
+	h.fake.headReads[1] = "head1"
+	h.fake.headReads[2] = "head2"
 	h.fake.allowanceComments = []gh.IssueComment{
 		coderabbitComment("me", "@coderabbitai review", older, "https://example.test/pull/1#older"),
 		coderabbitComment("me", "@coderabbitai full review", newer, "https://example.test/pull/2#newer"),

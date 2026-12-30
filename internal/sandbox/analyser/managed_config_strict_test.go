@@ -184,6 +184,104 @@ trusted_hash = "sha256:new"
 	require.Empty(t, ui.WarnCalls)
 }
 
+func TestStrictCodexWriteBackAsksForSecuritySettingsAsOnePart(t *testing.T) {
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+web_search = "cached"
+`
+	const candidate = `model = "gpt-5"
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+web_search = "live"
+`
+	facts, ui := codexStrictFacts(t, baseline, candidate)
+	writeCodexManagedSnippet(t, facts.Paths, baseline)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1)
+	require.True(t, findings[0].AlwaysAsk)
+	settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+	require.Len(t, settings, 1)
+	require.True(t, settings[0].Asked)
+	require.Equal(t, [][]string{
+		{"approval_policy"}, {"sandbox_mode"}, {"web_search"},
+	}, settings[0].Paths)
+	require.Equal(t, "approval_policy, sandbox_mode, web_search", settings[0].Name)
+	require.Contains(t, settings[0].ConsentDescription, "sandbox_mode")
+	require.Contains(t, settings[0].ConsentDescription, "approval_policy")
+	require.Contains(t, settings[0].ConsentDescription, "web_search")
+	saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(codexManagedContent(t, findings)))
+	require.NoError(t, err)
+	require.Equal(t, "workspace-write", saved["sandbox_mode"])
+	require.Equal(t, "on-request", saved["approval_policy"])
+	require.Equal(t, "live", saved["web_search"])
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictCodexWriteBackKeepsTheSecurityPartWhole(t *testing.T) {
+	const baseline = `model = "gpt-5"
+sandbox_mode = "danger-full-access"
+web_search = "cached"
+`
+	for name, test := range map[string]struct {
+		candidate string
+		filter    func(t *testing.T, facts ManagedConfigFacts)
+		cause     string
+	}{
+		"snippet changed since the baseline": {
+			candidate: "model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n",
+			filter: func(t *testing.T, facts ManagedConfigFacts) {
+				writeCodexManagedSnippet(t, facts.Paths,
+					strings.Replace(baseline, "danger-full-access", "workspace-write", 1))
+			},
+			cause: "no longer holds",
+		},
+		"project config sets one": {
+			candidate: "model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n",
+			filter: func(t *testing.T, facts ManagedConfigFacts) {
+				writeCodexManagedSnippet(t, facts.Paths, baseline)
+				dir := configpaths.ConfigScope{
+					Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir(),
+				}.AgentConfigDir("codex")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"),
+					[]byte("sandbox_mode = \"workspace-write\"\n"), 0o600))
+			},
+			cause: "project's agent config",
+		},
+		"unreviewed approval policy": {
+			candidate: "model = \"gpt-5.6\"\nsandbox_mode = \"read-only\"\nweb_search = \"live\"\n" +
+				"approval_policy = \"never\"\n",
+			filter: func(t *testing.T, facts ManagedConfigFacts) {
+				writeCodexManagedSnippet(t, facts.Paths, baseline)
+			},
+			cause: "`approval_policy`",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := codexStrictFacts(t, baseline, test.candidate)
+			test.filter(t, facts)
+
+			findings := managedConfigFindings(t, facts)
+
+			saved, err := configdecode.Decode(configdecode.FormatTOML, []byte(codexManagedContent(t, findings)))
+			require.NoError(t, err)
+			require.Equal(t, "gpt-5.6", saved["model"])
+			require.NotEqual(t, "read-only", saved["sandbox_mode"])
+			require.Equal(t, "cached", saved["web_search"])
+			require.NotContains(t, saved, "approval_policy")
+			settings := findings[0].Writes[0].ManagedConfig().SelectionSettings
+			require.Len(t, settings, 1)
+			require.Equal(t, [][]string{{"model"}}, settings[0].Paths)
+			require.False(t, findings[0].AlwaysAsk)
+			warnings := strings.Join(ui.WarnCalls, "\n")
+			require.Contains(t, warnings, test.cause)
+			require.Contains(t, warnings, "saved only together")
+		})
+	}
+}
+
 func TestStrictCodexModelWriteBackRequiresTheLaunchProviderToStayAtBaseline(t *testing.T) {
 	const baseline = `model = "gpt-5"
 model_provider = "corp"
@@ -1590,7 +1688,7 @@ func TestStrictWriteBackAsksForASingleConsent(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.True(t, findings[0].AlwaysAsk)
-	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it adds the provider anthropic\n"+
+	require.Equal(t, "the session authored .config/opencode/opencode.jsonc; it includes the provider anthropic\n"+
 		"Changed settings:\n  model: anthropic/claude-fable-5", findings[0].Evidence.Summary)
 }
 
@@ -2208,7 +2306,7 @@ func TestStrictWriteBackSavesTheRestWhenAnIntegrationCannotBeProvisioned(t *test
 	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
 	require.Empty(t, findings[0].Writes[0].ManagedConfig().IntegrationProvisioning)
 	require.False(t, findings[0].AlwaysAsk)
-	require.NotContains(t, findings[0].Evidence.Summary, "it adds")
+	require.NotContains(t, findings[0].Evidence.Summary, "it includes")
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "Did not add the integration")
 }

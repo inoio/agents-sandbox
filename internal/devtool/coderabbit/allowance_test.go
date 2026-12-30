@@ -40,6 +40,10 @@ type fakeCoderabbitGH struct {
 	prViewErr       error
 	prViewErrStdout string
 	postErr         error
+	checkRuns       map[string][]gh.CheckRun
+	checkRunsErr    error
+	prHeads         map[int]string
+	prHeadErr       error
 	calls           []string
 }
 
@@ -54,6 +58,8 @@ func newFakeCoderabbitGH() *fakeCoderabbitGH {
 		prTimeline:  map[int][]timelineEvent{},
 		comments:    map[int][]gh.IssueComment{},
 		events:      map[int][]gh.IssueEvent{},
+		checkRuns:   map[string][]gh.CheckRun{},
+		prHeads:     map[int]string{},
 	}
 }
 
@@ -84,6 +90,25 @@ func (f *fakeCoderabbitGH) runner() gh.Runner {
 			return serveCoderabbitPage(path, "comments", f.comments, f.commentsErr)
 		case strings.HasPrefix(path, "repos/{owner}/{repo}/issues/events?"):
 			return serveCoderabbitPage(path, "events", f.events, f.eventsErr)
+		case checkRunsPathPattern.MatchString(path):
+			if f.checkRunsErr != nil {
+				return "", f.checkRunsErr
+			}
+			match := checkRunsPathPattern.FindStringSubmatch(path)
+			commit := match[1]
+			page, _ := strconv.Atoi(match[2])
+			runs := []gh.CheckRun{}
+			if page == 1 {
+				runs = f.checkRuns[commit]
+				if runs == nil {
+					runs = []gh.CheckRun{}
+				}
+			}
+			data, err := json.Marshal(map[string]any{
+				"total_count": len(f.checkRuns[commit]),
+				"check_runs":  runs,
+			})
+			return string(data), err
 		case pullAuthorPathPattern.MatchString(path):
 			if f.pullAuthorErr != nil {
 				return "", f.pullAuthorErr
@@ -157,6 +182,18 @@ func serveCoderabbitSlurped[T any](records []T) (string, error) {
 func (f *fakeCoderabbitGH) handlePR(args []string) (string, error) {
 	switch args[1] {
 	case "view":
+		if len(args) >= 5 && args[3] == "--json" && args[4] == "headRefOid" {
+			if f.prHeadErr != nil {
+				return "", f.prHeadErr
+			}
+			pr, _ := strconv.Atoi(args[2])
+			head := f.prHeads[pr]
+			if head == "" {
+				head = fmt.Sprintf("%040x", pr)
+			}
+			data, err := json.Marshal(map[string]string{"headRefOid": head})
+			return string(data), err
+		}
 		if f.prViewErr != nil {
 			return f.prViewErrStdout, f.prViewErr
 		}
@@ -605,6 +642,42 @@ func TestAllowanceSpent(t *testing.T) {
 			t.Errorf("Until = %s, want %s", result.Until, wantUntil)
 		}
 	})
+}
+
+func TestWindowSlots(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour)
+	slots := []trigger{
+		{anchor: cutoff.Add(-time.Second), url: "before"},
+		{anchor: cutoff, url: "at-cutoff"},
+		{anchor: cutoff.Add(time.Second), url: "inside"},
+		{anchor: now, url: "now"},
+		{anchor: now.Add(time.Second), url: "future"},
+	}
+
+	kept := windowSlots(slots, now)
+	got := make([]string, 0, len(kept))
+	for _, slot := range kept {
+		got = append(got, slot.url)
+	}
+	if !slices.Equal(got, []string{"inside", "now"}) {
+		t.Fatalf("windowSlots = %v, want [inside now]", got)
+	}
+}
+
+func TestAllowanceFromTriggersOrdersByAnchor(t *testing.T) {
+	now := allowanceTestNow
+	earlier := trigger{anchor: now.Add(-20 * time.Minute), url: "earlier"}
+	later := trigger{anchor: now.Add(-10 * time.Minute), url: "later"}
+
+	result := allowanceFromTriggers([]trigger{later, earlier})
+	wantUntil := earlier.anchor.Add(time.Hour).UTC()
+	if result.Free || result.URL != earlier.url || !result.Until.Equal(wantUntil) {
+		t.Fatalf("result = %+v, want spent until %s at earlier URL", result, wantUntil)
+	}
+	if single := allowanceFromTriggers([]trigger{later}); !single.Free {
+		t.Fatalf("single = %+v, want free below the trigger limit", single)
+	}
 }
 
 func TestAllowancePoolAndPairing(t *testing.T) {
@@ -1441,6 +1514,60 @@ func TestAllowanceHeadAwarePairing(t *testing.T) {
 	})
 }
 
+func TestPairingChargesTriggerWithReviewedCommit(t *testing.T) {
+	now := allowanceTestNow
+	cutoff := now.Add(-time.Hour).Unix()
+
+	t.Run("cleared trigger", func(t *testing.T) {
+		reviewAt := now.Add(-10 * time.Minute)
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+			coderabbitHeadMoveEvent("head_ref_force_pushed", now.Add(-30*time.Minute), diffB),
+		}
+		reviews := []gh.Review{
+			coderabbitReview("COMMENTED", "review body", reviewAt, diffA),
+		}
+
+		charged, _, err := pairChargedTriggers(triggers, reviews, nil, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].commit != diffA || !charged[0].reviewedAt.Equal(reviewAt) {
+			t.Fatalf("charged = %+v, want commit %s reviewed at %s", charged, diffA, reviewAt)
+		}
+	})
+
+	t.Run("reviewed notice", func(t *testing.T) {
+		reviewedAt := now.Add(-5 * time.Minute)
+		triggers := []trigger{
+			{at: now.Add(-40 * time.Minute), url: "a"},
+			{at: now.Add(-20 * time.Minute), url: "b"},
+		}
+		timeline := []timelineEvent{
+			coderabbitHeadMoveEvent("committed", now.Add(-50*time.Minute), diffA),
+		}
+		comments := []gh.IssueComment{
+			coderabbitRateLimitedSummaryComment(
+				diffA,
+				now.Add(-55*time.Minute),
+				reviewedAt,
+			),
+		}
+
+		charged, _, err := pairChargedTriggers(triggers, nil, comments, timeline, cutoff)
+		if err != nil {
+			t.Fatalf("pairChargedTriggers: %v", err)
+		}
+		if len(charged) != 1 || charged[0].commit != diffA || !charged[0].reviewedAt.Equal(reviewedAt) {
+			t.Fatalf("charged = %+v, want commit %s reviewed at %s", charged, diffA, reviewedAt)
+		}
+	})
+}
+
 func TestAllowancePairingClearedAndNotice(t *testing.T) {
 	now := allowanceTestNow
 	cutoff := now.Add(-time.Hour).Unix()
@@ -1790,7 +1917,7 @@ func TestAllowanceCountsTriggersOutsideCode(t *testing.T) {
 func TestAllowancePagination(t *testing.T) {
 	now := allowanceTestNow
 	recent := now.Add(-10 * time.Minute)
-	stale := now.Add(-90 * time.Minute)
+	stale := now.Add(-25 * time.Hour)
 
 	t.Run("pages past a full recent page", func(t *testing.T) {
 		fake := newAllowanceFake()
@@ -1822,7 +1949,7 @@ func TestAllowancePagination(t *testing.T) {
 		}
 	})
 
-	t.Run("stops paging at a page reaching past the hour", func(t *testing.T) {
+	t.Run("stops paging at a page reaching past the lookback", func(t *testing.T) {
 		fake := newAllowanceFake()
 		oldPage := make([]gh.IssueEvent, 100)
 		for index := range oldPage {
@@ -2065,6 +2192,60 @@ func TestAllowanceErrors(t *testing.T) {
 			},
 			stderr: "cannot parse the pull request #1: comments timestamp",
 		},
+		{
+			name: "check-run timestamp parse failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviews[1] = []gh.Review{
+					coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+				}
+				bad := "not-a-time"
+				run := testRun(42, "completed", "Finished", nil)
+				run.StartedAt = &bad
+				f.checkRuns[diffA] = []gh.CheckRun{run}
+			},
+			stderr: "cannot resolve check runs",
+		},
+		{
+			name: "check-run read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prReviews[1] = []gh.Review{
+					coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+				}
+				f.checkRunsErr = errors.New("check runs down")
+			},
+			stderr: "cannot resolve check runs",
+		},
+		{
+			name: "pending head read failure",
+			setup: func(f *fakeCoderabbitGH) {
+				f.comments[1] = []gh.IssueComment{
+					coderabbitComment(
+						"me",
+						"@coderabbitai review",
+						now.Add(-10*time.Minute),
+						"https://example.test/pull/1#c",
+					),
+				}
+				f.prHeadErr = errors.New("head down")
+			},
+			stderr: "cannot resolve check runs",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2263,6 +2444,21 @@ func TestEvaluateAllowanceWrapsErrors(t *testing.T) {
 		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
 		if _, ok := errors.AsType[*time.ParseError](err); !ok {
 			t.Fatalf("err = %v, want wrapped time parse error", err)
+		}
+	})
+
+	t.Run("check runs", func(t *testing.T) {
+		fake := newAllowanceFake()
+		fake.comments[1] = []gh.IssueComment{
+			coderabbitComment("me", "@coderabbitai review", now.Add(-10*time.Minute), "https://example.test/pull/1#c"),
+		}
+		fake.prReviews[1] = []gh.Review{
+			coderabbitReview("COMMENTED", "review body", now.Add(-5*time.Minute), diffA),
+		}
+		fake.checkRunsErr = sentinel
+		_, err := evaluateAllowance(context.Background(), allowanceDeps(fake, now), "me")
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want wrapped sentinel", err)
 		}
 	})
 }
