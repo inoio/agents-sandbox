@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Validate the CI gate's path classification and the workflow-condition invariants.
 #
-# Four sites classify the same paths as "not code": the `grep -vqE` in
-# ci/classify-changes.sh (called by ci.yml's `changes` step), the `paths-ignore`
-# lists in mutation.yml and codeql.yml, and the changelog presence rule in
-# ci/check-changelog.sh. GitHub cannot compute those lists (a workflow's
-# `paths-ignore` is evaluated before any job runs), so each site hardcodes its
-# own copy, and nothing else keeps the copies in sync. This checker is that
-# something: it derives the exempt set from each site and fails, naming the
-# divergent file, when one drifts from the others.
+# Four sites classify the same paths as "not code": `InertPattern` in
+# internal/devtool/classify/rules.go (called by ci.yml's `changes` step through
+# `devtool classify-changes`), the `paths-ignore` lists in mutation.yml and
+# codeql.yml, and the changelog presence rule in ci/check-changelog.sh. GitHub
+# cannot compute those lists (a workflow's `paths-ignore` is evaluated before
+# any job runs), so each site hardcodes its own copy, and nothing else keeps
+# the copies in sync. This checker is that something: it derives the exempt set
+# from each site and fails, naming the divergent file, when one drifts from the
+# others.
 #
 # It also enforces the two workflow-condition invariants actionlint does not
 # cover: every `github.event_name == '<event>'` / `!= '<event>'` condition names
@@ -34,7 +35,8 @@ CI_YML="$ROOT/.github/workflows/ci.yml"
 MUTATION_YML="$ROOT/.github/workflows/mutation.yml"
 CODEQL_YML="$ROOT/.github/workflows/codeql.yml"
 CHANGELOG_CHECK="$ROOT/ci/check-changelog.sh"
-CLASSIFY_SH="$ROOT/ci/classify-changes.sh"
+CLASSIFY_RULES="$ROOT/internal/devtool/classify/rules.go"
+CLASSIFY_GO="$ROOT/internal/devtool/classify/classify.go"
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci-guards.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
@@ -221,29 +223,56 @@ globs_from_paths_ignore() {
   ' "$1"
 }
 
-# globs_from_changes_regex: the exempt set encoded in ci/classify-changes.sh's
-# `grep -vqE` regex. Every top-level alternative in the regex is decoded to a
-# glob (a `^(a/|b/|...)` group to its dir globs, `\.md$` to `**.md`,
-# `^\.gitignore$` to `.gitignore`); an alternative this derivation cannot model
-# fails loudly rather than being silently dropped, so a site that gains an
-# exemption it does not model is caught.
-globs_from_changes_regex() {
-  local line="" regex alt body candidate
-  # A here-string read, not a grep quiet-and-stop mode (`-q -m1`) and not a
-  # producer into the first-line reader: the reader exits early, the producer
-  # loses the write race and dies of SIGPIPE, and `pipefail` turns a real match
-  # into exit 141 with no output at all.
-  while IFS= read -r candidate || [[ -n "$candidate" ]]; do
-    if [[ "$candidate" == *"grep -vqE"* ]]; then
-      line="$candidate"
-      break
+# raw_constant FILE NAME: print the contents of a single-line Go raw-string
+# constant `NAME = `...`` from FILE. Fails when the constant is absent or not
+# a backtick literal, so a rewritten declaration is caught instead of silently
+# decoding an empty pattern.
+raw_constant() {
+  local file="$1" name="$2" line literal
+  if [[ ! -r "$file" ]]; then
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == *"$name = "* ]]; then
+      literal="${line#*\`}"
+      if [[ "$literal" == "$line" ]]; then
+        return 1
+      fi
+      literal="${literal%%\`*}"
+      printf '%s\n' "$literal"
+      return 0
     fi
-  done <"$CLASSIFY_SH"
-  # Parameter expansion, not a `sed` pipeline: the segment would name a quiet
-  # grep in its argument, and a reader named in an argument is exactly the false
-  # positive the pipe scan errs towards.
-  regex="${line##*grep -vqE \'}"
-  regex="${regex%%\'*}"
+  done <"$file"
+  return 1
+}
+
+# contains_trimmed_line FILE LINE: succeed when FILE has LINE as a whole line,
+# ignoring surrounding whitespace.
+contains_trimmed_line() {
+  local file="$1" want="$2" line
+  if [[ ! -r "$file" ]]; then
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ "$line" == "$want" ]] && return 0
+  done <"$file"
+  return 1
+}
+
+# globs_from_changes_regex: the exempt set encoded in internal/devtool/classify/
+# rules.go's InertPattern raw literal. Every top-level alternative in the regex
+# is decoded to a glob (a `^(a/|b/|...)` group to its dir globs, `\.md$` to
+# `**.md`, `^\.gitignore$` to `.gitignore`); an alternative this derivation
+# cannot model fails loudly rather than being silently dropped, so a site that
+# gains an exemption it does not model is caught.
+globs_from_changes_regex() {
+  local regex alt body
+  if ! regex="$(raw_constant "$CLASSIFY_RULES" InertPattern)"; then
+    report "internal/devtool/classify/rules.go: InertPattern raw literal not found"
+    return
+  fi
   while IFS= read -r alt; do
     if [[ "$alt" =~ ^\^\((.+)\)$ ]]; then
       body="${BASH_REMATCH[1]}"
@@ -257,7 +286,7 @@ globs_from_changes_regex() {
     elif [[ "$alt" == '^opencode\.jsonc$' ]]; then
       printf '%s\n' 'opencode.jsonc'
     else
-      report "ci/classify-changes.sh: changes gate regex has an unrecognized alternative '$alt'"
+      report "internal/devtool/classify/rules.go: changes gate regex has an unrecognized alternative '$alt'"
     fi
   done <<<"$(alternation_parts "$regex")"
 }
@@ -358,10 +387,18 @@ assert_paths_ignore_blocks() {
     || report "$site: expected $expected paths-ignore block(s), found $n"
 }
 
-assert_canonical ci/classify-changes.sh "$(globs_from_changes_regex | LC_ALL=C sort -u)"
+assert_canonical internal/devtool/classify/rules.go "$(globs_from_changes_regex | LC_ALL=C sort -u)"
 assert_paths_ignore_blocks mutation.yml "$MUTATION_YML" 1
 assert_paths_ignore_blocks codeql.yml "$CODEQL_YML" 2
 assert_canonical check-changelog.sh "$(globs_from_changelog_check | LC_ALL=C sort -u)"
+
+docs_pattern="$(raw_constant "$CLASSIFY_RULES" DocsPattern || true)"
+if [[ "$docs_pattern" != '^docs/' ]]; then
+  report "internal/devtool/classify/rules.go: DocsPattern must be '^docs/' (found '${docs_pattern}')"
+fi
+if ! contains_trimmed_line "$CLASSIFY_GO" 'if code || docsPattern.MatchString(path) {'; then
+  report "internal/devtool/classify/classify.go: exec derivation line 'if code || docsPattern.MatchString(path) {' is missing"
+fi
 
 # The changelog rule's extra exemption is easy to drop by accident; keep it.
 changelog_content="$(<"$CHANGELOG_CHECK")"
@@ -442,7 +479,7 @@ fi
 #
 # The `changes` gate emits two outputs, `code` and `harness`, all derived from the
 # shared `ci/event-base.sh` base and classified by the tested
-# `ci/classify-changes.sh`: the Go jobs gate on `merge_group || code`, as do the
+# `internal/devtool/classify` package through `devtool classify-changes`: the Go jobs gate on `merge_group || code`, as do the
 # integration jobs. These invariants tie that shape down. A job that re-inlines
 # the merge-base, swallows a failed diff, inlines classification, forgets a
 # `needs:`, loses its timeout, drops its job-level `!cancelled()`, or reverts a
@@ -628,12 +665,18 @@ if block_matches "$presence_code" 'set[[:space:]]+\+([A-Za-z]*e|o[[:space:]]+err
   report "ci.yml: 'changelog' disables errexit (set +e / set +o errexit)"
 fi
 
-# Classification lives in the tested ci/classify-changes.sh, never inline: a
-# producer piped into grep's quiet mode fails open once the list outgrows the
-# pipe buffer (the producer dies of SIGPIPE, pipefail reads 141 as a non-match,
-# and every required job is skipped). The `changes` step must call the script.
-has_token "$changes_block" 'ci/classify-changes.sh' \
-  "ci.yml: 'changes' does not call ci/classify-changes.sh (classification must not be inline)"
+# Classification lives in the tested internal/devtool/classify package,
+# reached through `devtool classify-changes`, never inline: a producer piped
+# into grep's quiet mode fails open once the list outgrows the pipe buffer (the
+# producer dies of SIGPIPE, pipefail reads 141 as a non-match, and every
+# required job is skipped). The `changes` step must call the devtool launcher
+# after installing Go, since devtool builds the command.
+has_token "$changes_block" './scripts/devtool.sh classify-changes' \
+  "ci.yml: 'changes' does not call ./scripts/devtool.sh classify-changes (classification must not be inline)"
+has_token "$changes_block" 'actions/setup-go@' \
+  "ci.yml: 'changes' is missing actions/setup-go before invoking devtool"
+has_token "$changes_block" 'go-version-file: .go-version' \
+  "ci.yml: 'changes' setup-go does not pin go-version-file: .go-version"
 
 # A `git diff ... || true` in `changes` hides a failed diff, so the fail-closed
 # branch never runs and the gate can run nothing.
@@ -641,11 +684,6 @@ if block_matches "$changes_block" 'git diff.*\|\|[[:space:]]*true'; then
   report "ci.yml: 'changes' keeps a 'git diff ... || true' that hides a failed diff"
 fi
 
-classify_content=""
-{ IFS= read -r -d '' classify_content <"$CLASSIFY_SH"; } 2>/dev/null || true
-if block_matches "$classify_content" 'exec='; then
-  report "ci/classify-changes.sh: still emits an exec output (the Go jobs gate on code)"
-fi
 # The `changes` step's inline shell stays pipe-free: with no single `|` in the
 # block, nothing there can pipe a producer into an early exit, and the check
 # needs no shell parsing. `||` is a logical OR, not a pipeline, a block scalar's
@@ -936,8 +974,12 @@ if [[ -f "$MSB_PR_YML" ]]; then
   if ! block_matches "$msb_pr_on" "^[[:space:]]*[\"']?merge_group[\"']?[[:space:]]*:"; then
     report "msb-pr.yml: does not declare merge_group (a required check must report on the merge queue; the suite stays skipped there)"
   fi
-  if ! block_matches_fixed "$msb_pr_yml" "ci/classify-changes.sh"; then
-    report "msb-pr.yml: no harness gate (the suite must be gated by ci/classify-changes.sh, not run on every pull request)"
+  msb_pr_harness_block="$(workflow_job_block "$MSB_PR_YML" harness)"
+  if ! block_matches_fixed "$msb_pr_harness_block" "./scripts/devtool.sh classify-changes"; then
+    report "msb-pr.yml: no harness gate (the suite must be gated by ./scripts/devtool.sh classify-changes, not run on every pull request)"
+  fi
+  if ! block_matches_fixed "$msb_pr_harness_block" "actions/setup-go@"; then
+    report "msb-pr.yml: 'harness' is missing actions/setup-go before invoking devtool"
   fi
   if ! block_matches_fixed "$msb_pr_yml" "ci/event-base.sh"; then
     report "msb-pr.yml: the harness gate does not call ci/event-base.sh (the merge-base must not be re-inlined)"
