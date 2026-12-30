@@ -125,8 +125,9 @@ Rules:
   attach to an already-running sandbox, nor when an agent-config or environment-only change restarts only the agent
   daemon on an already-running sandbox. This applies to every phase and to detached hooks. When two runs both owe the
   boot setup, the second waits for the first to finish its boot setup and prints a notice that it waits; its own boot
-  setup then rewrites the home files and reruns the hooks, so a detached hook may run twice. An ordinary attach does
-  not wait on this lock.
+  setup then rewrites the home files and reruns the hooks, so a detached hook may run twice. If a further mount update
+  replaces the waiter's pending setup while it waits, it still rewrites the home files but skips the hooks. An ordinary
+  attach does not wait on this lock.
 - **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
   with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
   expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown

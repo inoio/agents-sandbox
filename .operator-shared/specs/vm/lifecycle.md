@@ -297,7 +297,9 @@ attaching client's host snapshot (#1500). The boot-scoped run also takes the per
 (`AcquireBootSetupLock`, beside `ensure-vm.lock`) before that handover and holds it through its ready hooks:
 a second run that owes the boot setup waits interruptibly on it, printing one note, then rewrites the home
 files and runs its own boot setup (detached hooks may run twice; accepted), while an ordinary connect takes
-no boot-setup lock. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
+no boot-setup lock. A further mount update that replaced a started mount waiter's pending token while it
+waited makes its post-provisioning ownership check (`dropSupersededPending`) drop the stale record: the run
+still rewrites the home files but then runs connected-only setup, skipping the boot pipeline's hooks. The lock order is boot-setup → `ensure-vm.lock` for the handover; no holder of
 `ensure-vm.lock` (creation/start, client lease, destroy) takes the boot-setup lock, so they cannot deadlock.
 Every return from `SetUpSandbox`, including an interrupted hook (`ExitError{Code: 130}`), releases it, and a
 hard process exit drops the flock. No home target is in `ConfigFiles.Remove`, since

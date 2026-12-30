@@ -49,6 +49,32 @@ func holdBootSetupFile(t *testing.T, k Key) *os.File {
 	return f
 }
 
+// trackContendedBootSetupLockAttempts wraps flockBootSetupLock to count the
+// waiter's contended (failed) lock attempts, sending the count once it reaches
+// wantContended, so a test observes the waiter as blocked through the seam
+// instead of a fixed sleep. It returns the signal channel.
+func trackContendedBootSetupLockAttempts(t *testing.T, wantContended int) <-chan int {
+	t.Helper()
+	previous := flockBootSetupLock
+	var attemptsMu sync.Mutex
+	attempts := 0
+	tracked := make(chan int, 1)
+	flockBootSetupLock = func(f *os.File, wait bool) error {
+		err := previous(f, wait)
+		attemptsMu.Lock()
+		if err != nil {
+			attempts++
+			if attempts == wantContended {
+				tracked <- attempts
+			}
+		}
+		attemptsMu.Unlock()
+		return err
+	}
+	t.Cleanup(func() { flockBootSetupLock = previous })
+	return tracked
+}
+
 func TestBootSetupLockLivesBesideProjectVMLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testKey()
@@ -134,6 +160,9 @@ func TestAcquireBootSetupLockWaitsWithOneNoteUntilReleased(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testKey()
 	holder := holdBootSetupFile(t, k)
+	// Three contended flock attempts, the initial one plus two paced retries,
+	// leave room for the wait pacing to recur the once-guard's protectees.
+	contended := trackContendedBootSetupLockAttempts(t, 3)
 
 	var notesMu sync.Mutex
 	notes := 0
@@ -163,9 +192,13 @@ func TestAcquireBootSetupLockWaitsWithOneNoteUntilReleased(t *testing.T) {
 	case <-time.After(bootSetupLockTestTimeout):
 		t.Fatal("the waiting acquire never called onWait")
 	}
-	// Let more than one poll pass while the holder keeps the lock, so a
-	// missing once-guard would call onWait again.
-	time.Sleep(2 * bootSetupLockPoll) //testenv:allow lets more than one poll pass so a repeated wait notice is caught
+	// The contended attempts prove the waiter kept polling while the holder
+	// kept the lock, so a missing once-guard would have called onWait again.
+	select {
+	case <-contended:
+	case <-time.After(bootSetupLockTestTimeout):
+		t.Fatal("the waiting acquire never made 3 contended lock attempts")
+	}
 	notesMu.Lock()
 	noteCount := notes
 	notesMu.Unlock()
@@ -237,6 +270,9 @@ func TestAcquireBootSetupLockWithoutOnWaitStillWaits(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testKey()
 	holder := holdBootSetupFile(t, k)
+	// The first contended flock attempt observes the waiter as blocked on the
+	// holder before the test releases it.
+	contended := trackContendedBootSetupLockAttempts(t, 1)
 
 	result := make(chan error, 1)
 	go func() {
@@ -251,7 +287,7 @@ func TestAcquireBootSetupLockWithoutOnWaitStillWaits(t *testing.T) {
 	select {
 	case err := <-result:
 		t.Fatalf("AcquireBootSetupLock returned before release: err=%v", err)
-	case <-time.After(2 * bootSetupLockPoll):
+	case <-contended:
 	}
 	if err := holder.Close(); err != nil {
 		t.Fatalf("close holder: %v", err)

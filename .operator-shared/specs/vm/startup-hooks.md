@@ -33,7 +33,9 @@ a connected VM carrying a pending live-mount record reruns boot setup to dischar
 A boot-scoped run holds the per-key `boot-setup.lock` from before it forgets or rewrites the home files
 through its ready hooks (`specs/vm/lifecycle.md`). A second boot-scoped run waits interruptibly while the
 lock is held, printing one notice that it waits; once it acquires the lock it rewrites the home files and
-runs its own boot setup, so a detached hook may run twice (accepted). An ordinary connect takes no
+runs its own boot setup, so a detached hook may run twice (accepted). A further mount update that replaced
+a started mount waiter's pending token while it waited instead drops the stale record at the
+post-provisioning ownership check: the waiter rewrites the home files but skips the hook phases. An ordinary connect takes no
 boot-setup lock and does not wait on it. Every return from `SetUpSandbox`, including an interrupted hook's
 `ExitError{Code: 130}`, releases the lock; a hard process exit drops the flock.
 
